@@ -11,7 +11,7 @@ internal sealed record ReleaseManifest(string Version, string FileName, long Siz
     internal const int MaxManifestBytes = 4096;
     internal const int SignatureBytes = 64;
     internal static readonly Uri Feed = new("https://www.infinite-gpu.scalerize.fr/releases/stable/");
-    internal Uri PackageUri => new(Feed, FileName);
+    [JsonIgnore] internal Uri PackageUri => new(Feed, FileName);
     private static readonly JsonSerializerOptions Strict = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
@@ -28,6 +28,10 @@ internal sealed record ReleaseManifest(string Version, string FileName, long Siz
     }
 
     internal static ReleaseManifest Verify(ReadOnlySpan<byte> content, ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> publicKey, Version installed) =>
+        Check(content, signature, publicKey, installed) ?? throw new InvalidDataException("No newer Windows package.");
+
+    internal static ReleaseManifest? Check(ReadOnlySpan<byte> content, ReadOnlySpan<byte> signature,
         ReadOnlySpan<byte> publicKey, Version installed)
     {
         if (content.Length is < 1 or > MaxManifestBytes || signature.Length != SignatureBytes)
@@ -37,7 +41,7 @@ internal sealed record ReleaseManifest(string Version, string FileName, long Siz
         if (used != publicKey.Length || key.KeySize != 256 || !key.VerifyData(content, signature,
             HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
             throw new CryptographicException("Invalid release signature.");
-        var metadata = JsonSerializer.Deserialize<ReleaseManifest>(content, Strict);
+        var metadata = JsonSerializer.Deserialize(content, ManifestJson.ReleaseManifest);
         if (metadata is null || !System.Version.TryParse(metadata.Version, out var version) ||
             version.Revision is < 0 or > 65535 || version.Build is < 0 or > 65535 ||
             version.Major > 255 || version.Minor > 255 || version.ToString(4) != metadata.Version ||
@@ -48,7 +52,11 @@ internal sealed record ReleaseManifest(string Version, string FileName, long Siz
         var target = new Version(version.Major, version.Minor, version.Build);
         var current = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
         // MSI compares only these three components. Changing the fourth is not an upgrade.
-        if (target <= current) throw new InvalidDataException("No newer Windows package.");
-        return metadata;
+        return target > current ? metadata : null;
     }
+
+    private static readonly ReleaseJsonContext ManifestJson = new(Strict);
 }
+
+[JsonSerializable(typeof(ReleaseManifest))]
+internal partial class ReleaseJsonContext : JsonSerializerContext;

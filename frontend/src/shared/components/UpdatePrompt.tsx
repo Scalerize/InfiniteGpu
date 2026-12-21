@@ -1,41 +1,22 @@
 import { Message } from "./Message";
-import { useEffect, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowDownToLine, Check, Copy, Download, ShieldCheck } from "lucide-react";
+import { ArrowDownToLine, Check, ChevronUp, Copy, Download, RotateCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { requiredDesktopVersion } from "../../../package.json";
-import { DesktopBridge } from "../services/DesktopBridge";
 import { formatBytes } from "../utils/formatBytes";
 import { ProgressBar } from "./ProgressBar";
 
-type Phase = "idle" | "checking" | "downloading" | "verifying" | "canceling" | "ready" | "opened" | "error";
-type UpdateState = {
-  sequence: number;
-  phase: Phase;
-  received: number;
-  total: number;
-  version?: string;
-  error?: string;
-};
-type Current = { version: string; nativeUpdates?: boolean };
+import { useDesktopRelease, useDesktopUpdate, type DesktopRelease } from "../hooks/useDesktopUpdate";
 
 const downloadUrl = "https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-" +
   requiredDesktopVersion + "-x64.msi";
-const initial: UpdateState = { phase: "idle", sequence: -1, received: 0, total: 0 };
 const primary = "flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60";
 const secondary = "flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60 dark:text-slate-200 dark:hover:bg-slate-700";
 
-function needsUpdate(current: string) {
-  if (!/^\d+(?:\.\d+){1,3}$/.test(current)) return false;
-  const parts = current.split(".").map(Number);
-  for (const [index, target] of requiredDesktopVersion.split(".").map(Number).entries()) {
-    if ((parts[index] ?? 0) !== target) return (parts[index] ?? 0) < target;
-  }
-  return false;
-}
-
 const errors: Record<string, string> = {
-  busy: "A job is running. Wait for it to finish before opening the installer.",
+  busy: "A job is running or a file is being saved. Wait for it to finish, then try again.",
+  install: "Windows couldn’t finish the update. Your previous version is still installed. Save your work and retry.",
   invalid: "The release could not be verified. No installer was opened. Try again later.",
   network: "The connection was interrupted. Check your network and try again.",
   storage: "Couldn’t save the update. Check your available disk space.",
@@ -69,88 +50,106 @@ function LegacyDownload() {
   );
 }
 
-function NativeDownload() {
-  const [state, setState] = useState(initial);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState(false);
-  function accept(next: UpdateState) {
-    if (next && Number.isSafeInteger(next.sequence)) {
-      setState(old => next.sequence >= old.sequence ? next : old);
-      setError(false);
-    }
-  }
-  useEffect(() => {
-    let live = true;
-    const unsubscribe = DesktopBridge.on<UpdateState>("updates:progress", accept);
-    void DesktopBridge.invoke<UpdateState>("updates:status")
-      .then(result => { if (live) accept(result); })
-      .catch(() => { if (live) setError(true); });
-    return () => { live = false; unsubscribe(); };
-  }, []);
+const actionStyle = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60";
+const installStyle = actionStyle + " bg-indigo-600 text-white hover:bg-indigo-500";
+const controlStyle = actionStyle + " text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950";
 
-  async function action(method: "start" | "cancel" | "open") {
-    if (pending) return;
-    setPending(true);
-    try {
-      const result = await DesktopBridge.invoke<UpdateState>("updates:" + method);
-      if (result) accept(result);
-      else setError(true);
-    } catch { setError(true); }
-    finally { setPending(false); }
+function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: boolean }) {
+  const { state, version, visible, pending, action, disconnected } = useDesktopUpdate(current.version);
+  const [expanded, setExpanded] = useState<boolean>();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const detailsId = useId();
+  if (!visible || hidden) return null;
+
+  const background = current.backgroundUpdates === true;
+  const { phase, received = 0, total = 0 } = state;
+  const busy = ["downloading", "checking", "verifying", "canceling"].includes(phase);
+  const percent = phase === "downloading" && Number.isSafeInteger(total) && total > 0 &&
+    Number.isSafeInteger(received) && received >= 0 && received <= total
+    ? Math.floor(100 * received / total) : undefined;
+  const reason = disconnected ? "unavailable" : state.error ?? (phase === "error" ? "unavailable" : null);
+  const error = reason && Object.hasOwn(errors, reason) ? errors[reason] : errors.unavailable;
+  const showDetails = expanded ?? (Boolean(reason) || (!background && phase === "ready"));
+  const label = {
+    idle: "Update available", checking: "Checking for updates…", downloading: "Downloading update",
+    verifying: "Verifying update…", canceling: "Canceling…", ready: "Update ready",
+    opened: background ? "Restarting InfiniteGPU…" : "Windows Installer opened.",
+    error: "Update interrupted",
+  }[phase];
+  const hint = {
+    idle: "Download the update when you’re ready. You can keep working while it downloads.",
+    checking: "Checking the release signature…",
+    downloading: percent == null ? "You can keep working while the update downloads."
+      : `${formatBytes(received)} of ${formatBytes(total)}`,
+    verifying: "Verifying the installer with Windows…",
+    canceling: "The download will stop shortly.",
+    ready: background
+      ? "Save your work before restarting. InfiniteGPU will reopen after the update."
+      : "This update opens Windows Installer. Finish setup and reopen InfiniteGPU. Future updates will restart the app for you.",
+    opened: background ? "InfiniteGPU will reopen when installation finishes." : "Finish setup, then reopen InfiniteGPU.",
+    error: "",
+  }[phase];
+  const Icon = reason ? TriangleAlert : phase === "ready" ? ShieldCheck : ArrowDownToLine;
+  const toggleName = showDetails ? "Hide update details" : "Show update details";
+  function run(method: Parameters<typeof action>[0]) {
+    // Keep keyboard focus in the bar when the action is disabled or replaced.
+    toggle.current?.focus({ preventScroll: true });
+    if (method === "open") setExpanded(undefined);
+    void action(method);
   }
-  const busy = ["downloading", "checking", "verifying", "canceling"].includes(state.phase);
-  const percent = state.phase === "downloading" && state.total > 0
-    ? Math.max(0, Math.min(100, Math.floor(100 * state.received / state.total)))
-    : undefined;
-  const status = state.phase === "checking" ? "Checking the release signature…" :
-    state.phase === "verifying" ? "Verifying the installer with Windows…" :
-    state.phase === "canceling" ? "Canceling…" :
-    state.phase === "downloading" ? "Downloading" :
-    state.phase === "ready" ? "Installer verified. Windows will ask before installing." :
-    state.phase === "opened" ? "Windows Installer opened." :
-    "The app will verify the release signature and the installer before opening it.";
-  const reason = error ? "unavailable" : state.error;
 
   return (
-    <div className="space-y-3">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2 text-sm text-slate-700 dark:text-slate-200">
-          <p role="status" className="leading-6">{status}</p>
-          {percent != null && <span className="font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">{percent}%</span>}
+    <section aria-label="InfiniteGPU update" className="shrink-0 border-t border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+      onKeyDown={event => {
+        if (event.key !== "Escape" || !showDetails) return;
+        event.stopPropagation();
+        setExpanded(false);
+        toggle.current?.focus();
+      }}>
+      {busy && <ProgressBar label="Update download" value={percent} className="h-1 w-full" />}
+      <div className="flex items-center gap-2 px-2 py-1.5 sm:gap-4 sm:px-5">
+        <button ref={toggle} type="button" aria-expanded={showDetails} aria-controls={detailsId}
+          aria-label={toggleName} title={toggleName} onClick={() => setExpanded(!showDetails)}
+          className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-slate-800">
+          <Icon aria-hidden="true" size={17} className={reason ? "shrink-0 text-amber-700 dark:text-amber-400" : "shrink-0 text-indigo-600 dark:text-indigo-300"} />
+          <span className="font-medium leading-tight">{reason ? "Update needs attention" : label}</span>
+          <span className="hidden tabular-nums text-slate-600 sm:inline dark:text-slate-300">{version}</span>
+          <ChevronUp aria-hidden="true" size={16} className={showDetails ? "shrink-0 rotate-180" : "shrink-0"} />
+        </button>
+        <span role="status" className="sr-only">{reason ? "Update needs attention" : label} {version}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-4">
+          {percent != null && <span className="text-sm font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">{percent}%</span>}
+          {busy ? (
+            <button type="button" disabled={pending != null || phase === "canceling"} className={controlStyle}
+              onClick={() => run("cancel")}>Cancel<span className="sr-only sm:not-sr-only"> download</span></button>
+          ) : phase === "ready" ? (
+            <button type="button" disabled={pending != null} className={installStyle}
+              onClick={() => run("open")}>
+              {background && <RotateCw aria-hidden="true" size={15} className="hidden sm:inline" />}
+              {background ? "Restart to update" : "Open installer"}
+            </button>
+          ) : phase !== "opened" && (
+            <button type="button" disabled={pending != null} className={controlStyle}
+              onClick={() => run("start")}>{reason ? "Retry download" : "Download update"}</button>
+          )}
         </div>
-        {busy && <ProgressBar label="Update download" value={percent} className="h-2 w-full" />}
-        {percent != null && <p className="text-xs tabular-nums text-slate-600 dark:text-slate-300">
-          {formatBytes(state.received)} of {formatBytes(state.total)}
-        </p>}
       </div>
-      {reason === "busy" ? (
-        <Message variant="warning">{errors.busy}</Message>
-      ) : reason && <Message variant="danger">{errors[reason] ?? errors.unavailable}</Message>}
-      {busy ? (
-        <button type="button" disabled={pending || state.phase === "canceling"} className={secondary} onClick={() => action("cancel")}>Cancel download</button>
-      ) : state.phase === "ready" ? (
-        <button type="button" disabled={pending} className={primary} onClick={() => action("open")}><ShieldCheck size={17} /> Open installer {state.version}</button>
-      ) : state.phase !== "opened" && (
-        <button type="button" disabled={pending} className={primary} onClick={() => action("start")}><Download size={17} /> {reason ? "Retry download" : "Download update"}</button>
-      )}
-    </div>
+      <div id={detailsId} hidden={!showDetails} className="max-h-[30dvh] space-y-2 overflow-auto px-4 pb-3 text-sm text-slate-600 sm:px-7 dark:text-slate-300">
+        <p className="text-xs tabular-nums">Installed {current.version} · Update {version}</p>
+        {reason && <Message compact variant={reason === "busy" ? "warning" : "danger"}>{error}</Message>}
+        {!reason && hint && <p>{hint}</p>}
+      </div>
+    </section>
   );
 }
 
 export function UpdatePrompt() {
   const { pathname } = useLocation();
-  const [current, setCurrent] = useState<Current | null>(null);
-  useEffect(() => {
-    if (!DesktopBridge.isAvailable()) return;
-    let live = true;
-    void DesktopBridge.invoke<Current>("app:getVersion").then(info => {
-      if (live && info?.version && needsUpdate(info.version)) setCurrent(info);
-    }).catch(() => { /* An older shell may lack app:getVersion. */ });
-    return () => { live = false; };
-  }, []);
-
-  // An old client must be able to update before signing in. Keep recovery links usable.
-  if (!current || /^\/(?:auth\/)?(?:forgot|reset)-password\/?$/i.test(pathname)) return null;
+  const recovery = /^\/(?:auth\/)?(?:forgot|reset)-password\/?$/i.test(pathname);
+  const current = useDesktopRelease(recovery);
+  if (!current) return null;
+  if (current.nativeUpdates === true) return <NativeDownload current={current} hidden={recovery} />;
+  if (recovery) return null;
   return (
     <Dialog.Root open>
       <Dialog.Portal>
@@ -170,7 +169,7 @@ export function UpdatePrompt() {
           <div className="my-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-700/50 dark:text-slate-300">
             <span>Installed version</span><span className="font-mono">{current.version}</span>
           </div>
-          {current.nativeUpdates === true ? <NativeDownload /> : <LegacyDownload />}
+          <LegacyDownload />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

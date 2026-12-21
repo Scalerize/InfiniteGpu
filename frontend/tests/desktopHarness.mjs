@@ -10,6 +10,10 @@ import { chromium } from "playwright";
 import { build } from "vite";
 
 export const origin = "http://127.0.0.1:43873";
+// Exercise the exact production bundle without sending fixture credentials to an external API.
+const apiOrigin = process.env.IG_PREVIEW_DIR && process.env.IG_PREVIEW_API_ORIGIN
+  ? new URL(process.env.IG_PREVIEW_API_ORIGIN).origin : origin;
+const hubOrigin = apiOrigin.replace(/^http/, "ws");
 export const blobOrigin = "https://infinitegpu.blob.core.windows.net";
 export const model = "HuggingFaceTB/SmolLM2-135M";
 export const revision = "a".repeat(40);
@@ -73,12 +77,19 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
     status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0 },
   };
   const handlers = new Map();
-  bridge.fire = (name, value) => handlers.get(name)?.forEach(f => f(value));
+  let updateSequence = release?.updateStatus?.sequence ?? 0;
+  bridge.fire = (name, value) => {
+    if (name === "updates:progress" && Number.isSafeInteger(value?.sequence))
+      updateSequence = Math.max(value.sequence, updateSequence);
+    handlers.get(name)?.forEach(f => f(value));
+  };
   window.DesktopBridge = {
     invoke: async (method, payload) => {
       if (method === "device:getIdentifier") return { identifier: "local-desktop" };
+      if (method === "app:getVersion" && release?.missingVersion) throw new Error("Missing version response");
       if (method === "app:getVersion") return {
         version: release?.version ?? "999.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
+        backgroundUpdates: release?.background,
       };
       if (method.startsWith("updates:") || method.startsWith("files:")) {
         bridge.transferCalls.push({ method, payload });
@@ -90,10 +101,17 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
           bridge.fire("files:progress", { id: payload.id, phase: "canceled" });
           return true;
         }
-        if (method === "updates:status") return { phase: "idle", sequence: 0 };
-        if (method === "updates:start") return { phase: "checking", sequence: 1 };
-        if (method === "updates:cancel") return { phase: "idle", sequence: 5 };
-        if (method === "updates:open") return { phase: "ready", sequence: 9, version: release.targetVersion, error: "busy" };
+        if (method === "updates:status") {
+          if (release?.holdStatus) await new Promise(resolve => { bridge.resolveStatus = resolve; });
+          if (release?.statusError) throw new Error("Synthetic private update failure");
+          return release?.updateStatus ?? { phase: "idle", sequence: 0 };
+        }
+        if (method === "updates:start") return { phase: "checking", sequence: ++updateSequence };
+        if (method === "updates:cancel") return { phase: "idle", sequence: ++updateSequence };
+        if (method === "updates:open") return {
+          version: release.targetVersion, sequence: ++updateSequence,
+          ...(bridge.openUpdate ?? { phase: "ready", error: "busy" }),
+        };
         throw new Error("Unrecognized offline method.");
       }
       if (method === "auth:setToken") {
@@ -420,7 +438,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
     await context.addInitScript(installBridge, { role, token: testToken, legacy, release, retryAuth: startPath === "/" && !legacy });
   await context.routeWebSocket(/.*/, ws => {
     const socket = new URL(ws.url());
-    if (socket.origin !== origin.replace("http:", "ws:") || socket.pathname !== "/taskhub") {
+    if (socket.origin !== hubOrigin || socket.pathname !== "/taskhub") {
       state.unexpected.push("Unexpected socket");
       return ws.close();
     }
@@ -442,12 +460,24 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
     const url = new URL(route.request().url());
     try {
       if (url.origin === blobOrigin) return await serveStorage(route, state);
+      if (url.origin === apiOrigin && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/taskhub/"))) {
+        if (apiOrigin === origin) return await serveApi(route, url, state);
+        const request = route.request();
+        const headers = {
+          "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true",
+          "Access-Control-Allow-Methods": "OPTIONS, GET, POST, PUT, DELETE, PATCH",
+          "Access-Control-Allow-Headers": request.headers()["access-control-request-headers"] ?? "authorization,content-type",
+        };
+        if (request.method() === "OPTIONS") return await route.fulfill({ status: 204, headers });
+        return await serveApi({
+          request: () => request, abort: reason => route.abort(reason),
+          fulfill: options => route.fulfill({ ...options, headers: { ...headers, ...options.headers } }),
+        }, url, state);
+      }
       if (url.origin !== origin) {
         state.unexpected.push(`${url.origin}${url.pathname}`);
         return await route.abort();
       }
-      if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/taskhub/"))
-        return await serveApi(route, url, state);
       const asset = /^\/assets\/[\w.-]+$/.test(url.pathname);
       if (!asset && !["/", "/requests", "/tasks", "/finance", "/reset-password",
         "/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password"].includes(url.pathname))

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
+import { checkBackgroundUpdates } from "./updates.browser.mjs";
 
 const { requiredDesktopVersion } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const { browser, files } = await launch();
@@ -647,12 +648,12 @@ async function expiredSession() {
 async function desktopUpdates(native, signedIn = true) {
   const { page, context, state } = await mockedDesktop(browser, files, signedIn ? "Provider" : null,
     signedIn ? "/requests" : "/auth/login", false,
-    { version: native ? "1.0.17.0" : "1.0.16.0", targetVersion: requiredDesktopVersion, native });
+    { version: native ? "1.1.1.0" : "1.0.16.0", targetVersion: requiredDesktopVersion, native });
   try {
     await page.setViewportSize({ width: 390, height: 730 });
-    const dialog = await checkDialog(page);
-    await dialog.getByText("Update InfiniteGPU", { exact: true }).waitFor();
     if (!native) {
+      const dialog = await checkDialog(page);
+      await dialog.getByText("Update InfiniteGPU", { exact: true }).waitFor();
       const link = dialog.getByRole("link", { name: "Download for Windows" });
       assert.equal(await link.getAttribute("href"),
         `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${requiredDesktopVersion}-x64.msi`);
@@ -664,9 +665,12 @@ async function desktopUpdates(native, signedIn = true) {
         assert.equal(await page.getByRole("dialog").count(), 0);
       }
     } else {
+      const dialog = page.getByRole("region", { name: "InfiniteGPU update" });
       const event = value => page.evaluate(next => window.fixtureRuntime.fire("updates:progress", next), value);
+      await dialog.waitFor();
+      assert.equal(await page.getByRole("dialog").count(), 0);
       await shot(page, "download-start");
-      await byName(dialog, "Download update").click();
+      await byName(dialog, "Show update details").click();
       await dialog.getByText("Checking the release signature…").waitFor();
       await checkMeter(dialog, "Update download");
       await shot(page, "download-checking");
@@ -689,9 +693,10 @@ async function desktopUpdates(native, signedIn = true) {
       await dialog.getByText(/could not be verified/).waitFor();
       await shot(page, "download-error");
       await byName(dialog, "Retry download").click();
-      await event({ sequence: 7, phase: "ready", version: requiredDesktopVersion });
-      const open = byName(dialog, `Open installer ${requiredDesktopVersion}`);
+      await event({ sequence: 8, phase: "ready", version: requiredDesktopVersion });
+      const open = byName(dialog, "Open installer");
       await open.waitFor();
+      await dialog.getByText(/Finish setup and reopen InfiniteGPU/).waitFor();
       await shot(page, "download-ready");
       await page.emulateMedia({ colorScheme: "light" });
       await page.locator("html.light").waitFor();
@@ -710,11 +715,13 @@ async function desktopUpdates(native, signedIn = true) {
   } finally { await context.close(); }
 }
 
-try {
-  await expiredSession();
+async function run() {
   await desktopUpdates(false, false);
   await desktopUpdates(false);
   await desktopUpdates(true);
+  await checkBackgroundUpdates(browser, files, requiredDesktopVersion, shot);
+  if (process.argv.includes("--updates")) return;
+  await expiredSession();
   // Both screens are open to every authenticated account regardless of registration role.
   for (const [role, route, run, legacy] of [
     ["Provider", "/requests", requester], ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
@@ -735,6 +742,10 @@ try {
     }
   }
   await publicMetrics();
+}
+
+try {
+  await run();
 } finally {
   await browser.close();
 }

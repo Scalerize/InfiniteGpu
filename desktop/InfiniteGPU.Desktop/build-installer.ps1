@@ -26,6 +26,20 @@ function Invoke-InfiniteDotNet([string[]]$Arguments) {
     }
 }
 
+function Assert-InfinitePackageSearch([string]$Path) {
+    # Ignore machine state and allow only the standard, read-only prerequisite lookup.
+    # An MSI may have every expected file and still fail before LaunchConditions (e.g. error 2228).
+    $engine = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $engine.UILevel = 2
+        $session = $engine.OpenPackage($Path, 1)
+        try {
+            $result = $session.DoAction('AppSearch')
+            if ($result -ne 1) { throw "Windows Installer failed to run AppSearch (status $result)." }
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($session) }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($engine) }
+}
+
 function Assert-InfiniteFile([string]$Directory, [string]$Name) {
     $path = Join-Path $Directory $Name
     if (-not [System.IO.File]::Exists($path) -or [System.IO.FileInfo]::new($path).Length -eq 0) {
@@ -75,6 +89,16 @@ $publishArguments = @(
 )
 Invoke-InfiniteDotNet ($publishArguments + $common)
 
+if ([version]$version -ge [version]'1.1.2.0') {
+    # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
+    $updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
+    $helper = Join-Path $installer "bin\$Configuration\updater\$version-$session"
+    Invoke-InfiniteDotNet (@('publish', $updater, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+        '-p:PublishAot=true', "-p:Version=$version", "-p:FileVersion=$version", '-o', $helper) + $common)
+    Assert-InfiniteFile $helper 'InfiniteGPU.Updater.exe'
+    [System.IO.File]::Copy((Join-Path $helper 'InfiniteGPU.Updater.exe'), (Join-Path $publish 'InfiniteGPU.Updater.exe'))
+}
+
 foreach ($hostPath in 'InfiniteGPU.Desktop', 'InfiniteGPU.Inference.Worker',
     'Training\InfiniteGPU.Training.Worker', 'Language\InfiniteGPU.Node') {
     foreach ($suffix in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') {
@@ -116,13 +140,23 @@ Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-usrsctp.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-Protobuf.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-MIT.txt'
 
+if ([version]$version -ge [version]'1.1.2.0') {
+    $runtimeArgs = @($builder, 'vc-runtime', '--source', $publish)
+    if (-not [string]::IsNullOrWhiteSpace($env:INFINITEGPU_VC_REDIST_VSIX)) {
+        $runtimeArgs += @('--archive', $env:INFINITEGPU_VC_REDIST_VSIX)
+    }
+    Invoke-InfiniteDotNet $runtimeArgs
+    Assert-InfiniteFile $publish 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt'
+}
+
 Invoke-InfiniteDotNet (@($builder, 'build', '--source', $publish, '--output', $stagedRelease) + $previous)
+$fileName = "InfiniteGPU.Desktop-$version-x64.msi"
+$msi = Join-Path $stagedRelease $fileName
+Assert-InfinitePackageSearch $msi
 & $signer -Operation Sign -Directory $stagedRelease
 if (-not $?) { throw 'Manifest signing failed.' }
 & $signer -Operation Verify -Directory $stagedRelease
 if (-not $?) { throw 'The manifest signature could not be verified.' }
-$fileName = "InfiniteGPU.Desktop-$version-x64.msi"
-$msi = Join-Path $stagedRelease $fileName
 $manifest = Join-Path $stagedRelease 'release.json'
 $signature = Join-Path $stagedRelease 'release.json.sig'
 if ([System.IO.FileInfo]::new($signature).Length -ne 64 -or

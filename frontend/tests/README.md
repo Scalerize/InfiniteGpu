@@ -6,6 +6,8 @@ Use Node.js 22.12 or later and run these commands from `frontend`.
 npm ci
 npm run test:requests
 npm run test:browser
+# Only the Windows update flows
+node tests/requests.browser.mjs --updates
 ```
 
 The browser suite uses Playwright Chromium, or Microsoft Edge on Windows if Chromium is missing. To use Playwright’s own browser, install it once with `npx playwright install chromium`.
@@ -15,5 +17,9 @@ The unit suite covers upload descriptors, graph inputs and labels, UTF-8 dataset
 The workflows cover the model wizard, live text, adapter reuse, resumed training, retries, downloads, the task timeline, cancellation, queue observation and device consent. They also check keyboard focus, light and dark styling and responsive layouts between 320 and 1400 pixels. Set `IG_SCREENSHOTS` to an absolute directory to save the example views.
 
 The NumPy tests check ordered microbatches, SHA-256 failures, malformed headers, 64-bit integers, cancellation and memory limits. The browser test writes through a real file handle in Chromium’s private test storage. It checks that a damaged final microbatch leaves an existing result unchanged and that the Blob download contains the same bytes.
+
+The update scenarios include older MSI links, automatic background downloads, cancellation, delayed bridge responses, busy workers, rollback and explicit restart. They use a simulated host and never start Windows Installer.
+
+To replay the update scenarios against an existing build, set `IG_PREVIEW_DIR` to its absolute directory and `IG_PREVIEW_API_ORIGIN` to the HTTP or HTTPS API origin compiled into the bundle. The harness serves assets from that directory and intercepts the declared API and SignalR endpoints locally. Requests to other origins remain blocked.
 
 The mocks make the suite independent of the cloud and installed user accounts. To verify actual execution, use the separate ONNX and training suites. Native consent and peer connectivity still require testing with the Windows application.

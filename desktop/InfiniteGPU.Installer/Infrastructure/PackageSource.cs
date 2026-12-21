@@ -133,7 +133,7 @@ internal sealed class PackageSource : IPackageSource
             throw new InvalidDataException("The main executable must be a Windows x64 application.");
     }
 
-    private static (string? Version, string? Language, int[]? Hash) ReadMetadata(string path)
+    internal static (string? Version, string? Language, int[]? Hash) ReadMetadata(string path)
     {
         var version = new StringBuilder(256);
         var language = new StringBuilder(256);
@@ -162,22 +162,10 @@ internal sealed class PackageSource : IPackageSource
         return (null, null, hash[1..]);
     }
 
-    internal static string FileLanguage(string languages)
-    {
-        if (languages.Length == 0) return "0";
-        if (languages.Length <= 20) return languages;
-        // The standard File.Language column allows 20 characters. Preserve the package
-        // language when present and never split an identifier at the column boundary.
-        string[] ids = languages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = new StringBuilder(20);
-        foreach (string id in ids.Distinct().OrderByDescending(id => id == Product.Locale))
-        {
-            if (result.Length + id.Length + (result.Length == 0 ? 0 : 1) > 20) break;
-            if (result.Length != 0) result.Append(',');
-            result.Append(id);
-        }
-        return result.Length == 0 ? "0" : result.ToString();
-    }
+    // Keep every LANGID in the original order, including for multilingual WinUI DLLs.
+    // A truncated list makes the old file a language superset at costing time. It can
+    // then be skipped even though RemoveExistingProducts removes it before InstallFiles.
+    internal static string FileLanguage(string languages) => languages.Length == 0 ? "0" : languages;
 
     internal static List<Cabinet> Split(IReadOnlyList<Payload> files, int limit = 384 * 1024 * 1024)
     {
