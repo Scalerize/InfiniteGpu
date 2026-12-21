@@ -51,9 +51,22 @@ namespace Microsoft.Web.WebView2.Core
             if (FailPosting) throw new InvalidOperationException("Synthetic error while closing a window.");
             Responses.Enqueue(json);
         }
-        public void Navigate() => ContentLoading?.Invoke(this, new());
+        // WinRT can wrap the same WebView2 in a different managed sender on every callback.
+        // Capture the handlers to also simulate callbacks already queued at detach time.
+        public Action PendingNavigation()
+        {
+            var notify = ContentLoading;
+            return () => notify?.Invoke(new() { Source = Source }, new());
+        }
+        public Action PendingMessage(string text, string? source = null, params object[] additional)
+        {
+            var notify = WebMessageReceived;
+            var args = new CoreWebView2WebMessageReceivedEventArgs(source ?? Source, text, additional);
+            return () => notify?.Invoke(new() { Source = Source }, args);
+        }
+        public void Navigate() => PendingNavigation()();
         public void Receive(string text, string? source = null, params object[] additional) =>
-            WebMessageReceived?.Invoke(this, new(source ?? Source, text, additional));
+            PendingMessage(text, source, additional)();
     }
 
     public sealed class CoreWebView2ContentLoadingEventArgs;

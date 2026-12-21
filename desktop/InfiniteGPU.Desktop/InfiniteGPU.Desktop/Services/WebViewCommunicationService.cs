@@ -25,8 +25,7 @@ namespace InfiniteGPU.Desktop.Services
         private readonly object _syncRoot = new();
         private readonly DispatcherQueue _dispatcherQueue;
 
-        private CoreWebView2? _coreWebView2;
-        private string? _bootstrapScriptId;
+        private Subscription? _subscription;
         private long _document;
         private bool _disposed;
 
@@ -52,37 +51,41 @@ namespace InfiniteGPU.Desktop.Services
 
                 var core = webView.CoreWebView2 ?? throw new InvalidOperationException("WebView2 core is not available.");
 
+                Subscription subscription;
                 lock (_syncRoot)
                 {
                     EnsureNotDisposed();
-                    if (ReferenceEquals(_coreWebView2, core))
+                    if (ReferenceEquals(_subscription?.Core, core))
                     {
                         return;
                     }
 
                     DetachCoreUnsafe();
-                    _coreWebView2 = core;
-                    _coreWebView2.WebMessageReceived += OnWebMessageReceived;
-                    _coreWebView2.ContentLoading += OnContentLoading;
+                    _subscription = subscription = new Subscription(this, core);
                 }
 
                 var frontend = JsonSerializer.Serialize(Constants.Constants.FrontendUri.GetLeftPart(UriPartial.Authority));
                 var fallback = JsonSerializer.Serialize(BridgeOrigin.ErrorPage.AbsoluteUri);
                 var script = $"if (window.top === window && (location.origin === {frontend} || location.href === {fallback})) {{\n{BridgeBootstrapScript}\n}}";
                 string scriptId;
-                try { scriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(script); }
+                try
+                {
+                    core.WebMessageReceived += subscription.OnMessage;
+                    core.ContentLoading += subscription.OnContentLoading;
+                    scriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+                }
                 catch (Exception)
                 {
                     lock (_syncRoot)
                     {
-                        if (ReferenceEquals(_coreWebView2, core)) DetachCoreUnsafe();
+                        if (ReferenceEquals(_subscription, subscription)) DetachCoreUnsafe();
                     }
                     throw new InvalidOperationException("The desktop bridge could not be prepared.");
                 }
 
                 lock (_syncRoot)
                 {
-                    if (!_disposed && ReferenceEquals(_coreWebView2, core)) _bootstrapScriptId = scriptId;
+                    if (!_disposed && ReferenceEquals(_subscription, subscription)) subscription.ScriptId = scriptId;
                     else RemoveScript(core, scriptId);
                 }
             }).ConfigureAwait(false);
@@ -141,7 +144,7 @@ namespace InfiniteGPU.Desktop.Services
 
             return RunOnUIThreadAsync(() =>
             {
-                if (!_disposed && document == _document && _coreWebView2 is { } core &&
+                if (!_disposed && document == _document && _subscription?.Core is { } core &&
                     BridgeOrigin.IsFrontend(core.Source, Constants.Constants.FrontendUri))
                     core.PostWebMessageAsJson(json);
             });
@@ -163,7 +166,7 @@ namespace InfiniteGPU.Desktop.Services
                     return;
                 }
 
-                requiresDetach = _coreWebView2 is not null;
+                requiresDetach = _subscription is not null;
                 _disposed = true;
             }
 
@@ -194,19 +197,13 @@ namespace InfiniteGPU.Desktop.Services
         private void DetachCoreUnsafe()
         {
             Interlocked.Increment(ref _document);
-            if (_coreWebView2 is not null)
-            {
-                try
-                {
-                    _coreWebView2.WebMessageReceived -= OnWebMessageReceived;
-                    _coreWebView2.ContentLoading -= OnContentLoading;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-                if (!string.IsNullOrEmpty(_bootstrapScriptId)) RemoveScript(_coreWebView2, _bootstrapScriptId);
-                _bootstrapScriptId = null;
-            }
-
-            _coreWebView2 = null;
+            if (_subscription is not { } previous) return;
+            _subscription = null;
+            try { previous.Core.WebMessageReceived -= previous.OnMessage; }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+            try { previous.Core.ContentLoading -= previous.OnContentLoading; }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+            if (previous.ScriptId is { Length: > 0 } id) RemoveScript(previous.Core, id);
         }
 
         private static void RemoveScript(CoreWebView2 core, string id)
@@ -215,10 +212,32 @@ namespace InfiniteGPU.Desktop.Services
             catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
         }
 
-        private void OnContentLoading(CoreWebView2 sender, CoreWebView2ContentLoadingEventArgs args)
+        // WinRT can project the same native WebView2 as a new managed sender for every event.
+        // Use the subscription as the identity, including for callbacks queued before detach.
+        private sealed class Subscription(WebViewCommunicationService owner, CoreWebView2 core)
         {
-            // Same-origin reloads can reuse the JS request counter. Never deliver an older reply to them.
-            if (ReferenceEquals(sender, _coreWebView2)) Interlocked.Increment(ref _document);
+            internal CoreWebView2 Core { get; } = core;
+            internal string? ScriptId { get; set; }
+
+            private bool IsCurrent => !owner._disposed && ReferenceEquals(owner._subscription, this);
+
+            internal void OnContentLoading(CoreWebView2 sender, CoreWebView2ContentLoadingEventArgs args)
+            {
+                if (IsCurrent) Interlocked.Increment(ref owner._document);
+            }
+
+            internal async void OnMessage(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+            {
+                try
+                {
+                    if (IsCurrent) await owner.ReceiveAsync(Core, args).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // This WinRT event has no caller to observe exceptions. Malformed JSON or
+                    // a dropped WebView must not stop the app or expose native error details.
+                }
+            }
         }
 
         private void EnsureNotDisposed()
@@ -226,20 +245,6 @@ namespace InfiniteGPU.Desktop.Services
             if (_disposed)
             {
                 throw new ObjectDisposedException(nameof(WebViewCommunicationService));
-            }
-        }
-
-        private async void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
-        {
-            try
-            {
-                if (!_disposed && ReferenceEquals(sender, _coreWebView2))
-                    await ReceiveAsync(sender, args).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // This WinRT event has no caller to observe exceptions. Malformed JSON, a dropped
-                // WebView or a failed post must not stop the app or expose native error details.
             }
         }
 
@@ -353,7 +358,7 @@ namespace InfiniteGPU.Desktop.Services
             }
             await RunOnUIThreadAsync(() =>
             {
-                if (!_disposed && document == _document && _coreWebView2 is { } core &&
+                if (!_disposed && document == _document && _subscription?.Core is { } core &&
                     BridgeOrigin.IsFrontend(core.Source, Constants.Constants.FrontendUri))
                     core.PostWebMessageAsJson(json);
             }).ConfigureAwait(false);
