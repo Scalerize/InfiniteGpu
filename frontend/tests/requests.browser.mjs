@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
 
+const { requiredDesktopVersion } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const { browser, files } = await launch();
 const previewPath = process.env.IG_SCREENSHOTS;
 const fixture = (name, buffer = Buffer.from([1, 2, 3])) => ({ name, mimeType: "application/octet-stream", buffer });
@@ -629,7 +630,7 @@ async function publicMetrics() {
 
 async function expiredSession() {
   const { page, context, state } = await mockedDesktop(browser, files, "Provider", "/requests", true,
-    { version: "1.1.0.0", expired: true });
+    { version: requiredDesktopVersion, expired: true });
   try {
     await page.waitForURL("**/auth/login");
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
@@ -646,14 +647,15 @@ async function expiredSession() {
 async function desktopUpdates(native, signedIn = true) {
   const { page, context, state } = await mockedDesktop(browser, files, signedIn ? "Provider" : null,
     signedIn ? "/requests" : "/auth/login", false,
-    { version: native ? "1.0.17.0" : "1.0.16.0", native });
+    { version: native ? "1.0.17.0" : "1.0.16.0", targetVersion: requiredDesktopVersion, native });
   try {
     await page.setViewportSize({ width: 390, height: 730 });
     const dialog = await checkDialog(page);
     await dialog.getByText("Update InfiniteGPU", { exact: true }).waitFor();
     if (!native) {
       const link = dialog.getByRole("link", { name: "Download for Windows" });
-      assert.match(await link.getAttribute("href"), /^https:\/\/www\.infinite-gpu\.scalerize\.fr\/releases\/stable\/InfiniteGPU\.Desktop-[0-9.]+-x64\.msi$/);
+      assert.equal(await link.getAttribute("href"),
+        `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${requiredDesktopVersion}-x64.msi`);
       assert.equal(await dialog.getByRole("button", { name: "Copy download link" }).count(), 1);
       await shot(page, signedIn ? "download-legacy" : "download-before-login");
       if (!signedIn) {
@@ -687,12 +689,13 @@ async function desktopUpdates(native, signedIn = true) {
       await dialog.getByText(/could not be verified/).waitFor();
       await shot(page, "download-error");
       await byName(dialog, "Retry download").click();
-      await event({ sequence: 7, phase: "ready", version: "1.1.0.0" });
-      await byName(dialog, "Open installer 1.1.0.0").waitFor();
+      await event({ sequence: 7, phase: "ready", version: requiredDesktopVersion });
+      const open = byName(dialog, `Open installer ${requiredDesktopVersion}`);
+      await open.waitFor();
       await shot(page, "download-ready");
       await page.emulateMedia({ colorScheme: "light" });
       await page.locator("html.light").waitFor();
-      await byName(dialog, "Open installer 1.1.0.0").click();
+      await open.click();
       await dialog.getByText(/A job is running/).waitFor();
       await page.setViewportSize({ width: 1360, height: 768 });
       await shot(page, "download-busy");

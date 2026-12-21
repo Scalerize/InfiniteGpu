@@ -93,7 +93,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         if (method === "updates:status") return { phase: "idle", sequence: 0 };
         if (method === "updates:start") return { phase: "checking", sequence: 1 };
         if (method === "updates:cancel") return { phase: "idle", sequence: 5 };
-        if (method === "updates:open") return { phase: "ready", sequence: 9, version: "1.1.0.0", error: "busy" };
+        if (method === "updates:open") return { phase: "ready", sequence: 9, version: release.targetVersion, error: "busy" };
         throw new Error("Unrecognized offline method.");
       }
       if (method === "auth:setToken") {

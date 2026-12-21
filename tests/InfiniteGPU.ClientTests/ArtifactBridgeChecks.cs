@@ -84,9 +84,30 @@ internal static partial class ArtifactChecks
         core.Receive(call);
         Check(calls == 2 && core.Responses.TryDequeue(out var valid) && valid.Contains("\"payload\":\"ok\""),
             "A failed post prevented subsequent bridge operations.");
+
+        var staleMessage = core.PendingMessage(call);
+        var staleNavigation = core.PendingNavigation();
+        var replacement = new WebView2();
+        var current = replacement.CoreWebView2!;
+        await bridge.AttachAsync(replacement);
+        Check(core.InstalledScript is null && current.InstalledScript != null, "Old bootstrap still installed.");
+        var fresh = new TaskCompletionSource<JsonNode?>();
+        bridge.RegisterMethod("sample:current", _ => fresh.Task);
+        current.Receive(Method("sample:current", "42"));
+        staleMessage();
+        staleNavigation();
+        fresh.SetResult(JsonValue.Create("current"));
+        Check(calls == 2 && core.Responses.IsEmpty && current.Responses.TryDequeue(out var currentResult) &&
+            currentResult.Contains("\"payload\":\"current\"") && current.Responses.IsEmpty,
+            "A detached WebView changed the new document or received a reply.");
+        var disposedMessage = current.PendingMessage(call);
         bridge.Dispose();
+        disposedMessage();
+        current.Receive(call);
         core.Receive(call);
-        Check(calls == 2 && core.InstalledScript == null, "Disposed bridge received work.");
+        Check(calls == 2 && current.InstalledScript == null && current.Responses.IsEmpty,
+            "Disposed bridge received work.");
         Console.WriteLine("PASS bridge error redaction, document isolation, safe teardown, invalid input and additional objects.");
+        Console.WriteLine("PASS WinRT sender wrappers and queued events from a detached WebView.");
     }
 }

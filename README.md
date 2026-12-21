@@ -1,5 +1,7 @@
 # InfiniteGPU
 
+<img width="1907" height="1090" alt="InfiniteGPU" src="https://github.com/user-attachments/assets/0e169d5f-3a19-43ed-93e6-607a1f1d12b6" />
+
 InfiniteGPU runs inference and training on Windows computers that opt in to share resources. Requesters submit work from the desktop app or API. Providers choose whether to share a device and whether to allow direct connections. A .NET service schedules work, tracks progress and settles completed tasks in USD.
 
 [Download for Windows](https://www.infinite-gpu.scalerize.fr/) · [API guide](https://www.infinite-gpu.scalerize.fr/public-inference-api.html) · [Windows packaging](desktop/InfiniteGPU.Installer/README.fr.md)
