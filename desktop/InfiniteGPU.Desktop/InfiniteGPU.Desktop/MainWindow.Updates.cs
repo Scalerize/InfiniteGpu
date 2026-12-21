@@ -17,23 +17,42 @@ public sealed partial class MainWindow
     private readonly HttpClient _downloadsHttp = VerifiedDownload.CreateClient();
     private readonly WindowsAttachment _attachments = new();
     private UpdateSession? _updates;
+    private readonly bool _backgroundUpdates = UpdateLauncher.Available;
+    private Task? _scheduledCheck;
 
     private void RegisterDownloads()
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "InfiniteGPU", "Updates", "stable");
         var version = typeof(MainWindow).Assembly.GetName().Version ?? throw new InvalidDataException("Missing desktop version.");
-        var client = new UpdateClient(_downloadsHttp, _attachments, version, root, ReleaseManifest.EmbeddedKey());
-        _updates = new UpdateSession(client, state => _ = EmitDownloadAsync("updates:progress", state));
+        var client = new UpdateClient(_downloadsHttp, _attachments, version, UpdateHandoff.Cache, ReleaseManifest.EmbeddedKey(),
+            _backgroundUpdates ? UpdateLauncher.StartAsync : null);
+        bool previousFailure = Environment.GetCommandLineArgs() is [_, UpdateHandoff.FailedArgument];
+        _updates = new UpdateSession(client, state => _ = EmitDownloadAsync("updates:progress", state), previousFailure);
         _webViewBridge.RegisterMethod("updates:status", _ => StateAsync(_updates.State));
         _webViewBridge.RegisterMethod("updates:start", _ => StateAsync(_updates.Start()));
         _webViewBridge.RegisterMethod("updates:cancel", _ => StateAsync(_updates.Cancel()));
         _webViewBridge.RegisterMethod("updates:open", OpenUpdateAsync);
         _webViewBridge.RegisterMethod("files:save", SaveArtifactAsync);
         _webViewBridge.RegisterMethod("files:cancel", CancelFileAsync);
+        if (_backgroundUpdates) _scheduledCheck = MonitorUpdatesAsync(_updates, _downloads.Token);
 
         static Task<JsonNode?> StateAsync(UpdateState value) =>
             Task.FromResult(JsonSerializer.SerializeToNode(value, JsonSerializerOptions.Web));
+    }
+
+    private static async Task MonitorUpdatesAsync(UpdateSession session, CancellationToken ct)
+    {
+        try
+        {
+            // The updater may still be terminating when it reopens the app.
+            await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+            UpdateLauncher.Clean(UpdateHandoff.Cache);
+            while (!ct.IsCancellationRequested)
+            {
+                session.Start(automatic: true);
+                await Task.Delay(TimeSpan.FromMinutes(360 + Random.Shared.Next(30)), ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private async Task EmitDownloadAsync(string name, object value)
@@ -59,7 +78,7 @@ public sealed partial class MainWindow
             var result = await _updates.OpenAsync(WindowNative.GetWindowHandle(this), ConfirmAsync,
                 _backgroundWorkService.TryPauseForUpdateAsync, _downloads.Token);
             if (result.Phase == "opened")
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _ = PrepareForShutdownAsync());
+                _ = PrepareForShutdownAsync();
             return JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web);
         }
         finally { Volatile.Write(ref _consentOpen, 0); }
@@ -69,8 +88,10 @@ public sealed partial class MainWindow
             var confirmation = new ContentDialog
             {
                 XamlRoot = AppWebView.XamlRoot, Title = $"Install InfiniteGPU {version}?",
-                Content = "The release signature and file have been verified. This will pause sharing, open Windows Installer and close InfiniteGPU. Windows may show an unknown publisher warning because the installer is unsigned.",
-                PrimaryButtonText = "Open installer", CloseButtonText = "Cancel",
+                Content = _backgroundUpdates
+                    ? "The download is verified. Sharing will pause and InfiniteGPU will reopen after the update. Windows may ask for permission and show an unknown publisher warning."
+                    : "The download is verified. Sharing will pause and InfiniteGPU will close. Reopen it after Windows Installer finishes. Windows may show an unknown publisher warning.",
+                PrimaryButtonText = _backgroundUpdates ? "Restart and update" : "Open installer", CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close
             };
             return await confirmation.ShowAsync() == ContentDialogResult.Primary && !_isShuttingDown;
@@ -80,6 +101,7 @@ public sealed partial class MainWindow
     private async Task StopDownloadsAsync()
     {
         await _downloads.CancelAsync();
+        if (_scheduledCheck != null) await _scheduledCheck;
         if (_fileTask != null) await _fileTask;
         _fileStop?.Dispose();
         if (_updates != null) await _updates.DisposeAsync();

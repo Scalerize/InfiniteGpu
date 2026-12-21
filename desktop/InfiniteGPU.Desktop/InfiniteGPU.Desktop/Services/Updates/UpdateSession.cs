@@ -12,7 +12,7 @@ internal sealed record UpdateState(long Sequence, string Phase, long Received = 
     string? Version = null, string? Error = null);
 
 /// <summary>One download per window. Events carry a revision so a delayed status reply cannot undo progress.</summary>
-internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> publish) : IAsyncDisposable
+internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> publish, bool previousFailure = false) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private UpdateState _state = new(0, "idle");
@@ -21,15 +21,18 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
     private Task? _transfer;
     private bool _disposed;
     private bool _opening;
+    private bool _deferred;
+    private bool _previousFailure = previousFailure;
 
     internal UpdateState State { get { lock (_gate) return _state; } }
 
-    internal UpdateState Start()
+    internal UpdateState Start(bool automatic = false)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_active != null || _opening || _ready != null) return _state;
+            if (_active != null || _opening || _ready != null || (automatic && _deferred)) return _state;
+            _deferred = false;
             var timeout = new CancellationTokenSource(TimeSpan.FromHours(2));
             _active = timeout;
             _state = new(_state.Sequence + 1, "checking");
@@ -44,13 +47,13 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
         string? error = null;
         try
         {
-            downloaded = await client.FetchAsync((bytes, size) =>
+            downloaded = await client.FetchAsync((bytes, size, version) =>
             {
                 UpdateState change;
                 lock (_gate)
                 {
                     if (timeout.IsCancellationRequested || _disposed || _state.Phase == "canceling") return;
-                    change = _state = new(_state.Sequence + 1, bytes == size ? "verifying" : "downloading", bytes, size);
+                    change = _state = new(_state.Sequence + 1, bytes == size ? "verifying" : "downloading", bytes, size, version);
                 }
                 publish(change);
             }, timeout.Token).ConfigureAwait(false);
@@ -63,12 +66,15 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
             _active = null;
             timeout.Dispose();
             if (_disposed) return;
-            if (_state.Phase == "canceling") result = _state = new(_state.Sequence + 1, "idle");
-            else if (downloaded is null) result = _state = new(_state.Sequence + 1, "error", Error: error);
+            if (_state.Phase == "canceling" || (downloaded == null && error == null))
+                result = _state = new(_state.Sequence + 1, "idle");
+            else if (downloaded is null)
+                result = _state = new(_state.Sequence + 1, "error", Version: _state.Version, Error: error);
             else
             {
                 _ready = downloaded;
-                result = _state = Ready(downloaded);
+                result = _state = Ready(downloaded, _previousFailure ? "install" : null);
+                _previousFailure = false;
             }
         }
         publish(result);
@@ -79,6 +85,7 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
         lock (_gate)
         {
             if (_active == null || _state.Phase == "canceling") return _state;
+            _deferred = true;
             _state = _state with { Phase = "canceling", Sequence = _state.Sequence + 1 };
             _active.Cancel();
             return _state;
@@ -95,7 +102,7 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_ready == null || _opening) return _state;
+            if (_ready == null || _opening || _state.Phase == "opened") return _state;
             package = _ready;
             _opening = true;
         }
@@ -107,12 +114,8 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
             if (await confirm(package.Manifest.Version))
             {
                 ct.ThrowIfCancellationRequested();
-                if (await pause())
-                {
-                    await client.OpenAsync(package, owner, ct);
-                    opened = true;
-                }
-                else error = "busy";
+                opened = await client.OpenAsync(package, owner, pause, ct);
+                if (!opened) error = "busy";
             }
         }
         catch (Exception ex) { error = Classify(ex); }
@@ -124,7 +127,7 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
             if (error is "invalid" or "storage")
             {
                 _ready = null;
-                return _state = new(_state.Sequence + 1, "error", Error: error);
+                return _state = new(_state.Sequence + 1, "error", Version: package.Manifest.Version, Error: error);
             }
             return _state = Ready(package, error);
         }

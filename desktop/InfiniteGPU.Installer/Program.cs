@@ -3,6 +3,13 @@ using InfiniteGPU.Installer.Infrastructure;
 
 try
 {
+    if (args is ["vc-runtime", "--source", var publication, ..] &&
+        (args.Length == 3 || args is [_, _, _, "--archive", _]))
+    {
+        await VisualCppPackage.StageAsync(publication, args.Length == 5 ? args[4] : null);
+        Console.WriteLine("Verified and staged the Microsoft Visual C++ x64 runtime and redistribution notice.");
+        return 0;
+    }
     if (args is ["notices", "--source", var publish, "--packages", var cache])
     {
         int count = ThirdPartyNotices.Collect(Path.GetFullPath(publish), Path.GetFullPath(cache));

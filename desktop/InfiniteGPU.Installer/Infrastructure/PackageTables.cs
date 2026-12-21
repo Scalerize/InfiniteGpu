@@ -33,6 +33,8 @@ internal static class PackageTables
         property.Add("ARPNOMODIFY", "1");
         property.Add("ARPPRODUCTICON", Product.IconId);
         property.Add("LIMITUI", "1");
+        // A client update must never reboot the user's PC. MSI reports a pending reboot to the caller.
+        if (package.Version >= new Version(1, 1, 2, 0)) property.Add("REBOOT", "ReallySuppress");
         property.Add("Manufacturer", Product.Manufacturer);
         property.Add("ProductCode", package.ProductCode);
         property.Add("ProductLanguage", Product.Locale);
@@ -97,7 +99,7 @@ internal static class PackageTables
         registry.Add("ProtocolCommand", 0, @"infinitegpu\shell\open\command", null,
             "\"[#MainExe]\" \"%1\"", "ProtocolHandler");
         return [property, directory, feature, components, links, file, hashes, media, icon, shortcuts,
-            registry, upgrade, .. Requirements(), Actions()];
+            registry, upgrade, .. Requirements(package.Version), Actions()];
 
         void Shortcut(string id, string folder) =>
             shortcuts.Add(id, folder, "INFGPU~1|InfiniteGpu", "MainExeComponent", Product.Feature, null,
@@ -105,7 +107,7 @@ internal static class PackageTables
                 null, null, null, null);
     }
 
-    private static Table[] Requirements()
+    private static Table[] Requirements(Version version)
     {
         var launch = new Table("LaunchCondition", "Condition", "Condition:s255 Description:l255");
         launch.Add("Installed OR VersionNT64", "This application requires a 64-bit Windows installation.");
@@ -114,20 +116,7 @@ internal static class PackageTables
             "Windows Installer rollback must be enabled for an upgrade.");
 
         var search = new Table("AppSearch", "Property,Signature_", "Property:s72 Signature_:s72");
-        var signatures = new Table("Signature", "Signature", "Signature:s72 FileName:s255 MinVersion:S20 " +
-            "MaxVersion:S20 MinSize:I4 MaxSize:I4 MinDate:I4 MaxDate:I4 Languages:S255");
-        var folders = new Table("DrLocator", "Signature_,Parent,Path", "Signature_:s72 Parent:S72 Path:S255 Depth:I2");
-        string[] runtime = ["msvcp140", "msvcp140_1", "vcruntime140", "vcruntime140_1"];
-        foreach (string name in runtime)
-        {
-            string signature = "Find_" + name;
-            signatures.Add(signature, name + ".dll", null, null, 1, null, null, null, null);
-            folders.Add(signature, null, "[System64Folder]", 0);
-            search.Add("IG_" + name.ToUpperInvariant(), signature);
-        }
-        string required = string.Join(" AND ", runtime.Select(name => "IG_" + name.ToUpperInvariant()));
-        launch.Add($"Installed OR ({required})", "Install the Microsoft Visual C++ x64 Redistributable from " +
-            "https://aka.ms/vc14/vc_redist.x64.exe and run this installer again.");
+        Table[] legacy = VisualCppRuntime.Required(version) ? [] : SystemRuntime(search, launch);
 
         // Type 2 returns the raw value from the 32-bit registry view. Windows redirects HKLM
         // to WOW6432Node. The per-user WebView2 Runtime is registered under HKCU.
@@ -152,7 +141,27 @@ internal static class PackageTables
         launch.Add("Installed OR NOT INFINITE_OLDER OR " + PriorIdentity,
             "Setup could not identify a single older InfiniteGpu installation by Scalerize. " +
             "No product was removed. Check Installed apps or contact support for a manual upgrade.");
-        return [signatures, folders, registry, search, launch];
+        return [.. legacy, registry, search, launch];
+    }
+
+    // Keep the 1.1.0 and 1.1.1 tables byte-for-byte compatible with their published releases.
+    private static Table[] SystemRuntime(Table search, Table launch)
+    {
+        var signatures = new Table("Signature", "Signature", "Signature:s72 FileName:s255 MinVersion:S20 " +
+            "MaxVersion:S20 MinSize:I4 MaxSize:I4 MinDate:I4 MaxDate:I4 Languages:S255");
+        var folders = new Table("DrLocator", "Signature_,Parent,Path", "Signature_:s72 Parent:S72 Path:S255 Depth:I2");
+        string[] runtime = ["msvcp140", "msvcp140_1", "vcruntime140", "vcruntime140_1"];
+        foreach (string name in runtime)
+        {
+            string signature = "Find_" + name;
+            signatures.Add(signature, name + ".dll", null, null, 1, null, null, null, null);
+            folders.Add(signature, null, "[System64Folder]", 0);
+            search.Add("IG_" + name.ToUpperInvariant(), signature);
+        }
+        string required = string.Join(" AND ", runtime.Select(name => "IG_" + name.ToUpperInvariant()));
+        launch.Add($"Installed OR ({required})", "Install the Microsoft Visual C++ x64 Redistributable from " +
+            "https://aka.ms/vc14/vc_redist.x64.exe and run this installer again.");
+        return [signatures, folders];
     }
 
     private static Table Actions()

@@ -8,16 +8,20 @@ using System.Threading.Tasks;
 
 namespace InfiniteGPU.Desktop.Services.Updates;
 
-internal sealed record ValidatedPackage(ReleaseManifest Manifest, SavedDownload File);
+internal sealed record ValidatedPackage(ReleaseManifest Manifest, SavedDownload File, byte[] Metadata, byte[] Signature);
 
-internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, Version installed, string root, byte[] publicKey)
+internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, Version installed, string root, byte[] publicKey,
+    Func<ValidatedPackage, Func<Task<bool>>, CancellationToken, Task<bool>>? handoff = null)
 {
-    internal async Task<ValidatedPackage> FetchAsync(Action<long, long> notify, CancellationToken ct)
+    internal async Task<ValidatedPackage?> FetchAsync(Action<long, long, string> notify, CancellationToken ct)
     {
-        var data = ReadAsync("release.json", ReleaseManifest.MaxManifestBytes, ct);
-        var signature = ReadAsync("release.json.sig", ReleaseManifest.SignatureBytes, ct);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var data = ReadAsync("release.json", ReleaseManifest.MaxManifestBytes, deadline.Token);
+        var signature = ReadAsync("release.json.sig", ReleaseManifest.SignatureBytes, deadline.Token);
         var metadata = await Task.WhenAll(data, signature).ConfigureAwait(false);
-        var release = ReleaseManifest.Verify(metadata[0], metadata[1], publicKey, installed);
+        var release = ReleaseManifest.Check(metadata[0], metadata[1], publicKey, installed);
+        if (release == null) return null;
         var directory = Directory.CreateDirectory(root);
         if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Invalid update folder.");
@@ -42,13 +46,13 @@ internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, 
             {
                 await policy.SaveAsync(path, release.PackageUri).ConfigureAwait(false);
                 await using var validation = await cached.LockVerifiedAsync(ct).ConfigureAwait(false);
-                return new(release, cached);
+                return new(release, cached, metadata[0], metadata[1]);
             }
         }
-        notify(0, release.Size);
+        notify(0, release.Size, release.Version);
         var file = await VerifiedDownload.SaveAsync(client, policy, release.PackageUri, path, int.MaxValue,
-            release.Size, digest, (received, _) => notify(received, release.Size), ct).ConfigureAwait(false);
-        return new(release, file);
+            release.Size, digest, (received, _) => notify(received, release.Size, release.Version), ct).ConfigureAwait(false);
+        return new(release, file, metadata[0], metadata[1]);
     }
 
     private async Task<byte[]> ReadAsync(string name, int maximum, CancellationToken ct)
@@ -68,16 +72,20 @@ internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, 
         return buffer[..read];
     }
 
-    internal async Task OpenAsync(ValidatedPackage package, nint owner, CancellationToken ct)
+    internal async Task<bool> OpenAsync(ValidatedPackage package, nint owner, Func<Task<bool>> pause, CancellationToken ct)
     {
-        var release = package.Manifest;
+        var release = ReleaseManifest.Verify(package.Metadata, package.Signature, publicKey, installed);
         var file = package.File;
-        if (file.Source != release.PackageUri || Path.GetFileName(file.Path) != release.FileName ||
+        if (release != package.Manifest || file.Source != release.PackageUri || Path.GetFileName(file.Path) != release.FileName ||
             file.Size != release.Size || Convert.ToHexStringLower(file.Sha256) != release.Sha256)
             throw new InvalidDataException("Package reference mismatch.");
         // Leave the read-only handle open until the Windows shell has taken control of the request.
         await using var held = await file.LockVerifiedAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        if (handoff != null) return await handoff(package, pause, ct).ConfigureAwait(false);
+        if (!await pause().ConfigureAwait(false)) return false;
+        ct.ThrowIfCancellationRequested();
         await policy.OpenInstallerAsync(file.Path, file.Source, owner).ConfigureAwait(false);
+        return true;
     }
 }
