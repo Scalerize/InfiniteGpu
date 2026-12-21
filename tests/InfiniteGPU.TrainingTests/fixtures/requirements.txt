@@ -1,0 +1,9 @@
+# Python 3.12 x64. Used only for local artifact generation and independent verification.
+numpy==1.26.4
+onnx==1.17.0
+onnxruntime-training-cpu==1.19.2
+torch==2.4.1
+transformers==4.53.3
+huggingface-hub==0.34.6
+tokenizers==0.21.4
+safetensors==0.7.0

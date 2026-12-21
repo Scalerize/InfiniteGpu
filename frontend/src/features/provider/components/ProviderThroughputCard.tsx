@@ -1,189 +1,105 @@
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Cpu, HardDrive, MemoryStick, Wifi } from "lucide-react";
-import {
-  DesktopBridge,
-  type HardwareMetrics,
-} from "../../../shared/services/DesktopBridge";
+import { Message } from "../../../shared/components/Message";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Activity, BrainCircuit, Cpu, HardDrive, MemoryStick, Pause, Play, Wifi } from "lucide-react";
+import { DesktopBridge, type HardwareMetrics, type SharingStatus } from "../../../shared/services/DesktopBridge";
+import { MeasurementTime } from "../../../shared/components/MeasurementTime";
+import { MeasurementGrid } from "../../../shared/components/MeasurementGrid";
 
-const formatOneDecimal = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 1,
-});
-const formatTwoDecimals = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 2,
-});
-const formatZeroDecimals = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 0,
-});
+const physicalQuantity = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
-const detectBridgeAvailability = () => {
-  if (typeof window === "undefined") {
-    return false;
-  }
-  return DesktopBridge.isAvailable();
-};
+function format(value: number | null | undefined, unit: string) {
+  if (value == null) return;
+  return `${value > 0 && value < 0.01 ? "<0.01" : physicalQuantity.format(value)} ${unit}`;
+}
 
-const resolveFallbackValue = (loading: boolean, error: string | null) => {
-  if (loading) {
-    return "Collecting…";
-  }
-  if (error) {
-    return "Unavailable";
-  }
-  return "Not provided";
-};
-
-const CardStat = ({
-  icon: Icon,
-  label,
-  value,
-  helper,
-}: {
-  icon: typeof Cpu;
-  label: string;
-  value: string;
-  helper?: string;
-}) => (
-  <div className="flex h-full flex-col gap-3 rounded-lg border border-slate-100 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800">
-    <div className="flex items-center gap-3">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-500/10 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400">
-        <Icon className="h-5 w-5" />
-      </div>
-      <div className="space-y-1 overflow-hidden">
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-          {label}
-        </p>
-        <p className="truncate text-lg font-semibold text-slate-900 dark:text-slate-100">{value}</p>
-        {helper ? (
-          <p className="truncate text-sm text-slate-500 dark:text-slate-400">{helper}</p>
-        ) : null}
-      </div>
-    </div>
-  </div>
-);
+function measuredDevice(metrics: HardwareMetrics | undefined, loading: boolean) {
+  const unknown = loading ? "Collecting…" : "Unavailable";
+  const helper = (...items: (string | undefined)[]) => items.filter(Boolean).join(" · ");
+  const capacity = (free?: number | null, total?: number | null) => ({
+    value: format(free, "GiB free") ?? format(total, "GiB total") ?? unknown,
+    description: free != null ? format(total, "GiB total") ?? "" : total != null ? "Free space unavailable" : "",
+  });
+  const benchmark = (value?: number | null) => format(value, "GFLOP/s") ??
+    (loading ? undefined : "FP32 unavailable");
+  const download = format(metrics?.networkDownlinkMbps, "Mbps down");
+  const upload = format(metrics?.networkUplinkMbps, "Mbps up");
+  const latency = format(metrics?.networkLatencyMs, "ms to API");
+  return [
+    { icon: Cpu, title: "CPU",
+      value: format(metrics?.cpuCores, metrics?.cpuCores === 1 ? "core" : "cores") ?? unknown,
+      description: helper(format(metrics?.cpuFrequencyGhz, "GHz max"), benchmark(metrics?.cpuGflops)) },
+    { icon: Activity, title: "GPU",
+      value: metrics?.gpuName ?? metrics?.gpuVendor ?? unknown,
+      description: helper(format(metrics?.videoMemoryAvailable, "GiB free"),
+        format(metrics?.videoMemoryBudgetGb, "GiB budget"), benchmark(metrics?.gpuGflops)) },
+    ...(metrics?.npuName && metrics.npuProvider ? [{
+      icon: BrainCircuit, title: "NPU", value: metrics.npuName,
+      description: helper(metrics.npuProvider.replace(/ExecutionProvider$/, ""), benchmark(metrics.npuGflops)),
+    }] : []),
+    { icon: MemoryStick, title: "Memory", ...capacity(metrics?.memoryAvailableGb, metrics?.memoryTotalGb) },
+    { icon: Wifi, title: "Network", value: download ?? upload ?? latency ?? unknown,
+      description: loading ? "" : helper(
+        download ? upload ?? "Upload unavailable" : upload ? "Download unavailable" : latency ? "Transfer rate unavailable" : undefined,
+        download || upload ? latency ?? "Latency unavailable" : undefined) },
+    { icon: HardDrive, title: "Storage", ...capacity(metrics?.storageFreeGb, metrics?.storageTotalGb) },
+  ];
+}
 
 export const ProviderThroughputCard = () => {
-  const [metrics, setMetrics] = useState<HardwareMetrics | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data: metrics, isLoading, isError } = useQuery({
+    queryKey: ["hardware", "measurements"],
+    queryFn: () => DesktopBridge.getHardwareMetrics(),
+    enabled: DesktopBridge.isAvailable(),
+    refetchInterval: 60_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+    networkMode: "always",
+    retry: false,
+  });
+  const stats = measuredDevice(metrics, isLoading);
+  const [sharing, setSharing] = useState<SharingStatus | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [sharingError, setSharingError] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
-    const available = detectBridgeAvailability();
-    if (!available) {
-      setMetrics(null);
-      setLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const fetchMetrics = async () => {
+    if (!DesktopBridge.isAvailable() || changing) return;
+    let active = true;
+    let pending = false;
+    const refresh = async () => {
+      if (pending || !active || document.visibilityState !== "visible") return;
+      pending = true;
       try {
-        const snapshot = await DesktopBridge.getHardwareMetrics();
-        if (cancelled) {
-          return;
-        }
-        setMetrics(snapshot);
-        setError(null);
-      } catch (err) {
-        if (cancelled) {
-          return;
-        }
-        // eslint-disable-next-line no-console
-        console.error(
-          "Failed to fetch hardware metrics from desktop runtime.",
-          err
-        );
-        setMetrics(null);
-        setError("Failed to retrieve hardware metrics.");
+        const status = await DesktopBridge.sharing();
+        if (active) setSharing(status);
+      } catch {
+        if (active) setSharing(null);
       } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        pending = false;
       }
     };
-
-    void fetchMetrics();
-
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      cancelled = true;
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, []);
+  }, [changing]);
 
-  const stats = useMemo(() => {
-    const fallback = resolveFallbackValue(loading, error);
-
-    const cpuValue =
-      metrics?.cpuCores != null ? `${metrics.cpuCores} cores` : fallback;
-    const cpuHelper =
-      metrics?.cpuFrequencyGhz != null
-        ? `${formatTwoDecimals.format(metrics.cpuFrequencyGhz)} GHz clock`
-        : undefined;
-
-    const gpuValue = metrics?.gpuName ?? fallback;
-    const gpuHelperParts: string[] = [];
-    if (metrics?.videoMemoryAvailable != null) {
-      gpuHelperParts.push(
-        `${formatZeroDecimals.format(metrics.videoMemoryAvailable)} GB Video RAM`
-      );
+  const toggleSharing = async () => {
+    if (!sharing?.signedIn || changing) return;
+    setChanging(true);
+    setSharingError("");
+    try {
+      setSharing(await DesktopBridge.sharing(!sharing.enabled));
+    } catch {
+      setSharingError("Could not change sharing. Check the Windows app.");
+    } finally {
+      setChanging(false);
     }
-    const gpuHelper =
-      gpuHelperParts.length > 0 ? gpuHelperParts.join(" • ") : undefined;
-
-    const memoryValue =
-      metrics?.memoryAvailableGb != null
-        ? `${formatOneDecimal.format(metrics.memoryAvailableGb)} GB free`
-        : metrics?.memoryTotalGb != null
-        ? `${formatOneDecimal.format(metrics.memoryTotalGb)} GB total`
-        : fallback;
-    const memoryHelper =
-      metrics?.memoryAvailableGb != null && metrics?.memoryTotalGb != null
-        ? `Total ${formatOneDecimal.format(metrics.memoryTotalGb)} GB`
-        : undefined;
-
-    const networkValue =
-      metrics?.networkDownlinkMbps != null
-        ? `${formatOneDecimal.format(
-            metrics.networkDownlinkMbps
-          )} Mbps`
-        : fallback;
-    const networkHelper =
-      metrics?.networkLatencyMs != null
-        ? `${formatZeroDecimals.format(metrics.networkLatencyMs)} ms ping`
-        : undefined;
-
-    const storageValue =
-      metrics?.storageFreeGb != null
-        ? `${formatOneDecimal.format(metrics.storageFreeGb)} GB free`
-        : fallback;
-    const storageHelper =
-      metrics?.storageTotalGb != null
-        ? `Total ${formatOneDecimal.format(metrics.storageTotalGb)} GB`
-        : undefined;
-
-    return [
-      { icon: Cpu, label: "CPU", value: cpuValue, helper: cpuHelper },
-      { icon: Activity, label: "GPU", value: gpuValue, helper: gpuHelper },
-      {
-        icon: MemoryStick,
-        label: "Memory",
-        value: memoryValue,
-        helper: memoryHelper,
-      },
-      {
-        icon: Wifi,
-        label: "Network",
-        value: networkValue,
-        helper: networkHelper,
-      },
-      {
-        icon: HardDrive,
-        label: "Storage",
-        value: storageValue,
-        helper: storageHelper,
-      },
-    ];
-  }, [metrics, loading, error]);
+  };
 
   return (
     <div className="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-100 dark:bg-slate-900 dark:ring-slate-800">
@@ -191,52 +107,58 @@ export const ProviderThroughputCard = () => {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wide text-indigo-200">
-              Provider throughput
+              This PC · Session subtasks
             </span>
             <p className="mt-2 text-xl font-semibold text-white">
-              0 tasks / hour
+              {sharing ? `${sharing.completedLastHour.toLocaleString()} completed in the last hour` : "Device sharing"}
             </p>
             <p className="text-sm text-indigo-100">
-              Computed from recent task history.
+              {sharing?.enabled
+                ? sharing.connected
+                  ? sharing.direct ? "Sharing · Direct connections allowed" : "Sharing · Connected"
+                  : "Connecting to the network…"
+                : sharing?.signedIn ? "Sharing is off on this PC."
+                : sharing ? "Waiting for Windows to confirm your sign-in…" : "Manage sharing in the latest Windows app."}
             </p>
           </div>
-          <div className="flex gap-3">
-          </div>
+          {sharing?.signedIn && (
+            <button type="button" disabled={changing} onClick={toggleSharing}
+              className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 py-2 text-sm font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-70">
+              {sharing.enabled ? <Pause size={15} /> : <Play size={15} />}
+              {changing ? "Please wait…" : sharing.enabled ? "Pause sharing" : "Share this PC"}
+            </button>
+          )}
         </div>
       </div>
 
       <div className="space-y-6 p-6">
+        {sharingError && <Message variant="danger">{sharingError}</Message>}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wide text-indigo-500 dark:text-indigo-400">
               Machine configuration
             </span>
             <h4 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              Compute node profile
+              Hardware and connection
             </h4>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Overview of hardaware indicators
+              {isLoading ? "Collecting measurements…" : metrics
+                ? <MeasurementTime value={metrics.timestamp} /> : "Hardware measurements unavailable"}
             </p>
           </div>
         </div>
 
-        {error ? (
-          <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-400">
-            {error}
-          </div>
-        ) : null}
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          {stats.map((stat) => (
-            <CardStat
-              key={stat.label}
-              icon={stat.icon}
-              label={stat.label}
-              value={stat.value}
-              helper={stat.helper}
-            />
-          ))}
-        </div>
+        <MeasurementGrid items={stats} loading={isLoading} failed={isError} hasData={!!metrics} />
+        {metrics && <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          {metrics.measured
+            ? <>
+                <span title="384 × 384 matrix multiplication including transfers. Median of seven runs after two warm-ups.">
+                  FP32 matrix test
+                </span> · <MeasurementTime value={metrics.calibratedAt} />
+                <br />Network rates use completed transfers from the last 15 minutes.
+              </>
+            : "Update the Windows app to measure compute speed and network transfers."}
+        </p>}
       </div>
     </div>
   );

@@ -2,29 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/png" href="/src/assets/logo-blue.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link href="/src/index.css" rel="stylesheet" />
-    <script src="https://js.stripe.com/v3/"></script>
     <title>InfiniteGPU</title>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>  
-    <script type="text/javascript">
-      if(window.location.host !== 'localhost') {
-        (function (c, l, a, r, i, t, y) {
-          c[a] = c[a] || function () {
-            (c[a].q = c[a].q || []).push(arguments)
-          };
-          t = l.createElement(r);
-          t.async = 1;
-          t.src = "https://www.clarity.ms/tag/" + i;
-          y = l.getElementsByTagName(r)[0];
-          y.parentNode.insertBefore(t, y);
-        })(window, document, "clarity", "script", "uxbtpx7upq");
-        window.clarity('consent');
-      }
-    </script>
+    <!-- This application can display private prompts and model data. Keep session replay out of the WebView. -->
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

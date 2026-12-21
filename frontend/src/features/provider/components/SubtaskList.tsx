@@ -1,27 +1,30 @@
-import { useMemo } from "react";
-import { motion } from "framer-motion";
+import { Message } from "../../../shared/components/Message";
+import { PageActions } from "../../../shared/components/PageActions";
+import { ProgressBar } from "../../../shared/components/ProgressBar";
+import { formatDuration, taskCost } from "../../../shared/utils/taskDisplay";
+import "./subtask-list.css";
 import { Clock, Gauge, Rocket, Timer, Wallet } from "lucide-react";
 import { useAvailableSubtasksQuery } from "../queries/useAvailableSubtasksQuery";
 import { useDeviceIdentifierQuery } from "../queries/useDeviceIdentifierQuery";
 import { useDeviceSubtasksQuery } from "../queries/useDeviceSubtasksQuery";
-import type { SubtaskStatus } from "../types";
+import type { ResourceSpecification, SubtaskStatus } from "../types";
 import { getRelativeTime } from "../../../shared/utils/dateTime";
 
 const SUBTASK_STATE_DISPLAY: Record<
   SubtaskStatus,
   {
-    label: "In Progress" | "Failed" | "Succeeded";
+    label: "Pending" | "Assigned" | "In Progress" | "Failed" | "Succeeded";
     badgeClass: string;
     indicatorClass: string;
   }
 > = {
   Pending: {
-    label: "In Progress",
+    label: "Pending",
     badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400",
     indicatorClass: "bg-indigo-500 dark:bg-indigo-400",
   },
   Assigned: {
-    label: "In Progress",
+    label: "Assigned",
     badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400",
     indicatorClass: "bg-indigo-500 dark:bg-indigo-400",
   },
@@ -51,7 +54,7 @@ export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
   const deviceIdentifier = deviceIdentifierQuery.data ?? null;
 
   const deviceSubtasksQuery = useDeviceSubtasksQuery(deviceIdentifier);
-  const availableSubtasksQuery = useAvailableSubtasksQuery(!deviceIdentifier);
+  const availableSubtasksQuery = useAvailableSubtasksQuery(!deviceIdentifierQuery.isLoading && !deviceIdentifier);
 
   const useDeviceAssignments = !!deviceIdentifier;
   const activeQuery = useDeviceAssignments
@@ -61,53 +64,6 @@ export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
   const isLoading = deviceIdentifierQuery.isLoading || activeQuery.isLoading;
   const isError = activeQuery.isError;
   const data = activeQuery.data;
-
-  const formatDuration = (seconds?: number | null) => {
-    if (typeof seconds !== "number" || Number.isNaN(seconds) || seconds <= 0) {
-      return "—";
-    }
-
-    const totalSeconds = Math.round(seconds);
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const secs = totalSeconds % 60;
-
-    const parts: string[] = [];
-    if (hours > 0) {
-      parts.push(`${hours}h`);
-    }
-    if (minutes > 0) {
-      parts.push(`${minutes}m`);
-    }
-    if (hours === 0 && (minutes === 0 || secs > 0)) {
-      parts.push(`${secs}s`);
-    }
-
-    return parts.join(" ");
-  };
-
-  const formatEarnings = (value?: number | null) => {
-    if (typeof value !== "number" || Number.isNaN(value)) {
-      return "—";
-    }
-
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "EUR",
-      maximumFractionDigits: 2,
-    }).format(value);
-  };
-
-  const sortedSubtasks = useMemo(() => {
-    if (!data) {
-      return [];
-    }
-
-    return [...data].sort(
-      (a, b) =>
-        new Date(b.createdAtUtc).getTime() - new Date(a.createdAtUtc).getTime()
-    );
-  }, [data]);
 
   if (isLoading) {
     return (
@@ -119,68 +75,52 @@ export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
     );
   }
 
-  if (isError) {
+  if (isError && !data) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-400">
+      <Message variant="danger">
         Unable to load subtasks. Please retry shortly.
-      </div>
+      </Message>
     );
   }
 
-  if (!sortedSubtasks.length) {
+  if (!data?.length) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6 text-center dark:border-slate-700 dark:bg-slate-900">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-          className="flex flex-col items-center gap-2 text-sm text-slate-500 dark:text-slate-400"
-        >
+        <div className="subtask-card flex flex-col items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
           <Rocket className="h-6 w-6 text-slate-400 dark:text-slate-500" />
           <span>
             {useDeviceAssignments
               ? "No subtasks are currently assigned to this device."
               : "No subtasks match your declared resources right now."}
           </span>
-          <span>Keep this tab open to auto-refresh assignments.</span>
-        </motion.div>
+          <span>Manage sharing on the Dashboard. Assigned tasks appear here automatically.</span>
+        </div>
       </div>
     );
   }
 
-  const getParametersJson = (subtask: any) => {
-    const obj = JSON.parse(subtask.parametersJson || "{}");
-    if (obj?.inference?.bindings?.[0]?.fileUrl) {
-      obj.inference.bindings[0].fileUrl = "<redacted>";
-    } else if (obj?.inference?.bindings?.[0]?.json) {
-      obj.inference.bindings[0].json = "<redacted>";
-    }
-    return JSON.stringify(obj, null, 2);
-  };
-
   return (
+    <>
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-      {sortedSubtasks.map((subtask) => {
-        const isExecuting = executingSubtaskId === subtask.id;
+      {data.map((subtask) => {
+        const isExecuting = executingSubtaskId === subtask.id || subtask.status === "Executing";
+        const requirements = describeRequirements(subtask.resourceRequirements);
         const displayState =
           SUBTASK_STATE_DISPLAY[subtask.status] ??
           SUBTASK_STATE_DISPLAY.Pending;
 
         return (
-          <motion.div
+          <div
             key={subtask.id}
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25 }}
-            className={`group h-full rounded-xl border bg-white shadow-sm transition hover:border-slate-300 dark:bg-slate-900 dark:hover:border-slate-600 ${
-              isExecuting ? "border-emerald-400 shadow-md dark:border-emerald-600" : "border-slate-200 dark:border-slate-700"
+            className={`subtask-card group h-full rounded-xl border bg-white shadow-sm transition hover:border-slate-300 dark:bg-slate-900 dark:hover:border-slate-600 ${
+              isExecuting ? "border-indigo-200 dark:border-indigo-800" : "border-slate-200 dark:border-slate-700"
             }`}
           >
             <div className="flex flex-col gap-3 p-5 md:flex-row md:items-start md:justify-between">
               <div className="flex flex-1 flex-col gap-3">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
                   <Gauge className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
-                  <span>{subtask.taskType} Task</span>
+                  <span>{subtask.taskType === "Train" ? "Training" : "Inference"}</span>
                   <span
                     className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${displayState.badgeClass}`}
                   >
@@ -194,14 +134,15 @@ export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
                   <Clock className="h-3 w-3 text-slate-400 dark:text-slate-500" />
                   <span>Queued {getRelativeTime(subtask.createdAtUtc)}</span>
                 </div>
-                <details className="rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Parameters
-                  </summary>
-                  <pre className="max-h-48 overflow-y-auto px-3 pb-3 text-xs text-slate-600 dark:text-slate-300">
-                    {getParametersJson(subtask)}
-                  </pre>
-                </details>
+                {!!requirements && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300">{requirements}</p>
+                )}
+                {isExecuting && (
+                  <div className="flex items-center gap-3 text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                    <ProgressBar label="Task progress" value={subtask.progress} className="h-1.5 min-w-0 flex-1" />
+                    {Math.round(subtask.progress)}%
+                  </div>
+                )}
                 <div className="grid gap-2 text-sm sm:grid-cols-2">
                   <InfoStat
                     icon={<Timer className="h-4 w-4" />}
@@ -210,18 +151,34 @@ export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
                   />
                   <InfoStat
                     icon={<Wallet className="h-4 w-4" />}
-                    label="Estimated earnings"
-                    value={formatEarnings(subtask.estimatedEarnings)}
+                    label={subtask.status === "Completed" ? "Earnings" : "Estimated earnings"}
+                    value={taskCost(subtask.costUsd ?? subtask.estimatedEarnings)}
                   />
                 </div>
               </div>
             </div>
-          </motion.div>
+          </div>
         );
       })}
     </div>
+    <PageActions query={activeQuery} label="subtasks" />
+    </>
   );
 };
+
+function describeRequirements(resources: ResourceSpecification) {
+  function mib(value: number) {
+    return `${Math.ceil(value / 1048576).toLocaleString()} MiB`;
+  }
+  return [
+    resources.requiresGpu ? "GPU" : resources.requiresNpu ? "NPU" : "",
+    resources.ramBytes > 0 && `${mib(resources.ramBytes)} RAM`,
+    resources.videoMemoryBytes > 0 && `${mib(resources.videoMemoryBytes)} VRAM`,
+    resources.diskBytes > 0 && `${mib(resources.diskBytes)} disk`,
+    resources.minimumComputeTops > 0 && `${resources.minimumComputeTops} TOPS`,
+    resources.minimumNetworkMbps > 0 && `${resources.minimumNetworkMbps} Mbps`,
+  ].filter(Boolean).join(" · ");
+}
 
 const InfoStat = ({
   icon,

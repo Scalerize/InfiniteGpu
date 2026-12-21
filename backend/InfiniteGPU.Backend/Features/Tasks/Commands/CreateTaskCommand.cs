@@ -1,5 +1,4 @@
 using System;
-using MediatR;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Commands;
@@ -16,8 +15,10 @@ public record CreateTaskCommand(
     bool FillBindingsViaApi,
     Guid? InitialSubtaskId,
     CreateTaskCommand.InferenceParameters? Inference,
-    CreateTaskCommand.TrainingParameters? Training
-) : IRequest<TaskDto>
+    CreateTaskCommand.TrainingParameters? Training,
+    TaskResourceRequirementsDto? Resources,
+    PartitioningOptionsDto? Partitioning
+)
 {
     public record InferenceParameters
     {
@@ -39,6 +40,17 @@ public record CreateTaskCommand(
 
     public record TrainingParameters
     {
+        public int Epochs { get; init; } = 1;
+
+        /// <summary>Zero means that the entire supplied tensor batch is used.</summary>
+        public int BatchSize { get; init; }
+
+        public decimal? LearningRate { get; init; }
+
+        public int GradientAccumulationSteps { get; init; } = 1;
+
+        public DistributedTrainingOptionsDto? Distributed { get; init; }
+
         public IReadOnlyList<TrainingInputBinding> Inputs { get; init; } = Array.Empty<TrainingInputBinding>();
 
         public IReadOnlyList<TrainingOutputBinding> Outputs { get; init; } = Array.Empty<TrainingOutputBinding>();

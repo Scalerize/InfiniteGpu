@@ -1,9 +1,34 @@
 namespace InfiniteGPU.Contracts.Models;
 
+public sealed record AvailableCapacityDto(long RamBytes, long VideoBytes, long DiskBytes,
+    double? DownloadMbps, double? UploadMbps, double? ApiLatencyMs);
+
 public class HardwareCapabilitiesDto
 {
+    public int ProtocolVersion { get; init; }
+    public bool SupportsLanguage { get; init; }
+    public long LanguageMemoryBytes { get; init; }
+    public long LanguageCacheBytes { get; init; }
+    public double? MemoryBandwidthGBps { get; init; }
     public double? CpuEstimatedTops { get; init; }
     public double? GpuEstimatedTops { get; init; }
     public double? NpuEstimatedTops { get; init; }
+    public bool NpuVerified { get; init; }
+    public int CpuCoreCount { get; init; }
     public long TotalRamBytes { get; init; }
+    public long AvailableRamBytes { get; init; }
+    public string? GpuName { get; init; }
+    public string? GpuVendor { get; init; }
+    public long TotalVideoMemoryBytes { get; init; }
+    public long AvailableVideoMemoryBytes { get; init; }
+    public string? NpuName { get; init; }
+    public long TotalDiskBytes { get; init; }
+    public long AvailableDiskBytes { get; init; }
+    public double? NetworkDownloadMbps { get; init; }
+    public double? NetworkUploadMbps { get; init; }
+    public double? NetworkLatencyMs { get; init; }
+    public string? ExecutionProvider { get; init; }
+    public int MaxConcurrentTasks { get; init; } = 1;
+    public int ActiveTaskCount { get; init; }
+    public DateTime MeasuredAtUtc { get; init; } = DateTime.UtcNow;
 }

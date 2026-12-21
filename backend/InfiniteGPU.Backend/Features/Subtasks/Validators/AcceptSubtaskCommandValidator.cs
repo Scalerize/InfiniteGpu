@@ -9,6 +9,7 @@ public sealed class AcceptSubtaskCommandValidator : AbstractValidator<AcceptSubt
     {
         RuleFor(x => x.SubtaskId)
             .NotEmpty();
+        RuleFor(x => x.DeviceId).NotEmpty();
 
         RuleFor(x => x.ProviderUserId)
             .NotEmpty();

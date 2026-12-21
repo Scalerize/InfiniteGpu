@@ -1,43 +1,39 @@
+import { SummaryCard } from "../../../shared/components/SummaryCard";
+import { Message } from "../../../shared/components/Message";
+import type { FinanceNotice } from "./FinanceDialog";
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownLeft, ArrowUpRight, PiggyBank, Wallet, Plus } from 'lucide-react';
 import { formatUtcToLocal } from '../../../shared/utils/dateTime';
-import { getFinanceSummary, processTopUp, createSettlement, type SettlementParams } from '../api/financeApi';
+import { useAuthStore } from '../../auth/stores/authStore';
+import { getFinanceSummary } from '../api/financeApi';
 import { TopUpDialog } from './TopUpDialog';
 import { SettlementDialog } from './SettlementDialog';
 
+const dollar = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+
 export const PaymentsEarningsPanel = () => {
-  const [isTopUpDialogOpen, setIsTopUpDialogOpen] = useState(false);
-  const [isSettlementDialogOpen, setIsSettlementDialogOpen] = useState(false);
+  const userId = useAuthStore((state) => state.user?.id);
+  return userId ? <AccountPanel key={userId} userId={userId} /> : null;
+};
+
+function AccountPanel({ userId }: { userId: string }) {
+  const [dialog, setDialog] = useState<'topup' | 'settlement' | null>(null);
+  const [notice, setNotice] = useState<FinanceNotice>();
   const queryClient = useQueryClient();
-
+  const queryKey = ['financeSummary', userId] as const;
   const { data: financeSummary, isLoading, error } = useQuery({
-    queryKey: ['financeSummary'],
-    queryFn: getFinanceSummary,
-    refetchInterval: 30000, // Refetch every 30 seconds
+    queryKey,
+    queryFn: ({ signal }) => getFinanceSummary(userId, signal),
+    refetchInterval: 30000,
+    gcTime: 0,
   });
 
-  const topUpMutation = useMutation({
-    mutationFn: ({ amount, paymentMethodId }: { amount: number; paymentMethodId: string }) =>
-      processTopUp(amount, paymentMethodId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['financeSummary'] });
-    },
-  });
-
-  const settlementMutation = useMutation({
-    mutationFn: (params: SettlementParams) => createSettlement(params),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['financeSummary'] });
-    },
-  });
-
-  const handleTopUp = async (amount: number, paymentMethodId: string) => {
-    await topUpMutation.mutateAsync({ amount, paymentMethodId });
-  };
-
-  const handleSettle = async (params: SettlementParams) => {
-    await settlementMutation.mutateAsync(params);
+  const refresh = () => { void queryClient.invalidateQueries({ queryKey, exact: true }); };
+  const close = (message?: FinanceNotice) => {
+    setDialog(null);
+    setNotice(message);
+    refresh();
   };
 
   if (isLoading) {
@@ -48,10 +44,10 @@ export const PaymentsEarningsPanel = () => {
     );
   }
 
-  if (error) {
+  if (error && !financeSummary) {
     return (
       <div className="flex items-center justify-center h-64">
-        <div className="text-rose-600 dark:text-rose-400">Error loading financial data</div>
+        <Message variant="danger">Balance unavailable. <button type="button" onClick={refresh} className="font-semibold underline">Retry</button></Message>
       </div>
     );
   }
@@ -60,28 +56,22 @@ export const PaymentsEarningsPanel = () => {
     return null;
   }
 
-  const ledgerEntries = financeSummary.ledgerEntries.map((entry) => ({
-    id: entry.entryId,
-    type: entry.kind === 'Credit' ? 'credit' as const : 'debit' as const,
-    label: entry.title,
-    detail: entry.detail || '',
-    amount: entry.amount,
-    createdAt: entry.occurredAtUtc,
-    balanceAfter: entry.balanceAfter,
-  }));
+  const { minimumSettlementUsd: minimum, withdrawableBalance: available, nextPayout, ledgerEntries } = financeSummary;
+  const ready = Number.isFinite(available) && Number.isFinite(minimum);
   return (
     <>
-      <div className="space-y-8">
+      <div className="space-y-8" data-clarity-mask="true">
         <section className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             icon={<Wallet className="h-5 w-5 text-indigo-500" />}
             title="Available balance"
-            value={`$${financeSummary.balance.toFixed(2)}`}
+            value={dollar.format(financeSummary.balance)}
             helper="Current account balance"
             action={
               <button
-                onClick={() => setIsTopUpDialogOpen(true)}
-                className="mt-2 flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 transition dark:text-indigo-400 dark:hover:text-indigo-300"
+                onClick={() => setDialog('topup')}
+                disabled={!ready || !!error}
+                className="mt-2 flex items-center gap-1 text-xs font-medium text-indigo-600 transition hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-indigo-400 dark:hover:text-indigo-300"
               >
                 <Plus className="h-3 w-3" />
                 Top Up
@@ -91,24 +81,24 @@ export const PaymentsEarningsPanel = () => {
           <SummaryCard
             icon={<ArrowUpRight className="h-5 w-5 text-emerald-500" />}
             title="Credits"
-            value={`$${financeSummary.creditsLast24Hours.toFixed(2)}`}
+            value={dollar.format(financeSummary.creditsLast24Hours)}
             helper="Last 24 hours"
           />
           <SummaryCard
             icon={<ArrowDownLeft className="h-5 w-5 text-rose-500" />}
             title="Debits"
-            value={`$${financeSummary.debitsLast24Hours.toFixed(2)}`}
+            value={dollar.format(financeSummary.debitsLast24Hours)}
             helper="Last 24 hours"
           />
           <SummaryCard
             icon={<PiggyBank className="h-5 w-5 text-amber-500" />}
             title="Next payout"
-            value={financeSummary.nextPayout ? `$${financeSummary.nextPayout.amount.toFixed(2)}` : '$0.00'}
-            helper={financeSummary.nextPayout ? 'Processing settlement' : 'No pending payout'}
+            value={nextPayout ? `$${nextPayout.amount.toFixed(2)}` : '$0.00'}
+            helper={ready ? `$${available.toFixed(2)} available · $${minimum} minimum` : 'Payouts unavailable'}
             action={
               <button
-                onClick={() => setIsSettlementDialogOpen(true)}
-                disabled={financeSummary.balance < 30}
+                onClick={() => setDialog('settlement')}
+                disabled={!ready || !!error || available < minimum}
                 className="mt-2 flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed dark:text-emerald-400 dark:hover:text-emerald-300"
               >
                 <Plus className="h-3 w-3" />
@@ -117,6 +107,13 @@ export const PaymentsEarningsPanel = () => {
             }
           />
         </section>
+        {notice && <Message variant={notice.variant}>{notice.message}</Message>}
+        {nextPayout?.needsReview && <Message variant="warning">
+          Your pending payout needs review. Contact support before requesting another payout.
+        </Message>}
+        {error && <Message variant="danger">
+          Balance may be out of date. <button type="button" className="font-semibold underline" onClick={refresh}>Refresh</button>
+        </Message>}
 
       <div className="grid gap-6">
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
@@ -129,9 +126,9 @@ export const PaymentsEarningsPanel = () => {
 
           <ul className="divide-y divide-slate-100 dark:divide-slate-700">
             {ledgerEntries.map((entry) => {
-              const isCredit = entry.type === 'credit';
+              const isCredit = entry.kind === 'Credit';
               return (
-                <li key={entry.id} className="flex flex-wrap items-center gap-4 py-4">
+                <li key={`${entry.source}-${entry.entryId}`} className="flex flex-wrap items-center gap-4 py-4">
                   <div
                     className={`flex h-11 w-11 items-center justify-center rounded-full ${
                       isCredit ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400'
@@ -142,11 +139,11 @@ export const PaymentsEarningsPanel = () => {
 
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">{entry.label}</span>
+                      <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">{entry.title}</span>
                     </div>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">{entry.detail}</p>
+                    <p className="break-all text-sm text-slate-500 dark:text-slate-400">{entry.detail}</p>
                     <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="rounded-full border border-slate-200 px-3 py-1 dark:border-slate-700">Entry ID: {entry.id}</span>
+                      <span className="break-all rounded-xl border border-slate-200 px-3 py-1 dark:border-slate-700">Entry ID {entry.entryId}</span>
                     </div>
                   </div>
 
@@ -154,10 +151,10 @@ export const PaymentsEarningsPanel = () => {
                     <span
                       className={`text-sm font-semibold ${isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}
                     >
-                      {isCredit ? '+' : '-'}${entry.amount.toFixed(2)}
+                      {isCredit ? '+' : '-'}{dollar.format(entry.amount)}
                     </span>
                     <span className="text-xs text-slate-400 dark:text-slate-500">
-                      {formatUtcToLocal(entry.createdAt, {
+                      {formatUtcToLocal(entry.occurredAtUtc, {
                         hour: '2-digit',
                         minute: '2-digit',
                         day: '2-digit',
@@ -169,49 +166,15 @@ export const PaymentsEarningsPanel = () => {
               );
             })}
           </ul>
+          {!ledgerEntries.length && <p className="text-sm text-slate-500 dark:text-slate-400">No transactions yet.</p>}
         </section>
       </div>
       </div>
 
-      <TopUpDialog
-        isOpen={isTopUpDialogOpen}
-        onClose={() => setIsTopUpDialogOpen(false)}
-        onTopUp={handleTopUp}
-      />
-
-      <SettlementDialog
-        isOpen={isSettlementDialogOpen}
-        onClose={() => setIsSettlementDialogOpen(false)}
-        onSettle={handleSettle}
-        availableBalance={financeSummary.balance}
-        userInfo={financeSummary.userInfo}
-      />
+      {dialog === 'topup' && <TopUpDialog userId={userId} onClose={close} />}
+      {dialog === 'settlement' && (
+        <SettlementDialog userId={userId} summary={financeSummary} onClose={close} onRefresh={refresh} />
+      )}
     </>
   );
-};
-
-const SummaryCard = ({
-  icon,
-  title,
-  value,
-  helper,
-  action,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  value: string;
-  helper: string;
-  action?: React.ReactNode;
-}) => (
-  <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-200 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-indigo-700">
-    <div className="flex items-center justify-between">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 dark:bg-indigo-950/50">{icon}</div>
-      <span className="text-xs font-medium uppercase text-slate-400 dark:text-slate-500">{title}</span>
-    </div>
-    <div className="space-y-1">
-      <p className="text-2xl font-semibold text-slate-900 dark:text-slate-100">{value}</p>
-      <p className="text-xs text-slate-500 dark:text-slate-400">{helper}</p>
-      {action}
-    </div>
-  </div>
-);
+}

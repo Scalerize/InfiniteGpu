@@ -1,10 +1,9 @@
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Shared.Services;
-using MediatR;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Handlers;
 
-public sealed class CancelTaskCommandHandler : IRequestHandler<CancelTaskCommand, bool>
+public sealed class CancelTaskCommandHandler
 {
     private readonly TaskAssignmentService _assignmentService;
     private readonly ILogger<CancelTaskCommandHandler> _logger;

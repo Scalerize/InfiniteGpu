@@ -1,3 +1,4 @@
+import { Message } from "./Message";
 import { type ReactNode } from "react";
 
 interface DataTableColumn<T> {
@@ -53,8 +54,8 @@ export function DataTable<T>({
       return (
         <tbody className="bg-white text-sm text-slate-600 dark:bg-slate-900 dark:text-slate-300">
           <tr>
-            <td colSpan={columns.length} className="px-6 py-6 text-center text-rose-600 dark:text-rose-400">
-              {errorMessage}
+            <td colSpan={columns.length} className="p-4">
+              <Message variant="danger">{errorMessage}</Message>
             </td>
           </tr>
         </tbody>

@@ -1,0 +1,257 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Contracts.Models;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.EntityFrameworkCore;
+using InfiniteGPU.Desktop.Services;
+using InfiniteGPU.Desktop.Services.Inference;
+using Status = InfiniteGPU.Contracts.Models.TaskStatus;
+
+namespace InfiniteGPU.OnnxClusterTests;
+
+internal sealed class Requester : IDisposable
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+    private sealed record Upload(string BlobUri, Uri UploadUri);
+    private readonly string _token;
+    private readonly HttpClient _http;
+    private readonly ArtifactClient _artifacts;
+
+    public Requester(Uri host, int port, string token)
+    {
+        if (!host.IsLoopback || host.Host != "127.0.0.1") throw new InvalidOperationException("Local HTTP only.");
+        _token = token;
+        _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
+        _artifacts = new ArtifactClient(_http, new ExecutionSettings
+        {
+            LocalStoragePort = port, TransferSeconds = 30, MaxArtifactMiB = 48, MaxInputMiB = 16
+        });
+    }
+
+    public async Task VerifyAnonymousDeniedAsync(CancellationToken ct)
+    {
+        using var response = await _http.GetAsync("/api/tasks/my-tasks", ct);
+        Check(response.StatusCode == HttpStatusCode.Unauthorized, "anonymous access was accepted");
+    }
+
+    private async Task<T> ApiAsync<T>(string reference, object? body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, reference);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        if (body != null) request.Content = JsonContent.Create(body, options: Json);
+        using var response = await _http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<T>(Json, ct) ?? throw new InvalidDataException("Empty API response.");
+    }
+
+    private async Task<string> UploadAsync(Guid taskId, Guid subtaskId, TaskUploadFileType fileType, string inputName,
+        string fileExtension, byte[] bytes, CancellationToken ct)
+    {
+        var ticket = await ApiAsync<Upload>("/api/tasks/upload-url",
+            new { taskId, subtaskId, fileType, inputName, fileExtension }, ct);
+        Check(ArtifactReference.IsFor(ticket.BlobUri, taskId, subtaskId, fileType, inputName, fileExtension) &&
+            _artifacts.IsStorage(ticket.UploadUri), "invalid upload ticket");
+        using var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        content.Headers.Add("x-ms-blob-type", "BlockBlob");
+        using var upload = await _http.PutAsync(ticket.UploadUri, content, ct);
+        Check(upload.StatusCode == HttpStatusCode.Created, "storage rejected upload");
+        return ticket.BlobUri;
+    }
+
+    public async Task<FrontendProbe> RunAsync(ModelCase fixture, AppDbContext db,
+        IReadOnlyDictionary<string, string> workerTokens, CancellationToken ct)
+    {
+        Guid taskId = Guid.NewGuid(), initialSubtaskId = Guid.NewGuid();
+        var terminal = new TaskCompletionSource<TaskDto>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int updates = 0;
+        await using var hub = new HubConnectionBuilder().WithUrl(new Uri(_http.BaseAddress!, "taskhub"),
+            options => options.AccessTokenProvider = () => Task.FromResult<string?>(_token)).Build();
+        hub.On<TaskDto>("TaskUpdated", task =>
+        {
+            if (task.Id == taskId) Interlocked.Increment(ref updates);
+        });
+        void Complete(TaskDto task)
+        {
+            if (task.Id == taskId) terminal.TrySetResult(task);
+        }
+        hub.On<TaskDto>("TaskFailed", Complete);
+        hub.On<TaskDto>("TaskCompleted", Complete);
+        await hub.StartAsync(ct);
+
+        long start = Stopwatch.GetTimestamp();
+        var modelUrl = await UploadAsync(taskId, initialSubtaskId, TaskUploadFileType.Model, "model", "onnx",
+            fixture.Model, ct);
+        var bindings = new List<object>();
+        foreach (var (tensorName, content) in fixture.Files)
+        {
+            var fileUrl = await UploadAsync(taskId, initialSubtaskId, TaskUploadFileType.Input, tensorName, "npy", content, ct);
+            bindings.Add(new { tensorName, fileUrl, payloadType = InferencePayloadType.Binary });
+        }
+        var outputs = fixture.Expected.Keys.Select(tensorName =>
+            new { tensorName, payloadType = InferencePayloadType.Binary, fileFormat = "npy" }).ToArray();
+        var created = await ApiAsync<TaskDto>("/api/tasks/create", new
+        {
+            taskId, initialSubtaskId, name = fixture.Name, type = TaskType.Inference, fillBindingsViaApi = false, modelUrl,
+            inference = new { bindings, outputs },
+            partitioning = new PartitioningOptionsDto
+            {
+                Enabled = true, TargetStageMemoryBytes = 64L << 20, RequestedStageCount = ModelCase.Stages,
+                MicroBatchCount = fixture.Batches
+            }
+        }, ct);
+        Check(created.Id == taskId && created.SubtasksCount == 1, "compiler was not queued");
+        Console.WriteLine($"Submitted {fixture.Name}, {fixture.Batches} microbatches, {ModelCase.Stages} requested stages.");
+        TaskDto completed;
+        try { completed = await terminal.Task.WaitAsync(TimeSpan.FromSeconds(60), ct); }
+        catch (TimeoutException)
+        {
+            await PrintDiagnosticsAsync(db, taskId, ct);
+            throw;
+        }
+        if (completed.Status != Status.Completed) await PrintDiagnosticsAsync(db, taskId, ct);
+        int expected = 1 + fixture.Batches * ModelCase.Stages;
+        Check(completed.Status == Status.Completed && completed.SubtasksCount == expected && updates > 0,
+            "missing SignalR completions or updates");
+        var jobs = await ApiAsync<SubtaskDto[]>($"/api/tasks/{taskId:D}/subtasks?take=100", null, ct);
+        Check(jobs.Length == expected && jobs.Select(j => j.Id).Distinct().Count() == expected &&
+            jobs.All(j => j.Status == SubtaskStatus.Completed && j.AssignedProviderId == null && j.DeviceId == null),
+            "requester job list was incomplete or contained private identities");
+        await VerifyAssignmentsAsync(db, taskId, workerTokens.Keys.ToArray(), fixture, jobs, ct);
+        var final = jobs.Where(j => j.ExecutionSpec?.Partition?.IsTerminal == true)
+            .OrderBy(j => j.ExecutionSpec!.Shard!.Index).ToArray();
+        Check(final.Length == fixture.Batches && final.Select(j => j.ExecutionSpec!.Shard!.Index)
+            .SequenceEqual(Enumerable.Range(0, fixture.Batches)), "missing or repeated terminal batches");
+        var probe = new FrontendProbe(taskId);
+        var formerOwner = await db.ExecutionLeases.AsNoTracking().Where(l => l.SubtaskId == final[0].Id)
+            .Select(l => l.ProviderUserId).SingleAsync(ct);
+        await VerifyDownloadsAsync(fixture, final, workerTokens[formerOwner], probe, ct);
+        Console.WriteLine($"PASS {fixture.Name}, {updates} SignalR updates, {expected} verified leases. " +
+            $"Local submission through output verification: {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s.");
+        return probe;
+    }
+
+    private static async Task PrintDiagnosticsAsync(AppDbContext db, Guid id, CancellationToken ct)
+    {
+        var jobs = await db.Subtasks.AsNoTracking().Where(s => s.TaskId == id)
+            .Select(s => new { s.ShardIndex, s.Status, s.FailureReason }).ToListAsync(ct);
+        foreach (var job in jobs) Console.WriteLine($"Batch {job.ShardIndex}: {job.Status} {job.FailureReason}");
+    }
+
+    private static async Task VerifyAssignmentsAsync(AppDbContext db, Guid taskId, string[] users, ModelCase fixture,
+        SubtaskDto[] jobs, CancellationToken ct)
+    {
+        var plan = await db.ExecutionPlans.AsNoTracking().Include(p => p.Stages).SingleAsync(p => p.TaskId == taskId, ct);
+        Check(plan.Status == ExecutionPlanStatus.Completed && plan.Stages.Count == ModelCase.Stages &&
+            plan.SourceModelSha256.Equals(fixture.Digest, StringComparison.OrdinalIgnoreCase), "compiler digest or graph");
+        var leases = await db.ExecutionLeases.AsNoTracking().Where(l => l.Subtask.TaskId == taskId)
+            .Select(l => new { l.SubtaskId, l.Subtask.ExecutionStageId, l.ProviderUserId, l.DeviceId, l.ReleasedAtUtc })
+            .ToListAsync(ct);
+        var runs = leases.Where(l => l.ExecutionStageId != null).ToArray();
+        Check(leases.Count == jobs.Length && leases.All(l => l.ReleasedAtUtc.HasValue) &&
+            leases.Select(l => l.SubtaskId).ToHashSet().SetEquals(jobs.Select(j => j.Id)), "unreleased or duplicate leases");
+        Check(runs.Select(l => l.ProviderUserId).ToHashSet().SetEquals(users) &&
+            runs.Select(l => l.DeviceId).Distinct().Count() == 3, "all three distinct providers must have run inference");
+        foreach (var stage in plan.Stages)
+            Check(runs.Count(l => l.ExecutionStageId == stage.Id) == fixture.Batches,
+                "incomplete execution stage");
+        var inference = jobs.Where(j => j.ExecutionSpec?.Partition != null).ToArray();
+        var sources = inference.ToDictionary(j => j.ExecutionSpec!.Partition!.PartitionKey);
+        var devices = runs.ToDictionary(l => l.SubtaskId, l => l.DeviceId);
+        var coverage = inference.GroupBy(row => row.ExecutionSpec!.Shard!.Index).OrderBy(group => group.Key)
+            .Select(group => group.Select(row => devices[row.Id]).Distinct().Count()).ToArray();
+        Check(coverage.Length == fixture.Batches && coverage.Max() >= 2, "no single input crossed provider processes");
+        if (fixture.Name == "TinyStories")
+            Check(coverage[0] >= 2 || coverage[^1] >= 2, "the example prompt did not cross provider processes");
+        Console.WriteLine($"Distinct providers by microbatch: {string.Join(", ", coverage)}.");
+        int files = 0, links = 0, remote = 0;
+        foreach (var row in inference)
+        {
+            var partition = row.ExecutionSpec!.Partition!;
+            if (!partition.IsTerminal)
+            {
+                Check(row.OutputArtifacts.Count > 0 && row.OutputArtifacts.All(a =>
+                    a.FileFormat == "igt" && a.Sha256?.Length == 64 &&
+                    ArtifactReference.IsFor(a.FileUrl, taskId, row.Id, TaskUploadFileType.Output, a.TensorName, "igt")),
+                    "invalid activation output");
+                files += row.OutputArtifacts.Count;
+            }
+            foreach (string key in partition.InputPartitionKeys)
+            {
+                var producer = sources[key];
+                Check(producer.ExecutionSpec!.Shard!.Index == row.ExecutionSpec.Shard!.Index,
+                    "crossed microbatch dependencies");
+                links++;
+                if (devices[producer.Id] != devices[row.Id]) remote++;
+            }
+        }
+        Check(files > 0 && remote > 0 && links >= fixture.Batches * (ModelCase.Stages - 1), "missing IGT transfers");
+        Console.WriteLine($"{files} hashed IGT activations, {remote} of {links} dependencies crossed provider processes.");
+    }
+
+    private async Task VerifyDownloadsAsync(ModelCase fixture, SubtaskDto[] ordered, string oldProviderToken,
+        FrontendProbe probe, CancellationToken ct)
+    {
+        var first = ordered[0].OutputArtifacts.First().FileUrl!;
+        using var request = new HttpRequestMessage(HttpMethod.Get, first);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", oldProviderToken);
+        using var rejected = await _http.SendAsync(request, ct);
+        Check(rejected.StatusCode == HttpStatusCode.Forbidden, "an expired worker lease could read requester results");
+
+        foreach (var (name, reference) in fixture.Expected)
+        {
+            int rowCount = 0, index = 0;
+            float worst = 0;
+            var combined = new float[reference.Values.Length];
+            foreach (var job in ordered)
+            {
+                var output = job.OutputArtifacts.Single(v => v.TensorName == name);
+                Check(output.FileFormat == "npy" && output.PayloadType == InferencePayloadType.Binary &&
+                    ArtifactReference.IsFor(output.FileUrl, job.TaskId, job.Id, TaskUploadFileType.Output, name, "npy"),
+                    "invalid terminal artifact");
+                var file = await _artifacts.DownloadAsync(output.FileUrl!, _token, ct);
+                TensorCodec.Verify(file, output.Sha256);
+                var tensor = NumpyTensor.DecodeOwned(name, file).AsTensor<float>();
+                Check(tensor.Dimensions[1..].SequenceEqual(reference.Shape.AsSpan(1)), "output shape changed");
+                rowCount += tensor.Dimensions[0];
+                foreach (float value in tensor) combined[index++] = value;
+            }
+            Check(rowCount == reference.Shape[0] && index == combined.Length, "lost or repeated output rows");
+            for (int i = 0; i < combined.Length; i++)
+            {
+                float difference = Math.Abs(combined[i] - reference.Values[i]);
+                if (!(difference <= 1e-4f * Math.Max(1f, Math.Abs(reference.Values[i]))))
+                    throw new InvalidOperationException($"Unexpected {name}[{i}], expected {reference.Values[i]}, actual {combined[i]}.");
+                worst = Math.Max(worst, difference);
+            }
+            probe.Add(name, reference.Shape, combined);
+            Console.WriteLine($"Verified {name} [{string.Join(",", reference.Shape)}], max absolute error {worst:G6}.");
+            if (fixture.Name == "TinyStories" && name == "logits")
+            {
+                const int vocabulary = 50257;
+                foreach (int row in new[] { 0, fixture.Batches - 1 })
+                {
+                    int start = (row * 3 + 2) * vocabulary;
+                    var next = Enumerable.Range(0, vocabulary).MaxBy(token => combined[start + token]);
+                    Check(next == 640, "unexpected continuation");
+                }
+                Console.WriteLine("Once upon a -> time (token 640), verified first and last rows.");
+            }
+        }
+    }
+
+    private static void Check(bool success, string reason)
+    {
+        if (!success) throw new InvalidOperationException(reason);
+    }
+
+    public void Dispose() => _http.Dispose();
+}

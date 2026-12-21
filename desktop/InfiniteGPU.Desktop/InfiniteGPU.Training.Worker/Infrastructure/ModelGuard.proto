@@ -1,0 +1,57 @@
+// Sparse view of the ONNX IR. Unknown fields, including raw tensor data, are skipped on read.
+// Field numbers match onnx.proto3. These types must never be serialized back as an ONNX file.
+syntax = "proto3";
+package infinitegpu.training;
+option csharp_namespace = "InfiniteGPU.Training.Infrastructure.Model";
+
+message Header {
+  Graph graph = 7;
+  repeated Marker training_info = 20;
+  repeated Marker functions = 25;
+  repeated Marker configuration = 26;
+}
+message Marker {}
+
+message Graph {
+  repeated Node node = 1;
+  repeated Tensor initializer = 5;
+  repeated ValueInfo output = 12;
+  repeated SparseTensor sparse_initializer = 15;
+}
+
+message ValueInfo {
+  string name = 1;
+}
+
+message Node {
+  repeated string input = 1;
+  repeated string output = 2;
+  string op_type = 4;
+  repeated NodeAttribute attribute = 5;
+  string domain = 7;
+}
+
+message NodeAttribute {
+  string name = 1;
+  bytes string_value = 4;
+  Tensor tensor = 5;
+  Graph graph = 6;
+  repeated Tensor tensors = 10;
+  repeated Graph graphs = 11;
+  SparseTensor sparse_tensor = 22;
+  repeated SparseTensor sparse_tensors = 23;
+}
+
+message Tensor {
+  repeated int64 dims = 1;
+  int32 data_type = 2;
+  Marker segment = 3;
+  repeated Marker external_data = 13;
+  int32 data_location = 14;
+}
+
+message SparseTensor {
+  Tensor values = 1;
+  Tensor indices = 2;
+  repeated int64 dims = 3;
+}

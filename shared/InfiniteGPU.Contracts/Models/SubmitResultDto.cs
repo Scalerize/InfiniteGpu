@@ -10,6 +10,7 @@ public sealed class ExecutionMetricsDto
 
 public sealed class SubmitResultDto
 {
+    public Guid? LeaseId { get; init; }
     public Guid SubtaskId { get; init; }
     public DateTimeOffset CompletedAtUtc { get; init; }
     public ExecutionMetricsDto Metrics { get; init; } = new();

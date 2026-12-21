@@ -4,4 +4,7 @@ public sealed record UpdateCurrentUserResponse(
     string UserId,
     string? FirstName,
     string? LastName,
-    string? Email);
+    string? Email)
+{
+    public string Id => UserId;
+}

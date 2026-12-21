@@ -1,10 +1,9 @@
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Shared.Services;
-using MediatR;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Handlers;
 
-public sealed class GenerateTaskUploadUrlCommandHandler : IRequestHandler<GenerateTaskUploadUrlCommand, TaskUploadUrlResult>
+public sealed class GenerateTaskUploadUrlCommandHandler
 {
     private readonly ITaskUploadUrlService _taskUploadUrlService;
 

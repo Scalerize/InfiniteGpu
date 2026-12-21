@@ -48,7 +48,7 @@ export const useProviderExecutionStore = create<ProviderExecutionState>()(
             startedAt: timestamp,
             progress: {
               percentage: subtask.progress ?? 0,
-              message: 'Preparing browser execution environment',
+              message: 'Preparing execution',
               lastUpdated: timestamp
             }
           }
@@ -102,14 +102,6 @@ export const useProviderExecutionStore = create<ProviderExecutionState>()(
           message: progress.message ?? state.active.progress.message,
           lastUpdated: progress.lastUpdated ?? new Date().toISOString()
         };
-
-        // eslint-disable-next-line no-console
-        console.debug('[ProviderExecutionStore] setProgress', {
-          subtaskId: state.active.subtask.id,
-          patch: progress,
-          previous: state.active.progress,
-          next: nextProgress
-        });
 
         return {
           active: {
@@ -191,14 +183,6 @@ export const useProviderExecutionStore = create<ProviderExecutionState>()(
           subtask: nextSubtask,
           progress: nextProgress
         };
-
-        // eslint-disable-next-line no-console
-        console.debug('[ProviderExecutionStore] updateActiveStatus', {
-          subtaskId: state.active.subtask.id,
-          status,
-          progressOverride: progress,
-          nextProgress
-        });
 
         return {
           active: nextActive

@@ -57,6 +57,7 @@ export const AppNavigation = ({
 
   return (
   <nav
+    id="app-navigation"
     className={`bg-white shadow-lg md:flex md:h-auto md:w-64 md:flex-col dark:bg-slate-900 ${
       mobileNavOpen ? "flex flex-col" : "hidden md:flex"
     }`}
@@ -64,7 +65,7 @@ export const AppNavigation = ({
     <div className="flex h-full flex-col">
       <div className="border-b border-slate-200 px-6 md:py-5 dark:border-slate-700">
         <div className="items-center gap-3 hidden md:flex">
-          <img src={scalerize} alt="logo" className="h-12 w-12 bg-cover"/>
+          <img src={scalerize} alt="" className="size-12 shrink-0 rounded-xl dark:bg-white"/>
           <div>
             <h1 className="text-2xl font-semibold text-slate-900 dark:text-white">
               InfiniteGPU

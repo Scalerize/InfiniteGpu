@@ -1,11 +1,5 @@
 namespace InfiniteGPU.Backend.Features.Finance.Commands;
 
-public sealed record ProcessPaymentCommand(
-    string UserId,
-    decimal Amount,
-    string StripePaymentMethodId) : MediatR.IRequest<ProcessPaymentResult>;
-
-public sealed record ProcessPaymentResult(
-    bool Success,
-    string? PaymentId,
-    string? ErrorMessage);
+public sealed record ProcessPaymentCommand(string UserId, Guid RequestId, decimal Amount);
+public sealed record ConfirmPaymentCommand(string UserId, Guid PaymentId);
+public sealed record PaymentReceipt(Guid PaymentId, string Status, string? ClientSecret = null);

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <Compile Include="$(Desktop)/Services/Hardware/WindowsAdapter.cs;$(Desktop)/Services/Hardware/AcceleratorMetrics.cs" Link="Services/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <Compile Include="../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
+    <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackIdentity.cs" Link="TestHost/LoopbackIdentity.cs" />
+    <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackStorage.cs" Link="TestHost/LoopbackStorage.cs" />
+    <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />
+    <Compile Include="$(Desktop)/Services/WorkerEnvironment.cs" Link="Desktop/WorkerEnvironment.cs" />
+    <Compile Include="$(Desktop)/Services/Language/LanguageNodeClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs" Link="Desktop/%(Filename)%(Extension)" />
+    <None Include="../../backend/InfiniteGPU.Backend/appsettings.json" Link="TestHost/limits.json" CopyToOutputDirectory="PreserveNewest"/>
+    <None Update="openai_client.py" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

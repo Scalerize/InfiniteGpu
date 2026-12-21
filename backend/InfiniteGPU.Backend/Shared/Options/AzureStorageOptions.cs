@@ -21,4 +21,7 @@ public sealed class AzureStorageOptions
     /// </summary>
     [Range(1, 1440)]
     public int UploadUrlTtlMinutes { get; set; } = 15;
+
+    [Range(1, 30)]
+    public int ReadUrlTtlMinutes { get; set; } = 5;
 }

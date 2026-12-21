@@ -1,0 +1,16 @@
+global using InfiniteGPU.Backend.Data;
+global using InfiniteGPU.Backend.Features.Dispatch;
+global using InfiniteGPU.Backend.Features.Dispatch.Application;
+global using InfiniteGPU.Backend.Features.Dispatch.Domain;
+global using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+global using InfiniteGPU.Backend.Shared.Services;
+global using InfiniteGPU.Contracts;
+global using InfiniteGPU.Contracts.Models;
+global using Microsoft.EntityFrameworkCore;
+global using Microsoft.Extensions.Configuration;
+global using Microsoft.Extensions.DependencyInjection;
+global using Microsoft.Extensions.Options;
+global using Entity = InfiniteGPU.Backend.Data.Entities;
+global using Subtask = InfiniteGPU.Backend.Data.Entities.Subtask;
+global using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
+global using static InfiniteGPU.DispatchTests.Check;

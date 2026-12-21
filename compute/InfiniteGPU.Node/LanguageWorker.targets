@@ -1,0 +1,46 @@
+<Project>
+  <!-- Keep libtorch, the native tokenizer and the peer transport out of the WinUI/ORT process. -->
+  <PropertyGroup>
+    <LanguageNodeProject>$(MSBuildThisFileDirectory)InfiniteGPU.Node.csproj</LanguageNodeProject>
+    <EnableLanguageNode Condition="'$(EnableLanguageNode)' == '' and ('$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and '$(Platform)' == 'x64'))">true</EnableLanguageNode>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableLanguageNode)' == 'true'">
+    <ProjectReference Include="$(LanguageNodeProject)" ReferenceOutputAssembly="false" PrivateAssets="all"
+                      Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="BuildLanguageNode" AfterTargets="Build"
+          Condition="'$(EnableLanguageNode)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_NodeOutput>$([System.IO.Path]::Combine('$(TargetDir)', 'Language'))</_NodeOutput>
+      <_NodeSelfContained Condition="'$(SelfContained)' == 'true'">true</_NodeSelfContained>
+      <_NodeSelfContained Condition="'$(_NodeSelfContained)' == ''">false</_NodeSelfContained>
+    </PropertyGroup>
+    <MSBuild Projects="$(LanguageNodeProject)" Targets="Publish"
+             RemoveProperties="TargetFramework;PublishProfile;PublishUrl;PublishSingleFile;PublishReadyToRun;PlatformTarget;OutputPath;OutDir;UseWinUI;WindowsAppSDKSelfContained;RuntimeIdentifiers"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=win-x64;SelfContained=$(_NodeSelfContained);PublishDir=$(_NodeOutput);DebugType=None;IsTransformWebConfigDisabled=true" />
+    <ItemGroup>
+      <_NodeFiles Include="$(_NodeOutput)\**\*" Exclude="$(_NodeOutput)\**\*.pdb;$(_NodeOutput)\**\*.lib;$(_NodeOutput)\web.config" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PublishLanguageNode" AfterTargets="ComputeFilesToPublish" DependsOnTargets="BuildLanguageNode">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_NodeFiles)">
+        <RelativePath>Language\%(_NodeFiles.RecursiveDir)%(_NodeFiles.Filename)%(_NodeFiles.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+  <Target Name="PackageLanguageNode" BeforeTargets="_ComputeAppxPackagePayload"
+          Condition="'$(AppxPackage)' == 'true' and '$(DesignTimeBuild)' != 'true'" DependsOnTargets="BuildLanguageNode">
+    <ItemGroup>
+      <PackagingOutputs Include="@(_NodeFiles)">
+        <TargetPath>Language\%(_NodeFiles.RecursiveDir)%(_NodeFiles.Filename)%(_NodeFiles.Extension)</TargetPath>
+        <ProjectName>$(ProjectName)</ProjectName>
+        <OutputGroup>ContentFilesProjectOutputGroup</OutputGroup>
+      </PackagingOutputs>
+    </ItemGroup>
+  </Target>
+</Project>

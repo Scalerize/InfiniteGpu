@@ -1,0 +1,134 @@
+using System.Data;
+using System.Text.Json;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using ExecutionLease = InfiniteGPU.Backend.Data.Entities.ExecutionLease;
+using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
+
+namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+
+public sealed partial class DispatchStore
+{
+    internal async Task<IReadOnlyList<Assignment>?> ReserveAsync(
+        Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct)
+    {
+        if (devices.Length == 0) return [];
+        // Covers both the dispatcher and direct claims. A SQL transaction lock also works during a
+        // rolling restart with two live processes. No table scan or lock of the whole pending queue.
+        var rc = new SqlParameter("@rc", SqlDbType.Int) { Direction = ParameterDirection.Output };
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            EXEC @rc = sys.sp_getapplock @Resource = 'InfiniteGPU:Dispatch:Grant',
+                @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0;
+            """, [rc], ct);
+        if ((int)rc.Value < 0) return null;
+
+        var retryBefore = Now.AddSeconds(-_limits.SweepSeconds);
+        var maxPairs = take * _limits.CandidateWindow;
+        var cooperativeLimit = providerId.Length == 0 && _maxSessions > 0 ? Math.Min(take, devices.Length) : 0;
+        var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
+            db, devices, subtaskId, providerId, retryBefore,
+            _limits.CandidateWindow, maxPairs, cooperativeLimit), ct);
+        var freeSessions = pairs.Any(p => p.Cooperative)
+            ? _maxSessions - await DispatchQueries.ReservedSessions(db, _maxSessions, ct) : 0;
+        var selected = MatchPlanner.Select(pairs, take, freeSessions);
+        if (selected.Count == 0 && pairs.Any(p => p.Cooperative))
+        {
+            // Incomplete cooperative groups must not starve unrelated single-device jobs.
+            pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
+                db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0), ct);
+            selected = MatchPlanner.Select(pairs, take);
+        }
+        if (selected.Count == 0) return [];
+
+        var taskIds = selected.Select(p => p.TaskId).Distinct().ToArray();
+        var now = Now;
+        var due = now.AddSeconds(_limits.LeaseSeconds);
+        Expect(await db.Tasks
+            .Where(t => taskIds.Contains(t.Id) && t.Status != TaskState.Failed && t.Status != TaskState.Completed &&
+                t.User.IsActive && t.User.Balance > 0)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(t => t.Status, TaskState.InProgress)
+                .SetProperty(t => t.UpdatedAt, now)
+                .SetProperty(t => t.CompletedAt, (DateTime?)null), ct), taskIds.Length);
+        await LockSelectedWorkersAsync(selected, now, ct);
+
+        var reservations = selected.ToDictionary(pair => pair.Id, pair => new ExecutionLease
+        {
+            SubtaskId = pair.Id, DeviceId = pair.DeviceId, ProviderUserId = pair.ProviderId,
+            AcquiredAtUtc = now, ExpiresAtUtc = due
+        });
+        db.ExecutionLeases.AddRange(reservations.Values);
+        foreach (var lease in reservations.Values)
+            Append(lease.SubtaskId, "assignment", "Reserved by a worker", now);
+        await db.SaveChangesAsync(ct);
+
+        // Join the newly inserted leases so that assignments to different workers are one guarded UPDATE.
+        var leaseIds = reservations.Values.Select(l => l.Id).ToArray();
+        var writes = from job in db.Subtasks
+                     join lease in db.ExecutionLeases on job.Id equals lease.SubtaskId
+                     where leaseIds.Contains(lease.Id) && lease.ReleasedAtUtc == null &&
+                           (job.Status == SubtaskStatus.Pending ||
+                            job.Status == SubtaskStatus.Failed && job.RequiresReassignment)
+                     select new { Job = job, Lease = lease };
+
+        Expect(await writes.ExecuteUpdateAsync(setters => setters
+            .SetProperty(row => row.Job.AssignedProviderId, row => row.Lease.ProviderUserId)
+            .SetProperty(row => row.Job.DeviceId, row => row.Lease.DeviceId)
+            .SetProperty(row => row.Job.Status, SubtaskStatus.Assigned)
+            .SetProperty(row => row.Job.Progress, 0)
+            .SetProperty(row => row.Job.StartedAt, (DateTime?)null)
+            .SetProperty(row => row.Job.CompletedAt, (DateTime?)null)
+            .SetProperty(row => row.Job.AssignedAt, now)
+            .SetProperty(row => row.Job.LastHeartbeatAtUtc, now)
+            .SetProperty(row => row.Job.NextHeartbeatDueAtUtc, due)
+            .SetProperty(row => row.Job.LastCommandAtUtc, now)
+            .SetProperty(row => row.Job.RequiresReassignment, false)
+            .SetProperty(row => row.Job.ReassignmentRequestedAtUtc, (DateTime?)null)
+            .SetProperty(row => row.Job.FailureReason, (string?)null)
+            .SetProperty(row => row.Job.FailedAtUtc, (DateTime?)null)
+            .SetProperty(row => row.Job.ExecutionStateJson, """{"phase":"assigned","message":"Reserved by a worker"}"""),
+            ct), selected.Count);
+
+        var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, reservations.Keys.ToArray()), ct);
+        Expect(rows.Count, selected.Count);
+        var byJob = selected.ToDictionary(p => p.Id);
+        return rows.Select(row =>
+        {
+            var job = row.Attach();
+            // These are detached notification snapshots. Deliver the private prompt and stop
+            // strings once, to the leader after the WebSocket lease is checked again.
+            if (job.Cooperative) job.Params = "{}";
+            return new Assignment(job, row.Siblings, reservations[job.Id].Id, byJob[job.Id].ConnectionId);
+        }).ToArray();
+    }
+
+    private sealed record WorkerProfile(Guid DeviceId, string ProviderId, string ConnectionId,
+        DateTime MeasuredAt, bool Language);
+
+    private async Task LockSelectedWorkersAsync(IReadOnlyList<Candidate> selected, DateTime now, CancellationToken ct)
+    {
+        // The global grant lock serializes reservations, but live capacity reports and reconnects
+        // remain independent. Compare the exact selected tuples in one guarded UPDATE. A mismatch
+        // rolls back the complete batch so no rank is sent to a different or newly busy worker.
+        var profiles = selected.GroupBy(p => new { p.DeviceId, p.ProviderId, p.ConnectionId, p.MeasuredAt })
+            .Select(g => new WorkerProfile(g.Key.DeviceId, g.Key.ProviderId, g.Key.ConnectionId,
+                g.Key.MeasuredAt, g.Any(p => p.Cooperative))).ToArray();
+        var payload = JsonSerializer.Serialize(profiles);
+        var expected = db.Database.SqlQuery<WorkerProfile>($"""
+            SELECT [DeviceId], [ProviderId], [ConnectionId], [MeasuredAt], [Language] FROM OPENJSON({payload})
+            WITH ([DeviceId] uniqueidentifier, [ProviderId] nvarchar(450), [ConnectionId] nvarchar(128),
+                  [MeasuredAt] datetime2(7), [Language] bit)
+            """);
+        var current = from device in db.Devices
+                      join profile in expected on device.Id equals profile.DeviceId
+                      where device.IsConnected && device.ProtocolVersion >= 2 && device.Provider.IsActive &&
+                          device.ProviderUserId == profile.ProviderId && device.CapabilitiesMeasuredAtUtc == profile.MeasuredAt &&
+                          EF.Functions.Collate(device.LastConnectionId!, "Latin1_General_100_BIN2") == profile.ConnectionId &&
+                          (!profile.Language || device.SupportsLanguage)
+                      select device;
+        Expect(await current.ExecuteUpdateAsync(setters => setters.SetProperty(d => d.LastSeenAtUtc, now), ct), profiles.Length);
+    }
+}

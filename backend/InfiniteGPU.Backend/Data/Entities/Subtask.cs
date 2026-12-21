@@ -18,6 +18,37 @@ public class Subtask
 
     public Guid? DeviceId { get; set; }
 
+    public Guid? BatchGroupId { get; set; }
+
+    public bool Cooperative { get; set; }
+
+    public Guid? ExecutionStageId { get; set; }
+    public Guid? PreferredDeviceId { get; set; }
+
+    public int ShardIndex { get; set; }
+
+    public int ShardCount { get; set; } = 1;
+
+    [MaxLength(128)]
+    public string? ClientRequestId { get; set; }
+
+    public long RequiredRamBytes { get; set; }
+
+    public long RequiredVideoMemoryBytes { get; set; }
+
+    public long RequiredDiskBytes { get; set; }
+
+    public double RequiredComputeTops { get; set; }
+
+    public double RequiredNetworkMbps { get; set; }
+
+    public bool RequiresGpu { get; set; }
+
+    public bool RequiresNpu { get; set; }
+
+    [Column(TypeName = "decimal(4,3)")]
+    public decimal ResourceSafetyFactor { get; set; } = 0.80m;
+
     /// <summary>
     /// Stored as integer representation of <see cref="SubtaskStatus" />.
     /// </summary>
@@ -99,6 +130,11 @@ public class Subtask
 
     [ForeignKey(nameof(DeviceId))]
     public virtual Device? Device { get; set; }
+
+    [ForeignKey(nameof(ExecutionStageId))]
+    public virtual ExecutionStage? ExecutionStage { get; set; }
+
+    public virtual ICollection<ExecutionLease> ExecutionLeases { get; set; } = new List<ExecutionLease>();
 
     public virtual ICollection<SubtaskTimelineEvent> TimelineEvents { get; set; } = new List<SubtaskTimelineEvent>();
 

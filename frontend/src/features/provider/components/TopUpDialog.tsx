@@ -1,220 +1,146 @@
-import { useState, useEffect, useRef } from "react";
-import { CreditCard } from "lucide-react";
-import { DialogShell } from "../../../shared/components/DialogShell";
+import { useCallback, useRef, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { CreditCard } from 'lucide-react';
+import { processTopUp } from '../api/financeApi';
+import { ApiRequestError } from '../../../shared/utils/apiClient';
+import { AmountInput, FinanceDialog, type FinanceNotice } from './FinanceDialog';
 
-// Stripe publishable key from environment variables
-const STRIPE_PUBLISHABLE_KEY = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY;
+interface CardElement {
+  update?(options: { style: Record<string, unknown> }): void;
+  mount(container: HTMLElement): void;
+  destroy(): void;
+  on(event: 'change', callback: (state: { complete: boolean; error?: unknown }) => void): void;
+  on(event: 'loaderror', callback: () => void): void;
+}
+
+interface StripeClient {
+  elements(): { create(type: 'card', options: { style: Record<string, unknown> }): CardElement };
+  confirmCardPayment(secret: string, data: { payment_method: { card: CardElement } }): Promise<{ error?: unknown }>;
+}
 
 declare global {
-  interface Window {
-    Stripe: any;
-  }
+  interface Window { Stripe?: (key: string) => StripeClient }
 }
 
-interface TopUpDialogProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onTopUp: (amount: number, paymentMethodId: string) => Promise<void>;
+let stripeScript: Promise<void> | undefined;
+
+function loadStripe(): Promise<void> {
+  if (window.Stripe) return Promise.resolve();
+  if (stripeScript) return stripeScript;
+  stripeScript = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://js.stripe.com/v3/';
+    script.async = true;
+    script.referrerPolicy = 'no-referrer';
+    const fail = () => {
+      script.remove();
+      stripeScript = undefined;
+      reject(new Error('Payment script unavailable'));
+    };
+    script.onload = () => window.Stripe ? resolve() : fail();
+    script.onerror = fail;
+    document.head.appendChild(script);
+  });
+  return stripeScript;
 }
 
-export const TopUpDialog = ({ isOpen, onClose, onTopUp }: TopUpDialogProps) => {
-  const [amount, setAmount] = useState("");
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [stripe, setStripe] = useState<any>(null);
-  const [cardElement, setCardElement] = useState<any>(null);
-  const cardElementRef = useRef<HTMLDivElement>(null);
+interface TopUpProps {
+  userId: string;
+  onClose: (message?: FinanceNotice) => void;
+}
 
-  // Initialize Stripe
-  useEffect(() => {
-    if (!window.Stripe) {
-      console.error("Stripe.js not loaded");
-      return;
-    }
+export function TopUpDialog({ userId, onClose }: TopUpProps) {
+  const [amount, setAmount] = useState('');
+  const [complete, setComplete] = useState(false);
+  const [cardError, setCardError] = useState('');
+  const payment = useRef<{ client: StripeClient; card: CardElement } | null>(null);
 
-    const stripeInstance = window.Stripe(STRIPE_PUBLISHABLE_KEY);
-    setStripe(stripeInstance);
-
+  const mountCard = useCallback((container: HTMLDivElement | null) => {
+    if (!container) return;
+    let mounted = true;
+    const unavailable = () => {
+      if (mounted) setCardError('Stripe could not load. Check your connection and reopen this window.');
+    };
+    let theme: MutationObserver | undefined;
+    void loadStripe().then(() => {
+      if (!mounted) return;
+      const key = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY;
+      if (!window.Stripe || !key) { unavailable(); return; }
+      const client = window.Stripe(key);
+      const style = () => {
+        const dark = document.documentElement.classList.contains('dark');
+        return {
+          base: {
+            fontSize: '16px',
+            color: dark ? '#f8fafc' : '#0f172a',
+            fontFamily: 'system-ui, sans-serif',
+            '::placeholder': { color: dark ? '#94a3b8' : '#64748b' },
+          },
+          invalid: { color: dark ? '#fda4af' : '#be123c' },
+        };
+      };
+      const card = client.elements().create('card', { style: style() });
+      theme = new MutationObserver(() => { if (mounted) card.update?.({ style: style() }); });
+      theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      payment.current = { client, card };
+      card.on('change', (event) => {
+        if (!mounted) return;
+        setComplete(event.complete);
+        setCardError(event.error ? 'Check your card details.' : '');
+      });
+      card.on('loaderror', () => { if (mounted) unavailable(); });
+      card.mount(container);
+    }).catch(unavailable);
     return () => {
-      if (cardElement) {
-        cardElement.destroy();
-      }
+      mounted = false;
+      theme?.disconnect();
+      payment.current?.card.destroy();
+      payment.current = null;
     };
   }, []);
 
-  // Create Stripe Elements when dialog opens
-  useEffect(() => {
-    if (!stripe || !isOpen || !cardElementRef.current) return;
-
-    // Clear any existing element
-    if (cardElement) {
-      cardElement.destroy();
-    }
-
-    // Create Elements instance
-    const elements = stripe.elements();
-
-    // Create Card Element with custom styling
-    const card = elements.create("card", {
-      style: {
-        base: {
-          fontSize: "16px",
-          color: "#0f172a",
-          fontFamily: "system-ui, -apple-system, sans-serif",
-          "::placeholder": {
-            color: "#94a3b8",
-          },
-        },
-        invalid: {
-          color: "#dc2626",
-        },
-      },
-      hidePostalCode: true,
-    });
-
-    // Mount the card element
-    card.mount(cardElementRef.current);
-    setCardElement(card);
-
-    // Listen for validation errors
-    card.on("change", (event: any) => {
-      if (event.error) {
-        setError(event.error.message);
-      } else {
-        setError(null);
-      }
-    });
-
-    return () => {
-      card.unmount();
-    };
-  }, [stripe, isOpen]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!stripe || !cardElement) {
-      setError("Stripe is not initialized");
-      return;
-    }
-
-    const numAmount = parseFloat(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      setError("Please enter a valid amount");
-      return;
-    }
-
-    setIsProcessing(true);
+  const topUp = useMutation({
+    retry: false,
+    mutationFn: (dollars: number) => processTopUp(userId, dollars, async (secret) => {
+      const active = payment.current;
+      if (!active) throw new Error('Card unavailable');
+      const response = await active.client.confirmCardPayment(secret, { payment_method: { card: active.card } });
+      if (response.error) throw new Error('Card confirmation failed');
+    }),
+  });
+  const submit = async () => {
     try {
-      // Create payment method with Stripe Elements
-      const { paymentMethod, error: stripeError } =
-        await stripe.createPaymentMethod({
-          type: "card",
-          card: cardElement,
-        });
-
-      if (stripeError) {
-        throw new Error(stripeError.message);
-      }
-
-      if (!paymentMethod) {
-        throw new Error("Failed to create payment method");
-      }
-
-      // Send to backend - backend will handle 3D Secure confirmation if needed
-      await onTopUp(numAmount, paymentMethod.id);
-
-      // Reset form and close
-      setAmount("");
-      cardElement.clear();
-      onClose();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to process payment"
-      );
-    } finally {
-      setIsProcessing(false);
-    }
+      const result = await topUp.mutateAsync(Number(amount));
+      const notice = {
+        Paid: 'Payment confirmed. Your balance has been updated.',
+        Pending: 'Payment pending. Your balance will update when Stripe confirms the payment.',
+        Closed: 'The previous payment is closed. Review the ledger before starting another top-up.',
+      };
+      onClose({ message: notice[result], variant: result === "Paid" ? "success" : result === "Closed" ? "warning" : "info" });
+    } catch { /* The dialog remains open for a retry with the same operation ID. */ }
   };
 
+  const paymentError = topUp.error instanceof ApiRequestError && topUp.error.status === 503 &&
+    topUp.error.code === 'stripe_mode_unavailable'
+    ? 'Payments are temporarily unavailable during an update. Please try again later.'
+    : 'Payment unconfirmed. Check your ledger before trying the same amount again.';
+
   return (
-    <DialogShell
-      badgeIcon={<CreditCard className="h-5 w-5 text-indigo-600" />}
-      badgeLabel="Top Up Balance"
-      open={isOpen}
-      onDismiss={onClose}
-      closeLabel="Close top-up dialog"
-      title="Add Funds to Your Account"
+    <FinanceDialog
+      badge="Top Up Balance" title="Add funds to your account" icon={<CreditCard className="h-5 w-5" />}
+      onClose={() => onClose()} onSubmit={submit} busy={topUp.isPending}
+      submitLabel={Number(amount) >= 1 ? `Pay $${Number(amount).toFixed(2)}` : 'Top Up'}
+      canSubmit={complete && !cardError && Number(amount) >= 1}
+      error={cardError || (topUp.isError ? paymentError : undefined)}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {error && (
-          <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700 dark:bg-rose-950/50 dark:border-rose-900/50 dark:text-rose-400">
-            {error}
-          </div>
-        )}
-
-        <div>
-          <label
-            htmlFor="amount"
-            className="block text-sm font-medium text-slate-700 mb-1 dark:text-slate-300"
-          >
-            Amount ($)
-          </label>
-          <input
-            id="amount"
-            type="number"
-            step="0.01"
-            min="1"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-4 py-2 text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-indigo-600 dark:focus:ring-indigo-900/60"
-            placeholder="50.00"
-            disabled={isProcessing}
-            required
-          />
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1 dark:text-slate-300">
-            Card Information
-          </label>
-          <div
-            ref={cardElementRef}
-            className="w-full rounded-lg border border-slate-300 px-4 py-3 bg-white dark:border-slate-700 dark:bg-slate-800"
-            style={{ minHeight: "40px" }}
-          />
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Supports 3D Secure authentication for enhanced security
-          </p>
-        </div>
-
-        <div className="pt-4 flex gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            disabled={isProcessing}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="flex-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-indigo-700 dark:hover:bg-indigo-600"
-            disabled={isProcessing}
-          >
-            {isProcessing ? "Processing..." : "Top Up"}
-          </button>
-        </div>
-      </form>
-
-      <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-        <p className="font-medium mb-1">🔒 Secure Payment with 3D Secure</p>
-        <p>
-          Your payment information is encrypted and never touches our servers.
-          Protected by Stripe with 3D Secure authentication.
+      <AmountInput value={amount} min={1} disabled={topUp.isPending} onChange={setAmount} />
+      <div>
+        <p className="mb-1 text-sm font-medium text-slate-700 dark:text-slate-300">Card information</p>
+        <div ref={mountCard} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-800" />
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Stripe handles your card details. Your bank may ask you to verify the payment.
         </p>
       </div>
-    </DialogShell>
+    </FinanceDialog>
   );
-};
+}

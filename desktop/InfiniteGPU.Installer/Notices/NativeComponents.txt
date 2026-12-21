@@ -1,0 +1,57 @@
+InfiniteGPU Desktop
+Native components and redistribution notices
+
+Third-party components remain subject to their own licenses. Product restrictions
+do not limit the rights those licenses grant, including rights to inspect,
+replace or debug a modified library where applicable.
+
+The package index lists the version, authors, license and source metadata of
+the .NET packages used by the desktop application and its worker processes.
+The accompanying directories contain notices provided by the package authors.
+LICENSE-MIT.txt contains the terms for packages marked MIT in Index.txt.
+The standard text is available at https://spdx.org/licenses/MIT.html
+
+Video decoding
+
+OpenCvSharp wraps OpenCV. Both are distributed under Apache-2.0.
+https://github.com/shimat/opencvsharp
+https://github.com/opencv/opencv/tree/4.11.0
+The Apache-2.0 text is included in the ONNX Runtime third-party notices.
+
+This product uses FFmpeg, copyright (C) 2001 Fabrice Bellard and contributors.
+The dynamically loaded OpenCV FFmpeg plugin is distributed under LGPL-2.1-or-later.
+See COPYING.LGPLv2.1 for the license text. This component is supplied without
+warranty, including no implied warranty of merchantability or fitness.
+https://ffmpeg.org/
+https://ffmpeg.org/download.html
+https://ffmpeg.org/releases/ffmpeg-4.4.5.tar.xz
+https://github.com/opencv/opencv/tree/4.11.0/3rdparty/ffmpeg
+https://github.com/opencv/opencv_3rdparty/tree/d63d7c154c57242bf2283be61166be2bd30ec47e/ffmpeg
+The DLL is loaded at runtime and may be replaced by an interface-compatible
+version. The FFmpeg plugin distributed by OpenCV is a separate component.
+
+Peer transport
+
+DataChannelDotnet is a managed MIT-licensed wrapper for libdatachannel.
+https://github.com/ZetrocDev/DataChannelDotnet
+The native libdatachannel component is distributed under MPL-2.0.
+The source is available from https://github.com/paullouisageneau/libdatachannel
+The Windows transport also includes libjuice (MPL-2.0) and usrsctp (BSD).
+https://github.com/paullouisageneau/libjuice
+https://github.com/sctplab/usrsctp
+See LICENSE-usrsctp.txt for the copyright, terms and disclaimer from
+https://github.com/sctplab/usrsctp/blob/master/LICENSE.md
+The MPL-2.0 text is included in the ONNX Runtime third-party notices.
+OpenSSL 3 is distributed under Apache-2.0.
+Copyright 1998-2025 The OpenSSL Authors. All rights reserved.
+https://github.com/openssl/openssl/tree/openssl-3.6.0
+
+Model execution
+
+PyTorch and LibTorch notices are included in LICENSE-LIBTORCH.txt.
+https://github.com/pytorch/pytorch/tree/v2.10.0
+Hugging Face Tokenizers is distributed under Apache-2.0.
+https://github.com/huggingface/tokenizers
+The protobuf copyright and BSD license text are included in LICENSE-Protobuf.txt.
+Source code is available from https://github.com/protocolbuffers/protobuf
+The models and datasets selected by users have independent license terms.
