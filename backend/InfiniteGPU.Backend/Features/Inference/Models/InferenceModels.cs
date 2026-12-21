@@ -6,7 +6,15 @@ namespace InfiniteGPU.Backend.Features.Inference.Models;
 
 public sealed class SubmitInferenceRequest
 {
+    public string? RequestId { get; init; }
+
     public List<SubmitInferenceBindingRequest> Bindings { get; init; } = new();
+}
+
+public sealed class SubmitInferenceBatchRequest
+{
+    public string? RequestId { get; init; }
+    public List<SubmitInferenceRequest> Items { get; init; } = new();
 }
 
 public sealed class SubmitInferenceBindingRequest
@@ -29,6 +37,13 @@ public sealed class InferenceResponseDto
     public JsonNode? Data { get; init; }
 
     public string? Error { get; init; }
+}
+
+public sealed class InferenceBatchResponseDto
+{
+    public Guid BatchId { get; init; }
+    public string RequestId { get; init; } = string.Empty;
+    public IReadOnlyList<InferenceResponseDto> Items { get; init; } = Array.Empty<InferenceResponseDto>();
 }
 
 public static class InferenceResponseState

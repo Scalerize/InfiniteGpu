@@ -1,0 +1,55 @@
+@import "tailwindcss" source(none);
+
+@theme {
+  --color-slate-925: #0b1220;
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-200: #c7d2fe;
+  --color-brand-500: #5b7bff;
+  --color-brand-600: #4357f5;
+  --color-brand-700: #2d3ad7;
+  --color-brand-900: #141b3c;
+  --shadow-card: 0 20px 45px -25px rgba(15, 23, 42, .35);
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+}
+
+@layer base {
+  html { scroll-padding-top: 1.5rem; }
+  :focus-visible { outline: 2px solid #a5b4fc; outline-offset: 4px; }
+  button:not(:disabled) { cursor: pointer; }
+  h1, h2 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  @media (prefers-reduced-motion: reduce) {
+    html.scroll-smooth { scroll-behavior: auto; }
+    *, ::after, ::before { transition-duration: 0s !important; }
+  }
+}
+
+.reference { color: #cbd5e1; line-height: 1.7; overflow-wrap: anywhere; }
+.reference h2 { color: #fff; font-size: clamp(1.35rem, 3vw, 1.65rem); line-height: 1.3; font-weight: 650; }
+.reference h3 { margin-top: 1.8rem; color: #f1f5f9; font-size: 1.13rem; font-weight: 600; }
+.reference p, .reference ul, .reference ol { margin-block: .9rem; }
+.reference li { margin-block: .45rem; }
+.reference ul, .reference ol { padding-left: 1.25rem; }
+.reference ul { list-style: disc; }
+.reference ol { list-style: decimal; }
+.reference :is(ul,ol) li::marker { color: #a5b4fc; }
+.reference a { color: #c7d2fe; text-decoration: underline; text-underline-offset: .2em; }
+.reference a:hover { color: #fff; }
+.reference strong { color: #f8fafc; font-weight: 600; }
+.reference section { border-bottom: 1px solid #1e293b; padding-block: 2.25rem; scroll-margin-top: .5rem; }
+.reference :not(pre) > code { font-size: .9em; border-radius: .3rem; padding: .08rem .25rem; background: #1e293b; color: #c7d2fe; }
+.reference pre { max-width: 100%; padding: 1.1rem; overflow-x: auto; color: #e0e7ff; font-size: .85rem; line-height: 1.65; tab-size: 4; }
+@media (width < 45rem) {
+  .reference pre { padding: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+.sample { overflow: hidden; margin-block: 1rem; border: 1px solid #334155; border-radius: .875rem; background: #0b1220; }
+.sample header { border-bottom: 1px solid #334155; padding: .65rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: .75rem; background: #111c30; font-size: .85rem; font-weight: 600; }
+.sample button { display: flex; align-items: center; gap: .5rem; color: #c7d2fe; padding: .35rem .7rem; border: 1px solid #475569; border-radius: .5rem; }
+.sample button:hover { color: white; background: #1e293b; }
+.reference dl { margin-block: 1rem; }
+.reference dt { color: #f8fafc; font-weight: 600; margin-top: 1rem; }
+.reference dd { margin-top: .25rem; }
+.reference .request-route { display: flex; align-items: center; gap: .75rem; font-size: .94rem; font-weight: 600; }
+.request-route span { display: inline-flex; align-items: center; justify-content: center; min-width: 3.5rem; border-radius: .4rem; padding: .1rem .5rem; font-size: .75rem; background: #312e81; color: #e0e7ff; }
+.request-route span.read { color: #a7f3d0; background: #064e3b; }

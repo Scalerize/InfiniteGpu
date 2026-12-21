@@ -13,8 +13,10 @@ public interface ITaskHub
     Task BroadcastAvailableTasks();
     Task AcceptSubtask(Guid subtaskId);
     Task ReportProgress(Guid subtaskId, int progress);
+    Task ReportLeaseProgress(Guid subtaskId, Guid leaseId, int progress);
     Task AcknowledgeExecutionStart(Guid subtaskId);
     Task SubmitResult(SubmitResultDto result);
     Task FailedResult(FailedResultDto result);
     Task ReportCachedModels(IReadOnlyList<string> modelUrls);
+    Task ReportCapacity(AvailableCapacityDto metrics);
 }

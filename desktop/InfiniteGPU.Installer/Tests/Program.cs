@@ -1,0 +1,166 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using InfiniteGPU.Installer.Application;
+using InfiniteGPU.Installer.Domain;
+using InfiniteGPU.Installer.Infrastructure;
+
+if (args.Length > 1) throw new ArgumentException("Expected an optional path to the previous MSI.");
+string? previous = args.Length == 0 ? null : Path.GetFullPath(args[0]);
+using var temporary = new Workspace();
+NoticeChecks.Run(temporary.Root);
+if (PackageSource.FileLanguage("1028,2052,1066,1091,1056,1058,1152,1092,1033") != "1033,1028,2052,1066" ||
+    PackageSource.FileLanguage("1036") != "1036" || PackageSource.FileLanguage("") != "0")
+    throw new InvalidDataException("A multilingual DLL has an invalid MSI language list.");
+var reader = new PackageSource();
+var windows = new WindowsPackage();
+var service = new InstallerService(reader, windows);
+string publish = Path.Combine(temporary.Root, "Publié 作品");
+string release = Path.Combine(temporary.Root, "Versión nouvelle");
+string app = Path.Combine(publish, Product.Executable);
+const string fileName = "InfiniteGPU.Desktop-1.1.0.0-x64.msi";
+string msi = Path.Combine(release, fileName);
+Directory.CreateDirectory(Path.Combine(publish, "Assets"));
+Directory.CreateDirectory(Path.Combine(publish, "東京 – aperçu"));
+File.Copy(Path.Combine(AppContext.BaseDirectory, "InfiniteGPU.Installer.Tests.exe"), app);
+File.Copy(Path.Combine(AppContext.BaseDirectory, "logo-blue.ico"), Path.Combine(publish, Product.Icon));
+File.WriteAllText(Path.Combine(publish, "Assets", "ErrorPage.html"), "<p>Example</p>");
+File.WriteAllBytes(Path.Combine(publish, "empty"), []);
+string unicode = Path.Combine(publish, "東京 – aperçu", "données 中文 № 1.txt");
+File.WriteAllText(unicode, "Payload with spaces. こんにちは.");
+File.WriteAllText(Path.Combine(publish, "opaque name & ü.dat"), "Other payload");
+File.WriteAllBytes(Path.Combine(publish, "payload.bin"), RandomNumberGenerator.GetBytes(128 * 1024));
+File.SetAttributes(unicode, FileAttributes.ReadOnly);
+try { Console.WriteLine(service.Build(publish, release, previous)); }
+finally { File.SetAttributes(unicode, FileAttributes.Normal); }
+// The deployment script owns signature verification. Structural verification reads the MSI and manifest.
+File.WriteAllBytes(Path.Combine(release, "release.json.sig"), new byte[64]);
+Console.WriteLine(service.Verify(publish, msi, previous));
+string manifest = Path.Combine(release, Product.Manifest);
+var json = JsonDocument.Parse(File.ReadAllText(manifest)).RootElement;
+if (json.EnumerateObject().Count() != 4 || json.GetProperty("version").GetString() != "1.1.0.0" ||
+    json.GetProperty("fileName").GetString() != fileName ||
+    json.GetProperty("size").GetInt64() != new FileInfo(msi).Length ||
+    !string.Equals(json.GetProperty("sha256").GetString(), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(msi))),
+        StringComparison.OrdinalIgnoreCase))
+    throw new InvalidDataException("Incorrect release manifest.");
+using (var database = new MsiDatabase(msi))
+{
+    if (database.Rows("File", "Version", "Language").Any(r => r[0].Length > 0 && r[1].Length == 0))
+        throw new InvalidDataException("A versioned executable has no language.");
+    var actions = database.Rows("InstallExecuteSequence", "Action", "Sequence")
+        .ToDictionary(r => r[0], r => int.Parse(r[1]));
+    if (actions["FindRelatedProducts"] >= actions["AppSearch"] ||
+        actions["InstallInitialize"] >= actions["RemoveExistingProducts"] ||
+        actions["RemoveExistingProducts"] >= actions["ProcessComponents"] ||
+        actions["AppSearch"] >= actions["LaunchConditions"] ||
+        actions["LaunchConditions"] >= actions["InstallInitialize"] ||
+        actions["InstallFiles"] >= actions["InstallFinalize"] ||
+        database.Rows("_Tables", "Name").Any(r => r[0] == "CustomAction") ||
+        !database.Rows("LaunchCondition", "Condition").Any(r => r[0].Contains("RollbackDisabled")))
+        throw new InvalidDataException("Unsafe major-upgrade transaction.");
+    var required = database.Rows("Signature", "Signature", "FileName").ToDictionary(r => r[0], r => r[1]);
+    var runtime = new HashSet<string>(["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]);
+    var folders = database.Rows("DrLocator", "Signature_", "Path", "Depth").ToArray();
+    var registry = database.Rows("RegLocator", "Signature_", "Root", "Key", "Name", "Type").ToArray();
+    var webView = registry.Where(r => r[3] == "pv").ToArray();
+    var search = database.Rows("AppSearch", "Property", "Signature_").ToDictionary(r => r[1], r => r[0]);
+    var conditions = database.Rows("LaunchCondition", "Condition").Select(r => r[0]).ToArray();
+    if (!runtime.SetEquals(required.Values) || folders.Length != 4 ||
+        folders.Any(r => !required.ContainsKey(r[0]) || r[1] != "[System64Folder]" || r[2] != "0") ||
+        !webView.Select(r => r[1]).ToHashSet().SetEquals(["1", "2"]) || webView.Any(r =>
+            !r[2].EndsWith(@"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", StringComparison.Ordinal)
+            || r[4] != "2" || !search.ContainsKey(r[0])) ||
+        !required.Keys.All(search.ContainsKey) || search.Count != 8 ||
+        search.Values.Any(name => !conditions.Any(condition => condition.Contains(name, StringComparison.Ordinal))) ||
+        conditions.Any(c => !c.StartsWith("Installed OR ", StringComparison.Ordinal)))
+        throw new InvalidDataException("Incomplete native dependency checks or blocked uninstall.");
+    var identity = registry.Where(r => r[1] == "2" && r[4] == "18" &&
+        r[2] == @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[INFINITE_OLDER]")
+        .ToDictionary(r => r[3], r => search[r[0]]);
+    const string expected = "(NOT (INFINITE_OLDER >< \";\") AND IG_PREVIOUS_NAME = \"InfiniteGpu\" " +
+        "AND IG_PREVIOUS_PUBLISHER = \"Scalerize\")";
+    var checks = database.Rows("InstallExecuteSequence", "Action", "Condition").ToDictionary(r => r[0], r => r[1]);
+    if (identity.GetValueOrDefault("DisplayName") != "IG_PREVIOUS_NAME" ||
+        identity.GetValueOrDefault("Publisher") != "IG_PREVIOUS_PUBLISHER" ||
+        !conditions.Contains("Installed OR NOT INFINITE_OLDER OR " + expected) ||
+        checks["RemoveExistingProducts"] != "NOT Installed AND INFINITE_OLDER AND " + expected ||
+        checks["MigrateFeatureStates"] != checks["RemoveExistingProducts"])
+        throw new InvalidDataException("An ambiguous related product could be removed during an upgrade.");
+    var upgrade = database.Rows("Upgrade", "VersionMin", "VersionMax", "Attributes", "ActionProperty")
+        .ToDictionary(r => r[3]);
+    if (upgrade["INFINITE_OLDER"][1] != "1.1.0" || upgrade["INFINITE_OLDER"][2] != "1" ||
+        upgrade["INFINITE_NEWER"][0] != "1.1.0" || upgrade["INFINITE_NEWER"][2] != "258")
+        throw new InvalidDataException("Invalid upgrade and downgrade boundaries.");
+    var entry = database.Rows("Registry", "Key", "Value").Single(r => r[0] == @"infinitegpu\shell\open\command");
+    if (entry[1] != "\"[#MainExe]\" \"%1\"" ||
+        database.Rows("Shortcut", "Component_", "Target").Count(r =>
+            r[0] == "MainExeComponent" && r[1] == "ProductFeature") != 2)
+        throw new InvalidDataException("Invalid integration with the Windows shell.");
+}
+RestrictedSessionChecks.Run(msi);
+var plan = reader.Read(publish);
+var split = plan with { Cabinets = PackageSource.Split(plan.Files, limit: 8192) };
+if (split.Cabinets.Count < 2) throw new InvalidDataException("The split cabinet fixture is ineffective.");
+string multiple = Path.Combine(temporary.Root, "multi.msi");
+windows.Build(split, multiple);
+windows.Verify(split, multiple, previous);
+
+// Model a self-contained publication with many assemblies, localized resources and repeated leaf names.
+string many = Directory.CreateDirectory(Path.Combine(publish, "many-files")).FullName;
+for (int group = 0; group < 32; group++)
+{
+    string folder = Directory.CreateDirectory(Path.Combine(many, $"Resources {group:D2}")).FullName;
+    for (int file = 0; file < 65; file++)
+        File.WriteAllText(Path.Combine(folder, $"assembly.{file:D3}.resources"), $"{group}/{file}");
+}
+string largeMsi = Path.Combine(temporary.Root, "many.msi");
+var largePlan = reader.Read(publish);
+if (largePlan.Files.Count != 2087 || largePlan.Cabinets.Count != 2)
+    throw new InvalidDataException("A publication or cabinet omitted files.");
+windows.Build(largePlan, largeMsi);
+windows.Verify(largePlan, largeMsi, previous);
+Directory.Move(many, Path.Combine(temporary.Root, "saved-files"));
+Console.WriteLine("Verified 2087 files in two embedded cabinets.");
+
+ExpectFailure(() => service.Build(publish, release, previous));
+ExpectFailure(() => service.Build(publish, Path.Combine(publish, "output"), previous));
+ExpectFailure(() => service.Verify(publish, msi, msi));
+string rejected = Path.Combine(temporary.Root, "rejected");
+ExpectFailure(() => service.Build(publish, rejected, msi));
+if (Directory.Exists(rejected)) throw new IOException("An invalid build left a release behind.");
+ExpectFailure(() => Product.ValidateVersion(new Version(1, 0, 16, 1), Product.LastLegacy));
+ExpectFailure(() => Product.ValidateVersion(new Version(1, 0, 15, 0), Product.LastLegacy));
+ExpectFailure(() => Product.ValidateVersion(new Version(256, 1, 0, 0), Product.LastLegacy));
+foreach (string name in new[] { "local.PFX", ".env", ".env.local", "secrets.json", "export.bacpac" })
+{
+    string fixture = Path.Combine(publish, "Assets", name);
+    File.WriteAllText(fixture, "synthetic fixture");
+    ExpectFailure(() => reader.Read(publish));
+    File.Delete(fixture);
+}
+string legacy = Path.Combine(publish, Product.LegacyExecutable);
+File.Copy(app, legacy);
+ExpectFailure(() => reader.Read(publish));
+File.Delete(app);
+var renamed = reader.Read(publish);
+if (renamed.Files.Single(f => f.Id == "MainExe").ComponentCode != Product.LegacyMainCode)
+    throw new InvalidDataException("Legacy executable identity changed.");
+File.Move(legacy, app);
+string metadata = File.ReadAllText(manifest);
+File.WriteAllText(manifest, metadata.Replace("{", "{\"version\":\"1.1.0.0\",", StringComparison.Ordinal));
+ExpectFailure(() => service.Verify(publish, msi, previous));
+File.WriteAllText(manifest, metadata);
+string data = File.ReadAllText(unicode);
+File.WriteAllText(unicode, data.Replace("Payload", "PAYLOAD", StringComparison.Ordinal));
+ExpectFailure(() => service.Verify(publish, msi, previous));
+File.WriteAllText(unicode, data);
+File.AppendAllText(msi, "unexpected trailing data");
+ExpectFailure(() => service.Verify(publish, msi, previous));
+Console.WriteLine("Passed native MSI structure, rollback ordering, cabinet extraction, Unicode, path and integrity checks.");
+
+static void ExpectFailure(Action action)
+{
+    try { action(); }
+    catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or JsonException) { return; }
+    throw new InvalidOperationException("The invalid fixture was accepted.");
+}

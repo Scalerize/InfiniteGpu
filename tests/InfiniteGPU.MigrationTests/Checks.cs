@@ -1,0 +1,66 @@
+namespace InfiniteGPU.MigrationTests;
+
+internal static class Checks
+{
+    internal static async Task ReleaseAsync(LocalCatalog db, CancellationToken ct)
+    {
+        await using var connection = await db.ConnectAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE SubmissionSha256 IS NOT NULL OR ResourceSafetyFactor <> 0.80)
+                THROW 51501, 'Unexpected legacy task fingerprint or safety factor.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Subtasks WHERE Cooperative <> 0 OR PreferredDeviceId IS NOT NULL)
+                THROW 51502, 'Legacy work acquired cooperative flags.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.ExecutionPlans WHERE CompilerLeaseId IS NOT NULL OR SubmissionSha256 IS NOT NULL)
+                THROW 51503, 'Legacy plans changed owners.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Payments WHERE RefundedAmount <> 0)
+                THROW 51504, 'Legacy payment refund was invented.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Settlements WHERE FundingTransferId IS NOT NULL OR ConnectedAccountId IS NOT NULL
+                OR ReservedAtUtc IS NOT NULL OR ReleasedAtUtc IS NOT NULL)
+                THROW 51505, 'Legacy settlement was incorrectly reserved or marked funded.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Devices WHERE ProtocolVersion <> 0 OR SupportsLanguage <> 0
+                OR LanguageCacheBytes <> 0 OR LanguageMemoryBytes <> 0 OR MemoryBandwidthGBps IS NOT NULL)
+                THROW 51506, 'Legacy device declared unreported capabilities.', 1;
+            IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE is_disabled = 1 OR is_not_trusted = 1)
+                THROW 51507, 'A foreign key is disabled or not trusted.', 1;
+            IF EXISTS (
+                SELECT expected.tableName, expected.indexName
+                FROM (VALUES
+                    (N'Subtasks', N'IX_Subtasks_ExecutionStageId_BatchGroupId_ShardIndex'),
+                    (N'ExecutionLeases', N'IX_ExecutionLeases_SubtaskId'),
+                    (N'Payments', N'IX_Payments_StripeId'),
+                    (N'Settlements', N'IX_Settlements_StripeTransferId'),
+                    (N'Settlements', N'IX_Settlements_FundingTransferId')
+                ) AS expected(tableName, indexName)
+                EXCEPT
+                SELECT OBJECT_NAME(object_id), name FROM sys.indexes
+                    WHERE is_unique = 1 AND is_disabled = 0 AND has_filter = 1
+            ) THROW 51508, 'One or more filtered unique indexes are missing.', 1;
+            IF COL_LENGTH('dbo.Tasks', 'SubmissionSha256') <> 128
+                THROW 51509, 'Unexpected task fingerprint width.', 1;
+            """;
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task IndexEnforcementAsync(LocalCatalog db, CancellationToken ct)
+    {
+        // This column is new. Historical rows are all null, so verify uniqueness by transactional insert.
+        await using var connection = await db.ConnectAsync(ct);
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            INSERT dbo.Settlements (Id, UserId, Amount, Status, BankAccountDetails, FundingTransferId)
+                VALUES (NEWID(), N'legacy-provider', 31, 0, N'', N'tr_synthetic'),
+                       (NEWID(), N'legacy-requester', 32, 0, N'', N'tr_synthetic');
+            """;
+        try
+        {
+            await command.ExecuteNonQueryAsync(ct);
+            throw new InvalidOperationException("The same funding transfer was accepted twice.");
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 &&
+            ex.Message.Contains("IX_Settlements_FundingTransferId", StringComparison.Ordinal)) { }
+        await tx.RollbackAsync(ct);
+    }
+}

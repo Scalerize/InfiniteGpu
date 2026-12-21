@@ -1,0 +1,320 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Google.Protobuf;
+using InfiniteGPU.Desktop.Services;
+using InfiniteGPU.Desktop.Services.Inference;
+using InfiniteGPU.Desktop.Services.Isolation;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
+using Onnx;
+
+namespace InfiniteGPU.IsolationTests;
+
+internal static class Program
+{
+    private static ExecutionSettings Settings() => new()
+    {
+        MaxArtifactMiB = 64, MaxInputMiB = 32, TransferSeconds = 20,
+        MaxSessionModelMiB = 32, SessionIdleSeconds = 30, DirectMlAdapterIndex = -2
+    };
+
+    private static NamedOnnxValue Feed<T>(string name, T[] data, params int[] shape)
+        => NamedOnnxValue.CreateFromTensor(name, new DenseTensor<T>(data, shape));
+
+    private static void Check(bool success, string detail)
+    {
+        if (!success) throw new InvalidOperationException(detail);
+    }
+
+    private static async Task Reject<T>(Func<Task> run) where T : Exception
+    {
+        try { await run(); }
+        catch (T) { return; }
+        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+    }
+
+    private static async Task Main(string[] args)
+    {
+        RequireCleanStart();
+        VerifyFileHandles();
+        if (args.Contains("--launch-only")) return;
+        OrtEnv.Instance().DisableTelemetryEvents();
+        if (args.Contains("--sandbox-smoke"))
+        {
+            await VerifyAccelerator(false);
+            if (args.Contains("--gpu")) await VerifyAccelerator(true);
+            return;
+        }
+        await VerifyLifecycle();
+        await VerifyTermination();
+        await VerifyAdmission();
+        await VerifyAccelerator(false);
+        if (args.Contains("--gpu")) await VerifyAccelerator(true);
+        if (args.Contains("--bert")) await VerifyBert(args.Contains("--gpu"));
+        Console.WriteLine("PASS bounded Windows ONNX host.");
+    }
+
+    private static void RequireCleanStart()
+    {
+        const string marker = "INFINITEGPU_DUMMY_TOKEN";
+        const string setting = "INFINITEGPU_Training__IntraOpThreads";
+        string? previous = Environment.GetEnvironmentVariable(setting);
+        Environment.SetEnvironmentVariable(marker, "test-only-marker");
+        try
+        {
+            Environment.SetEnvironmentVariable(setting, "002");
+            string[] folders = ["SystemRoot", "WINDIR", "TMP", "TEMP", "ProgramFiles", "ProgramFiles(x86)"];
+            string[] allowed = [.. folders, "DOTNET_EnableDiagnostics"];
+            var launch = InferenceProcess.StartInfo();
+            Check(launch.Environment.Keys.All(allowed.Contains) && launch.Environment["DOTNET_EnableDiagnostics"] == "0" &&
+                launch.ArgumentList.SequenceEqual(["--pipe"]) && launch.RedirectStandardInput && launch.RedirectStandardOutput &&
+                launch.RedirectStandardError && !launch.UseShellExecute && launch.CreateNoWindow, "Host state leaked to worker.");
+            var training = new ProcessStartInfo();
+            WorkerEnvironment.Configure(training, training: true);
+            string[] limits = [setting, "INFINITEGPU_Training__MaxTensors", "INFINITEGPU_Training__MaxBatchBytes",
+                "INFINITEGPU_Training__MaxJobMinutes"];
+            Check(training.Environment.Keys.All(key => allowed.Contains(key) || limits.Contains(key)) &&
+                training.Environment[setting] == "2" && training.Environment["TEMP"] == Path.GetTempPath(),
+                "Unexpected training environment.");
+            Environment.SetEnvironmentVariable(setting, "test-only-marker");
+            try { WorkerEnvironment.Configure(training, training: true); }
+            catch (InvalidOperationException error) when (!error.Message.Contains("test-only-marker", StringComparison.Ordinal))
+            {
+                Console.WriteLine("PASS child environment allowlists and training configuration validation.");
+                return;
+            }
+            throw new InvalidOperationException("Non-numeric training configuration propagated.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(marker, null);
+            Environment.SetEnvironmentVariable(setting, previous);
+        }
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetHandleInformation(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out uint flags);
+
+    private static void VerifyFileHandles()
+    {
+        const uint inheritable = 1;
+        foreach (var sharing in new[] { FileShare.None, FileShare.Read, FileShare.Read | FileShare.Delete })
+        {
+            string path = Path.Combine(Path.GetTempPath(), $"InfiniteGPU-Handle-{Guid.NewGuid():N}.tmp");
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, sharing, 1,
+                       FileOptions.Asynchronous | FileOptions.DeleteOnClose))
+                Check(GetHandleInformation(stream.SafeFileHandle, out uint flags) && (flags & inheritable) == 0,
+                    "The ONNX file sharing mode produced an inheritable handle.");
+            Check(!File.Exists(path), "Temporary test file remains.");
+        }
+        Console.WriteLine("PASS non-inheritable model and checkpoint file sharing modes.");
+    }
+
+    private static string VerifyProfile(string? path)
+    {
+        string host = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        Check(path != null && Path.IsPathFullyQualified(path) && Directory.Exists(path) &&
+            !Path.TrimEndingDirectorySeparator(path).Equals(host, StringComparison.OrdinalIgnoreCase),
+            "The worker must have a private AppContainer temporary directory.");
+        return path!;
+    }
+
+    private static void VerifyRemoved(string path)
+    {
+        // The idle timer detaches the cache entry before it waits for process exit.
+        var profile = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+        Check(SpinWait.SpinUntil(() => !Directory.Exists(path) && !Directory.Exists(profile), TimeSpan.FromSeconds(5)),
+            "AppContainer temporary storage survived worker disposal.");
+    }
+
+    private static void VerifyImageRemoved(string path)
+    {
+        string? source = Path.GetDirectoryName(InferenceProcess.StartInfo().FileName);
+        if (string.Equals(source, path, StringComparison.OrdinalIgnoreCase)) return;
+        Check(!Directory.Exists(path), "Temporary ONNX runtime copy survived worker disposal.");
+    }
+
+    private static async Task VerifyLifecycle()
+    {
+        var settings = Settings();
+        using var pool = new InferenceWorkerPool(settings);
+        var task = Guid.NewGuid();
+        var model = InferenceDevices.ProbeModel();
+        var hash = SHA256.HashData(model);
+        NamedOnnxValue[] feeds = [Feed("x", new float[] { 1, 2, 3, 4 }, 2, 2)];
+        Task<OnnxInferenceResult> Execute(Guid? owner, CancellationToken token = default) =>
+            pool.ExecuteAsync(model, feeds, owner, hash, WorkerDevice.Cpu, 4096, token);
+        var first = await Execute(task);
+        Check(first.Device == "cpu" && ((float[])first.Outputs.Single().Data!).SequenceEqual([7f, 10, 15, 22]), "Incorrect CPU result.");
+        int firstPid = pool.ActiveId ?? throw new InvalidOperationException("No child process.");
+        string firstDirectory = VerifyProfile(pool.ActiveTempDirectory);
+        Check(firstPid != Environment.ProcessId, "CPU ran inside the host.");
+        using var child = Process.GetProcessById(firstPid);
+        var clock = Stopwatch.StartNew();
+        var second = await Execute(task);
+        Check(second.Device == "cpu" && pool.ActiveId == firstPid && pool.Starts == 1 && pool.Reuses == 1, "Session not reused.");
+        Console.WriteLine($"PASS isolated CPU, process reused, warm 2x2 round trip {clock.Elapsed.TotalMilliseconds:F3} ms.");
+        var addition = ModelProto.Parser.ParseFrom(model);
+        addition.Graph.Node[0].OpType = "Add";
+        var changed = await pool.ExecuteAsync(addition.ToByteArray(), feeds, task, null, WorkerDevice.Cpu, 8192, default);
+        Check(pool.ActiveId == firstPid && pool.Replacements == 1 && pool.Reuses == 1 &&
+            ((float[])changed.Outputs.Single().Data!).SequenceEqual([2f, 4, 6, 8]), "Model replacement failed.");
+        var restored = await Execute(task);
+        Check(pool.ActiveId == firstPid && pool.Replacements == 2 && pool.Starts == 1 &&
+            ((float[])restored.Outputs.Single().Data!).SequenceEqual([7f, 10, 15, 22]), "Previous graph leaked into a different stage.");
+        Check(pool.ActiveTempDirectory == firstDirectory, "A graph replacement changed its task-scoped AppContainer.");
+        await Execute(Guid.NewGuid());
+        Check(pool.Starts == 2 && pool.ActiveId != firstPid && child.WaitForExit(3000), "Session reused across tasks.");
+        string nextDirectory = VerifyProfile(pool.ActiveTempDirectory);
+        Check(nextDirectory != firstDirectory, "AppContainer profile was shared between tasks.");
+        VerifyRemoved(firstDirectory);
+        pool.Release(cancelActive: true);
+        Check(pool.ActiveId == null, "Idle worker was not released.");
+        VerifyRemoved(nextDirectory);
+        await Execute(null);
+        Check(pool.ActiveId == null && pool.Starts == 3, "An anonymous task retained state.");
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Reject<OperationCanceledException>(() => Execute(task, cancel.Token));
+        Check(pool.Starts == 3, "Cancelled task started a process.");
+        Console.WriteLine("PASS clean environment, task scope, release, cancellation.");
+    }
+
+    private static async Task VerifyTermination()
+    {
+        var settings = Settings();
+        settings.SessionIdleSeconds = 1;
+        using var pool = new InferenceWorkerPool(settings);
+        var budget = pool.Budget(4096, false);
+        var model = InferenceDevices.ProbeModel();
+        NamedOnnxValue[] feeds = [Feed("x", new float[4], 2, 2)];
+        string directory, image;
+        using (var child = new InferenceProcess(WorkerDevice.Cpu, budget))
+        using (var process = Process.GetProcessById(child.Id))
+        {
+            directory = VerifyProfile(child.TempDirectory);
+            image = child.ImageDirectory;
+            await Reject<TimeoutException>(() => child.ExecuteAsync(model, feeds, TimeSpan.FromTicks(1), default));
+            Check(process.WaitForExit(3000), "Worker outlived its deadline.");
+        }
+        VerifyRemoved(directory);
+        VerifyImageRemoved(image);
+        using (var child = new InferenceProcess(WorkerDevice.Cpu, budget))
+        using (var process = Process.GetProcessById(child.Id))
+        using (var cancel = new CancellationTokenSource())
+        {
+            directory = VerifyProfile(child.TempDirectory);
+            image = child.ImageDirectory;
+            var pending = child.ExecuteAsync(model, feeds, TimeSpan.FromSeconds(20), cancel.Token);
+            cancel.Cancel();
+            await Reject<OperationCanceledException>(() => pending);
+            Check(process.WaitForExit(3000), "Worker survived cancellation.");
+        }
+        VerifyRemoved(directory);
+        VerifyImageRemoved(image);
+        await pool.ExecuteAsync(model, feeds, Guid.NewGuid(), null, WorkerDevice.Cpu, 4096, default);
+        directory = VerifyProfile(pool.ActiveTempDirectory);
+        using var idle = Process.GetProcessById(pool.ActiveId!.Value);
+        Check(idle.WaitForExit(5000) && pool.ActiveId == null, "Idle worker was retained.");
+        VerifyRemoved(directory);
+        Console.WriteLine("PASS native process termination and AppContainer cleanup on deadline, cancellation and idle expiration.");
+    }
+
+    private static async Task VerifyAdmission()
+    {
+        var settings = Settings();
+        using var pool = new InferenceWorkerPool(settings);
+        var model = ModelProto.Parser.ParseFrom(InferenceDevices.ProbeModel());
+        NamedOnnxValue[] feeds = [Feed("x", new float[4], 2, 2)];
+        Task<OnnxInferenceResult> Run(long budget = 8192) => pool.ExecuteAsync(model.ToByteArray(), feeds,
+            Guid.NewGuid(), null, WorkerDevice.Cpu, budget, default);
+        await Reject<InsufficientMemoryException>(() => Run(32));
+        Check(pool.Starts == 0, "Ineligible stage created a process.");
+        model.Graph.Initializer.Add(new TensorProto
+        {
+            Name = "data", DataType = 1, Dims = { 1 }, DataLocation = TensorProto.Types.DataLocation.External,
+            ExternalData = { new StringStringEntryProto { Key = "location", Value = "unused.bin" } }
+        });
+        await Reject<NotSupportedException>(() => Run());
+        Check(pool.ActiveId == null, "Rejected worker was retained.");
+        model.Graph.Initializer.Clear();
+        model.Graph.Node[0].Domain = "local.test";
+        await Reject<NotSupportedException>(() => Run());
+        model.Graph.Node[0].Domain = string.Empty;
+        var recovered = await Run();
+        Check(recovered.Device == "cpu" && pool.Starts == 3, "Could not recover after rejection.");
+        Console.WriteLine("PASS reservation, external data rejection, unsupported operator and clean restart.");
+    }
+
+    private static async Task VerifyAccelerator(bool require)
+    {
+        var settings = Settings();
+        using var runtime = new OnnxRuntimeService(settings);
+        var model = InferenceDevices.ProbeModel();
+        NamedOnnxValue[] feeds = [Feed("x", new float[] { 1, 2, 3, 4 }, 2, 2)];
+        var task = Guid.NewGuid();
+        var result = await runtime.ExecuteOnnxModelAsync(model, feeds, taskId: task, allowGpu: require,
+            requireAccelerator: require, memoryBudgetBytes: 65536);
+        Check(result.Device == (require ? "gpu" : "cpu") && ((float[])result.Outputs.Single().Data!).SequenceEqual([7f, 10, 15, 22]),
+            "Reserved accelerator was not used.");
+        if (require && !runtime.IsNpuReady)
+            await Reject<NotSupportedException>(() => runtime.ExecuteOnnxModelAsync(model, feeds, taskId: task,
+                allowNpu: true, requireAccelerator: true));
+        Console.WriteLine($"PASS AppContainer ONNX on {result.Device}, reservation and MatMul verified.");
+    }
+
+    private static async Task VerifyBert(bool gpu)
+    {
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "InfiniteGPU", "PartitionTests", "bert.onnx");
+        if (new FileInfo(path).Length != 449599) throw new InvalidDataException("BERT size mismatch.");
+        var model = File.ReadAllBytes(path);
+        var digest = SHA256.HashData(model);
+        Check(Convert.ToHexStringLower(digest) == "083459756ab4f6e37a2ebbd0c9ab4cebbda7638d2015958dd2a7ac9047588f93",
+            "BERT digest mismatch.");
+        NamedOnnxValue[] values = [
+            Feed("input_ids", new long[] { 2, 34, 52, 17, 66, 3 }, 1, 6),
+            Feed("attention_mask", new long[] { 1, 1, 1, 1, 1, 1 }, 1, 6),
+            Feed("token_type_ids", new long[6], 1, 6)];
+        using var runtime = new OnnxRuntimeService(Settings());
+        var task = Guid.NewGuid();
+        async Task<OnnxInferenceResult> Measure(bool accelerated)
+        {
+            Task<OnnxInferenceResult> Run() => runtime.ExecuteOnnxModelAsync(model, values,
+                taskId: task, allowGpu: accelerated, requireAccelerator: accelerated, verifiedHash: digest);
+            int reuse = runtime.InferenceStatistics.Reuses;
+            long first = Stopwatch.GetTimestamp();
+            var result = await Run();
+            double cold = Stopwatch.GetElapsedTime(first).TotalMilliseconds;
+            await Run();
+            double[] times = new double[9];
+            for (int pass = 0; pass < times.Length; pass++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                result = await Run();
+                times[pass] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            }
+            Array.Sort(times);
+            var stats = runtime.InferenceStatistics;
+            Check(stats.Reuses == reuse + 10, "A warm call recreated the isolated session.");
+            long last = Stopwatch.GetTimestamp();
+            runtime.ReleaseCachedSession();
+            double cleanup = Stopwatch.GetElapsedTime(last).TotalMilliseconds;
+            Check(runtime.InferenceStatistics.ResidentBytes == 0, "Isolated worker survived explicit release.");
+            Console.WriteLine($"PASS BERT AppContainer {result.Device}: cold {cold:F1} ms, warm p50 {times[4]:F3} ms including IPC, " +
+                $"worker RSS {stats.ResidentBytes / 1048576d:F1} MiB, release {cleanup:F1} ms.");
+            return result;
+        }
+        var reference = await Measure(false);
+        if (!gpu) return;
+        var candidate = await Measure(true);
+        var actual = (float[])candidate.Outputs.Single().Data!;
+        var expected = (float[])reference.Outputs.Single().Data!;
+        double error = actual.Zip(expected, (l, r) => Math.Abs(l-r)).Max();
+        Check(candidate.Device == (gpu ? "gpu" : "cpu") && actual.Length == 192 && expected.Length == 192 && error < 1e-4,
+            "BERT mismatch.");
+        Console.WriteLine($"PASS isolated BERT on {candidate.Device}, 192 values, max absolute error {error:G4}.");
+    }
+}

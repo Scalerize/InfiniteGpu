@@ -1,0 +1,43 @@
+{
+  "Frontend": {
+    "AllowedOrigins": [
+      "https://ui.example.invalid"
+    ],
+    "NetworkStatsOrigins": [
+      "https://metrics.example.invalid"
+    ]
+  },
+  "Inference": {
+    "MaxWaitSeconds": 60,
+    "MaxWaiters": 8,
+    "MaxBodyMiB": 1,
+    "MaxBinaryFiles": 2,
+    "MaxQueuedPerTask": 1024,
+    "MaxConcurrentRequests": 8
+  },
+  "Language": {
+    "MaxWorkers": 4,
+    "MaxSessions": 2,
+    "MaxPromptBytes": 2048,
+    "MaxContext": 512,
+    "ChunkTokens": 16,
+    "MaxNewTokens": 32,
+    "MaxTrainingSteps": 16,
+    "MaxSequencesPerStep": 4,
+    "TrainingConcurrency": 1,
+    "MaxDatasetMiB": 1,
+    "MaxAdapterRank": 4,
+    "MaxRelayMiB": 0,
+    "MaxHourlyRelayMiB": 0,
+    "FrameMiB": 1,
+    "ConnectSeconds": 10,
+    "StartupSeconds": 30,
+    "WorkSeconds": 30,
+    "IdleSeconds": 10,
+    "ModelLookupSeconds": 3,
+    "FallbackWorkerMiB": 1024,
+    "OfferLimit": 16,
+    "MaxProfileAgeMinutes": 5,
+    "MetadataCacheEntries": 8
+  }
+}

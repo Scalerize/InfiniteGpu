@@ -1,10 +1,12 @@
+import { SummaryCard } from "../../../shared/components/SummaryCard";
+import { Message } from "../../../shared/components/Message";
+import { ProgressBar } from "../../../shared/components/ProgressBar";
 import { type JSX, useCallback, useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
   Clock,
   Copy,
-  FileDown,
   FolderTree,
   Loader2,
   Plus,
@@ -18,17 +20,23 @@ import { SubtasksDialog } from "./SubtasksDialog";
 import { DataTable } from "../../../shared/components/DataTable";
 import { useMyTasksQuery } from "../queries/useMyTasksQuery";
 import { cancelTask } from "../api";
-import { appQueryClient } from "../../../shared/providers/queryClient";
-import { invalidateMyTasksQueryKey } from "../queries/useMyTasksQuery";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useAuthStore } from "../../auth/stores/authStore";
+import { requestKeys } from "../queries/pages";
+import { useTaskActivity } from "../queries/useTaskActivity";
+import { taskCost, formatDuration } from "../../../shared/utils/taskDisplay";
+import { PageActions } from "../../../shared/components/PageActions";
+import { ArtifactDownload } from "./ArtifactDownload";
+import { artifactName, languageModel } from "../artifacts";
+import { livePercent } from "../workResults";
+import { progressPercent } from "../taskActivity";
+import type { AdapterSource } from "../types";
+import type { Mode } from "../requestDraft";
+import { hasFinished } from "../taskStatus";
 import type { RequestorTaskDto } from "../types";
 import { RequestorTaskStatus, RequestorTaskType } from "../types";
 import { getRelativeTime } from "../../../shared/utils/dateTime";
-
-const ACTIVE_REQUEST_STATUSES: RequestorTaskStatus[] = [
-  RequestorTaskStatus.Pending,
-  RequestorTaskStatus.Assigned,
-  RequestorTaskStatus.InProgress,
-];
+import "./request-history.css";
 
 const STATUS_BADGE_BY_STATUS: Record<
   RequestorTaskStatus,
@@ -52,7 +60,7 @@ const STATUS_BADGE_BY_STATUS: Record<
     bg: "bg-indigo-50 dark:bg-indigo-950/50",
     text: "text-indigo-600 dark:text-indigo-400",
     ring: "ring-indigo-100 dark:ring-indigo-900",
-    icon: <Loader2 className="h-3.5 w-3.5 animate-spin" />,
+    icon: <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />,
     label: "In progress",
   },
   [RequestorTaskStatus.Completed]: {
@@ -71,112 +79,105 @@ const STATUS_BADGE_BY_STATUS: Record<
   },
 };
 
-const resolveBadgeForStatus = (status: RequestorTaskStatus) =>
-  status
-    ? STATUS_BADGE_BY_STATUS[status]
-    : STATUS_BADGE_BY_STATUS[RequestorTaskStatus.Pending];
-
-interface RequestRecap {
-  id: string;
-  label: string;
-  onnxFileName: string;
-  onnxDownloadUrl: string;
-  status: RequestorTaskStatus;
-  startedAtUtc: string;
-  startedAtLabel: string;
-  duration: string;
-  subtaskCount: number;
-  cost: number;
-  fillBindingsViaApi: boolean;
-}
-
 const TASK_TYPE_LABEL: Record<RequestorTaskType, string> = {
   [RequestorTaskType.Train]: "Training",
   [RequestorTaskType.Inference]: "Inference",
 };
 
-const EURO_FORMATTER = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "EUR",
-});
 
-const formatCurrency = (value: number) =>
-  EURO_FORMATTER.format(Number.isFinite(value) ? value : 0);
+function taskLabel(task: RequestorTaskDto) {
+  return task.name?.trim() || languageModel(task.modelUrl)?.model || `${TASK_TYPE_LABEL[task.type]} workload`;
+}
 
-const parseDate = (iso: string) => {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null : date;
-};
+function RequestState({ task }: { task: RequestorTaskDto }) {
+  const { bg, text, ring, icon, label } = STATUS_BADGE_BY_STATUS[task.status];
+  return (
+    <div className="space-y-2">
+      <span className={`text-nowrap inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${bg} ${text} ring-1 ${ring}`}>
+        {icon}{label}
+      </span>
+      {!hasFinished(task.status) && <LiveStatus task={task} />}
+    </div>
+  );
+}
 
-const formatDurationFromSeconds = (durationSeconds: number) => {
-  const totalSeconds = Math.max(0, Math.floor(durationSeconds));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
+function LiveStatus({ task }: { task: RequestorTaskDto }) {
+  const activity = useTaskActivity(task.id);
+  const latest = activity?.language;
+  const single = task.subtasksCount === 1 && activity ? Object.values(activity.steps)[0]?.percent : undefined;
+  const percent = progressPercent(livePercent(task, latest ? 100 * latest.completed / latest.total : single));
+  if (!percent && !latest && task.status === "Pending") return null;
+  return (
+    <div className="space-y-1 whitespace-nowrap text-xs tabular-nums text-slate-600 dark:text-slate-300">
+      <div className="flex items-center gap-2">
+        <ProgressBar label="Request progress" value={percent} className="h-1.5 w-16" />
+        {percent}%
+      </div>
+      {latest && <p>{latest.completed}/{latest.total} {latest.phase === "training" ? "steps" : "tokens"}</p>}
+      {latest?.loss != null && <p>Loss {latest.loss.toPrecision(4)}</p>}
+    </div>
+  );
+}
 
-  if (hours > 0) {
-    return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
-  }
-
-  if (minutes > 0) {
-    return `${minutes}m ${seconds.toString().padStart(2, "0")}s`;
-  }
-
-  return `${seconds}s`;
-};
-
-const formatStartedAtLabel = (iso: string) => {
-  return parseDate(iso) ? getRelativeTime(iso) : "—";
-};
-
-const resolveArtifactName = (url: string) => {
-  if (!url) {
-    return "Artifact";
-  }
-
-  try {
-    const parsed = new URL(url);
-    const segments = parsed.pathname.split("/").filter(Boolean);
-    const lastSegment = decodeURIComponent(segments.at(-1) ?? "");
-    return lastSegment || "Artifact";
-  } catch {
-    const sanitized = url.split("?")[0];
-    const segments = sanitized.split("/").filter(Boolean);
-    return decodeURIComponent((segments.at(-1) ?? sanitized) || "Artifact");
-  }
-};
-
-const formatTaskLabel = (task: RequestorTaskDto) => {
-  if (task.name && task.name.trim().length > 0) {
-    return task.name.trim();
-  }
-
-  const baseLabel = TASK_TYPE_LABEL[task.type] ?? "Workload";
-  return `${baseLabel} workload`;
-};
-
+function StopTask({ task }: { task: RequestorTaskDto }) {
+  const [confirm, setConfirm] = useState(false);
+  const owner = useAuthStore(state => state.user?.id) ?? "";
+  const queries = useQueryClient();
+  const cancel = useMutation({
+    mutationFn: () => cancelTask(task.id),
+    retry: false,
+    networkMode: "always",
+    onSuccess: async () => {
+      await Promise.all([
+        queries.invalidateQueries({ queryKey: requestKeys.account(owner) }),
+        queries.invalidateQueries({ queryKey: requestKeys.work(owner, task.id) }),
+      ]);
+    },
+  });
+  return (
+    <div className="space-y-1">
+      <button type="button" disabled={cancel.isPending}
+        onClick={() => confirm ? cancel.mutate() : setConfirm(true)}
+        className="inline-flex items-center gap-1.5 text-nowrap rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-800 dark:text-rose-400">
+        <Square className="h-3.5 w-3.5" />
+        {cancel.isPending ? "Stopping…" : confirm ? "Confirm stop" : "Stop task"}
+      </button>
+      {confirm && !cancel.isPending && <button type="button" onClick={() => setConfirm(false)}
+        className="block w-full text-right text-xs text-slate-600 dark:text-slate-300">Keep running</button>}
+      {cancel.isError && <Message variant="danger" compact className="max-w-44">Couldn’t stop the task.</Message>}
+    </div>
+  );
+}
 const CopyableId = ({ id }: { id: string }) => {
   const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const handleCopy = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
+      setFailed(false);
+      if (!navigator.clipboard) return setFailed(true);
       navigator.clipboard.writeText(id).then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
-      });
+      }).catch(() => setFailed(true));
     },
     [id]
   );
 
+  if (failed) return (
+    <input type="text" readOnly aria-label="Task ID" value={id} onFocus={event => event.target.select()}
+      className="w-full min-w-0 max-w-36 rounded border border-slate-300 bg-transparent p-1 font-mono text-xs dark:border-slate-700" />
+  );
   return (
     <button
       type="button"
       onClick={handleCopy}
-      className="inline-flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500 font-mono truncate max-w-full group/copy hover:text-slate-600 dark:hover:text-slate-300 transition-colors cursor-pointer"
-      title="Click to copy task ID"
+      className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono truncate max-w-full group/copy hover:text-slate-700 dark:hover:text-slate-300 transition-colors cursor-pointer"
+      title={id}
+      aria-label={copied ? "Task ID copied" : "Copy task ID"}
     >
-      <span className="truncate">{id}</span>
+      <span className="truncate select-text">{id.slice(0, 8)}…</span>
       {copied ? (
         <Check className="h-3 w-3 shrink-0 text-emerald-500" />
       ) : (
@@ -186,264 +187,134 @@ const CopyableId = ({ id }: { id: string }) => {
   );
 };
 
+
+interface AdapterRun {
+  adapter: AdapterSource;
+  mode: Mode;
+}
+
 export const RequestHistoryPanel = () => {
-  const [newTaskDialogOpen, setNewTaskDialogOpen] = useState(false);
-  const [subtasksDialogState, setSubtasksDialogState] = useState<{
-    open: boolean;
-    taskId: string;
-    taskLabel: string;
-  }>({ open: false, taskId: "", taskLabel: "" });
-  const { data, isLoading, isError } = useMyTasksQuery();
-
-  const handleCancelTask = useCallback(async (taskId: string) => {
-    try {
-      await cancelTask(taskId);
-      appQueryClient.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
-    } catch {
-      // Silently fail – the UI will reflect current state on next poll
-    }
-  }, []);
-
-  const requestRecaps = useMemo<RequestRecap[]>(() => {
-    if (!data) {
-      return [];
-    }
-
-    return [...data]
-      .sort(
-        (a, b) =>
-          (parseDate(b.createdAt)?.getTime() ?? 0) -
-          (parseDate(a.createdAt)?.getTime() ?? 0)
-      )
-      .map((task) => {
-        const startedAtUtc = task.createdAt;
-        return {
-          id: task.id,
-          label: formatTaskLabel(task),
-          onnxFileName: resolveArtifactName(task.modelUrl),
-          onnxDownloadUrl: task.modelUrl,
-          status: task.status,
-          startedAtUtc,
-          startedAtLabel: formatStartedAtLabel(startedAtUtc),
-          duration: formatDurationFromSeconds(task.durationSeconds ?? 0),
-          subtaskCount: task.subtasksCount,
-          cost: Number(task.estimatedCost ?? 0),
-          fillBindingsViaApi: task.fillBindingsViaApi ?? false,
-        };
-      });
+  const [newRequest, setNewRequest] = useState<AdapterRun | "new" | null>(null);
+  const [selection, select] = useState<RequestorTaskDto | null>(null);
+  const history = useMyTasksQuery();
+  const { data } = history;
+  const selected = data?.find(row => row.id === selection?.id) ?? selection;
+  const recent = useMemo(() => {
+    const rows = data ?? [];
+    const cutoff = Date.now() - 86_400_000;
+    const day = rows.filter(task => Date.parse(task.createdAt) >= cutoff);
+    const completed = day.filter(task => task.status === "Completed").length;
+    return {
+      active: rows.filter(task => !hasFinished(task.status)).length,
+      completed, count: day.length,
+      rate: day.length ? `${Math.round(completed / day.length * 100)}%` : "—",
+      cost: rows.reduce((amount, task) => amount + (task.estimatedCost || 0), 0),
+    };
   }, [data]);
 
-  const metrics = useMemo(() => {
-    const activeStatuses = new Set<RequestorTaskStatus>(
-      ACTIVE_REQUEST_STATUSES
-    );
-    const activeCount = requestRecaps.filter((recap) =>
-      activeStatuses.has(recap.status)
-    ).length;
-    const totalCost = requestRecaps.reduce((sum, recap) => sum + recap.cost, 0);
-
-    const now = Date.now();
-    const tasksInLast24h = (data ?? []).filter((task) => {
-      const created = parseDate(task.createdAt);
-      return created ? now - created.getTime() <= 86_400_000 : false;
-    });
-
-    const completedLast24h = tasksInLast24h.filter(
-      (task) => task.status === RequestorTaskStatus.Completed
-    ).length;
-
-    const successRateValue =
-      tasksInLast24h.length > 0
-        ? Math.round((completedLast24h / tasksInLast24h.length) * 100)
-        : null;
-
-    return {
-      activeLabel: (activeCount !== null ? activeCount :  "—"),
-      activeHelper:
-        activeCount > 0
-          ? "Jobs currently streaming subtasks to providers"
-          : "No active workloads",
-      successRateLabel:
-        successRateValue !== null ? `${successRateValue}%` : "0%",
-      successHelper:
-        tasksInLast24h.length > 0
-          ? `${completedLast24h}/${tasksInLast24h.length} completed in last 24h`
-          : "Awaiting workload completions",
-      projectedCostLabel: formatCurrency(totalCost),
-      projectedCostHelper:
-        requestRecaps.length > 0
-          ? "Aggregate estimated cost"
-          : "Awaiting request activity",
-    };
-  }, [data, requestRecaps]);
-
-  const tableColumns = useMemo(
-    () => [
-      {
-        key: "request",
-        header: "Request",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "max-w-xs px-6 py-4 align-top",
-        render: (request: RequestRecap) => (
-          <div className="flex flex-col gap-1">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              {request.label}
-            </span>
-            <CopyableId id={request.id} />
-          </div>
-        ),
-      },
-      {
-        key: "artifact",
-        header: "ONNX artifact",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top",
-        render: (request: RequestRecap) => {
-          const downloadAvailable =
-            typeof request.onnxDownloadUrl === "string" &&
-            request.onnxDownloadUrl.length > 0;
-
-          return (
-            <div className="flex flex-col gap-1">
-              <span className="font-medium text-slate-700 dark:text-slate-300">
-                {request.onnxFileName}
-              </span>
-              {downloadAvailable ? (
-                <a
-                  href={request.onnxDownloadUrl}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <FileDown className="h-3.5 w-3.5" />
-                  Download artifact
-                </a>
-              ) : (
-                <span className="text-xs text-slate-400 dark:text-slate-500">
-                  Download link unavailable
-                </span>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        key: "state",
-        header: "State",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top",
-        render: (request: RequestRecap) => {
-          const { bg, text, ring, icon, label } = resolveBadgeForStatus(
-            request.status
-          );
-          return (
-            <span
-              className={`text-nowrap inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${bg} ${text} ring-1 ${ring}`}
-            >
-              {icon}
-              {label}
-            </span>
-          );
-        },
-      },
-      {
-        key: "started",
-        header: "Started",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top text-sm font-medium text-slate-700 dark:text-slate-300",
-        render: (request: RequestRecap) => (
-          <span title={request.startedAtUtc}>{request.startedAtLabel}</span>
-        ),
-      },
-      {
-        key: "duration",
-        header: "Duration",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top",
-        render: (request: RequestRecap) => request.duration,
-      },
-      {
-        key: "subtasks",
-        header: "Subtasks",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top",
-        render: (request: RequestRecap) => (
-          <button
-            type="button"
-            onClick={() =>
-              setSubtasksDialogState({
-                open: true,
-                taskId: request.id,
-                taskLabel: request.label,
-              })
-            }
-            className="text-nowrap inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30 dark:hover:text-indigo-400"
-          >
-            <FolderTree className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
-            {request.subtaskCount} subtasks
+  const tableColumns = useMemo(() => [
+    {
+      key: "request",
+      header: "Request",
+      headerClassName: "whitespace-nowrap pl-6 pr-3 py-3",
+      cellClassName: "request-title max-w-xs pl-6 pr-3 py-4 align-top",
+      render: (task: RequestorTaskDto) => (
+        <div className="flex flex-col items-start gap-1">
+          <button type="button" onClick={() => select(task)} className="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline [overflow-wrap:anywhere] dark:text-slate-100 dark:hover:text-indigo-300">
+            {taskLabel(task)}
           </button>
-        ),
+          <CopyableId id={task.id} />
+          <time className="text-xs text-slate-500 dark:text-slate-400" dateTime={task.createdAt}
+            title={new Date(task.createdAt).toLocaleString()}>{getRelativeTime(task.createdAt)}</time>
+        </div>
+      ),
+    },
+    {
+      key: "artifact",
+      header: "Model",
+      headerClassName: "whitespace-nowrap px-3 py-3",
+      cellClassName: "request-model max-w-60 px-3 py-4 align-top",
+      render: (task: RequestorTaskDto) => {
+        const name = artifactName(task.modelUrl);
+        const slash = name.indexOf("/") + 1;
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <span className="font-medium text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
+              {name.slice(0, slash)}<wbr />{name.slice(slash)}
+            </span>
+            <ArtifactDownload reference={task.modelUrl} />
+          </div>
+        );
       },
-      {
-        key: "cost",
-        header: "Cost",
-        headerClassName: "whitespace-nowrap px-6 py-3",
-        cellClassName: "px-6 py-4 align-top font-semibold text-slate-900 dark:text-slate-100",
-        render: (request: RequestRecap) => formatCurrency(request.cost),
-      },
-      {
-        key: "actions",
-        header: "Actions",
-        headerClassName: "whitespace-nowrap px-6 py-3 text-right",
-        cellClassName: "px-6 py-4 align-top text-right",
-        render: (request: RequestRecap) => {
-          const isActive =
-            request.status === RequestorTaskStatus.Pending ||
-            request.status === RequestorTaskStatus.Assigned ||
-            request.status === RequestorTaskStatus.InProgress;
-
-          if (request.fillBindingsViaApi && isActive) {
-            return (
-              <button
-                type="button"
-                onClick={() => handleCancelTask(request.id)}
-                className="text-nowrap inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-800 dark:text-rose-400 dark:hover:border-rose-700 dark:hover:bg-rose-950/30"
-              >
-                <Square className="h-3.5 w-3.5" />
-                Stop task
-              </button>
-            );
-          }
-
-          return (
-            <span className="text-xs text-slate-400 dark:text-slate-500">—</span>
-          );
-        },
-      },
-    ],
-    [setSubtasksDialogState, handleCancelTask]
-  );
+    },
+    {
+      key: "state",
+      header: "State",
+      headerClassName: "whitespace-nowrap px-3 py-3",
+      cellClassName: "request-state px-3 py-4 align-top",
+      render: (task: RequestorTaskDto) => <RequestState task={task} />,
+    },
+    {
+      key: "duration",
+      header: "Compute time",
+      headerClassName: "whitespace-nowrap px-3 py-3",
+      cellClassName: "request-duration px-3 py-4 align-top whitespace-nowrap",
+      render: (task: RequestorTaskDto) => <>
+        <span className="request-mobile-label">Compute time</span>{formatDuration(task.durationSeconds)}
+      </>,
+    },
+    {
+      key: "subtasks",
+      header: "Results",
+      headerClassName: "whitespace-nowrap px-3 py-3",
+      cellClassName: "request-results px-3 py-4 align-top",
+      render: (task: RequestorTaskDto) => (
+        <button type="button" onClick={() => select(task)}
+          className="inline-flex items-center gap-2 text-nowrap rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30 dark:hover:text-indigo-400">
+          <FolderTree className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+          {task.status === "Completed" ? "View results" : `${task.subtasksCount} ${task.subtasksCount === 1 ? "subtask" : "subtasks"}`}
+        </button>
+      ),
+    },
+    {
+      key: "cost",
+      header: "Charged",
+      headerClassName: "whitespace-nowrap px-3 py-3",
+      cellClassName: "request-cost px-3 py-4 align-top font-semibold text-slate-900 dark:text-slate-100",
+      render: (task: RequestorTaskDto) => <>
+        <span className="request-mobile-label">Charged</span>{taskCost(task.estimatedCost)}
+      </>,
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      headerClassName: "whitespace-nowrap pl-3 pr-6 py-3 text-right",
+      cellClassName: "request-actions pl-3 pr-6 py-4 align-top text-right",
+      render: (task: RequestorTaskDto) => !hasFinished(task.status)
+        ? <StopTask task={task} /> : null,
+    },
+  ], []);
 
   return (
     <div className="space-y-6">
-      <section className="grid gap-4 md:grid-cols-3">
-        <MetricCard
+      <section className="grid gap-2 sm:grid-cols-3 sm:gap-4">
+        <SummaryCard
           icon={<Loader2 className="h-5 w-5 text-indigo-500" />}
-          label="Active requests"
-          value={metrics.activeLabel.toString()}
-          helper={metrics.activeHelper}
+          title="Active requests"
+          value={String(recent.active)}
+          helper={history.hasNextPage ? "In loaded requests" : "Waiting or running"}
         />
-        <MetricCard
+        <SummaryCard
           icon={<CheckCircle2 className="h-5 w-5 text-emerald-500" />}
-          label="24h success rate"
-          value={metrics.successRateLabel}
-          helper={metrics.successHelper}
+          title="24h completion rate"
+          value={recent.rate}
+          helper={`${recent.completed}/${recent.count} loaded requests completed`}
         />
-        <MetricCard
+        <SummaryCard
           icon={<Receipt className="h-5 w-5 text-amber-500" />}
-          label="Projected cost"
-          value={metrics.projectedCostLabel}
-          helper={metrics.projectedCostHelper}
+          title="Total charged"
+          value={taskCost(recent.cost)}
+          helper={"Settled charges for loaded requests"}
         />
       </section>
 
@@ -454,14 +325,14 @@ export const RequestHistoryPanel = () => {
               Requests
             </span>
             <span className="text-sm text-slate-500 dark:text-slate-400">
-              Auto-refreshing snapshot of your latest dispatches
+              Open a request to follow progress and retrieve results.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:ring-offset-2 dark:bg-indigo-700 dark:hover:bg-indigo-600 dark:focus:ring-indigo-900 dark:focus:ring-offset-slate-900"
-              onClick={() => setNewTaskDialogOpen(true)}
+              onClick={() => setNewRequest("new")}
             >
               <Plus className="h-4 w-4" />
               New request
@@ -469,57 +340,22 @@ export const RequestHistoryPanel = () => {
           </div>
         </div>
 
-        <DataTable
-          data={requestRecaps}
-          columns={tableColumns}
-          keyExtractor={(request) => request.id}
-          isLoading={isLoading}
-          isError={isError}
-          emptyMessage="No task requests registered yet. Create a new request to get started."
-          errorMessage="Unable to load request history. Please retry shortly."
-        />
+
+        <div className="request-history">
+          <DataTable data={data ?? []} columns={tableColumns} keyExtractor={task => task.id}
+            isLoading={history.isLoading} isError={history.isError && !data}
+            emptyMessage="Create your first request to run a model."
+            errorMessage="Unable to load request history." />
+        </div>
+        <PageActions query={history} label="requests" />
       </section>
-
-      <NewTaskRequestDialog
-        open={newTaskDialogOpen}
-        onDismiss={() => setNewTaskDialogOpen(false)}
-      />
-
-      <SubtasksDialog
-        open={subtasksDialogState.open}
-        onDismiss={() =>
-          setSubtasksDialogState({ open: false, taskId: "", taskLabel: "" })
-        }
-        taskId={subtasksDialogState.taskId}
-        taskLabel={subtasksDialogState.taskLabel}
-      />
+      {newRequest && <NewTaskRequestDialog open
+        adapter={newRequest === "new" ? undefined : newRequest.adapter}
+        mode={newRequest === "new" ? undefined : newRequest.mode}
+        onDismiss={() => setNewRequest(null)} />}
+      {selected && <SubtasksDialog key={selected.id} task={selected} taskLabel={taskLabel(selected)}
+        onDismiss={() => select(null)}
+        onResume={(adapter, mode) => { select(null); setNewRequest({ adapter, mode }); }} />}
     </div>
   );
 };
-
-const MetricCard = ({
-  icon,
-  label,
-  value,
-  helper,
-}: {
-  icon: JSX.Element;
-  label: string;
-  value: string;
-  helper: string;
-}) => (
-  <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-200 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-indigo-700">
-    <div className="flex items-center justify-between">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 dark:bg-indigo-950/50">
-        {icon}
-      </div>
-      <span className="text-xs font-medium uppercase text-slate-400 dark:text-slate-500">
-        {label}
-      </span>
-    </div>
-    <div className="space-y-1">
-      <p className="text-2xl font-semibold text-slate-900 dark:text-slate-100">{value}</p>
-      <p className="text-xs text-slate-500 dark:text-slate-400">{helper}</p>
-    </div>
-  </div>
-);

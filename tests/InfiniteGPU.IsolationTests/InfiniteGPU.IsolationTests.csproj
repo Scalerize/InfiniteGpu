@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsAppSDKDeploymentManagerInitialize>false</WindowsAppSDKDeploymentManagerInitialize>
+    <Microsoft_AI_DirectML_SkipLibraryCopy>true</Microsoft_AI_DirectML_SkipLibraryCopy>
+    <Microsoft_AI_DirectML_SkipDebugLayerCopy>true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
+    <Services>$(Desktop)/Services</Services>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Google.Protobuf" Version="3.33.2" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="1.8.2109" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <Compile Include="$(Services)/OnnxRuntimeService.cs;$(Services)/WinMlCatalog.cs;$(Services)/ExecutionHeartbeat.cs" Link="Client/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs;$(Services)/Partitioning/TensorLayout.cs" Link="Runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Hardware/*.cs" Exclude="$(Services)/Hardware/TransferMetrics.cs" Link="Hardware/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Training/*.cs;$(Services)/Isolation/**/*.cs" Link="Processes/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/WorkerEnvironment.cs" Link="Processes/WorkerEnvironment.cs" />
+    <Compile Include="$(Services)/Sandbox/*.cs" Link="Processes/Sandbox/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Import Project="$(Desktop)/../InfiniteGPU.Inference.Worker/InferenceWorker.targets" />
+</Project>

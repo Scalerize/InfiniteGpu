@@ -1,16 +1,11 @@
 import { SubtaskList } from "../features/provider/components/SubtaskList";
-import { PageHeader } from "../shared/components/PageHeader";
+import { WorkspacePage } from "../shared/components/WorkspacePage";
 
 export const TasksPage = () => (
-  <div className="flex h-full flex-col overflow-hidden">
-    <PageHeader
-      title="Provider Tasks"
-      description="Detailed queue of subtasks, execution environments, and lifecycle events for compute providers."
-    />
-    <div className="mt-6 flex-1 overflow-y-auto">
-      <div className="flex flex-col gap-6 pb-6">
-        <SubtaskList />
-      </div>
-    </div>
-  </div>
+  <WorkspacePage
+    title="Provider Tasks"
+    description="Follow your device’s assignments, progress and earnings."
+  >
+    <SubtaskList />
+  </WorkspacePage>
 );

@@ -21,6 +21,13 @@ public class Device
 
     public bool IsConnected { get; set; }
 
+    public int ProtocolVersion { get; set; }
+
+    public bool SupportsLanguage { get; set; }
+    public long LanguageMemoryBytes { get; set; }
+    public long LanguageCacheBytes { get; set; }
+    public double? MemoryBandwidthGBps { get; set; }
+
     [MaxLength(128)]
     public string? LastConnectionId { get; set; }
 
@@ -31,6 +38,36 @@ public class Device
     public DateTime? LastDisconnectedAtUtc { get; set; }
 
     public DateTime? LastSeenAtUtc { get; set; }
+
+    public DateTime? CapabilitiesMeasuredAtUtc { get; set; }
+
+    public long TotalRamBytes { get; set; }
+
+    public long AvailableRamBytes { get; set; }
+
+    public long TotalVideoMemoryBytes { get; set; }
+
+    public long AvailableVideoMemoryBytes { get; set; }
+
+    public long AvailableDiskBytes { get; set; }
+
+    public double? ComputeTops { get; set; }
+
+    public double? NetworkMbps { get; set; }
+
+    public double? NetworkLatencyMs { get; set; }
+
+    public bool HasGpu { get; set; }
+
+    public bool HasNpu { get; set; }
+
+    [MaxLength(128)]
+    public string? ExecutionProvider { get; set; }
+
+    public int MaxConcurrentTasks { get; set; } = 1;
+
+    [Column(TypeName = "nvarchar(max)")]
+    public string? HardwareCapabilitiesJson { get; set; }
 
     [ForeignKey(nameof(ProviderUserId))]
     public virtual ApplicationUser Provider { get; set; } = null!;

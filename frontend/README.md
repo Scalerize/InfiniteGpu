@@ -1,75 +1,41 @@
-# React + TypeScript + Vite
+# InfiniteGPU desktop interface
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The UI is a React 19 and TypeScript application bundled with Vite. WinUI 3 loads it into WebView2. The [desktop bridge](src/shared/services/DesktopBridge.ts) exposes a narrow set of native operations for authentication, device sharing, measurements, updates and local files.
 
-Currently, two official plugins are available:
+## Start the UI
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Run in this directory with Node.js 22.12 or newer. Start the API using the [local development steps](../README.md#develop-locally).
 
-## React Compiler
-
-The React Compiler is enabled on this template. See [this documentation](https://react.dev/learn/react-compiler) for more information.
-
-Note: This will impact Vite dev & build performances.
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```powershell
+npm ci
+$env:VITE_BACKEND_URL = 'http://localhost:5116'
+npm run dev -- --port 5173 --strictPort
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Launch the x64 Debug desktop project for the complete UI. A normal browser can show password recovery and the Stripe Connect return page. Other application pages redirect to the public site when there is no native bridge. Use the browser fixtures below to inspect desktop flows without signing in.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Vite embeds just two public build settings. `VITE_BACKEND_URL` is an HTTPS origin or a loopback HTTP address. `VITE_STRIPE_PUBLISHABLE_KEY` is optional and must be a publishable key. Use a test key for local payment development. Never place server secrets in the frontend directory or browser code.
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Check a change
+
+```powershell
+npm run lint -- --max-warnings=0
+npm run build
+npm run test:requests
+$env:IG_SCREENSHOTS = [IO.Path]::GetFullPath('../output/playwright')
+npm run test:screens
+npm run test:browser
+npm run test:landing
+npm run gallery
 ```
+
+Open `../output/playwright/flows.html` to inspect light and dark states, device sharing, task submission, progress, errors and download paths. The suites use isolated browser contexts, synthetic account state and intercepted network requests. The [test notes](tests/README.md) cover browser installation and the test harness.
+
+## Release surfaces
+
+- `npm run build` writes the desktop web application to `dist/`. Set both public settings for the intended environment before building. Changing an API-side setting does not replace a compiled Stripe key.
+- Include [staticwebapp.config.json](public/staticwebapp.config.json) at the deployment root. It routes direct visits to React, keeps assets separate and prevents caching the application shell. [stripe-connect.html](public/stripe-connect.html) is a standalone page.
+- `npm run build:landing` writes `../landing/site.css`. Publish it alongside the three HTML files, icon and logo. The [developer guide](../landing/public-inference-api.html) includes text, streaming chat and ONNX examples.
+- `requiredDesktopVersion` in [package.json](package.json) determines the minimum version shown before sign-in. Use [update-version.ps1](../update-version.ps1) at the repository root. Publish and verify the MSI and signed manifest before raising the client requirement. Keep the compatibility download URL working for cached older frontends.
+
+Use the shared components for alerts, progress indicators and dialogs. Errors should be announced to assistive technology and include a useful recovery action. Keep device sharing behind native confirmation.

@@ -1,37 +1,15 @@
-using MediatR;
-using Microsoft.AspNetCore.Identity;
-using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Auth.Commands;
+using InfiniteGPU.Backend.Features.Auth.Infrastructure;
 using InfiniteGPU.Backend.Shared.Services;
 
 namespace InfiniteGPU.Backend.Features.Auth.Handlers;
 
-public class LoginCommandHandler : IRequestHandler<LoginCommand, string>
+internal sealed class LoginCommandHandler(AuthStore store, JwtService jwt)
 {
-    private readonly UserManager<ApplicationUser> _userManager;
-    private readonly JwtService _jwtService;
-
-    public LoginCommandHandler(
-        UserManager<ApplicationUser> userManager,
-        JwtService jwtService)
+    internal async Task<string?> Handle(LoginCommand command, CancellationToken ct)
     {
-        _userManager = userManager;
-        _jwtService = jwtService;
-    }
-
-    public async Task<string> Handle(LoginCommand request, CancellationToken cancellationToken)
-    {
-        var user = await _userManager.FindByEmailAsync(request.Email);
-        if (user == null || !await _userManager.CheckPasswordAsync(user, request.Password))
-        {
-            throw new UnauthorizedAccessException("Invalid email or password");
-        }
-
-        if (!user.IsActive)
-        {
-            throw new UnauthorizedAccessException("User account is not active");
-        }
-
-        return _jwtService.GenerateJwtToken(user.Id, user.UserName, user.Email);
+        var identity = await store.LoginAsync(command, ct);
+        return identity is null ? null :
+            jwt.GenerateJwtToken(identity.Id, identity.UserName, identity.Email, identity.SecurityStamp);
     }
 }

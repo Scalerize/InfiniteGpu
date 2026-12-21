@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0.0</FileVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Installer.csproj" />
+    <None Include="../../InfiniteGPU.Desktop/InfiniteGPU.Desktop/Assets/logo-blue.ico"
+          Link="logo-blue.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,54 @@
+<Project>
+  <!-- Isolate both ORT's managed assembly and its native CPU training binaries. -->
+  <PropertyGroup>
+    <TrainingWorkerProject>$(MSBuildThisFileDirectory)InfiniteGPU.Training.Worker.csproj</TrainingWorkerProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(TrainingWorkerProject)" ReferenceOutputAssembly="false" PrivateAssets="all"
+                      Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="BuildTrainingWorker" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_WorkerRid>$(RuntimeIdentifier)</_WorkerRid>
+      <_WorkerRid Condition="'$(_WorkerRid)' == '' and '$(Platform)' == 'x86'">win-x86</_WorkerRid>
+      <_WorkerRid Condition="'$(_WorkerRid)' == '' and '$(Platform)' == 'ARM64'">win-arm64</_WorkerRid>
+      <_WorkerRid Condition="'$(_WorkerRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_WorkerRid>
+      <_WorkerSelfContained Condition="'$(SelfContained)' == 'true'">true</_WorkerSelfContained>
+      <_WorkerSelfContained Condition="'$(_WorkerSelfContained)' == ''">false</_WorkerSelfContained>
+      <_WorkerFolder>$([System.IO.Path]::Combine('$(TargetDir)', 'Training'))</_WorkerFolder>
+    </PropertyGroup>
+    <MSBuild Projects="$(TrainingWorkerProject)" Targets="Publish"
+             RemoveProperties="TargetFramework;PublishProfile;PublishUrl;PublishSingleFile;PublishReadyToRun;PlatformTarget;OutputPath;OutDir;UseWinUI;WindowsAppSDKSelfContained"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=$(_WorkerRid);SelfContained=$(_WorkerSelfContained);PublishDir=$(_WorkerFolder);DebugType=None" />
+  </Target>
+
+  <Target Name="GetTrainingWorkerOutputs" DependsOnTargets="BuildTrainingWorker">
+    <ItemGroup>
+      <_TrainingWorkerOutput Include="$(_WorkerFolder)\**\*" Exclude="$(_WorkerFolder)\**\*.pdb;$(_WorkerFolder)\**\*.lib" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PublishTrainingWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="GetTrainingWorkerOutputs">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_TrainingWorkerOutput)">
+        <RelativePath>Training\%(_TrainingWorkerOutput.RecursiveDir)%(_TrainingWorkerOutput.Filename)%(_TrainingWorkerOutput.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!-- MSIX package payloads are computed separately from a .NET file-system publish. -->
+  <Target Name="PackageTrainingWorker" BeforeTargets="_ComputeAppxPackagePayload"
+          Condition="'$(AppxPackage)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+          DependsOnTargets="GetTrainingWorkerOutputs">
+    <ItemGroup>
+      <PackagingOutputs Include="@(_TrainingWorkerOutput)">
+        <TargetPath>Training\%(_TrainingWorkerOutput.RecursiveDir)%(_TrainingWorkerOutput.Filename)%(_TrainingWorkerOutput.Extension)</TargetPath>
+        <ProjectName>$(ProjectName)</ProjectName>
+        <OutputGroup>ContentFilesProjectOutputGroup</OutputGroup>
+      </PackagingOutputs>
+    </ItemGroup>
+  </Target>
+</Project>

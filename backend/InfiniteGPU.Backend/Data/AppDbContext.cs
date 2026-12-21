@@ -21,6 +21,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<ApiKey> ApiKeys { get; set; } = null!;
     public DbSet<SubtaskTimelineEvent> SubtaskTimelineEvents { get; set; } = null!;
     public DbSet<DeviceModelCache> DeviceModelCaches { get; set; } = null!;
+    public DbSet<ExecutionPlan> ExecutionPlans { get; set; } = null!;
+    public DbSet<ExecutionStage> ExecutionStages { get; set; } = null!;
+    public DbSet<ExecutionLease> ExecutionLeases { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -28,6 +31,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<TaskEntity>(entity =>
         {
+            entity.HasIndex(e => new { e.UserId, e.CreatedAt, e.Id });
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => e.Status);
@@ -37,6 +41,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.Property(e => e.CompletionPercent)
                 .HasColumnType("decimal(5,2)")
                 .HasDefaultValue(0m);
+            entity.Property(e => e.ResourceSafetyFactor)
+                .HasColumnType("decimal(4,3)")
+                .HasDefaultValue(0.80m);
             entity.Property(e => e.RowVersion)
                 .IsRowVersion();
             entity.HasOne(e => e.User)
@@ -113,6 +120,14 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 .HasColumnType("datetime2");
             entity.Property(e => e.LastSeenAtUtc)
                 .HasColumnType("datetime2");
+            entity.Property(e => e.CapabilitiesMeasuredAtUtc)
+                .HasColumnType("datetime2");
+            entity.Property(e => e.MaxConcurrentTasks)
+                .HasDefaultValue(1);
+            entity.Property(e => e.HardwareCapabilitiesJson)
+                .HasColumnType("nvarchar(max)");
+            entity.Property(e => e.ExecutionProvider)
+                .HasMaxLength(128);
             entity.HasOne(e => e.Provider)
                 .WithMany()
                 .HasForeignKey(e => e.ProviderUserId)
@@ -139,6 +154,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<Subtask>(entity =>
         {
+            entity.HasIndex(e => new { e.TaskId, e.CreatedAt, e.Id })
+                .IncludeProperties(e => new { e.DurationSeconds, e.Status });
+            entity.HasIndex(e => new { e.Status, e.CompletedAt }).IncludeProperties(e => e.CostUsd);
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.TaskId);
             entity.HasIndex(e => e.AssignedProviderId);
@@ -146,10 +164,25 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasIndex(e => e.RequiresReassignment);
             entity.HasIndex(e => e.NextHeartbeatDueAtUtc);
             entity.HasIndex(e => e.DeviceId);
+            entity.HasIndex(e => e.BatchGroupId);
+            entity.HasIndex(e => new { e.BatchGroupId, e.ShardIndex, e.Status })
+                .HasFilter("[BatchGroupId] IS NOT NULL");
+            entity.HasIndex(e => new { e.Status, e.RequiresReassignment, e.CreatedAt, e.Id })
+                .IsDescending(false, true, false, false);
+            entity.HasIndex(e => new { e.ExecutionStageId, e.BatchGroupId, e.ShardIndex })
+                .IsUnique().HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL");
+            entity.HasIndex(e => new { e.TaskId, e.ClientRequestId })
+                .IsUnique()
+                .HasFilter("[ClientRequestId] IS NOT NULL");
             entity.Property(e => e.OnnxModelBlobUri)
                 .HasMaxLength(2048);
             entity.Property(e => e.FailureReason)
                 .HasMaxLength(2048);
+            entity.Property(e => e.ClientRequestId)
+                .HasMaxLength(128);
+            entity.Property(e => e.ResourceSafetyFactor)
+                .HasColumnType("decimal(4,3)")
+                .HasDefaultValue(0.80m);
             entity.Property(e => e.RowVersion)
                 .IsRowVersion();
             entity.HasOne(e => e.Task)
@@ -164,6 +197,33 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 .WithMany(d => d.Subtasks)
                 .HasForeignKey(e => e.DeviceId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(e => e.ExecutionStage)
+                .WithMany(e => e.Attempts)
+                .HasForeignKey(e => e.ExecutionStageId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<ExecutionPlan>(entity =>
+        {
+            entity.HasIndex(e => e.TaskId);
+            entity.HasOne(e => e.Task).WithMany(e => e.ExecutionPlans)
+                .HasForeignKey(e => e.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<ExecutionStage>(entity =>
+        {
+            entity.HasIndex(e => new { e.ExecutionPlanId, e.Index }).IsUnique();
+            entity.HasOne(e => e.ExecutionPlan).WithMany(e => e.Stages)
+                .HasForeignKey(e => e.ExecutionPlanId).OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<ExecutionLease>(entity =>
+        {
+            entity.HasIndex(e => e.SubtaskId).IsUnique().HasFilter("[ReleasedAtUtc] IS NULL");
+            entity.HasIndex(e => e.ExpiresAtUtc).HasFilter("[ReleasedAtUtc] IS NULL");
+            entity.HasIndex(e => new { e.DeviceId, e.ExpiresAtUtc });
+            entity.HasOne(e => e.Subtask).WithMany(e => e.ExecutionLeases)
+                .HasForeignKey(e => e.SubtaskId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Device).WithMany()
+                .HasForeignKey(e => e.DeviceId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<Payment>(entity =>
@@ -173,6 +233,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 .HasMaxLength(450);
             entity.Property(e => e.Amount)
                 .HasColumnType("decimal(18,6)");
+            entity.Property(e => e.RefundedAmount).HasColumnType("decimal(18,6)").HasDefaultValue(0m);
             entity.Property(e => e.CreatedAtUtc)
                 .HasColumnType("datetime2")
                 .HasDefaultValueSql("SYSUTCDATETIME()");
@@ -183,7 +244,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => e.CreatedAtUtc);
             entity.HasIndex(e => e.Status);
-            entity.HasIndex(e => e.StripeId);
+            entity.HasIndex(e => e.StripeId).IsUnique()
+                .HasFilter("[StripeId] IS NOT NULL AND [StripeId] <> N''");
             entity.HasOne(e => e.User)
                 .WithMany()
                 .HasForeignKey(e => e.UserId)
@@ -192,6 +254,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<SubtaskTimelineEvent>(entity =>
         {
+            entity.HasIndex(e => new { e.SubtaskId, e.CreatedAtUtc, e.Id });
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.SubtaskId);
             entity.HasIndex(e => e.EventType);
@@ -299,6 +362,15 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 .HasMaxLength(1024);
             entity.Property(e => e.StripeTransferId)
                 .HasMaxLength(256);
+            entity.Property(e => e.FundingTransferId).HasMaxLength(128);
+            entity.Property(e => e.ConnectedAccountId).HasMaxLength(128);
+            entity.Property(e => e.ReservedAtUtc).HasColumnType("datetime2");
+            entity.Property(e => e.ReleasedAtUtc).HasColumnType("datetime2");
+            entity.HasIndex(e => e.StripeTransferId).IsUnique()
+                .HasFilter("[StripeTransferId] IS NOT NULL AND [StripeTransferId] <> N''");
+            entity.HasIndex(e => e.FundingTransferId).IsUnique()
+                .HasFilter("[FundingTransferId] IS NOT NULL");
+            entity.HasIndex(e => new { e.UserId, e.Status, e.CreatedAtUtc });
             entity.Property(e => e.FailureReason)
                 .HasMaxLength(2048);
             entity.Property(e => e.CreatedAtUtc)

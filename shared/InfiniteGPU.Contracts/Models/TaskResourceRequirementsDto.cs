@@ -1,0 +1,17 @@
+namespace InfiniteGPU.Contracts.Models;
+
+/// <summary>
+/// Conservative peak resources reserved for one subtask. A zero value means
+/// that the resource is not constrained, never that the resource is unknown.
+/// </summary>
+public sealed class TaskResourceRequirementsDto
+{
+    public long RamBytes { get; init; }
+    public long VideoMemoryBytes { get; init; }
+    public long DiskBytes { get; init; }
+    public double MinimumComputeTops { get; init; }
+    public double MinimumNetworkMbps { get; init; }
+    public bool RequiresGpu { get; init; }
+    public bool RequiresNpu { get; init; }
+    public decimal SafetyFactor { get; init; } = 0.80m;
+}

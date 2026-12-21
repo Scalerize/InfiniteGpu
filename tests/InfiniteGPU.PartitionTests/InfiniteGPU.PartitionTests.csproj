@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <DefineConstants Condition="'$(EnableDirectML)' == 'true'">$(DefineConstants);TEST_DIRECTML</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Google.Protobuf" Version="3.33.2" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" Condition="'$(EnableDirectML)' != 'true'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(EnableDirectML)' == 'true'" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
+    <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableDirectML)' == 'true'">
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <Compile Include="$(Desktop)/Services/Hardware/*.cs"
+             Exclude="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Hardware/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <Compile Include="$(Desktop)/Services/Isolation/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />
+    <Compile Include="$(Desktop)/Services/Inference/**/*.cs;$(Desktop)/Services/ArtifactClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs;$(Desktop)/Services/TokenizerService.cs;$(Desktop)/Services/InputParsingService.cs;$(Desktop)/Services/OutputParsingService.cs" Link="Services/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/Services/OnnxParsingService.cs;$(Desktop)/Services/OnnxModelCompilerService.cs;$(Desktop)/Services/OnnxPartitionerService.cs;$(Desktop)/Services/OnnxSizeService.cs;$(Desktop)/Services/Partitioning/**/*.cs" Link="Services/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

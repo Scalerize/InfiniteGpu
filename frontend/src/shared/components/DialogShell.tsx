@@ -1,10 +1,14 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 
 interface DialogShellProps {
   open: boolean;
   onDismiss: () => void;
   closeLabel: string;
+  /** Opt in when the dialog contains no third-party portal that manages focus. */
+  managedFocus?: boolean;
+  dismissDisabled?: boolean;
   children: ReactNode;
   title?: ReactNode;
   badgeIcon?: ReactNode;
@@ -44,20 +48,24 @@ export const DialogShell = ({
   closeButtonClassName,
   contentWrapperClassName,
   closeIcon,
+  managedFocus = false,
+  dismissDisabled = false,
 }: DialogShellProps) => {
+  const Title = managedFocus ? Dialog.Title : "h2";
+  const opener = useRef<HTMLElement | null>(null);
   if (!open) {
     return null;
   }
 
   const shouldRenderHeader = Boolean(badgeIcon || badgeLabel || title || helperText);
 
-  return (
-    <div className={mergeClassNames(baseOverlayClassName, overlayClassName)}>
-      <div className={mergeClassNames(baseContainerClassName, containerClassName)}>
+  const content = (
+    <>
         <button
           type="button"
           className={mergeClassNames(baseCloseButtonClassName, closeButtonClassName)}
           onClick={onDismiss}
+          disabled={dismissDisabled}
           aria-label={closeLabel}
         >
           {closeIcon ?? <X className="h-4 w-4" />}
@@ -78,7 +86,7 @@ export const DialogShell = ({
                   </span>
                 )}
                 {title && (
-                  <h2 className="text-2xl font-semibold text-slate-900 dark:text-white">{title}</h2>
+                  <Title className="pr-10 text-2xl font-semibold text-slate-900 [overflow-wrap:anywhere] dark:text-white">{title}</Title>
                 )}
                 {helperText && (
                   <p id={helperId} className="text-sm text-slate-500 dark:text-slate-400">
@@ -90,7 +98,37 @@ export const DialogShell = ({
             {children}
           </div>
         </div>
-      </div>
-    </div>
+    </>
+  );
+
+  const overlay = mergeClassNames(baseOverlayClassName, overlayClassName);
+  const container = mergeClassNames(baseContainerClassName, containerClassName);
+  if (!managedFocus) {
+    return <div className={overlay}><div className={container}>{content}</div></div>;
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={next => { if (!next && !dismissDisabled) onDismiss(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={overlay}>
+          <Dialog.Content
+            className={container}
+            aria-describedby={helperId}
+            onOpenAutoFocus={() => {
+              opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            }}
+            onCloseAutoFocus={event => {
+              if (opener.current?.isConnected) {
+                event.preventDefault();
+                opener.current.focus({ preventScroll: true });
+              }
+            }}
+            onInteractOutside={event => event.preventDefault()}
+          >
+            {content}
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 };

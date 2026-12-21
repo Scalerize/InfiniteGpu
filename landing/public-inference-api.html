@@ -1,611 +1,321 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" class="scroll-smooth">
-
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Public Inference API | InfiniteGPU Documentation</title>
-  <meta name="description"
-    content="API reference for the InfiniteGPU public inference endpoints. Submit inference requests and poll results using your API key." />
-  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-    rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            slate: { 925: "#0B1220" },
-            brand: {
-              50: "#EEF2FF",
-              100: "#E0E7FF",
-              200: "#C7D2FE",
-              500: "#5B7BFF",
-              600: "#4357F5",
-              700: "#2D3AD7",
-              900: "#141B3C",
-            },
-          },
-          fontFamily: {
-            sans: ["Inter", "system-ui", "sans-serif"],
-            mono: ["JetBrains Mono", "Menlo", "monospace"],
-          },
-        },
-      },
-    };
-  </script>
-  <style>
-    .code-block { tab-size: 2; }
-    .copy-btn:active { transform: scale(0.95); }
-    .badge-get { background: #065f46; color: #6ee7b7; }
-    .badge-post { background: #1e3a5f; color: #93c5fd; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Use the OpenAI SDK with InfiniteGPU for chat and text completion. Run ONNX inference with named tensors, file uploads and batches.">
+  <title>InfiniteGPU API | Text, chat and ONNX inference</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/site.css">
 </head>
-
 <body class="bg-slate-950 text-slate-100 antialiased">
-  <div class="relative overflow-hidden">
-    <!-- Background effects -->
-    <div class="pointer-events-none absolute inset-0 -z-10">
-      <div
-        class="absolute left-1/2 top-[-20%] h-[30rem] w-[30rem] -translate-x-1/2 rounded-full bg-gradient-to-br from-indigo-500/15 via-purple-500/10 to-transparent blur-[120px]">
-      </div>
+  <header class="border-b border-slate-800">
+    <nav class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-5 sm:px-8" aria-label="Main navigation">
+      <a href="/" class="flex items-center gap-3">
+        <img src="/logo-blue.png" width="44" height="44" class="size-11 rounded-xl bg-white" alt="">
+        <span class="text-sm font-semibold tracking-widest text-brand-100">InfiniteGPU</span>
+      </a>
+      <a href="/#download" class="rounded-full border border-slate-600 px-4 py-2 text-sm font-medium whitespace-nowrap hover:border-brand-500" aria-label="Download the Windows app">Download</a>
+    </nav>
+  </header>
+
+  <main class="mx-auto max-w-6xl px-5 pb-12 sm:px-8">
+    <div class="mb-3 max-w-3xl pt-12 pb-6 sm:pt-16">
+      <p class="text-xs font-semibold tracking-[0.25em] text-brand-200 uppercase">Developer guide</p>
+      <h1 class="mt-4 text-4xl font-semibold tracking-tight text-white sm:text-5xl">InfiniteGPU inference API</h1>
+      <p class="mt-5 text-lg leading-8 text-slate-300">
+        Generate text with the OpenAI SDK or run an ONNX model with your own inputs.
+        InfiniteGPU assigns the work to available devices and records the result in your Requests history.
+      </p>
     </div>
 
-    <!-- Header -->
-    <header class="border-b border-slate-800/60 px-6 py-5 sm:px-12 lg:px-20">
-      <nav class="mx-auto flex max-w-5xl items-center justify-between">
-        <a href="/" class="flex items-center gap-3 transition hover:opacity-80">
-          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-white shadow-lg">
-            <img src="/logo-blue.png" alt="InfiniteGPU logo" class="h-7 w-7" />
-          </div>
-          <div>
-            <p class="text-sm font-semibold uppercase tracking-[0.25em] text-brand-200">InfiniteGPU</p>
-            <p class="text-xs text-slate-400">Public API Reference</p>
-          </div>
-        </a>
-        <div class="hidden items-center gap-5 text-sm font-medium text-slate-300 md:flex">
-          <a class="transition hover:text-white" href="#authentication">Auth</a>
-          <a class="transition hover:text-white" href="#submit-inference">Submit</a>
-          <a class="transition hover:text-white" href="#poll-result">Poll</a>
-          <a class="transition hover:text-white" href="#examples">Examples</a>
-        </div>
+    <div class="grid min-w-0 gap-4 border-t border-slate-800 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10">
+      <nav class="flex flex-wrap content-start gap-x-4 gap-y-3 pt-8 text-sm font-medium text-slate-300 lg:sticky lg:top-4 lg:flex-col lg:self-start" aria-label="API sections">
+        <a class="hover:text-brand-200" href="#authentication">API key</a>
+        <a class="hover:text-brand-200" href="#completions">Text completion</a>
+        <a class="hover:text-brand-200" href="#chat">Streaming chat</a>
+        <a class="hover:text-brand-200" href="#models">Models &amp; limits</a>
+        <a class="hover:text-brand-200" href="#jobs">Long requests</a>
+        <a class="hover:text-brand-200" href="#submit-inference">ONNX inference</a>
+        <a class="hover:text-brand-200" href="#files">File inputs</a>
+        <a class="hover:text-brand-200" href="#poll-result">Results</a>
+        <a class="hover:text-brand-200" href="#errors">Errors &amp; retries</a>
       </nav>
-    </header>
-
-    <!-- Hero -->
-    <section class="px-6 py-16 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-5xl">
-        <p
-          class="mb-4 inline-flex items-center rounded-full border border-white/10 bg-white/5 px-4 py-1 text-xs font-semibold uppercase tracking-[0.3em] text-brand-100">
-          API Reference
-        </p>
-        <h1 class="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-          Public Inference API
-        </h1>
-        <p class="mt-4 max-w-2xl text-lg leading-relaxed text-slate-300">
-          Submit ONNX inference requests and retrieve results through a simple, synchronous REST API.
-          Authenticate with your API key and start running inference in minutes.
-        </p>
-        <div class="mt-6 flex flex-wrap gap-3">
-          <span
-            class="inline-flex items-center rounded-md bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 ring-1 ring-slate-700">
-            Base URL: <code class="ml-1.5 font-mono text-brand-200">https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net</code>
-          </span>
-          <span
-            class="inline-flex items-center rounded-md bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 ring-1 ring-slate-700">
-            Content-Type: <code class="ml-1.5 font-mono text-brand-200">application/json</code>
-          </span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Authentication -->
-    <section id="authentication" class="border-t border-slate-800/60 px-6 py-14 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-5xl">
-        <h2 class="text-2xl font-bold text-white">Authentication</h2>
-        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-          Every request must include your API key in the <code
-            class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-brand-200">X-Api-Key</code> header.
-          Your API key is generated when you register and can be found in the task creation dialog when selecting
-          <em>"Fill by API"</em> mode.
-        </p>
-        <div class="mt-6 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-            <span class="ml-2 text-xs text-slate-500">Request header</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300"><span class="text-slate-500">// Include in every request</span>
-<span class="text-brand-200">X-Api-Key</span>: <span class="text-emerald-400">pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</span></pre>
-        </div>
-        <div class="mt-4 rounded-lg border border-amber-900/50 bg-amber-950/30 p-4">
-          <p class="text-xs font-semibold uppercase tracking-wide text-amber-400">⚠ Security</p>
-          <p class="mt-1 text-sm text-amber-200/80">
-            Keep your API key secret. Do not expose it in client-side code or public repositories.
-            Rotate your key from the console if you suspect it has been compromised.
+      <div class="reference min-w-0">
+        <section id="authentication">
+          <h2>Get your API key</h2>
+          <ol>
+            <li>Sign in to the <a href="/#download">Windows app</a>. Open the account menu and choose <strong>Update profile</strong>.</li>
+            <li>Select <strong>Copy API key</strong> under API access. Store it as <code>INFINITEGPU_API_KEY</code> in your server environment.</li>
+            <li>Use <code>Authorization: Bearer …</code> for text and chat, or <code>X-Api-Key</code> for ONNX. Use your InfiniteGPU key for both.</li>
+          </ol>
+          <p>Keep this key out of browsers, source control and logs. Anyone with the key can use your balance. A positive balance is required for new work.</p>
+          <p class="rounded-xl border border-amber-400/25 bg-amber-950/25 p-4 text-sm text-amber-100">
+            Use data you can share with other computers. The first device reads your text, other devices receive intermediate values, and InfiniteGPU stores the request and result. ONNX providers also receive the files needed for their work.
           </p>
-        </div>
-      </div>
-    </section>
+        </section>
 
-    <!-- Submit Inference -->
-    <section id="submit-inference" class="border-t border-slate-800/60 px-6 py-14 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-5xl">
-        <div class="flex flex-wrap items-center gap-3">
-          <span class="badge-post rounded-md px-2.5 py-1 text-xs font-bold uppercase tracking-wider">POST</span>
-          <h2 class="text-2xl font-bold text-white">Submit Inference</h2>
-        </div>
-        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-          Submit an inference request to an existing task that has been configured with <em>"Fill by API"</em> mode.
-          The request blocks until the inference completes (up to 180 seconds), then returns the result synchronously.
-        </p>
+        <section id="completions">
+          <h2>Predict the next token</h2>
+          <p class="request-route"><span>POST</span><code>/v1/completions</code></p>
+          <p>Install the Python SDK with <code>python -m pip install openai</code>. Set its base URL to <code>https://api.infinite-gpu.scalerize.fr/v1</code>. InfiniteGPU runs the model on its own network.</p>
+          <div id="examples"></div>
+          <div class="sample" id="sample-complete">
+            <header><span>Python · Text completion</span><button type="button" aria-label="Copy Python · Text completion" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Text completion"><code>import os
+from uuid import uuid4
+from openai import OpenAI
 
-        <!-- Endpoint -->
-        <div class="mt-6 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="badge-post rounded px-2 py-0.5 text-[11px] font-bold uppercase">POST</span>
-            <code class="font-mono text-sm text-slate-200">/api/inference/tasks/{taskId}</code>
-          </div>
-        </div>
-
-        <!-- Path Parameters -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Path Parameters</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-900/50">
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Parameter</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Type</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">taskId</td>
-                <td class="px-4 py-2.5 text-slate-400">GUID</td>
-                <td class="px-4 py-2.5 text-slate-400">The ID of the task created with <code
-                    class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-slate-300">fillBindingsViaApi: true</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Request Body -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Request Body</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-900/50">
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Field</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Type</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Required</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Description</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-800/60">
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">bindings</td>
-                <td class="px-4 py-2.5 text-slate-400">array</td>
-                <td class="px-4 py-2.5"><span
-                    class="rounded bg-emerald-950 px-1.5 py-0.5 text-xs font-semibold text-emerald-400">Yes</span></td>
-                <td class="px-4 py-2.5 text-slate-400">Array of input tensor bindings to feed into the ONNX graph</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">bindings[].tensorName</td>
-                <td class="px-4 py-2.5 text-slate-400">string</td>
-                <td class="px-4 py-2.5"><span
-                    class="rounded bg-emerald-950 px-1.5 py-0.5 text-xs font-semibold text-emerald-400">Yes</span></td>
-                <td class="px-4 py-2.5 text-slate-400">Name of the input tensor as defined in the ONNX model</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">bindings[].payloadType</td>
-                <td class="px-4 py-2.5 text-slate-400">string</td>
-                <td class="px-4 py-2.5"><span
-                    class="rounded bg-emerald-950 px-1.5 py-0.5 text-xs font-semibold text-emerald-400">Yes</span></td>
-                <td class="px-4 py-2.5 text-slate-400">
-                  One of: <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-slate-300">Json</code>,
-                  <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-slate-300">Text</code>,
-                  <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-slate-300">Binary</code>
-                </td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">bindings[].payload</td>
-                <td class="px-4 py-2.5 text-slate-400">string | null</td>
-                <td class="px-4 py-2.5"><span
-                    class="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-semibold text-slate-400">Conditional</span>
-                </td>
-                <td class="px-4 py-2.5 text-slate-400">Inline payload data. Required for <code
-                    class="font-mono text-xs">Json</code> and <code class="font-mono text-xs">Text</code> payload
-                  types</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">bindings[].fileUrl</td>
-                <td class="px-4 py-2.5 text-slate-400">string | null</td>
-                <td class="px-4 py-2.5"><span
-                    class="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-semibold text-slate-400">Conditional</span>
-                </td>
-                <td class="px-4 py-2.5 text-slate-400">URL pointing to a binary file. Required for <code
-                    class="font-mono text-xs">Binary</code> payload type</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Request Example -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Request Example</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center justify-between border-b border-slate-800 px-4 py-2">
-            <div class="flex items-center gap-2">
-              <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-              <span class="ml-2 text-xs text-slate-500">cURL</span>
-            </div>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">curl -X POST https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net/api/inference/tasks/<span class="text-amber-400">{taskId}</span> \
-  -H <span class="text-emerald-400">"Content-Type: application/json"</span> \
-  -H <span class="text-emerald-400">"X-Api-Key: pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</span> \
-  -d <span class="text-emerald-400">'{
-  "bindings": [
-    {
-      "tensorName": "input_ids",
-      "payloadType": "Json",
-      "payload": "[[101, 2054, 2003, 1996, 3007, 1997, 2605, 102]]",
-      "fileUrl": null
-    },
-    {
-      "tensorName": "attention_mask",
-      "payloadType": "Json",
-      "payload": "[[1, 1, 1, 1, 1, 1, 1, 1]]",
-      "fileUrl": null
-    }
-  ]
-}'</span></pre>
-        </div>
-
-        <!-- Binary Example -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Binary Payload Example</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center justify-between border-b border-slate-800 px-4 py-2">
-            <div class="flex items-center gap-2">
-              <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-              <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-              <span class="ml-2 text-xs text-slate-500">cURL – binary tensor via URL</span>
-            </div>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">curl -X POST https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net/api/inference/tasks/<span class="text-amber-400">{taskId}</span> \
-  -H <span class="text-emerald-400">"Content-Type: application/json"</span> \
-  -H <span class="text-emerald-400">"X-Api-Key: pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</span> \
-  -d <span class="text-emerald-400">'{
-  "bindings": [
-    {
-      "tensorName": "image",
-      "payloadType": "Binary",
-      "payload": null,
-      "fileUrl": "https://your-storage.blob.core.windows.net/inputs/image.npy"
-    }
-  ]
-}'</span></pre>
-        </div>
-
-        <!-- Response -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Response</h3>
-        <p class="mt-2 text-sm text-slate-400">
-          The endpoint blocks until inference completes or times out (180s). The response always includes:
-        </p>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-900/50">
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Field</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Type</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Description</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-800/60">
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">id</td>
-                <td class="px-4 py-2.5 text-slate-400">GUID</td>
-                <td class="px-4 py-2.5 text-slate-400">Subtask identifier for this inference run</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">state</td>
-                <td class="px-4 py-2.5 text-slate-400">string</td>
-                <td class="px-4 py-2.5 text-slate-400">
-                  One of: <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-emerald-400">success</code>,
-                  <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-red-400">failed</code>,
-                  <code class="rounded bg-slate-800 px-1 py-0.5 font-mono text-xs text-amber-400">pending</code>
-                </td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">data</td>
-                <td class="px-4 py-2.5 text-slate-400">object | null</td>
-                <td class="px-4 py-2.5 text-slate-400">Inference results. Present when <code
-                    class="font-mono text-xs">state</code> is <code class="font-mono text-xs">success</code></td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">error</td>
-                <td class="px-4 py-2.5 text-slate-400">string | null</td>
-                <td class="px-4 py-2.5 text-slate-400">Error message. Present when <code
-                    class="font-mono text-xs">state</code> is <code class="font-mono text-xs">failed</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Response Example -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Response Example (Success)</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-emerald-500/60"></span>
-            <span class="ml-1 text-xs text-slate-500">200 OK</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">{
-  <span class="text-brand-200">"id"</span>: <span class="text-emerald-400">"a1b2c3d4-e5f6-7890-abcd-ef1234567890"</span>,
-  <span class="text-brand-200">"state"</span>: <span class="text-emerald-400">"success"</span>,
-  <span class="text-brand-200">"data"</span>: {
-    <span class="text-brand-200">"output_logits"</span>: [[0.12, -0.34, 0.98, 1.45, ...]]
-  },
-  <span class="text-brand-200">"error"</span>: <span class="text-slate-500">null</span>
-}</pre>
-        </div>
-
-        <!-- Error Response -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Response Example (Error)</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-            <span class="ml-1 text-xs text-slate-500">200 OK (with failed state)</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">{
-  <span class="text-brand-200">"id"</span>: <span class="text-emerald-400">"a1b2c3d4-e5f6-7890-abcd-ef1234567890"</span>,
-  <span class="text-brand-200">"state"</span>: <span class="text-red-400">"failed"</span>,
-  <span class="text-brand-200">"data"</span>: <span class="text-slate-500">null</span>,
-  <span class="text-brand-200">"error"</span>: <span class="text-red-400">"Subtask failed to execute."</span>
-}</pre>
-        </div>
-
-        <!-- HTTP Status Codes -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">HTTP Status Codes</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-900/50">
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Code</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Meaning</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-800/60">
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-emerald-400">200</td>
-                <td class="px-4 py-2.5 text-slate-400">Inference completed (check <code class="font-mono text-xs">state</code> for result)</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-red-400">400</td>
-                <td class="px-4 py-2.5 text-slate-400">Invalid request body or task not configured for API bindings</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-red-400">401</td>
-                <td class="px-4 py-2.5 text-slate-400">Missing or invalid API key</td>
-              </tr>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-red-400">404</td>
-                <td class="px-4 py-2.5 text-slate-400">Task not found</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- Poll Result -->
-    <section id="poll-result" class="border-t border-slate-800/60 px-6 py-14 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-5xl">
-        <div class="flex flex-wrap items-center gap-3">
-          <span class="badge-get rounded-md px-2.5 py-1 text-xs font-bold uppercase tracking-wider">GET</span>
-          <h2 class="text-2xl font-bold text-white">Get Inference Result</h2>
-        </div>
-        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-          Retrieve the result of a previously submitted inference subtask. Useful if you need to re-check
-          a result or if the original submit request timed out while the subtask was still pending.
-        </p>
-
-        <!-- Endpoint -->
-        <div class="mt-6 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="badge-get rounded px-2 py-0.5 text-[11px] font-bold uppercase">GET</span>
-            <code class="font-mono text-sm text-slate-200">/api/inference/subtasks/{subtaskId}</code>
-          </div>
-        </div>
-
-        <!-- Path Parameters -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Path Parameters</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-900/50">
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Parameter</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Type</th>
-                <th class="px-4 py-2.5 text-left font-semibold text-slate-300">Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs text-brand-200">subtaskId</td>
-                <td class="px-4 py-2.5 text-slate-400">GUID</td>
-                <td class="px-4 py-2.5 text-slate-400">The subtask <code
-                    class="font-mono text-xs">id</code> returned from the Submit Inference endpoint</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Request Example -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Request Example</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-            <span class="ml-2 text-xs text-slate-500">cURL</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">curl https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net/api/inference/subtasks/<span class="text-amber-400">{subtaskId}</span> \
-  -H <span class="text-emerald-400">"X-Api-Key: pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</span></pre>
-        </div>
-
-        <!-- Response -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Response</h3>
-        <p class="mt-2 text-sm text-slate-400">
-          Returns the same response structure as the Submit Inference endpoint.
-        </p>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-emerald-500/60"></span>
-            <span class="ml-1 text-xs text-slate-500">200 OK</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300">{
-  <span class="text-brand-200">"id"</span>: <span class="text-emerald-400">"a1b2c3d4-e5f6-7890-abcd-ef1234567890"</span>,
-  <span class="text-brand-200">"state"</span>: <span class="text-emerald-400">"success"</span>,
-  <span class="text-brand-200">"data"</span>: { ... },
-  <span class="text-brand-200">"error"</span>: <span class="text-slate-500">null</span>
-}</pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- Code Examples -->
-    <section id="examples" class="border-t border-slate-800/60 px-6 py-14 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-5xl">
-        <h2 class="text-2xl font-bold text-white">Code Examples</h2>
-        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-          Complete integration examples in popular languages.
-        </p>
-
-        <!-- Python -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">Python</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-            <span class="ml-2 text-xs text-slate-500">inference.py</span>
-          </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300"><span class="text-slate-500">import</span> requests
-
-<span class="text-brand-200">API_KEY</span>  = <span class="text-emerald-400">"pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</span>
-<span class="text-brand-200">BASE_URL</span> = <span class="text-emerald-400">"https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net"</span>
-<span class="text-brand-200">TASK_ID</span>  = <span class="text-emerald-400">"your-task-id-here"</span>
-
-<span class="text-slate-500"># Submit inference</span>
-response = requests.post(
-    <span class="text-emerald-400">f"<span class="text-slate-300">{BASE_URL}</span>/api/inference/tasks/<span class="text-slate-300">{TASK_ID}</span>"</span>,
-    headers={
-        <span class="text-emerald-400">"Content-Type"</span>: <span class="text-emerald-400">"application/json"</span>,
-        <span class="text-emerald-400">"X-Api-Key"</span>: API_KEY,
-    },
-    json={
-        <span class="text-emerald-400">"bindings"</span>: [
-            {
-                <span class="text-emerald-400">"tensorName"</span>: <span class="text-emerald-400">"input_ids"</span>,
-                <span class="text-emerald-400">"payloadType"</span>: <span class="text-emerald-400">"Json"</span>,
-                <span class="text-emerald-400">"payload"</span>: <span class="text-emerald-400">"[[101, 2054, 2003, 102]]"</span>,
-                <span class="text-emerald-400">"fileUrl"</span>: None,
-            }
-        ]
-    },
+client = OpenAI(
+    api_key=os.environ["INFINITEGPU_API_KEY"],
+    base_url="https://api.infinite-gpu.scalerize.fr/v1",
+    timeout=210.0,
+    max_retries=0,
 )
 
-result = response.json()
-<span class="text-slate-500">print</span>(result[<span class="text-emerald-400">"state"</span>])  <span class="text-slate-500"># "success", "failed", or "pending"</span>
-<span class="text-slate-500">print</span>(result[<span class="text-emerald-400">"data"</span>])   <span class="text-slate-500"># inference output</span>
-
-<span class="text-slate-500"># Re-check result later</span>
-subtask_id = result[<span class="text-emerald-400">"id"</span>]
-poll = requests.get(
-    <span class="text-emerald-400">f"<span class="text-slate-300">{BASE_URL}</span>/api/inference/subtasks/<span class="text-slate-300">{subtask_id}</span>"</span>,
-    headers={<span class="text-emerald-400">"X-Api-Key"</span>: API_KEY},
+operation = str(uuid4())
+result = client.completions.create(
+    model="HuggingFaceTB/SmolLM2-135M",
+    prompt="Water freezes at zero degrees",
+    max_tokens=1,
+    temperature=0,
+    extra_body={"worker_count": 2},
+    extra_headers={"Idempotency-Key": operation},
 )
-<span class="text-slate-500">print</span>(poll.json())</pre>
-        </div>
-
-        <!-- JavaScript / Node.js -->
-        <h3 class="mt-8 text-sm font-semibold uppercase tracking-wide text-slate-400">JavaScript / Node.js</h3>
-        <div class="mt-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/70">
-          <div class="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
-            <span class="h-2.5 w-2.5 rounded-full bg-red-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-yellow-500/60"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-green-500/60"></span>
-            <span class="ml-2 text-xs text-slate-500">inference.js</span>
+print(result.choices[0].text)
+print(result.id, result.choices[0].finish_reason, result.usage)</code></pre>
           </div>
-          <pre
-            class="code-block overflow-x-auto p-4 font-mono text-sm leading-relaxed text-slate-300"><span class="text-slate-500">const</span> <span class="text-brand-200">API_KEY</span>  = <span class="text-emerald-400">"pk-xxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</span>;
-<span class="text-slate-500">const</span> <span class="text-brand-200">BASE_URL</span> = <span class="text-emerald-400">"https://infinite-gpu-backend-bvh8a7c3fdgxd7c5.canadacentral-01.azurewebsites.net"</span>;
-<span class="text-slate-500">const</span> <span class="text-brand-200">TASK_ID</span>  = <span class="text-emerald-400">"your-task-id-here"</span>;
+          <p>With the model above, the next token is <code> Celsius</code>, including its leading space. A token can be a word, part of a word or punctuation. Omit <code>worker_count</code> for automatic placement.</p>
+          <p><strong>One generation call creates one task.</strong> Devices share that task even if the model spans several machines. By default generation stops when the model emits its end-of-text or end-of-turn token. The marker is included in token usage and excluded from the visible answer.</p>
+        </section>
 
-<span class="text-slate-500">// Submit inference</span>
-<span class="text-slate-500">const</span> response = <span class="text-slate-500">await</span> fetch(
-  <span class="text-emerald-400">`${BASE_URL}/api/inference/tasks/${TASK_ID}`</span>,
-  {
-    method: <span class="text-emerald-400">"POST"</span>,
-    headers: {
-      <span class="text-emerald-400">"Content-Type"</span>: <span class="text-emerald-400">"application/json"</span>,
-      <span class="text-emerald-400">"X-Api-Key"</span>: API_KEY,
-    },
-    body: JSON.stringify({
-      bindings: [
-        {
-          tensorName: <span class="text-emerald-400">"input_ids"</span>,
-          payloadType: <span class="text-emerald-400">"Json"</span>,
-          payload: <span class="text-emerald-400">"[[101, 2054, 2003, 102]]"</span>,
-          fileUrl: <span class="text-slate-500">null</span>,
+        <section id="chat">
+          <h2>Stream a conversation</h2>
+          <p class="request-route"><span>POST</span><code>/v1/chat/completions</code></p>
+          <p>Reuse the client above with an instruction model. Include a single optional system message first, then alternate user and assistant messages. End with a user message.</p>
+          <div class="sample" id="sample-chat">
+            <header><span>Python · Streaming chat</span><button type="button" aria-label="Copy Python · Streaming chat" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Streaming chat"><code>events = client.chat.completions.create(
+    model="HuggingFaceTB/SmolLM2-135M-Instruct",
+    messages=[
+        {"role": "user", "content": "What is the capital of France? Reply with the city name."}
+    ],
+    stream=True,
+    stream_options={"include_usage": True},
+    extra_headers={"Idempotency-Key": str(uuid4())},
+)
+for event in events:
+    if event.choices:
+        choice = event.choices[0]
+        print(choice.delta.content or "", end="", flush=True)
+        if choice.finish_reason:
+            print("\nFinished with", choice.finish_reason)
+    elif event.usage:
+        print(event.usage)</code></pre>
+          </div>
+          <p>The stream sends text in <code>delta.content</code>. The first event identifies the assistant. The optional usage event has an empty list of choices. The raw event stream ends with <code>data: [DONE]</code>.</p>
+          <dl>
+            <dt><code>finish_reason: "stop"</code></dt>
+            <dd>The model reached its end marker or a requested stop string. A response can be empty if the first token ends the text.</dd>
+            <dt><code>finish_reason: "length"</code></dt>
+            <dd>The requested token cap, model context or service limit was reached first.</dd>
+          </dl>
+          <p>Once text has been delivered, disconnecting leaves the task running. <a href="#jobs">Cancel it explicitly</a> to stop unfinished work. A completed task incurs the usual charge.</p>
+        </section>
+
+        <section id="models">
+          <h2>Choose a model and limits</h2>
+          <p class="request-route"><span class="read">GET</span><code>/v1/models</code></p>
+          <p>Run <code>client.models.list()</code> for the current model IDs. The catalogue includes base and Instruct variants of SmolLM2 and Qwen2.5. Select a model with chat support for conversations. Device availability determines when it starts.</p>
+          <dl>
+            <dt><code>prompt</code> or <code>messages</code></dt>
+            <dd>Pass one text or up to 128 texts for completions, or up to 256 messages for chat. A batch produces one task and preserves input order. Each text stops independently. The batch finishes when every text has stopped. Streamed batch results arrive together after validation.</dd>
+            <dt><code>max_tokens</code> or <code>max_completion_tokens</code></dt>
+            <dd>Use one optional positive integer per text. The ceiling is 4,096 generated tokens across the whole call. Without a cap, that budget is split evenly across the inputs, rounded down. The model context can be shorter than the service limit of 32,768 tokens.</dd>
+            <dt><code>stop</code></dt>
+            <dd>Pass a string or up to four strings, each up to 128 UTF-16 code units. The first match ends the text and is removed from the response.</dd>
+            <dt><code>temperature</code>, <code>top_p</code> and <code>n</code></dt>
+            <dd>Generation selects the highest-scoring token. Omit these parameters or use 0, 1 and 1 respectively. This interface supports text generation only.</dd>
+            <dt><code>worker_count</code></dt>
+            <dd>The default 0 lets InfiniteGPU choose. Request 1 to 24 devices, up to the model’s layer count, using <code>extra_body</code>. More devices can make a large model fit. Network transfers may slow down short prompts.</dd>
+          </dl>
+          <p>Requests allow up to 4 MiB of JSON. Formatted text is limited to 128 KiB and generated results to 64 KiB in UTF-8. Charges reflect completed device contributions and their execution time. Token counts are provided for tracking.</p>
+        </section>
+
+        <section id="jobs">
+          <h2>Follow a long request</h2>
+          <p>For a large model or a queue, set <code>Prefer: respond-async</code> on a non-streaming request. Keep the operation key and response ID. An accepted task returns <code>202</code> and <code>Retry-After</code>. A finished response returns <code>200</code>.</p>
+          <div class="sample" id="sample-job">
+            <header><span>Python · Background request</span><button type="button" aria-label="Copy Python · Background request" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Background request"><code>import os
+from uuid import uuid4
+import httpx
+
+base = "https://api.infinite-gpu.scalerize.fr/v1/"
+headers = {"Authorization": "Bearer " + os.environ["INFINITEGPU_API_KEY"]}
+
+with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
+    start = api.post(
+        "completions",
+        headers={"Prefer": "respond-async", "Idempotency-Key": str(uuid4())},
+        json={
+            "model": "Qwen/Qwen2.5-0.5B",
+            "prompt": ["Paris is in", "Lisbon is in"],
+            "max_tokens": 4,
         },
-      ],
-    }),
-  }
-);
+    )
+    start.raise_for_status()
+    path = "completions/" + start.json()["id"]
+    print(start.headers["X-InfiniteGPU-Task-Id"])
 
-<span class="text-slate-500">const</span> result = <span class="text-slate-500">await</span> response.json();
-console.log(result.state); <span class="text-slate-500">// "success", "failed", or "pending"</span>
-console.log(result.data);  <span class="text-slate-500">// inference output</span>
-
-<span class="text-slate-500">// Re-check result later</span>
-<span class="text-slate-500">const</span> poll = <span class="text-slate-500">await</span> fetch(
-  <span class="text-emerald-400">`${BASE_URL}/api/inference/subtasks/${result.id}`</span>,
-  { headers: { <span class="text-emerald-400">"X-Api-Key"</span>: API_KEY } }
-);
-console.log(<span class="text-slate-500">await</span> poll.json());</pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- Footer -->
-    <footer class="border-t border-slate-800/60 px-6 py-10 sm:px-12 lg:px-20">
-      <div class="mx-auto flex max-w-5xl flex-col items-center gap-4 sm:flex-row sm:justify-between">
-        <div class="flex items-center gap-2">
-          <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-white">
-            <img src="/logo-blue.png" alt="InfiniteGPU" class="h-5 w-5" />
+    # Poll again after Retry-After if the response is still 202.
+    state = api.get(path)
+    state.raise_for_status()
+    print(state.status_code, state.json())</code></pre>
           </div>
-          <span class="text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">InfiniteGPU</span>
-        </div>
-        <p class="text-xs text-slate-500">&copy; 2026 InfiniteGPU. All rights reserved.</p>
-        <a href="/"
-          class="text-xs font-medium text-slate-400 transition hover:text-white">
-          &larr; Back to home
-        </a>
-      </div>
-    </footer>
-  </div>
-</body>
+          <p class="request-route"><span class="read">GET</span><code>/v1/completions/{id}</code></p>
+          <p class="request-route"><span>POST</span><code>/v1/completions/{id}/cancel</code></p>
+          <p>For chat, use <code>/v1/chat/completions/{id}</code> and the corresponding <code>/cancel</code> route. Use the response ID beginning with <code>cmpl-</code> or <code>chatcmpl-</code>. The <code>X-InfiniteGPU-Task-Id</code> header identifies the same operation in Requests.</p>
+          <p>To wait synchronously for a shorter period, send <code>Prefer: wait=30</code> instead. The maximum wait is 180 seconds. Before any text is delivered the last synchronous reader leaving can cancel the calculation.</p>
+        </section>
 
+        <section id="submit-inference">
+          <h2>Run a saved ONNX task</h2>
+          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}</code></p>
+          <p>In Requests, create an ONNX inference task. Select <strong>Supply inputs through the API</strong> and define your input names and types. Copy the task ID to <code>INFINITEGPU_TASK_ID</code>. These routes use <code>X-Api-Key</code> and the task’s saved model.</p>
+          <p>Provide every input exactly once. This example expects a JSON tensor named <code>x</code> with shape [1, 2]. The <code>payload</code> field is a string containing JSON. For a <code>Text</code> input, pass the text itself.</p>
+          <div class="sample" id="sample-onnx">
+            <header><span>Python · ONNX tensor</span><button type="button" aria-label="Copy Python · ONNX tensor" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · ONNX tensor"><code>import json
+import os
+from uuid import uuid4
+import httpx
+
+base = "https://api.infinite-gpu.scalerize.fr/api/inference/"
+headers = {"X-Api-Key": os.environ["INFINITEGPU_API_KEY"]}
+task = "tasks/" + os.environ["INFINITEGPU_TASK_ID"]
+operation = str(uuid4())
+
+with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
+    response = api.post(task, headers={"Prefer": "respond-async"}, json={
+        "requestId": operation,
+        "bindings": [{
+            "tensorName": "x",
+            "payloadType": "Json",
+            "payload": json.dumps([[1.0, 2.0]]),
+        }],
+    })
+    response.raise_for_status()
+    item = response.json()
+    print(item["id"], item["state"])</code></pre>
+          </div>
+          <h3>Submit a batch</h3>
+          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}/batch</code></p>
+          <p>Put 1 to 1,024 objects with their own <code>bindings</code> in an <code>items</code> array. Use a single top-level <code>requestId</code>. The response contains a <code>batchId</code> and ordered <code>items</code>, each with an ID and a state. Keep the request under 4 MiB with at most 64 distinct binary files.</p>
+        </section>
+
+        <section id="files">
+          <h2>Upload a binary input</h2>
+          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}/input-url</code></p>
+          <p>For a task with a <code>Binary</code> input named <code>x</code>, use the ONNX variables above. Send the bytes to the temporary <code>uploadUri</code> before <code>expiresAtUtc</code>. Put the returned <code>blobUri</code> in <code>fileUrl</code>. Only file references issued for this task and input are accepted.</p>
+          <div class="sample" id="sample-binary">
+            <header><span>Python · NumPy upload</span><button type="button" aria-label="Copy Python · NumPy upload" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · NumPy upload"><code>with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
+    slot = api.post(task + "/input-url", json={
+        "tensorName": "x",
+        "fileExtension": "npy",
+    })
+    slot.raise_for_status()
+    upload = slot.json()
+
+    # Use a separate client for storage. Never forward the API key.
+    with open("input.npy", "rb") as source:
+        sent = httpx.put(
+            upload["uploadUri"],
+            content=source,
+            headers={
+                "x-ms-blob-type": "BlockBlob",
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(os.fstat(source.fileno()).st_size),
+            },
+            timeout=120,
+        )
+        if not sent.is_success:
+            raise RuntimeError(f"Upload failed with HTTP {sent.status_code}")
+
+    response = api.post(task, headers={"Prefer": "respond-async"}, json={
+        "requestId": str(uuid4()),
+        "bindings": [{
+            "tensorName": "x",
+            "payloadType": "Binary",
+            "fileUrl": upload["blobUri"],
+        }],
+    })
+    response.raise_for_status()
+    item = response.json()</code></pre>
+          </div>
+          <p>Keep temporary upload and download URLs private. Send credentials only to the API. Request a fresh upload slot when a previous upload has expired.</p>
+        </section>
+
+        <section id="poll-result">
+          <h2>Read ONNX results</h2>
+          <p class="request-route"><span class="read">GET</span><code>/api/inference/subtasks/{id}</code></p>
+          <p>The ONNX routes return HTTP <code>200</code> with a state, including when you request asynchronous execution. Use the subtask ID from the previous response. Check each batch item separately.</p>
+          <div class="sample" id="sample-poll">
+            <header><span>Python · ONNX result</span><button type="button" aria-label="Copy Python · ONNX result" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · ONNX result"><code>with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
+    response = api.get("subtasks/" + item["id"])
+    response.raise_for_status()
+    state = response.json()
+    if state["state"] == "success":
+        result = state.get("data")
+    elif state["state"] == "failed":
+        print(state.get("error"))
+    else:
+        print("Still running. Check again in a few seconds.")</code></pre>
+          </div>
+          <p>A completed result can contain inline outputs and short-lived links. Query the subtask again to refresh expired output links.</p>
+        </section>
+
+        <section id="errors">
+          <h2>Retry safely</h2>
+          <p>Save a fresh operation ID before submitting. If the connection drops, retry that operation with identical parameters and the same ID. Use the <code>Idempotency-Key</code> header for text and chat, or the <code>requestId</code> body field for ONNX. A new ID starts new work. Replayed text streams can include an already delivered prefix.</p>
+          <dl>
+            <dt>400 or 413 · Invalid input</dt><dd>Check the model, tensor names and sizes, message order, token limits and content type.</dd>
+            <dt>401 · Authentication failed</dt><dd>Use the correct header for the endpoint and a current InfiniteGPU API key.</dd>
+            <dt>404 · Resource unavailable</dt><dd>Check the model ID or use an identifier that belongs to your account.</dd>
+            <dt>409 · Conflict</dt><dd>A retry changed the original operation, or the task finished before cancellation.</dd>
+            <dt>429 · Busy</dt><dd>Wait before retrying. Respect the response’s <code>Retry-After</code> header when available.</dd>
+          </dl>
+          <p>For a stream interrupted after output begins, read the saved operation before retrying. The final result is committed once all devices have reported their contributions.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="mx-auto flex max-w-6xl justify-between px-5 py-8 text-sm text-slate-400 sm:px-8">
+    <a class="hover:text-white" href="/">InfiniteGPU</a>
+    <a class="hover:text-white" href="#authentication">Back to API key ↑</a>
+  </footer>
+
+  <script>
+    document.querySelectorAll("[data-copy]").forEach(button => {
+      button.addEventListener("click", async () => {
+        const code = button.closest(".sample").querySelector("code");
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          button.textContent = "Copied";
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          button.textContent = "Selected";
+        }
+        setTimeout(() => { button.textContent = "Copy"; }, 2500);
+      });
+    });
+  </script>
+</body>
 </html>

@@ -10,9 +10,18 @@ interface DesktopBridgeApi {
 
 export interface HardwareMetrics {
   timestamp: string | null;
+  calibratedAt: string | null;
+  measured: boolean;
+  cpuGflops: number | null;
+  gpuGflops: number | null;
+  npuName: string | null;
+  npuProvider: string | null;
+  npuGflops: number | null;
+  networkUplinkMbps: number | null;
   cpuCores: number | null;
   cpuFrequencyGhz: number | null;
   videoMemoryAvailable: number | null;
+  videoMemoryBudgetGb: number | null;
   gpuName: string | null;
   gpuVendor: string | null;
   memoryTotalGb: number | null;
@@ -28,14 +37,36 @@ export interface OnnxModelParseResult {
   outputs: Array<{ name: string }>;
 }
 
+export interface SharingStatus {
+  signedIn: boolean;
+  enabled: boolean;
+  connected: boolean;
+  direct: boolean;
+  completedLastHour: number;
+}
+
 interface HardwareMetricsRaw extends Partial<Record<keyof HardwareMetrics, unknown>> {
   timestamp?: string | Date;
+  metricsVersion?: number;
+}
+
+interface ParseResponse {
+  type: string;
+  requestId: string;
+  status: string;
+  payload?: OnnxModelParseResult;
+}
+
+interface WebViewHost {
+  addEventListener(name: 'message', handler: (event: MessageEvent<ParseResponse>) => void): void;
+  removeEventListener(name: 'message', handler: (event: MessageEvent<ParseResponse>) => void): void;
+  postMessageWithAdditionalObjects(message: unknown, files: File[]): void;
 }
 
 declare global {
   interface Window {
     DesktopBridge?: DesktopBridgeApi;
-    chrome: any;
+    chrome?: { webview?: WebViewHost };
   }
 }
 
@@ -47,56 +78,78 @@ const getBridge = (): DesktopBridgeApi | null => {
   return window.DesktopBridge ?? null;
 };
 
-const coerceNumber = (value: unknown): number | null => {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
+function measurement(value: unknown, positive = false): number | null {
+  return typeof value === "number" && Number.isFinite(value) &&
+    (positive ? value > 0 : value >= 0) ? value : null;
+}
 
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
+function hardwareName(value: unknown) {
+  return typeof value === "string" && value.trim() && !/^(?:unknown|n\/a|none)$/i.test(value.trim())
+    ? value.trim() : null;
+}
 
-  return null;
-};
+function isoInstant(value: unknown) {
+  const date = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
 
-const normalizeHardwareMetrics = (raw: HardwareMetricsRaw): HardwareMetrics => {
-  const isoTimestamp = (() => {
-    if (!raw.timestamp) {
-      return null;
-    }
-
-    if (raw.timestamp instanceof Date && !Number.isNaN(raw.timestamp.getTime())) {
-      return raw.timestamp.toISOString();
-    }
-
-    if (typeof raw.timestamp === 'string') {
-      const parsed = new Date(raw.timestamp);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toISOString();
-      }
-    }
-
-    return null;
-  })();
+export function normalizeHardwareMetrics(raw: HardwareMetricsRaw): HardwareMetrics {
+  const measured = raw.metricsVersion === 2;
+  const calibratedAt = measured ? isoInstant(raw.calibratedAt) : null;
+  const npuProviders = new Set(["OpenVINOExecutionProvider", "QNNExecutionProvider", "VitisAIExecutionProvider"]);
+  const npuProvider = calibratedAt && typeof raw.npuProvider === "string" && npuProviders.has(raw.npuProvider)
+    ? raw.npuProvider : null;
+  const npuName = npuProvider ? hardwareName(raw.npuName) : null;
+  const cores = measurement(raw.cpuCores, true);
+  const memory = measurement(raw.memoryTotalGb, true);
+  const videoBudget = measurement(raw.videoMemoryBudgetGb, true);
+  const storage = measurement(raw.storageTotalGb, true);
+  const available = (free: unknown, total: number | null) => {
+    const value = measurement(free);
+    return value !== null && total !== null && value > total ? null : value;
+  };
 
   return {
-    timestamp: isoTimestamp,
-    cpuCores: coerceNumber(raw.cpuCores),
-    cpuFrequencyGhz: coerceNumber(raw.cpuFrequencyGhz),
-    videoMemoryAvailable: coerceNumber(raw.videoMemoryAvailable),
-    gpuName: (typeof raw.gpuName === 'string' && raw.gpuName.length > 0) ? raw.gpuName : null,
-    gpuVendor: (typeof raw.gpuVendor === 'string' && raw.gpuVendor.length > 0) ? raw.gpuVendor : null,
-    memoryTotalGb: coerceNumber(raw.memoryTotalGb),
-    memoryAvailableGb: coerceNumber(raw.memoryAvailableGb),
-    networkDownlinkMbps: coerceNumber(raw.networkDownlinkMbps),
-    networkLatencyMs: coerceNumber(raw.networkLatencyMs),
-    storageFreeGb: coerceNumber(raw.storageFreeGb),
-    storageTotalGb: coerceNumber(raw.storageTotalGb)
+    measured,
+    timestamp: isoInstant(raw.timestamp),
+    calibratedAt,
+    cpuCores: Number.isSafeInteger(cores) ? cores : null,
+    cpuFrequencyGhz: measured ? measurement(raw.cpuFrequencyGhz, true) : null,
+    cpuGflops: measured ? measurement(raw.cpuGflops, true) : null,
+    gpuGflops: measured ? measurement(raw.gpuGflops, true) : null,
+    npuName,
+    npuProvider: npuName ? npuProvider : null,
+    npuGflops: npuName ? measurement(raw.npuGflops, true) : null,
+    videoMemoryAvailable: measured ? available(raw.videoMemoryAvailable, videoBudget) : null,
+    videoMemoryBudgetGb: measured ? videoBudget : null,
+    gpuName: hardwareName(raw.gpuName),
+    gpuVendor: hardwareName(raw.gpuVendor),
+    memoryTotalGb: memory,
+    memoryAvailableGb: available(raw.memoryAvailableGb, memory),
+    // Earlier hosts reported network adapter link speed and ping to an unrelated address.
+    networkDownlinkMbps: measured ? measurement(raw.networkDownlinkMbps) : null,
+    networkUplinkMbps: measured ? measurement(raw.networkUplinkMbps) : null,
+    networkLatencyMs: measured ? measurement(raw.networkLatencyMs) : null,
+    storageFreeGb: available(raw.storageFreeGb, storage),
+    storageTotalGb: storage,
   };
-};
+}
 
 export const DesktopBridge = {
+  async sharing(enabled?: boolean): Promise<SharingStatus> {
+    const bridge = getBridge();
+    if (!bridge) throw new Error("Open the Windows app to share this PC.");
+    const state = enabled === undefined
+      ? await bridge.invoke<SharingStatus>("provider:getSharing")
+      : await bridge.invoke<SharingStatus>("provider:setSharing", { enabled });
+    if (!state || typeof state.signedIn !== "boolean" || typeof state.enabled !== "boolean" ||
+        typeof state.connected !== "boolean" || typeof state.direct !== "boolean" ||
+        !Number.isSafeInteger(state.completedLastHour) || state.completedLastHour < 0 ||
+        (state.enabled && !state.signedIn) || (state.connected && !state.enabled))
+      throw new Error("Update the Windows app to manage sharing.");
+    return state;
+  },
+
   isAvailable(): boolean {
     return getBridge() !== null;
   },
@@ -169,15 +222,16 @@ export const DesktopBridge = {
     }
   },
 
-  async parseOnnxModel(file: File): Promise<OnnxModelParseResult> {
-    const bridge = getBridge();
-    if (!bridge) {
+  async parseOnnxModel(file: File, signal?: AbortSignal): Promise<OnnxModelParseResult> {
+    signal?.throwIfAborted();
+    const view = window.chrome?.webview;
+    if (!view || !getBridge()) {
       throw new Error('Desktop bridge is not available. Unable to parse ONNX model.');
     }
 
     // Use postMessageWithAdditionalObjects to send the File object
     return new Promise((resolve, reject) => {
-      const requestId = Math.random().toString(36).slice(2);
+      const requestId = crypto.randomUUID();
       const message = {
         type: 'method',
         name: 'runtime:parseOnnxModel',
@@ -185,30 +239,39 @@ export const DesktopBridge = {
         payload: { fileName: file.name, size: file.size }
       };
 
-      // Set up response listener
-      const handleResponse = (event: any) => {
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        signal?.removeEventListener('abort', cancel);
+        view.removeEventListener('message', handleResponse);
+      };
+      const cancel = () => {
+        cleanup();
+        reject(signal?.reason ?? new DOMException('Canceled', 'AbortError'));
+      };
+      const handleResponse = (event: MessageEvent<ParseResponse>) => {
         const data = event.data;
-        if (data?.type === 'methodResponse' && data?.requestId === requestId) {
-          window.chrome.webview.removeEventListener('message', handleResponse);
-          
-          if (data.status === 'success') {
-            resolve(data.payload);
-          } else {
-            reject(new Error(data.errorMessage || 'Failed to parse ONNX model'));
-          }
-        }
+        if (data?.type !== 'methodResponse' || data.requestId !== requestId) return;
+        cleanup();
+        const ports = data.payload;
+        if (data.status === 'success' && Array.isArray(ports?.inputs) && Array.isArray(ports?.outputs) &&
+            ports.inputs.length <= 252 && ports.outputs.length <= 1024 &&
+            ports.inputs.every(port => typeof port?.name === 'string') &&
+            ports.outputs.every(port => typeof port?.name === 'string')) resolve(ports);
+        else reject(new Error('Could not read the ONNX signature.'));
       };
 
-      window.chrome.webview.addEventListener('message', handleResponse);
-
-      // Send message with File as additional object
-      window.chrome.webview.postMessageWithAdditionalObjects(message, [file]);
-
-      // Timeout after 2 minutes
-      setTimeout(() => {
-        window.chrome.webview.removeEventListener('message', handleResponse);
+      const timeout = window.setTimeout(() => {
+        cleanup();
         reject(new Error('Parse ONNX model request timed out'));
       }, 120000);
+      signal?.addEventListener('abort', cancel, { once: true });
+      view.addEventListener('message', handleResponse);
+      try {
+        view.postMessageWithAdditionalObjects(message, [file]);
+      } catch (reason) {
+        cleanup();
+        reject(reason);
+      }
     });
   }
 };

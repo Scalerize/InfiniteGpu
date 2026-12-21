@@ -11,15 +11,15 @@ public sealed class UpdateCurrentUserRequestValidator : AbstractValidator<Update
             .MaximumLength(100)
             .When(x => x.FirstName is not null, ApplyConditionTo.CurrentValidator)
             .WithMessage("First name must not exceed 100 characters.")
-            .Must(value => string.IsNullOrWhiteSpace(value) || value.Trim().Length > 0)
-            .WithMessage("First name cannot be only whitespace.");
+            .Must(value => value is null || !value.Any(char.IsControl))
+            .WithMessage("First name contains an invalid character.");
 
         RuleFor(x => x.LastName)
             .MaximumLength(100)
             .When(x => x.LastName is not null, ApplyConditionTo.CurrentValidator)
             .WithMessage("Last name must not exceed 100 characters.")
-            .Must(value => string.IsNullOrWhiteSpace(value) || value.Trim().Length > 0)
-            .WithMessage("Last name cannot be only whitespace.");
+            .Must(value => value is null || !value.Any(char.IsControl))
+            .WithMessage("Last name contains an invalid character.");
 
         RuleFor(x => x)
             .Must(request => request.FirstName is not null || request.LastName is not null)

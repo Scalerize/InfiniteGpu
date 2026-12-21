@@ -2,6 +2,17 @@ import { getAuthToken, useAuthStore } from '../../features/auth/stores/authStore
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
+export class ApiRequestError extends Error {
+  readonly code?: string;
+  readonly status: number;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 interface ApiRequestOptions<TBody> {
   method?: HttpMethod;
   body?: TBody;
@@ -44,12 +55,8 @@ export async function apiRequest<TResponse, TBody = unknown>(
     delete finalHeaders['Authorization'];
   }
 
-  if (authenticated) {
-    const token = getAuthToken();
-    if (token) {
-      finalHeaders['Authorization'] = `Bearer ${token}`;
-    }
-  }
+  const token = authenticated ? getAuthToken() : null;
+  if (token) finalHeaders['Authorization'] = `Bearer ${token}`;
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
@@ -59,7 +66,8 @@ export async function apiRequest<TResponse, TBody = unknown>(
   });
 
   if (!response.ok) {
-    if (response.status === 401) {
+    // A delayed response from a previous identity must not stop the current Windows worker.
+    if (response.status === 401 && token && getAuthToken() === token) {
       useAuthStore.getState().clearAuth();
       if (!window.location.pathname.includes('/auth/login')) {
         window.location.href = '/auth/login';
@@ -67,11 +75,14 @@ export async function apiRequest<TResponse, TBody = unknown>(
     }
 
     let errorMessage = 'An unexpected error occurred';
+    let errorCode: string | undefined;
     
     try {
       const contentType = response.headers.get('content-type');
       if (contentType && contentType.includes('application/json')) {
         const errorData = await response.json();
+        if (typeof errorData?.code === 'string' && /^[a-z0-9_]{1,64}$/.test(errorData.code))
+          errorCode = errorData.code;
         // Backend returns errors in { Error: "message" } format
         if (errorData && typeof errorData.error === 'string') {
           // Also check lowercase 'error' for consistency
@@ -90,7 +101,7 @@ export async function apiRequest<TResponse, TBody = unknown>(
       errorMessage = `Request failed with status ${response.status}`;
     }
     
-    throw new Error(errorMessage);
+    throw new ApiRequestError(errorMessage, response.status, errorCode);
   }
 
   if (response.status === 204 || response.status === 202) {
