@@ -9,6 +9,8 @@ public sealed class ForgotPasswordCommandValidator : AbstractValidator<ForgotPas
     {
         RuleFor(x => x.Email)
             .NotEmpty().WithMessage("Email is required")
+            .MaximumLength(256).WithMessage("Email is too long.")
+            .Must(value => value is null || !value.Any(char.IsControl)).WithMessage("Enter a valid email address.")
             .EmailAddress().WithMessage("Email must be a valid email address");
     }
 }

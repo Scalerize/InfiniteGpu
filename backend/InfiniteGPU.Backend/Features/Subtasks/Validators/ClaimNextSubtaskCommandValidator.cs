@@ -7,6 +7,7 @@ public sealed class ClaimNextSubtaskCommandValidator : AbstractValidator<ClaimNe
 {
     public ClaimNextSubtaskCommandValidator()
     {
+        RuleFor(x => x.DeviceId).NotEmpty();
         RuleFor(x => x.ProviderUserId)
             .NotEmpty();
     }

@@ -1,105 +1,114 @@
-import { useEffect, useRef } from "react";
-import {
-  HubConnectionBuilder,
-  HubConnectionState,
-  LogLevel,
-  type HubConnection,
-} from "@microsoft/signalr";
+import type { InfiniteData } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useMatch } from "react-router-dom";
+import { HubConnectionBuilder, LogLevel } from "@microsoft/signalr";
 import { useAuthStore } from "../../features/auth/stores/authStore";
-import { appQueryClient } from "../providers/queryClient";
-import { API_BASE_URL } from "../utils/apiClient";
-import { invalidateMyTasksQueryKey } from "../../features/requestor/queries/useMyTasksQuery";
 import { invalidateDeviceSubtasksKey } from "../../features/provider/queries/useDeviceSubtasksQuery";
 import { invalidateAvailableSubtasksKey } from "../../features/provider/queries/useAvailableSubtasksQuery";
+import type { ProviderSubtaskDto } from "../../features/provider/types";
+import { requestKeys } from "../../features/requestor/queries/pages";
+import { recordProgress, type TaskActivity } from "../../features/requestor/taskActivity";
+import type { SubtaskProgressUpdate } from "../../features/requestor/types";
+import { appQueryClient } from "../providers/queryClient";
+import { API_BASE_URL } from "../utils/apiClient";
 
-/**
- * Connects to the backend SignalR `/taskhub` and listens for task/subtask
- * state-change events. When an event arrives the corresponding React-Query
- * cache keys are invalidated so the UI refreshes automatically.
- *
- * The hook manages the full connection lifecycle:
- *  – connects when the user is authenticated
- *  – for Provider users, joins the `Providers` group via `JoinAvailableTasks`
- *  – disconnects on logout or unmount
- */
-export const useSignalRRefresh = () => {
-  const user = useAuthStore((s) => s.user);
-  const token = useAuthStore((s) => s.token);
-  const connectionRef = useRef<HubConnection | null>(null);
+/** Progress stays local. Coalesce lifecycle events so a synchronized round triggers one refresh. */
+export function useSignalRRefresh() {
+  const account = useAuthStore(state => state.user?.id);
+  const observeQueue = !!useMatch("/tasks");
+  const token = useAuthStore(state => state.token);
+
+  useEffect(() => () => {
+    if (account) void appQueryClient.resetQueries({ queryKey: requestKeys.activity(account) });
+  }, [account]);
 
   useEffect(() => {
-    if (!user || !token) {
-      return;
-    }
-
+    if (!account || !token) return;
+    const owner = account;
+    let disposed = false;
+    let retry: number | undefined;
+    const timers = new Set<number>();
     const connection = new HubConnectionBuilder()
-      .withUrl(`${API_BASE_URL}/taskhub`, {
-        accessTokenFactory: () => token,
+      .withUrl(`${API_BASE_URL}/taskhub`, { accessTokenFactory: () => token })
+      .withAutomaticReconnect({
+        nextRetryDelayInMilliseconds: context => [0, 2_000, 5_000, 10_000][context.previousRetryCount] ?? 30_000,
       })
-      .withAutomaticReconnect([0, 2_000, 5_000, 10_000, 30_000])
-      .configureLogging(LogLevel.Warning)
+      // Hub errors may include a URL bearing an access token.
+      .configureLogging(LogLevel.None)
       .build();
 
-    connectionRef.current = connection;
+    function coalesce(keys: readonly string[][], delay: number) {
+      let scheduled = false;
+      let dirty = false;
+      return function reload() {
+        if (disposed) return;
+        dirty = true;
+        if (scheduled) return;
+        scheduled = true;
+        const timer = window.setTimeout(async () => {
+          timers.delete(timer);
+          dirty = false;
+          await Promise.all(keys.map(queryKey =>
+            appQueryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })));
+          scheduled = false;
+          if (dirty) reload();
+        }, delay);
+        timers.add(timer);
+      };
+    }
+    const reloadRequests = coalesce([[...requestKeys.account(owner)], [...requestKeys.subtasks(owner)]], 1_000);
+    const reloadQueue = coalesce([[...invalidateDeviceSubtasksKey, owner], [...invalidateAvailableSubtasksKey, owner]], 3_000);
 
-    // ── Requestor events (received via User_{userId} group, auto-joined on connect) ──
-
-    const invalidateRequestorTasks = () => {
-      appQueryClient.invalidateQueries({ queryKey: [...invalidateMyTasksQueryKey] });
-      // Also refresh any open subtasks dialog within the Requests page
-      appQueryClient.invalidateQueries({ queryKey: ["task-subtasks"] });
-    };
-
-    connection.on("TaskUpdated", invalidateRequestorTasks);
-    connection.on("TaskCompleted", invalidateRequestorTasks);
-    connection.on("TaskFailed", invalidateRequestorTasks);
-
-    // ── Provider events (received via Providers / Provider_{userId} groups) ──
-
-    const invalidateProviderSubtasks = () => {
-      appQueryClient.invalidateQueries({ queryKey: [...invalidateDeviceSubtasksKey] });
-      appQueryClient.invalidateQueries({ queryKey: [...invalidateAvailableSubtasksKey] });
-    };
-
-    connection.on("OnAvailableSubtasksChanged", invalidateProviderSubtasks);
-    connection.on("OnSubtaskAccepted", invalidateProviderSubtasks);
-    connection.on("OnComplete", invalidateProviderSubtasks);
-    connection.on("OnFailure", invalidateProviderSubtasks);
-
-    // ── Start ──
-
-    connection
-      .start()
-      .then(async () => {
-        // Providers must explicitly join the Providers group to receive subtask events
-        if (user.role === "Provider") {
-          try {
-            await connection.invoke("JoinAvailableTasks", user.id, user.role, null);
-          } catch (err) {
-            console.warn("[SignalR] Failed to join available tasks group:", err);
+    connection.on("OnProgressUpdate", (event: SubtaskProgressUpdate) => {
+      if (disposed || !event?.subtask?.taskId || !event.subtask.id || !Number.isFinite(event.progress)) return;
+      if (observeQueue) {
+        appQueryClient.setQueriesData<InfiniteData<ProviderSubtaskDto[]>>(
+          { queryKey: [...invalidateDeviceSubtasksKey, account] },
+          data => data && {
+            ...data,
+            pages: data.pages.map(rows => rows.map(row =>
+              row.id !== event.subtask.id || row.status === "Completed" || row.status === "Failed"
+                ? row
+                : { ...row, status: "Executing", progress: event.progress })),
           }
-        }
-      })
-      .catch((err) => {
-        console.warn("[SignalR] Connection failed:", err);
-      });
-
-    // Re-join provider group on reconnect
-    connection.onreconnected(async () => {
-      if (user.role === "Provider") {
-        try {
-          await connection.invoke("JoinAvailableTasks", user.id, user.role, null);
-        } catch (err) {
-          console.warn("[SignalR] Re-join failed after reconnect:", err);
-        }
+        );
+      }
+      const key = requestKeys.progress(account, event.subtask.taskId);
+      // Do not retain streaming text when nobody is viewing the request.
+      if (appQueryClient.getQueryState(key)) {
+        appQueryClient.setQueryData<TaskActivity>(key, previous => recordProgress(previous, event));
       }
     });
 
-    return () => {
-      connectionRef.current = null;
-      if (connection.state !== HubConnectionState.Disconnected) {
-        connection.stop().catch(() => {});
+    for (const name of ["TaskUpdated", "TaskCompleted", "TaskFailed"]) connection.on(name, reloadRequests);
+    if (observeQueue) connection.on("OnAvailableSubtasksChanged", reloadQueue);
+
+    const observe = async () => {
+      if (disposed || !observeQueue) return;
+      // Only the Windows worker can opt in, attach hardware and accept an execution lease.
+      await connection.invoke("JoinAvailableTasks", owner, "Observer", null).catch(() => undefined);
+    };
+    const resync = () => {
+      reloadRequests();
+      if (observeQueue) reloadQueue();
+    };
+    connection.onreconnected(async () => { await observe(); resync(); });
+    const start = async () => {
+      if (disposed) return;
+      try {
+        await connection.start();
+        await observe();
+        if (retry != null) resync();
+      } catch {
+        if (!disposed) retry = window.setTimeout(start, 30_000);
       }
     };
-  }, [user, token]);
-};
+    void start();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      for (const timer of timers) window.clearTimeout(timer);
+      void connection.stop().catch(() => undefined);
+    };
+  }, [account, observeQueue, token]);
+}

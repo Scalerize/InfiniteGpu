@@ -1,8 +1,6 @@
-using MediatR;
-
 namespace InfiniteGPU.Backend.Features.Auth.Commands;
 
-public record LoginCommand(
+public sealed record LoginCommand(
     string Email,
     string Password
-) : IRequest<string>;
+);

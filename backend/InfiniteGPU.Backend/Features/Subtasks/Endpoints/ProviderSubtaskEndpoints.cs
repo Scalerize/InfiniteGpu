@@ -1,10 +1,13 @@
 using System.Security.Claims;
 using FluentValidation;
+using InfiniteGPU.Backend.Features.Dispatch;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Subtasks.Commands;
+using InfiniteGPU.Backend.Features.Subtasks.Handlers;
 using InfiniteGPU.Backend.Features.Subtasks.Queries;
-using InfiniteGPU.Contracts.Models;
-using MediatR;
+using InfiniteGPU.Backend.Shared.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Subtasks.Endpoints;
 
@@ -16,99 +19,70 @@ public static class ProviderSubtaskEndpoints
             .WithTags("Provider Subtasks")
             .RequireAuthorization();
 
-        group.MapGet("/available", GetAvailableSubtasksAsync)
-            .WithName("GetAvailableSubtasks")
-            .WithOpenApi();
-
-        group.MapGet("/device", GetDeviceSubtasksAsync)
-            .WithName("GetDeviceSubtasks")
-            .WithOpenApi();
-
+        var limits = endpoints.ServiceProvider.GetRequiredService<IOptions<DispatchOptions>>().Value;
+        group.MapGet("/available", GetAvailableSubtasksAsync).WithName("GetAvailableSubtasks");
+        group.MapGet("/device", GetDeviceSubtasksAsync).WithName("GetDeviceSubtasks");
         group.MapPost("/{id:guid}/complete", CompleteSubtaskAsync)
             .WithName("CompleteSubtask")
-            .WithOpenApi();
-
+            // ResultsJson is itself escaped inside the legacy HTTP envelope.
+            .WithMetadata(new RequestSizeLimitAttribute(6L * limits.MaxResultBytes + 512));
         group.MapPost("/{id:guid}/environment", UpdateExecutionEnvironmentAsync)
             .WithName("UpdateSubtaskExecutionEnvironment")
-            .WithOpenApi();
+            .WithMetadata(new RequestSizeLimitAttribute(8192));
     }
 
     private static async Task<IResult> GetAvailableSubtasksAsync(
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        CancellationToken cancellationToken)
+        [FromQuery] DateTime? cursorUtc, [FromQuery] Guid? cursorId, [FromQuery] int? take,
+        ClaimsPrincipal principal, GetAvailableSubtasksQueryHandler handler, CancellationToken ct)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
+        if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+        if (InvalidPage(cursorUtc, cursorId, take)) return Results.BadRequest("Invalid page.");
 
-        var subtasks = await mediator.Send(new GetAvailableSubtasksQuery(userId), cancellationToken);
-        return Results.Ok(subtasks);
+        return Results.Ok(await handler.Handle(new GetAvailableSubtasksQuery(userId), ct, cursorUtc, cursorId, take));
     }
 
     private static async Task<IResult> GetDeviceSubtasksAsync(
-        [FromQuery] string? identifier,
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        CancellationToken cancellationToken)
+        [FromQuery] string? identifier, [FromQuery] DateTime? cursorUtc, [FromQuery] Guid? cursorId, [FromQuery] int? take,
+        ClaimsPrincipal principal, GetDeviceSubtasksQueryHandler handler, CancellationToken ct)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
+        if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+        if (string.IsNullOrWhiteSpace(identifier) || identifier.Length > 128)
+            return Results.BadRequest("A valid device identifier is required.");
+        if (InvalidPage(cursorUtc, cursorId, take)) return Results.BadRequest("Invalid page.");
 
-        if (string.IsNullOrWhiteSpace(identifier))
-        {
-            return Results.BadRequest("Device identifier is required.");
-        }
-
-        var subtasks = await mediator.Send(new GetDeviceSubtasksQuery(userId, identifier), cancellationToken);
-        return Results.Ok(subtasks);
+        return Results.Ok(await handler.Handle(new GetDeviceSubtasksQuery(userId, identifier), ct, cursorUtc, cursorId, take));
     }
-    
+
+    private static bool InvalidPage(DateTime? date, Guid? id, int? take) =>
+        date.HasValue != id.HasValue || id == Guid.Empty || take is <= 0;
+
     private static async Task<IResult> CompleteSubtaskAsync(
-        Guid id,
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        IValidator<CompleteSubtaskCommand> validator,
-        [FromBody] CompleteSubtaskRequest request,
-        CancellationToken cancellationToken)
+        Guid id, ClaimsPrincipal principal, CompleteSubtaskCommandHandler handler,
+        IValidator<CompleteSubtaskCommand> validator, [FromBody] CompleteSubtaskRequest request, CancellationToken ct)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
+        if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+        if (request.DeviceId == Guid.Empty) return Results.BadRequest("Device identifier is required.");
 
         var command = new CompleteSubtaskCommand(id, userId, request.ResultsJson);
-        var validationResult = await validator.ValidateAsync(command, cancellationToken);
-        if (!validationResult.IsValid)
-        {
-            return Results.ValidationProblem(validationResult.ToDictionary());
-        }
+        var validation = await validator.ValidateAsync(command, ct);
+        if (!validation.IsValid) return Results.ValidationProblem(validation.ToDictionary());
 
-        var subtask = await mediator.Send(command, cancellationToken);
-        return subtask is null
-            ? Results.BadRequest("Unable to complete subtask.")
-            : Results.Ok(subtask);
+        var result = await handler.Handle(command, request.DeviceId, ct);
+        return result is null ? Results.Conflict("The result could not be accepted.") : Results.Ok(result);
     }
 
     private static async Task<IResult> UpdateExecutionEnvironmentAsync(
-        Guid id,
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        IValidator<UpdateExecutionEnvironmentCommand> validator,
-        [FromBody] UpdateExecutionEnvironmentRequest request,
-        CancellationToken cancellationToken)
+        Guid id, ClaimsPrincipal principal, TaskAssignmentService assignments,
+        IValidator<UpdateExecutionEnvironmentCommand> validator, [FromBody] UpdateExecutionEnvironmentRequest request,
+        CancellationToken ct)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
+        if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+        var lease = new WorkerLease(id, request.LeaseId, request.DeviceId, userId);
+        if (!lease.IsValid) return Results.BadRequest("A device and lease are required.");
 
         var update = new ExecutionEnvironmentUpdate
         {
@@ -118,27 +92,18 @@ public static class ProviderSubtaskEndpoints
             WorkerType = request.WorkerType,
             AdditionalMetadata = request.Metadata
         };
+        var validation = await validator.ValidateAsync(new UpdateExecutionEnvironmentCommand(id, userId, update), ct);
+        if (!validation.IsValid) return Results.ValidationProblem(validation.ToDictionary());
 
-        var command = new UpdateExecutionEnvironmentCommand(id, userId, update);
-        var validationResult = await validator.ValidateAsync(command, cancellationToken);
-        if (!validationResult.IsValid)
-        {
-            return Results.ValidationProblem(validationResult.ToDictionary());
-        }
-
-        var subtask = await mediator.Send(command, cancellationToken);
-        return subtask is null
-            ? Results.BadRequest("Unable to update execution environment for subtask.")
-            : Results.Ok(subtask);
+        var result = await assignments.UpdateEnvironmentAsync(lease, update, ct);
+        return result is null
+            ? Results.Conflict("The worker could not update this subtask.")
+            : Results.Ok(SubtaskMapping.CreateDto(result.Subtask));
     }
 
-    private sealed record CompleteSubtaskRequest(string ResultsJson);
+    private sealed record CompleteSubtaskRequest(string ResultsJson, Guid DeviceId);
 
     private sealed record UpdateExecutionEnvironmentRequest(
-        bool? OnnxModelReady,
-        bool? WebGpuPreferred,
-        string? BackendType,
-        string? WorkerType,
-        IDictionary<string, object?>? Metadata);
+        Guid DeviceId, Guid LeaseId, bool? OnnxModelReady, bool? WebGpuPreferred,
+        string? BackendType, string? WorkerType, IDictionary<string, object?>? Metadata);
 }
-

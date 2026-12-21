@@ -4,51 +4,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>InfiniteGPU | Cloud Computing Marketplace for AI Inference | GPU, NPU, CPU Provider Network</title>
+  <title>InfiniteGPU | Distributed inference and training on Windows</title>
   <meta name="description"
-    content="Access unlimited computing power for AI inference. Pay-as-you-go pricing, support for tensors, images, videos, and text. Compatible with GPU, NPU, and CPU. Download our desktop app." />
+    content="Run ONNX models, generate text or train an adapter across compatible devices. Share a Windows PC and track completed work." />
   <meta name="keywords"
-    content="cloud computing marketplace, GPU provider, computing provider, AI inference, distributed computing, NPU computing, CPU computing, tensor inference, image processing, video processing, pay-as-you-go compute, cloud marketplace, GPU rental, compute marketplace, AI cloud platform" />
+    content="distributed AI inference, AI model training, ONNX inference, LoRA adapters, GPU sharing, CPU compute, Windows" />
   <meta name="author" content="InfiniteGPU" />
-  <meta property="og:title" content="InfiniteGPU - Cloud Computing Marketplace for AI Inference" />
+  <meta property="og:title" content="InfiniteGPU - Distributed inference and training" />
   <meta property="og:description"
-    content="Access unlimited computing power for AI inference with flexible pricing and multiple format support." />
+    content="Run models across compatible devices or share a Windows PC and follow your completed work." />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="InfiniteGPU - Cloud Computing Marketplace for AI Inference" />
+  <meta name="twitter:title" content="InfiniteGPU - Distributed inference and training" />
   <meta name="twitter:description"
-    content="Access unlimited computing power for AI inference with flexible pricing and multiple format support." />
+    content="Run models across compatible devices or share a Windows PC and follow your completed work." />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            slate: {
-              925: "#0B1220",
-            },
-            brand: {
-              50: "#EEF2FF",
-              100: "#E0E7FF",
-              200: "#C7D2FE",
-              500: "#5B7BFF",
-              600: "#4357F5",
-              700: "#2D3AD7",
-              900: "#141B3C",
-            },
-          },
-          boxShadow: {
-            card: "0 20px 45px -25px rgba(15, 23, 42, 0.35)",
-          },
-          fontFamily: {
-            sans: ["Inter", "system-ui", "sans-serif"],
-          },
-        },
-      },
-    };
-  </script>
+  <link href="/site.css" rel="stylesheet" />
 </head>
 
 <body class="bg-slate-950 text-slate-100 antialiased">
@@ -62,7 +33,7 @@
       </div>
     </div>
 
-    <header class="px-6 py-6 sm:px-12 lg:px-20">
+    <header class="mx-auto max-w-[90rem] px-5 py-6 sm:px-12 lg:px-20">
       <nav class="flex items-center justify-between">
         <div class="flex items-center gap-3">
           <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-white shadow-card">
@@ -77,12 +48,14 @@
             </p>
           </div>
         </div>
-        <div class="hidden items-center gap-4 text-sm font-medium text-slate-200 md:flex lg:gap-6">
+        <div class="hidden items-center gap-4 text-sm font-medium text-slate-200 lg:flex xl:gap-6">
           <a class="transition hover:text-white" href="#advantages">Advantages</a>
           <a class="transition hover:text-white" href="#features">Features</a>
           <a class="transition hover:text-white" href="#providers">Providers</a>
           <a class="transition hover:text-white" href="#pricing">Pricing</a>
+          <a class="transition hover:text-white" href="/public-inference-api.html">API docs</a>
         </div>
+        <a class="text-sm font-medium text-brand-100 hover:text-white lg:hidden" href="/public-inference-api.html">API docs</a>
         <div class="hidden gap-3 md:flex">
           <a href="#download"
             class="rounded-full bg-gradient-to-r from-brand-600 via-indigo-600 to-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 transition hover:shadow-indigo-500/40">
@@ -96,55 +69,54 @@
       <div class="mx-auto grid max-w-6xl gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)] items-center">
         <div class="flex flex-col justify-center gap-8">
           <p
-            class="inline-flex w-fit items-center rounded-full border border-white/10 bg-white/5 px-4 py-1 text-xs font-semibold uppercase tracking-[0.4em] text-brand-100 shadow-card">
-            Cloud Computing Marketplace
+            class="inline-flex w-fit max-w-full items-center rounded-full border border-white/10 bg-white/5 px-4 py-1 text-xs font-semibold uppercase tracking-[0.4em] text-brand-100 shadow-card">
+            Distributed AI computing
           </p>
           <h1 class="text-4xl font-semibold leading-tight text-white sm:text-5xl lg:text-[3.4rem]">
-            Train & run AI models at <span class="text-brand-200">infinite scale</span>.
+            Run AI models across <span class="text-brand-200">multiple devices</span>.
           </h1>
           <p class="max-w-xl text-lg text-slate-300">
-            Access a global network of computing providers for AI training and inference.
-            Train your models, run inference workloads, and scale instantly on GPU, NPU, or CPU—all through one platform.
+            Run an ONNX graph, generate text with the OpenAI SDK or train a LoRA adapter. Follow each device’s work from the Windows app.
           </p>
-          <div class="flex flex-col gap-4 sm:flex-row">
+          <div class="flex flex-col gap-4 text-center sm:flex-row">
             <a href="#download"
               class="rounded-full bg-white px-7 py-3 text-sm font-semibold text-slate-925 shadow-lg shadow-white/20 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-white/30">
               Download Desktop App
             </a>
-            <a href="#advantages"
+            <a href="/public-inference-api.html#completions"
               class="rounded-full border border-white/15 px-7 py-3 text-sm font-semibold text-slate-100 transition hover:border-white/40 hover:text-white">
-              See advantages
+              Explore the API
             </a>
           </div>
 
-          <dl class="grid gap-4 sm:grid-cols-3">
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-6 shadow-card">
+          <dl class="grid gap-3 sm:grid-cols-3">
+            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
               <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Flexible Pricing
+                Billing
               </dt>
-              <dd class="mt-3 text-2xl font-semibold text-white">Pay-as-you-go</dd>
-              <p class="mt-1 text-xs text-slate-300">Only pay for what you use</p>
+              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">Per task</dd>
+              <p class="mt-1 text-xs text-slate-300">Track charges in USD</p>
             </div>
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-6 shadow-card">
+            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
               <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Training & Inference
+                Models
               </dt>
-              <dd class="mt-3 text-2xl font-semibold text-white">Full Stack</dd>
-              <p class="mt-1 text-xs text-slate-300">Train models & run inference</p>
+              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">ONNX · LoRA</dd>
+              <p class="mt-1 text-xs text-slate-300">Train and run models</p>
             </div>
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-6 shadow-card">
+            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
               <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Unlimited Compute
+                Hardware
               </dt>
-              <dd class="mt-3 text-2xl font-semibold text-white">GPU / NPU</dd>
-              <p class="mt-1 text-xs text-slate-300">Compatible with all accelerators</p>
+              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">CPU · GPU · NPU</dd>
+              <p class="mt-1 text-xs text-slate-300">Verified per device and model</p>
             </div>
           </dl>
         </div>
-        
+
         <!-- Right side visual -->
-        <div class="hidden lg:flex flex-col gap-6 ml-6">
-          <!-- Training visualization card -->
+        <section class="grid gap-4 sm:grid-cols-2 lg:ml-6 lg:flex lg:flex-col lg:gap-6" aria-label="Network activity">
+          <!-- Current network snapshot -->
           <div class="rounded-3xl border border-white/10 bg-gradient-to-br from-purple-900/40 via-slate-900 to-slate-950 p-6 shadow-card">
             <div class="flex items-center gap-3 mb-4">
               <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
@@ -153,23 +125,19 @@
                 </svg>
               </div>
               <div>
-                <p class="text-sm font-semibold text-white">Network Training</p>
-                <p class="text-xs text-purple-200">Models currently training</p>
-              </div>
-              <div class="ml-auto flex h-3 w-3 items-center justify-center">
-                <span class="absolute h-3 w-3 animate-ping rounded-full bg-purple-400 opacity-75"></span>
-                <span class="relative h-2 w-2 rounded-full bg-purple-500"></span>
+                <p class="text-sm font-semibold text-white">Connected devices</p>
+                <p class="text-xs text-purple-200">Computers sharing resources</p>
               </div>
             </div>
             <div class="grid grid-cols-1 gap-4">
               <div class="rounded-xl bg-slate-800/50 p-3 text-center">
-                <p id="training-count" class="text-2xl font-semibold text-white">12</p>
-                <p class="text-xs text-slate-400">Active models trainings</p>
+                <p id="devices-count" class="text-2xl font-semibold text-white">Unavailable</p>
+                <p class="text-xs text-slate-400">At the last measurement</p>
               </div>
             </div>
           </div>
-          
-          <!-- Inference visualization card -->
+
+          <!-- Completed contributions -->
           <div class="rounded-3xl border border-white/10 bg-gradient-to-br from-cyan-900/40 via-slate-900 to-slate-950 p-6 shadow-card">
             <div class="flex items-center gap-3 mb-4">
               <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20">
@@ -178,43 +146,29 @@
                 </svg>
               </div>
               <div>
-                <p class="text-sm font-semibold text-white">Network Inference</p>
-                <p class="text-xs text-cyan-200">Active inference tasks</p>
-              </div>
-              <div class="ml-auto flex h-3 w-3 items-center justify-center">
-                <span class="absolute h-3 w-3 animate-ping rounded-full bg-cyan-400 opacity-75"></span>
-                <span class="relative h-2 w-2 rounded-full bg-cyan-500"></span>
+                <p class="text-sm font-semibold text-white">Completed subtasks</p>
+                <p class="text-xs text-cyan-200">Across all devices</p>
               </div>
             </div>
             <div class="grid grid-cols-1 gap-4">
               <div class="rounded-xl bg-slate-800/50 p-3 text-center">
-                <p id="inference-count" class="text-2xl font-semibold text-white">83</p>
-                <p class="text-xs text-slate-400">Active inferences tasks</p>
+                <p id="hour-count" class="text-2xl font-semibold text-white">Unavailable</p>
+                <p class="text-xs text-slate-400">In the last hour</p>
               </div>
             </div>
           </div>
-          
-          <!-- Provider stats mini card -->
-          <div class="rounded-2xl border border-white/10 bg-white/5 p-4 shadow-card">
-            <div class="flex items-center justify-between">
-              <div class="flex items-center gap-3">
-                <div class="flex -space-x-2">
-                  <div class="h-8 w-8 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-600 border-2 border-slate-900"></div>
-                  <div class="h-8 w-8 rounded-full bg-gradient-to-br from-blue-400 to-blue-600 border-2 border-slate-900"></div>
-                  <div class="h-8 w-8 rounded-full bg-gradient-to-br from-purple-400 to-purple-600 border-2 border-slate-900"></div>
-                </div>
-                <div>
-                  <p id="providers-count" class="text-sm font-medium text-white">50+ Active Providers</p>
-                  <p class="text-xs text-slate-400">Ready to process your workloads</p>
-                </div>
+
+          <div class="rounded-2xl border border-white/10 bg-white/5 p-4 shadow-card sm:col-span-2">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <p class="text-sm font-medium text-white">Completed in the last 24 hours</p>
+                <p class="text-xs text-slate-400">One request may run as several subtasks.</p>
               </div>
-              <div class="flex h-3 w-3 items-center justify-center">
-                <span class="absolute h-3 w-3 animate-ping rounded-full bg-emerald-400 opacity-75"></span>
-                <span class="relative h-2 w-2 rounded-full bg-emerald-500"></span>
-              </div>
+              <p id="day-count" class="text-lg font-semibold text-white">Unavailable</p>
             </div>
+            <p id="network-measurement" role="status" class="mt-3 text-xs text-slate-300">Network measurements unavailable</p>
           </div>
-        </div>
+        </section>
       </div>
     </section>
   </div>
@@ -226,51 +180,49 @@
           Why Choose InfiniteGPU
         </p>
         <h2 class="mt-4 text-3xl font-semibold text-white">
-          Built for requestors who demand flexibility and performance.
+          Choose how your model runs.
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Access unlimited computing power with transparent pricing, universal format support, and unmatched hardware
-          compatibility.
+            Use the desktop app to select a model, define its inputs and choose how to split the work.
         </p>
       </div>
       <div class="mx-auto mt-12 grid max-w-6xl gap-6 sm:grid-cols-1 lg:grid-cols-2">
         <article
           class="rounded-3xl border border-white/10 bg-gradient-to-br from-emerald-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-emerald-200">
-            💰 Transparent Pricing
+            Transparent Pricing
           </p>
           <h3 class="mt-4 text-2xl font-semibold text-white">
             Pay only for what you use
           </h3>
           <p class="mt-4 text-sm text-emerald-100">
-            No hidden fees, no minimum commitments. Our pay-as-you-go model ensures you only pay for actual compute time
-            used.
+              Review each completed contribution in your history. Text generation is charged by compute time across the devices involved.
           </p>
           <ul class="mt-6 space-y-3 text-sm text-emerald-100">
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              Transparent per-task pricing
+              Charges per completed contribution
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              Volume discounts available
+              One task per text generation call
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              Real-time cost tracking
+              Total charges in USD
             </li>
           </ul>
         </article>
         <article
           class="rounded-3xl border border-white/10 bg-gradient-to-br from-purple-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-purple-200">
-            📊 Universal Format Support
+            Model inputs
           </p>
           <h3 class="mt-4 text-2xl font-semibold text-white">
-            Any input, any output
+            Match the model’s inputs
           </h3>
           <p class="mt-4 text-sm text-purple-100">
-            Work with tensors, images, videos, or text—our platform handles all inference data types seamlessly.
+            Use named tensor inputs with ONNX or submit a prompt for a supported language model.
           </p>
           <ul class="mt-6 space-y-3 text-sm text-purple-100">
             <li class="flex items-center gap-3">
@@ -279,7 +231,7 @@
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-purple-300"></span>
-              Image & video processing
+              Images and NumPy files
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-purple-300"></span>
@@ -290,46 +242,44 @@
         <article
           class="rounded-3xl border border-white/10 bg-gradient-to-br from-cyan-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-cyan-200">
-            ⚡ Ultimate Performance
+            Compute options
           </p>
           <h3 class="mt-4 text-2xl font-semibold text-white">
-            Hardware-optimized execution
+            Match work to hardware
           </h3>
           <p class="mt-4 text-sm text-cyan-100">
-            Already compatible with GPU, NPU, and CPU accelerators—automatically routed to the best hardware for your
-            workload.
+              Choose a CPU, a GPU using DirectML or an NPU with a compatible Windows ML provider for ONNX inference.
           </p>
           <ul class="mt-6 space-y-3 text-sm text-cyan-100">
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              GPU acceleration for parallel workloads
+              GPU support includes compatible AMD cards
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              NPU optimization for AI inference and training
+              Measured device performance
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              CPU fallback for flexibility
+              NPU compatibility checked on the device
             </li>
           </ul>
         </article>
         <article
           class="rounded-3xl border border-white/10 bg-gradient-to-br from-indigo-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-indigo-200">
-            ∞ Unlimited Compute
+            Distributed execution
           </p>
           <h3 class="mt-4 text-2xl font-semibold text-white">
-            Scale without boundaries
+            Divide larger workloads
           </h3>
           <p class="mt-4 text-sm text-indigo-100">
-            Access to thousands of compute providers means you never hit capacity limits—scale from prototype to
-            production instantly.
+              Split a graph into stages or distribute independent batches. Waiting time and speed depend on device availability and network transfers.
           </p>
           <ul class="mt-6 space-y-3 text-sm text-indigo-100">
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
-              Global provider network
+              Memory limits per stage
             </li>
             <li class="flex items-center gap-3">
               <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
@@ -350,11 +300,10 @@
           What sets InfiniteGPU apart
         </p>
         <h2 class="mt-4 text-3xl font-semibold text-white">
-          Instrumented compute for the distributed future.
+          Follow each request from start to finish.
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Every surface of the platform is designed for observability, operator control, and elevated developer
-          experience.
+            Inspect execution stages, see updates and retrieve the final output.
         </p>
       </div>
       <div class="mx-auto mt-12 grid max-w-6xl gap-6 sm:grid-cols-2 lg:grid-cols-4">
@@ -363,35 +312,32 @@
             Inference Workloads
           </p>
           <h3 class="mt-4 text-xl font-semibold text-white">
-            Optimized for AI inference
+            Choose the output format
           </h3>
           <p class="mt-3 text-sm text-slate-300">
-            Run your AI models efficiently with dedicated inference infrastructure optimized for low latency and high
-            throughput.
+              Return JSON, download a tensor or use <a class="font-semibold text-brand-100 underline underline-offset-4" href="/public-inference-api.html">the OpenAI SDK with InfiniteGPU</a> for text and chat.
           </p>
         </article>
         <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-            Observability
+              Activity
           </p>
           <h3 class="mt-4 text-xl font-semibold text-white">
-            Deep workload telemetry
+            Inspect the timeline
           </h3>
           <p class="mt-3 text-sm text-slate-300">
-            Per-task timelines, partition artifacts, and node health surfaces integrate directly with your DevOps
-            practices.
+              Review each subtask’s progress, duration and completion status.
           </p>
         </article>
         <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
           <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-            Compliance
+            Results
           </p>
           <h3 class="mt-4 text-xl font-semibold text-white">
-            Detailed audit logs
+            Download final outputs
           </h3>
           <p class="mt-3 text-sm text-slate-300">
-            Comprehensive audit logs help you meet compliance requirements and maintain full visibility into your
-            compute operations.
+              Find completed outputs and model checkpoints in your request history.
           </p>
         </article>
         <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
@@ -402,7 +348,7 @@
             Distributed model training
           </h3>
           <p class="mt-3 text-sm text-slate-300">
-            Train your AI models across distributed GPU & NPU clusters with automatic checkpointing, fault tolerance, and seamless scaling.
+            Train an ONNX model with synchronized updates or fine-tune a supported language model with LoRA.
           </p>
         </article>
       </div>
@@ -414,10 +360,10 @@
           For Compute Providers
         </p>
         <h2 class="mt-4 text-3xl font-semibold text-white">
-          Monetize your hardware effortlessly.
+          Share your PC when it suits you.
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Join our global computing marketplace and earn by sharing your GPU, NPU, or CPU resources.
+          Enable sharing in the Windows app to accept compatible work. Pause sharing from your dashboard.
         </p>
       </div>
       <div
@@ -430,18 +376,15 @@
             <ul class="mt-6 space-y-4 text-sm text-indigo-100">
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span><strong class="text-white">Automated settlements:</strong> Receive payments hourly with
-                  transparent dispute resolution</span>
+                <span>Review <strong class="text-white">earnings</strong> for completed work.</span>
               </li>
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span><strong class="text-white">Workload matching:</strong> Get tasks optimized for your hardware
-                  capabilities</span>
+                <span>Receive tasks matched to your <strong class="text-white">available resources</strong>.</span>
               </li>
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span><strong class="text-white">Fleet management:</strong> Monitor performance with real-time telemetry
-                  dashboards</span>
+                <span>Check <strong class="text-white">performance measurements</strong> on the dashboard.</span>
               </li>
             </ul>
           </div>
@@ -452,17 +395,15 @@
             <ul class="mt-6 space-y-4 text-sm text-indigo-100">
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span><strong class="text-white">Download the app:</strong> Install our lightweight desktop
-                  client</span>
+                <span>Install <strong class="text-white">InfiniteGPU for Windows</strong> and sign in.</span>
               </li>
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span><strong class="text-white">Configure resources:</strong> Set availability and hardware
-                  preferences</span>
+                <span>Choose <strong class="text-white">Share this PC</strong> and confirm in Windows.</span>
               </li>
               <li class="flex items-start gap-3">
                 <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span><strong class="text-white">Start earning:</strong> Accept tasks and get paid automatically</span>
+                <span>Follow assignments under <strong class="text-white">Provider Tasks</strong>.</span>
               </li>
             </ul>
           </div>
@@ -482,7 +423,7 @@
         <div class="absolute left-1/4 top-0 h-64 w-64 rounded-full bg-brand-500/10 blur-[100px]"></div>
         <div class="absolute right-1/4 bottom-0 h-64 w-64 rounded-full bg-indigo-500/10 blur-[100px]"></div>
       </div>
-      
+
       <div class="relative mx-auto max-w-5xl px-6 sm:px-12 lg:px-20 text-center">
         <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-200">
           Get Started Now
@@ -491,10 +432,10 @@
           Download InfiniteGPU Desktop App
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-indigo-100">
-          Access unlimited computing power right from your desktop. Available for Windows.
+          Manage your requests and sharing settings in the Windows app.
         </p>
         <div class="mt-10 flex justify-center">
-          <a href="/ScalerizeInfiniteGpuDesktopSetup.msi"
+          <a href="/releases/stable/InfiniteGPU.Desktop-1.1.0.0-x64.msi" aria-describedby="windows-installer-note"
             class="flex items-center gap-3 rounded-full bg-white px-8 py-4 text-sm font-semibold text-slate-925 shadow-xl shadow-white/30 transition hover:-translate-y-1 hover:shadow-2xl hover:shadow-white/40">
             <svg class="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
               <path
@@ -503,15 +444,22 @@
             Download for Windows
           </a>
         </div>
-        <div class="mt-8 flex justify-center text-xs text-indigo-200">
+        <p id="windows-installer-note" class="mx-auto mt-4 max-w-xl text-sm text-indigo-100">
+          This installer is unsigned. Windows may show an “Unknown publisher” warning.
+        </p>
+        <div class="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm text-indigo-100">
           <span class="flex items-center gap-2">
             <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
               <path fill-rule="evenodd"
                 d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                 clip-rule="evenodd" />
             </svg>
-            Windows 11
+            Windows 11 x64
           </span>
+          <a class="underline underline-offset-4 hover:text-white" target="_blank" rel="noopener noreferrer"
+            href="https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170">Visual C++ x64</a>
+          <a class="underline underline-offset-4 hover:text-white" target="_blank" rel="noopener noreferrer"
+            href="https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download">WebView2 Runtime</a>
         </div>
       </div>
     </section>
@@ -522,21 +470,21 @@
           Transparent Pricing
         </p>
         <h2 class="mt-4 text-3xl font-semibold text-white">
-          Simple, predictable pricing that scales with you.
+          Understand the cost of each request.
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Pay only for actual compute time. No hidden fees, no minimum commitments, no surprises.
+          Charges depend on the work completed, the resources used and execution time.
         </p>
         <div class="mt-12 grid gap-6 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-2 max-w-4xl mx-auto">
           <div class="rounded-3xl border border-white/10 bg-slate-950/40 p-6 sm:p-8">
             <p class="text-sm font-semibold uppercase tracking-[0.35em] text-slate-400">
-              Starter
+              Providers
             </p>
             <p class="mt-4 text-4xl font-semibold text-white">
-              Free
+              Earn per task
             </p>
             <p class="mt-4 text-sm text-slate-300">
-              Try the platform with $10 in free credits. Perfect for testing and prototyping.
+              A provider earns money when a contribution completes. Availability and workload demand affect earnings.
             </p>
             <ul class="mt-6 space-y-2 text-left text-xs text-slate-400">
               <li class="flex items-center gap-2">
@@ -545,7 +493,7 @@
                     d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                     clip-rule="evenodd" />
                 </svg>
-                All input/output formats
+                Control when your PC shares resources
               </li>
               <li class="flex items-center gap-2">
                 <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
@@ -553,7 +501,7 @@
                     d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                     clip-rule="evenodd" />
                 </svg>
-                Community support
+                Review earnings in USD
               </li>
             </ul>
           </div>
@@ -566,11 +514,11 @@
               <p class="mt-4 text-4xl font-semibold text-white">
                 Usage-based
                 <span class="block text-sm font-normal text-indigo-200">
-                  Starting at $1,50 per compute hour
+                  Charges by completed subtask
                 </span>
               </p>
               <p class="mt-6 text-sm text-indigo-100">
-                Only pay for what you use. Automatic cost optimization and volume discounts included.
+                One request can use several devices. Review individual charges and the total in your request history.
               </p>
               <ul class="mt-6 space-y-2 text-left text-xs text-indigo-200">
                 <li class="flex items-center gap-2">
@@ -579,7 +527,7 @@
                       d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                       clip-rule="evenodd" />
                   </svg>
-                  GPU/NPU/CPU access
+                  CPU and compatible GPU execution
                 </li>
                 <li class="flex items-center gap-2">
                   <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
@@ -587,7 +535,7 @@
                       d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                       clip-rule="evenodd" />
                   </svg>
-                  Real-time cost tracking
+                  Per-subtask charges
                 </li>
                 <li class="flex items-center gap-2">
                   <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
@@ -595,7 +543,7 @@
                       d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
                       clip-rule="evenodd" />
                   </svg>
-                  Priority support
+                  Payments and earnings history
                 </li>
               </ul>
             </div>
@@ -611,12 +559,12 @@
           Ready to Scale Your AI?
         </p>
         <h2 class="mt-4 text-3xl font-semibold text-white">
-          Get started with InfiniteGPU today.
+          Get InfiniteGPU updates.
         </h2>
         <p class="mx-auto mt-4 max-w-2xl text-base text-indigo-100">
-          Join thousands of developers leveraging unlimited compute for their AI inference workloads.
+          Receive news about supported models, training and distributed inference.
         </p>
-        
+
         <!-- Subscribe Form -->
         <div class="mx-auto mt-10 max-w-md">
           <form id="subscribeForm" class="space-y-4">
@@ -625,6 +573,8 @@
                 type="email"
                 id="emailInput"
                 name="email"
+                aria-label="Email for InfiniteGPU updates"
+                autocomplete="email"
                 required
                 placeholder="Enter your email"
                 class="flex-1 rounded-full bg-white/10 border border-white/20 px-6 py-3 text-sm text-white placeholder-indigo-300 focus:border-white/40 focus:outline-none focus:ring-2 focus:ring-white/20 transition"
@@ -636,15 +586,21 @@
                 Subscribe
               </button>
             </div>
-            <div id="subscribeMessage" class="text-sm font-medium text-emerald-300 hidden">
-              Successfully subscribed
+            <div id="subscribeMessage" role="status" class="hidden rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-left text-sm text-emerald-100">
+              <span class="flex items-start gap-2.5">
+                <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                You’re subscribed to InfiniteGPU updates.
+              </span>
             </div>
-            <div id="subscribeError" class="text-sm font-medium text-red-300 hidden">
-              An error occurred. Please try again.
+            <div id="subscribeError" role="alert" class="hidden rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-left text-sm text-rose-100">
+              <span class="flex items-start gap-2.5">
+                <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.1" stroke-linecap="round"/></svg>
+                We couldn’t subscribe this email. Please try again.
+              </span>
             </div>
           </form>
         </div>
-         
+
       </div>
     </section>
   </main>
@@ -653,11 +609,11 @@
     <div
       class="mx-auto flex max-w-6xl flex-col gap-8 border-t border-white/10 pt-10 text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between">
       <p>&copy; <span id="year"></span> InfiniteGPU. All rights reserved.</p>
-      <div class="flex gap-6">
+      <div class="flex flex-wrap gap-6">
         <a class="transition hover:text-white" href="#features">Platform</a>
         <a class="transition hover:text-white" href="#pricing">Pricing</a>
         <a class="transition hover:text-white" href="mailto:hello@scalerize.fr">Contact</a>
-        <a class="transition hover:text-white" href="/public-inference-api.html">Docs</a>
+        <a class="transition hover:text-white" href="/public-inference-api.html">API docs</a>
       </div>
     </div>
   </footer>
@@ -665,35 +621,66 @@
   <script>
     document.getElementById("year").textContent = new Date().getFullYear();
 
-    // Generate random counts for network stats (< 50)
-    const trainingCount = Math.floor(Math.random() * 10);
-    const inferenceCount = Math.floor((Math.random() * 10) + 40);
-    const providersCount = Math.floor((Math.random() * 10) + 40);
-    
-    document.getElementById("training-count").textContent = trainingCount;
-    document.getElementById("inference-count").textContent = inferenceCount;
-    document.getElementById("providers-count").textContent = providersCount + " Active Providers";
+    // One cached public snapshot. The landing page never sends user credentials.
+    async function readNetworkStats() {
+      const status = document.getElementById("network-measurement");
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch("https://api.infinite-gpu.scalerize.fr/api/tasks/network-stats", {
+          credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: controller.signal
+        });
+        if (!response.ok) return;
+        const snapshot = await response.json();
+        if (typeof snapshot.measuredAtUtc !== "string") return;
+        const measured = new Date(snapshot.measuredAtUtc);
+        if (!Number.isFinite(measured.getTime())) return;
+        const counters = [
+          ["devices-count", snapshot.connectedNodes],
+          ["hour-count", snapshot.completionCountLastHour],
+          ["day-count", snapshot.totalProvidedTasks]
+        ];
+        if (!counters.every(([, value]) => Number.isSafeInteger(value) && value >= 0)) return;
+        for (const [id, value] of counters) {
+          document.getElementById(id).textContent = value.toLocaleString();
+        }
+        status.textContent = "Network snapshot · " + measured.toLocaleString();
+      } catch {
+        // Keep the explicit unavailable labels on a timeout or an offline connection.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    void readNetworkStats();
 
     // Subscribe form handler
     document.getElementById("subscribeForm").addEventListener("submit", async function(e) {
       e.preventDefault();
-      
+
       const emailInput = document.getElementById("emailInput");
       const submitButton = this.querySelector('button[type="submit"]');
       const successMessage = document.getElementById("subscribeMessage");
       const errorMessage = document.getElementById("subscribeError");
-      
-      // Hide messages
+
+      if (submitButton.disabled) return;
       successMessage.classList.add("hidden");
       errorMessage.classList.add("hidden");
-      
+
       // Disable button during submission
       submitButton.disabled = true;
+      emailInput.readOnly = true;
       submitButton.textContent = "Subscribing...";
-      
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+
       try {
         const response = await fetch("https://www.scalerize.fr/webhook/4a16a7cc-7700-4c7b-9e06-d9dd566439c2", {
           method: "POST",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
+          signal: controller.signal,
           headers: {
             "Content-Type": "application/json",
           },
@@ -701,37 +688,24 @@
             email: emailInput.value
           })
         });
-        
+
         if (response.ok) {
           successMessage.classList.remove("hidden");
           emailInput.value = "";
         } else {
           errorMessage.classList.remove("hidden");
         }
-      } catch (error) {
+      } catch {
         errorMessage.classList.remove("hidden");
       } finally {
+        clearTimeout(timer);
+        emailInput.readOnly = false;
         submitButton.disabled = false;
         submitButton.textContent = "Subscribe";
       }
     });
   </script>
-  
-  <script type="text/javascript">
-    if(window.location.host !== 'localhost') {
-      (function (c, l, a, r, i, t, y) {
-        c[a] = c[a] || function () {
-          (c[a].q = c[a].q || []).push(arguments)
-        };
-        t = l.createElement(r);
-        t.async = 1;
-        t.src = "https://www.clarity.ms/tag/" + i;
-        y = l.getElementsByTagName(r)[0];
-        y.parentNode.insertBefore(t, y);
-      })(window, document, "clarity", "script", "tofcolurjg");
-      window.clarity('consent');
-    }
-  </script>
+
 </body>
 
 </html>

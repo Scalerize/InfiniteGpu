@@ -14,6 +14,9 @@ public class Task
     [MaxLength(256)]
     public string? Name { get; set; }
 
+    [MaxLength(64)]
+    public string? SubmissionSha256 { get; set; }
+
     [Required]
     public string UserId { get; set; } = string.Empty;
 
@@ -53,6 +56,23 @@ public class Task
 
     public bool FillBindingsViaApi { get; set; }
 
+    public long RequiredRamBytes { get; set; }
+
+    public long RequiredVideoMemoryBytes { get; set; }
+
+    public long RequiredDiskBytes { get; set; }
+
+    public double RequiredComputeTops { get; set; }
+
+    public double RequiredNetworkMbps { get; set; }
+
+    public bool RequiresGpu { get; set; }
+
+    public bool RequiresNpu { get; set; }
+
+    [Column(TypeName = "decimal(4,3)")]
+    public decimal ResourceSafetyFactor { get; set; } = 0.80m;
+
     [Column(TypeName = "decimal(18,2)")]
     public decimal EstimatedCost { get; set; }
 
@@ -82,6 +102,8 @@ public class Task
     public virtual ICollection<TaskInferenceBinding> InferenceBindings { get; set; } = new List<TaskInferenceBinding>();
 
     public virtual ICollection<TaskOutputBinding> OutputBindings { get; set; } = new List<TaskOutputBinding>();
+
+    public virtual ICollection<ExecutionPlan> ExecutionPlans { get; set; } = new List<ExecutionPlan>();
 }
 
 [Owned]

@@ -85,22 +85,6 @@ export const FileDropzone = ({
     () => selectedFileName ?? internalFileName,
     [selectedFileName, internalFileName]
   );
-
-  const accessibilityProps = useMemo(
-    () =>
-      disabled
-        ? ({
-            tabIndex: -1,
-            role: 'button',
-            'aria-disabled': 'true'
-          } as const)
-        : ({
-            tabIndex: 0,
-            role: 'button'
-          } as const),
-    [disabled]
-  );
-
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (disabled) {
       return;
@@ -112,14 +96,13 @@ export const FileDropzone = ({
   };
 
   const baseClasses =
-    'group relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-6 py-10 text-center transition hover:border-indigo-200 hover:bg-indigo-50/50 focus:outline-none focus:ring-2 focus:ring-indigo-200/60 focus:ring-offset-2 focus:ring-offset-white dark:border-slate-700 dark:bg-slate-800 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30 dark:focus:ring-indigo-900/60 dark:focus:ring-offset-slate-900';
+    'group relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-6 py-10 text-center transition hover:border-indigo-200 hover:bg-indigo-50/50 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-2 focus-within:ring-offset-white dark:border-slate-700 dark:bg-slate-800 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30 dark:focus-within:ring-indigo-400 dark:focus-within:ring-offset-slate-900';
   const disabledClasses = disabled
     ? 'cursor-not-allowed opacity-60 hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-700 dark:hover:bg-slate-800'
     : 'cursor-pointer';
 
   return (
     <div
-      {...accessibilityProps}
       className={`${baseClasses} ${disabledClasses}${className ? ` ${className}` : ''}`}
     >
       <div className="pointer-events-none flex flex-col items-center">
@@ -129,7 +112,7 @@ export const FileDropzone = ({
 
         <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
           {displayFileName ? (
-            <span className="break-words">{displayFileName}</span>
+            <span className="[overflow-wrap:anywhere]">{displayFileName}</span>
           ) : (
             emptyState
           )}

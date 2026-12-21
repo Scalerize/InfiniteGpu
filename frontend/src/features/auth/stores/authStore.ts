@@ -42,6 +42,7 @@ const readStoredAuth = (): Pick<AuthState, 'user' | 'token'> => {
     const rawUser = window.localStorage.getItem(STORAGE_KEYS.user);
     const user = rawUser ? (JSON.parse(rawUser) as AuthUser) : null;
 
+    if (!token?.trim() || typeof user?.id !== "string" || !user.id.trim()) return { ...FALLBACK_STATE };
     return {
       user,
       token
@@ -54,25 +55,22 @@ const readStoredAuth = (): Pick<AuthState, 'user' | 'token'> => {
 const DESKTOP_SYNC_MAX_ATTEMPTS = 8;
 const DESKTOP_SYNC_DELAY_MS = 250;
 
-const pushTokenToDesktop = (token: string | null, attempt = 0): void => {
+let tokenRevision = 0;
+const pushTokenToDesktop = (token: string | null, attempt = 0, revision = ++tokenRevision): void => {
+  if (revision !== tokenRevision) return;
   if (!isBrowserEnvironment) {
     return;
   }
 
-  if (!DesktopBridge.isAvailable()) {
-    if (attempt >= DESKTOP_SYNC_MAX_ATTEMPTS) {
-      return;
-    }
-
-    window.setTimeout(() => pushTokenToDesktop(token, attempt + 1), DESKTOP_SYNC_DELAY_MS);
-    return;
-  }
-
-  try {
-    void DesktopBridge.invoke('auth:setToken', { token }).catch(() => {});
-  } catch {
-    // Ignore bridge invocation issues; desktop integration is optional.
-  }
+  const retry = () => {
+    // A prior sign-in must never replace a newer token or undo sign-out.
+    if (revision !== tokenRevision || attempt >= DESKTOP_SYNC_MAX_ATTEMPTS) return;
+    window.setTimeout(() => pushTokenToDesktop(token, attempt + 1, revision), DESKTOP_SYNC_DELAY_MS);
+  };
+  if (!DesktopBridge.isAvailable()) return retry();
+  void DesktopBridge.invoke<boolean>('auth:setToken', { token }).then(accepted => {
+    if (accepted === false) retry();
+  }, retry);
 };
 
 const persistAuth = (user: AuthUser | null, token: string | null) => {
@@ -80,6 +78,7 @@ const persistAuth = (user: AuthUser | null, token: string | null) => {
     return;
   }
 
+  pushTokenToDesktop(token);
   try {
     if (token) {
       window.localStorage.setItem(STORAGE_KEYS.token, token);
@@ -92,13 +91,13 @@ const persistAuth = (user: AuthUser | null, token: string | null) => {
     } else {
       window.localStorage.removeItem(STORAGE_KEYS.user);
     }
-    pushTokenToDesktop(token);
   } catch {
     // Intentionally swallow storage errors (e.g. quota, privacy mode)
   }
 };
 
 const clearPersistedAuth = () => {
+  pushTokenToDesktop(null);
   if (!isBrowserEnvironment) {
     return;
   }

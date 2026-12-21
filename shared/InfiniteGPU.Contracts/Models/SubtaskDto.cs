@@ -36,7 +36,7 @@ public sealed class SubtaskDto
 
     public decimal? CostUsd { get; init; }
 
-    public TaskResourceSummaryDto ResourceRequirements { get; init; } = new();
+    public TaskResourceRequirementsDto ResourceRequirements { get; init; } = new();
 
     public string? ExecutionArtifactsUrl { get; init; }
 
@@ -103,6 +103,8 @@ public sealed class SubtaskDto
 
     public sealed class OutputArtifactDto
     {
+        public TrainingCheckpointReportDto? Training { get; init; }
+        public string? Sha256 { get; init; }
         public string TensorName { get; init; } = string.Empty;
         
         public string? FileUrl { get; init; }
@@ -131,10 +133,12 @@ public sealed class SubtaskDto
     public sealed class ExecutionSpecDto
     {
         public string RunMode { get; init; } = "inference";
+        public LanguageStageDto? Language { get; init; }
 
         public string? OnnxModelUrl { get; init; }
 
         public string? ResolvedOnnxModelUri { get; init; }
+        public string? ExpectedModelSha256 { get; init; }
 
         public string? RefreshToken { get; init; }
 
@@ -146,12 +150,19 @@ public sealed class SubtaskDto
 
         public TrainConfigDto? TrainConfig { get; init; }
 
+        public TrainingRoundDto? TrainingRound { get; init; }
+
         public InferenceConfigDto? InferenceConfig { get; init; }
 
         public ShardDescriptorDto? Shard { get; init; }
+        public bool SliceInputs { get; init; }
+        public IReadOnlyList<string> SliceInputNames { get; init; } = Array.Empty<string>();
+        public PartitioningOptionsDto? Partitioning { get; init; }
+        public PartitionDto? Partition { get; init; }
         public string? OptimizerModelUrl { get; set; }
         public string? CheckpointUrl { get; set; }
         public string? EvalModelUrl { get; set; }
+        public IReadOnlyList<string> CheckpointShardUrls { get; init; } = Array.Empty<string>();
 
         public sealed class TrainConfigDto
         {
@@ -160,6 +171,10 @@ public sealed class SubtaskDto
             public int? BatchSize { get; init; }
 
             public decimal? LearningRate { get; init; }
+
+            public int? GradientAccumulationSteps { get; init; }
+
+            public DistributedTrainingOptionsDto? Distributed { get; init; }
         }
 
         public sealed class InferenceConfigDto
@@ -194,16 +209,4 @@ public sealed class SubtaskDto
         public IDictionary<string, object?>? ExtendedMetadata { get; init; }
     }
 
-    public sealed class TaskResourceSummaryDto
-    {
-        public int GpuUnits { get; init; }
-
-        public int CpuCores { get; init; }
-
-        public int DiskGb { get; init; }
-
-        public int NetworkGb { get; init; }
-
-        public decimal DataSizeGb { get; init; }
-    }
 }

@@ -1,142 +1,82 @@
-using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Finance.Application;
 using InfiniteGPU.Backend.Features.Finance.Commands;
-using MediatR;
-using Microsoft.EntityFrameworkCore;
-using Stripe;
+using InfiniteGPU.Backend.Features.Finance.Domain;
+using InfiniteGPU.Backend.Features.Finance.Infrastructure;
+using Microsoft.Extensions.Options;
+using Result = InfiniteGPU.Backend.Features.Finance.Application.FinanceResult<InfiniteGPU.Backend.Features.Finance.Commands.PaymentReceipt>;
 
 namespace InfiniteGPU.Backend.Features.Finance.Handlers;
 
-public sealed class ProcessPaymentCommandHandler : IRequestHandler<ProcessPaymentCommand, ProcessPaymentResult>
+internal sealed class ProcessPaymentCommandHandler(
+    FinanceStore store, IFinanceGateway gateway, IOptions<FinanceOptions> options)
 {
-    private readonly AppDbContext _context;
-    private readonly IConfiguration _configuration;
-    private readonly ILogger<ProcessPaymentCommandHandler> _logger;
-
-    public ProcessPaymentCommandHandler(
-        AppDbContext context,
-        IConfiguration configuration,
-        ILogger<ProcessPaymentCommandHandler> logger)
+    internal async Task<Result> StartAsync(ProcessPaymentCommand command, CancellationToken ct)
     {
-        _context = context;
-        _configuration = configuration;
-        _logger = logger;
-    }
+        if (command.RequestId == Guid.Empty || !FinancePolicy.TryCents(command.Amount, out var cents))
+            return Result.Invalid("Provide a request ID and a positive USD amount with at most two decimal places.");
+        if (!gateway.Ready) return Result.Unavailable();
+        if (await store.FindWalletAsync(command.UserId, ct) is null) return Result.Conflict("Account unavailable.");
 
-    public async Task<ProcessPaymentResult> Handle(ProcessPaymentCommand request, CancellationToken cancellationToken)
-    {
+        var payment = await store.PrepareCardAsync(command, ct);
+        if (payment is null || payment.Amount != command.Amount) return Result.Conflict("This request ID is already in use.");
+        if (payment.Status != PaymentStatus.Pending) return Existing(payment);
+        if (string.IsNullOrEmpty(payment.IntentId) && payment.CreatedAt < store.Now.AddHours(-options.Value.ReplayHours))
+            return new PaymentReceipt(payment.Id, "Closed");
+
         try
         {
-            // Get user
-            var user = await _context.Users
-                .FirstOrDefaultAsync(u => u.Id == request.UserId, cancellationToken);
-
-            if (user == null)
-            {
-                return new ProcessPaymentResult(false, null, "User not found");
-            }
-
-            // Initialize Stripe
-            var stripeSecretKey = _configuration["Stripe:SecretKey"];
-            if (string.IsNullOrWhiteSpace(stripeSecretKey))
-            {
-                _logger.LogError("Stripe secret key not configured");
-                return new ProcessPaymentResult(false, null, "Payment system not configured");
-            }
-
-            StripeConfiguration.ApiKey = stripeSecretKey;
-
-            // Create PaymentIntent with Stripe with 3D Secure support
-            var paymentIntentService = new PaymentIntentService();
-            var paymentIntentOptions = new PaymentIntentCreateOptions
-            {
-                Amount = (long)(request.Amount * 100), // Convert to cents
-                Currency = "usd",
-                PaymentMethod = request.StripePaymentMethodId,
-                Confirm = true,
-                AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions
-                {
-                    Enabled = true,
-                    AllowRedirects = "always" // Allow redirects for 3D Secure authentication
-                },
-                // Set return URL for 3D Secure redirects
-                ReturnUrl = _configuration["Frontend:BaseUrl"] + "finances",
-                Metadata = new Dictionary<string, string>
-                {
-                    { "user_id", request.UserId },
-                    { "type", "balance_topup" }
-                },
-                // Request 3D Secure when supported
-                PaymentMethodOptions = new PaymentIntentPaymentMethodOptionsOptions
-                {
-                    Card = new PaymentIntentPaymentMethodOptionsCardOptions
-                    {
-                        RequestThreeDSecure = "automatic" // Request 3DS when available
-                    }
-                }
-            };
-
-            PaymentIntent paymentIntent;
-            try
-            {
-                paymentIntent = await paymentIntentService.CreateAsync(paymentIntentOptions, cancellationToken: cancellationToken);
-            }
-            catch (StripeException stripeEx)
-            {
-                _logger.LogError(stripeEx, "Stripe payment failed for user {UserId}", request.UserId);
-                return new ProcessPaymentResult(false, null, $"Payment failed: {stripeEx.Message}");
-            }
-
-            // Check payment status - with 3DS, status might be "requires_action"
-            if (paymentIntent.Status == "requires_action" || paymentIntent.Status == "requires_source_action")
-            {
-                // Payment requires additional authentication (3D Secure)
-                // Return client_secret so frontend can complete authentication
-                _logger.LogInformation(
-                    "Payment requires 3D Secure authentication. PaymentIntentId: {PaymentIntentId}, UserId: {UserId}",
-                    paymentIntent.Id, request.UserId);
-                
-                // Don't create payment entity yet - wait for webhook confirmation
-                return new ProcessPaymentResult(false, paymentIntent.ClientSecret,
-                    $"Payment requires authentication. Status: {paymentIntent.Status}");
-            }
-            
-            if (paymentIntent.Status != "succeeded")
-            {
-                _logger.LogWarning(
-                    "Payment intent created but not succeeded. Status: {Status}, UserId: {UserId}",
-                    paymentIntent.Status, request.UserId);
-                return new ProcessPaymentResult(false, null, $"Payment not completed. Status: {paymentIntent.Status}");
-            }
-
-            // Create payment entity
-            var payment = new Payment
-            {
-                Id = Guid.NewGuid(),
-                UserId = request.UserId,
-                Amount = request.Amount,
-                StripeId = paymentIntent.Id,
-                Status = PaymentStatus.Paid,
-                CreatedAtUtc = DateTime.UtcNow,
-                SettledAtUtc = DateTime.UtcNow
-            };
-
-            // Update user balance
-            user.Balance += request.Amount;
-
-            _context.Payments.Add(payment);
-            await _context.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation(
-                "Payment processed successfully. UserId: {UserId}, Amount: {Amount}, PaymentId: {PaymentId}, StripeId: {StripeId}",
-                request.UserId, request.Amount, payment.Id, paymentIntent.Id);
-
-            return new ProcessPaymentResult(true, payment.Id.ToString(), null);
+            var intent = string.IsNullOrEmpty(payment.IntentId)
+                ? await gateway.StartCardAsync(payment.Id, payment.UserId, cents, ct)
+                : await gateway.ReadCardAsync(payment.IntentId, ct);
+            if (!Matches(payment, intent) || !await store.BindCardAsync(payment, intent.Id, ct))
+                return Result.Conflict("Payment details could not be verified.");
+            return await FinishAsync(intent, true, ct);
         }
-        catch (Exception ex)
+        catch (GatewayException e)
         {
-            _logger.LogError(ex, "Error processing payment for user {UserId}", request.UserId);
-            return new ProcessPaymentResult(false, null, $"Payment processing failed: {ex.Message}");
+            return e.DefinitelyDeclined ? Result.Invalid("Stripe declined this payment request.") : Result.Unavailable();
         }
     }
+
+    internal async Task<Result> ConfirmAsync(ConfirmPaymentCommand command, CancellationToken ct)
+    {
+        if (!gateway.Ready) return Result.Unavailable();
+        if (await store.FindWalletAsync(command.UserId, ct) is null) return Result.Conflict("Account unavailable.");
+        var payment = await store.FindPaymentAsync(command.PaymentId, command.UserId, ct);
+        if (payment is null || string.IsNullOrEmpty(payment.IntentId)) return Result.Conflict("Payment unavailable.");
+        if (payment.Status != PaymentStatus.Pending) return Existing(payment);
+        try
+        {
+            var intent = await gateway.ReadCardAsync(payment.IntentId, ct);
+            if (!Matches(payment, intent)) return Result.Conflict("Payment details could not be verified.");
+            return await FinishAsync(intent, false, ct);
+        }
+        catch (GatewayException) { return Result.Unavailable(); }
+    }
+
+    private async Task<Result> FinishAsync(CardIntent intent, bool exposeSecret, CancellationToken ct)
+    {
+        if (intent.Status == "succeeded")
+        {
+            var credited = await store.CreditCardAsync(intent, ct);
+            return credited is null ? Result.Conflict("Payment confirmation is pending.") : Existing(credited);
+        }
+        if (intent.Status == "processing") return new PaymentReceipt(intent.OperationId, "Pending");
+        if (intent.Status == "canceled") return new PaymentReceipt(intent.OperationId, "Closed");
+        if (intent.Status is "requires_action" or "requires_confirmation" or "requires_payment_method" &&
+            exposeSecret && !string.IsNullOrWhiteSpace(intent.ClientSecret))
+            return new PaymentReceipt(intent.OperationId, "RequiresConfirmation", intent.ClientSecret);
+        return Result.Conflict("Payment was not completed. Check your payment method.");
+    }
+
+    private static bool Matches(CardPayment payment, CardIntent intent) => payment.Id == intent.OperationId &&
+        payment.UserId == intent.UserId && FinancePolicy.IsGatewayId(intent.Id, "pi_") &&
+        (payment.IntentId.Length == 0 || payment.IntentId == intent.Id) &&
+        payment.Amount == intent.Amount / 100m && intent.Currency == "usd";
+
+    private static Result Existing(CardPayment payment) =>
+        payment.Status == PaymentStatus.Paid
+            ? new PaymentReceipt(payment.Id, "Paid")
+            : new PaymentReceipt(payment.Id, "Closed");
 }

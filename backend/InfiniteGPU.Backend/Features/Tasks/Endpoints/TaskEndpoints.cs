@@ -1,16 +1,28 @@
 using System.Security.Claims;
 using FluentValidation;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
-using InfiniteGPU.Backend.Features.Tasks.Queries;
+using InfiniteGPU.Backend.Features.Tasks.Application;
+using InfiniteGPU.Backend.Features.Tasks.Handlers;
+using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Contracts.Models;
 using TaskStatusEnum = InfiniteGPU.Contracts.Models.TaskStatus;
-using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using InfiniteGPU.Backend.Shared.Services;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Endpoints;
 
 public static class TaskEndpoints
 {
+    public static IServiceCollection AddTaskHandlers(this IServiceCollection services)
+    {
+        services.AddMemoryCache();
+        services.AddScoped<ITaskHistory, TaskReadStore>();
+        services.AddScoped<CreateTaskCommandHandler>();
+        services.AddScoped<GenerateTaskUploadUrlCommandHandler>();
+        services.AddScoped<CancelTaskCommandHandler>();
+        return services;
+    }
+
     public static void MapTaskEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/tasks")
@@ -19,39 +31,42 @@ public static class TaskEndpoints
 
         group.MapPost("/create", CreateTaskAsync)
             .WithName("CreateTask")
-            .WithOpenApi()
             .RequireAuthorization();
 
         group.MapPost("/upload-url", GenerateTaskUploadUrlAsync)
             .WithName("GenerateTaskUploadUrl")
-            .WithOpenApi()
+            .RequireAuthorization();
+        group.MapGet("/artifact", DownloadArtifactAsync)
+            .WithName("DownloadTaskArtifact")
+            .RequireAuthorization();
+
+        group.MapPost("/{id:guid}/execution-plan", SubmitExecutionPlanAsync)
+            .WithName("SubmitExecutionPlan")
             .RequireAuthorization();
 
         group.MapGet("/my-tasks", GetMyTasksAsync)
-            .WithName("GetMyTasks")
-            .WithOpenApi();
+            .WithName("GetMyTasks");
 
         group.MapGet("/{id:guid}", GetTaskByIdAsync)
-            .WithName("GetTaskById")
-            .WithOpenApi();
+            .WithName("GetTaskById");
 
         group.MapGet("/{id:guid}/subtasks", GetTaskSubtasksAsync)
-            .WithName("GetTaskSubtasks")
-            .WithOpenApi();
+            .WithName("GetTaskSubtasks");
+
+        group.MapGet("/{id:guid}/subtasks/{workId:guid}", GetSubtaskAsync)
+            .WithName("GetTaskSubtask");
 
         group.MapGet("/requestor-intake", GetRequestorIntakeAsync)
-            .WithName("GetRequestorIntake")
-            .WithOpenApi();
+            .WithName("GetRequestorIntake");
 
         group.MapPost("/{id:guid}/cancel", CancelTaskAsync)
             .WithName("CancelTask")
-            .WithOpenApi()
             .RequireAuthorization();
     }
 
     private static async Task<IResult> CreateTaskAsync(
         ClaimsPrincipal principal,
-        IMediator mediator,
+        CreateTaskCommandHandler handler,
         IValidator<CreateTaskCommand> validator,
         [FromBody] CreateTaskRequest request,
         CancellationToken cancellationToken)
@@ -74,7 +89,9 @@ public static class TaskEndpoints
             request.FillBindingsViaApi,
             request.InitialSubtaskId,
             request.Inference,
-            request.Training);
+            request.Training,
+            request.Resources,
+            request.Partitioning);
 
         var validationResult = await validator.ValidateAsync(command, cancellationToken);
         if (!validationResult.IsValid)
@@ -86,14 +103,17 @@ public static class TaskEndpoints
 
         try
         {
-            var task = await mediator.Send(command, cancellationToken);
+            var task = await handler.Handle(command, cancellationToken);
             return Results.Created($"/api/tasks/{task.Id}", task);
         }
         catch (UnauthorizedAccessException)
         {
             return Results.Unauthorized();
         }
-        catch (InvalidOperationException ex)
+        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+        catch (SubmissionConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+        catch (InsufficientFundsException ex)
         {
             return Results.Json(new { error = ex.Message }, statusCode: 402);
         }
@@ -101,7 +121,7 @@ public static class TaskEndpoints
 
     private static async Task<IResult> GenerateTaskUploadUrlAsync(
         ClaimsPrincipal principal,
-        IMediator mediator,
+        GenerateTaskUploadUrlCommandHandler handler,
         [FromBody] GenerateTaskUploadUrlRequest request,
         CancellationToken cancellationToken)
     {
@@ -142,7 +162,11 @@ public static class TaskEndpoints
             request.InputName,
             request.FileExtension);
 
-        var uploadResult = await mediator.Send(command, cancellationToken);
+        TaskUploadUrlResult uploadResult;
+        try { uploadResult = await handler.Handle(command, cancellationToken); }
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
 
         return Results.Ok(new TaskUploadUrlResponse(
             uploadResult.BlobUri,
@@ -150,79 +174,90 @@ public static class TaskEndpoints
             uploadResult.ExpiresAtUtc));
     }
 
-    private static async Task<IResult> GetMyTasksAsync(
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        [FromQuery] TaskStatusEnum? status,
+    private static async Task<IResult> DownloadArtifactAsync(
+        HttpContext context, ClaimsPrincipal principal, ITaskUploadUrlService uploads, [FromQuery] Guid taskId, [FromQuery] Guid subtaskId,
+        [FromQuery] TaskUploadFileType fileType, [FromQuery] string inputName, [FromQuery] string fileExtension,
         CancellationToken cancellationToken)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
+        if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+        try
         {
-            return Results.Unauthorized();
+            var readUri = await uploads.GenerateReadUrlAsync(userId, taskId, subtaskId, fileType, inputName, fileExtension, cancellationToken);
+            context.Response.Headers.CacheControl = "private, no-store";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            if (context.Request.Headers.Accept.Contains("application/json"))
+                return Results.Ok(new { downloadUrl = readUri.AbsoluteUri });
+            return Results.Redirect(readUri.AbsoluteUri);
         }
-
-        var query = new GetTasksQuery(userId, status);
-        var tasks = await mediator.Send(query, cancellationToken);
-        return Results.Ok(tasks);
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     }
 
-    private static async Task<IResult> GetTaskByIdAsync(
+    private static async Task<IResult> SubmitExecutionPlanAsync(
         Guid id,
         ClaimsPrincipal principal,
-        IMediator mediator,
+        IExecutionPlanService executionPlans,
+        [FromBody] ExecutionPlanSubmissionDto submission,
         CancellationToken cancellationToken)
     {
-        var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
+        var providerId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(providerId)) return Results.Unauthorized();
+        if (submission.TaskId != id) return Results.BadRequest(new { error = "Route and payload task IDs differ." });
+        try
         {
-            return Results.Unauthorized();
+            var plan = await executionPlans.SubmitAsync(providerId, submission, cancellationToken);
+            return Results.Ok(plan);
         }
-
-        var task = await mediator.Send(new GetTaskByIdQuery(id, userId), cancellationToken);
-        if (task is null)
-        {
-            return Results.NotFound();
-        }
-
-        return Results.Ok(task);
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (KeyNotFoundException) { return Results.NotFound(); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
     }
 
-    private static async Task<IResult> GetTaskSubtasksAsync(
-        Guid id,
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        CancellationToken cancellationToken)
+    private static async Task<IResult> GetMyTasksAsync(ClaimsPrincipal principal, ITaskHistory history,
+        [FromQuery] TaskStatusEnum? status, [FromQuery] int? skip, [FromQuery] int? take, CancellationToken ct)
     {
-        var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
-
-        var subtasks = await mediator.Send(new GetTaskSubtasksQuery(id, userId), cancellationToken);
-        return Results.Ok(subtasks);
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        if (HistoryPage.Parse(skip, take) is not { } page || status.HasValue && !Enum.IsDefined(status.Value))
+            return Results.BadRequest();
+        return Results.Ok(await history.ListAsync(new RequestHistory(owner, status, page), ct));
     }
 
-    private static async Task<IResult> GetRequestorIntakeAsync(
-        ClaimsPrincipal principal,
-        IMediator mediator,
-        CancellationToken cancellationToken)
+    private static async Task<IResult> GetTaskByIdAsync(Guid id, ClaimsPrincipal principal, ITaskHistory history, CancellationToken ct)
     {
-        var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Results.Unauthorized();
-        }
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        var task = await history.FindAsync(owner, id, ct);
+        return task == null ? Results.NotFound() : Results.Ok(task);
+    }
 
-        var intake = await mediator.Send(new GetRequestorIntakeQuery(userId), cancellationToken);
-        return Results.Ok(intake);
+    private static async Task<IResult> GetTaskSubtasksAsync(Guid id, ClaimsPrincipal principal, ITaskHistory history,
+        [FromQuery] int? skip, [FromQuery] int? take, CancellationToken ct)
+    {
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        if (HistoryPage.Parse(skip, take) is not { } page) return Results.BadRequest();
+        return Results.Ok(await history.ListWorkAsync(new WorkHistory(owner, id, page), ct));
+    }
+
+    private static async Task<IResult> GetSubtaskAsync(Guid id, Guid workId, ClaimsPrincipal principal, ITaskHistory history,
+        [FromQuery] int? skip, [FromQuery] int? take, CancellationToken ct)
+    {
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        if (HistoryPage.Parse(skip, take) is not { } page) return Results.BadRequest();
+        var work = await history.FindWorkAsync(new WorkDetails(owner, id, workId, page), ct);
+        return work == null ? Results.NotFound() : Results.Ok(work);
+    }
+
+    private static async Task<IResult> GetRequestorIntakeAsync(ClaimsPrincipal principal, ITaskHistory history, CancellationToken ct)
+    {
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 }) return Results.Unauthorized();
+        return Results.Ok(await history.IntakeAsync(ct));
     }
 
     private static async Task<IResult> CancelTaskAsync(
         Guid id,
         ClaimsPrincipal principal,
-        IMediator mediator,
+        CancelTaskCommandHandler handler,
         CancellationToken cancellationToken)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -232,7 +267,7 @@ public static class TaskEndpoints
         }
 
         var command = new Commands.CancelTaskCommand(id, userId);
-        var result = await mediator.Send(command, cancellationToken);
+        var result = await handler.Handle(command, cancellationToken);
 
         if (!result)
         {
@@ -265,7 +300,9 @@ public static class TaskEndpoints
         bool FillBindingsViaApi,
         Guid? InitialSubtaskId,
         CreateTaskCommand.InferenceParameters? Inference,
-        CreateTaskCommand.TrainingParameters? Training);
+        CreateTaskCommand.TrainingParameters? Training,
+        TaskResourceRequirementsDto? Resources,
+        PartitioningOptionsDto? Partitioning);
 
     private readonly record struct ValidationError(string Property, string Message);
 

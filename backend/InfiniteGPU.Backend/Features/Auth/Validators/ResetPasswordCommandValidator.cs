@@ -9,10 +9,13 @@ public sealed class ResetPasswordCommandValidator : AbstractValidator<ResetPassw
     {
         RuleFor(x => x.Email)
             .NotEmpty().WithMessage("Email is required")
+            .MaximumLength(256).WithMessage("Email is too long.")
+            .Must(value => value is null || !value.Any(char.IsControl)).WithMessage("Enter a valid email address.")
             .EmailAddress().WithMessage("Email must be a valid email address");
 
         RuleFor(x => x.Token)
-            .NotEmpty().WithMessage("Reset token is required");
+            .NotEmpty().WithMessage("Reset token is required")
+            .MaximumLength(4096).WithMessage("Invalid reset link.");
 
         RuleFor(x => x.NewPassword)
             .NotEmpty().WithMessage("New password is required")

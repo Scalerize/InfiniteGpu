@@ -1,0 +1,93 @@
+using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
+using InfiniteGPU.Backend.Features.Inference.Endpoints;
+using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
+using InfiniteGPU.Backend.Features.Language.Web;
+using InfiniteGPU.Backend.Features.Tasks.Commands;
+using InfiniteGPU.Backend.Features.Tasks.Endpoints;
+using InfiniteGPU.Backend.Shared.Services;
+using InfiniteGPU.ClusterTests;
+using InfiniteGPU.DispatchTests;
+using InfiniteGPU.TrainingTests.Integration;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
+
+if (args.Length < 3 || args[0] != "--online-hf")
+    throw new ArgumentException("Opt in with --online-hf <path to InfiniteGPU.Node executable> <test cache directory> [--direct]");
+using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+var ct = limit.Token;
+var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+    .AddJsonFile("TestHost/limits.json", optional: false).Build();
+var connection = new SqlConnectionStringBuilder
+{
+    DataSource = @"(localdb)\MSSQLLocalDB", InitialCatalog = $"InfiniteGPU_ClusterTests_{Guid.NewGuid():N}",
+    IntegratedSecurity = true, TrustServerCertificate = true, ConnectTimeout = 35, Pooling = true
+};
+var options = new DbContextOptionsBuilder<AppDbContext>()
+    .UseSqlServer(connection.ConnectionString, sql => sql.EnableRetryOnFailure()).Options;
+await using var db = new AppDbContext(options);
+if (await db.Database.CanConnectAsync(ct) || !await db.Database.EnsureCreatedAsync(ct))
+    throw new InvalidOperationException("Integration tests require a new, isolated LocalDB catalog.");
+try
+{
+    var providerIds = Enumerable.Range(1, 4).Select(i => $"local-provider-{i}").ToArray();
+    const string requester = "local-requester";
+    int sdkIndex = Array.IndexOf(args, "--openai-sdk");
+    string? python = sdkIndex >= 0 && args.Length > sdkIndex + 1
+        ? Path.GetFullPath(args[sdkIndex + 1]) : null;
+    if (sdkIndex >= 0 && !File.Exists(python)) throw new ArgumentException("Supply the local SDK Python executable.");
+    var secret = "local-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+    db.Users.AddRange(providerIds.Append(requester).Select(id => new User
+    {
+        Id = id, UserName = id, IsActive = true, Balance = 100
+    }));
+    if (python != null)
+        db.ApiKeys.Add(new InfiniteGPU.Backend.Data.Entities.ApiKey { UserId = requester, Key = secret, Prefix = secret[..16] });
+    await db.SaveChangesAsync(ct);
+    db.ChangeTracker.Clear();
+    var storage = new LoopbackStorage();
+    var identity = new LoopbackIdentity();
+    await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
+    {
+        identity.Configure(services);
+        services.AddLogging(logging => logging.AddSimpleConsole().SetMinimumLevel(LogLevel.Warning)
+            .AddFilter("InfiniteGPU.Backend.Features.Language", LogLevel.Information)
+            .AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Error));
+        services.AddIdentityCore<User>().AddEntityFrameworkStores<AppDbContext>();
+        services.AddTaskHandlers();
+        services.AddSingleton(_ => storage.CreateClient());
+        services.AddScoped<ITaskUploadUrlService, TaskUploadUrlService>();
+        services.AddSingleton<TaskArtifactStorage>();
+        services.AddScoped<ITaskResourceEstimator, TaskResourceEstimator>();
+        services.AddLanguage(settings);
+        services.AddInference(settings);
+        services.AddOpenAiCompatibility(settings);
+    }, app =>
+    {
+        app.UseWebSockets();
+        app.MapLanguageEndpoints();
+        app.MapOpenAiCompatibility();
+        app.MapTaskEndpoints();
+        storage.Map(app);
+    });
+    storage.Host = host.BaseAddress;
+    await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], args[2], args.Contains("--direct"), ct);
+    await scenario.RunAsync(requester, providerIds, args.Contains("--dataset-only"), args.Contains("--bad-digest"),
+        args.Contains("--batch"), python, secret, args.Contains("--chat"),
+        args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"));
+    if (python != null) await SdkLedger.VerifyAsync(db, requester, args.Contains("--chat") ? 4 : 2, ct);
+    Console.WriteLine($"PASS cluster HTTP, JWT, SignalR, native participants. {storage.Count} isolated artifacts.");
+}
+finally
+{
+    var active = db.Database.GetDbConnection();
+    if (active.DataSource != connection.DataSource || active.Database != connection.InitialCatalog)
+        throw new InvalidOperationException("Unexpected test catalog.");
+    if (!await db.Database.EnsureDeletedAsync())
+        throw new InvalidOperationException("Failed to remove the test catalog.");
+}
