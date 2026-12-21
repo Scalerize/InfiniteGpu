@@ -59,12 +59,14 @@ internal static class UpdateChecks
                 await RejectAsync(() => Task.FromResult(ReleaseManifest.Verify(invalid, proof, spki, installed)));
             }
             Console.WriteLine("PASS manifest signature, pinned publisher, version monotonicity, strict schema and file limits.");
+            await CheckCurrentAsync(http, policy, fixture, directory, spki, ct);
+            await CheckHandoffAsync(directory, original, signature, package, ct);
 
             foreach (var issue in new[] { "bad-signature", "redirect", "offset", "truncated", "corrupt", "policy", "alter" })
             {
                 fixture.Issue = issue;
                 policy.Issue = issue;
-                await RejectAsync(() => manager.FetchAsync((_, _) => { }, ct));
+                await RejectAsync(() => manager.FetchAsync((_, _, _) => { }, ct));
                 Require(!directory.EnumerateFiles().Any(), "Left partial content or an unsafe package.");
             }
             Require(policy.Opened == 0, "Installer started without explicit user consent.");
@@ -87,6 +89,8 @@ internal static class UpdateChecks
             Require(updates.Start() == waiting && waiting.Phase == "downloading", "Concurrent startup.");
             updates.Cancel();
             await canceled.Task.WaitAsync(ct);
+            Require(updates.Start(automatic: true).Phase == "idle", "An automatic check ignored cancellation.");
+            Require(received.Any(s => s.Phase == "downloading" && s.Version == package.Version), "Missing signed version in progress.");
             Require(!directory.EnumerateFiles().Any(), "Canceled download left a file.");
             int before = fixture.Packages;
             fixture.Issue = "";
@@ -94,7 +98,7 @@ internal static class UpdateChecks
             await ready.Task.WaitAsync(ct);
             Require(fixture.Packages == before + 1 && updates.State is { Phase: "ready", Version: "1.1.0.0" },
                 "Duplicate fetch or missing ready state.");
-            var cached = await manager.FetchAsync((_, _) => { }, ct);
+            var cached = await manager.FetchAsync((_, _, _) => { }, ct) ?? throw new InvalidOperationException();
             Require(fixture.Packages == before + 1 && directory.GetFiles().Length == 1, "Failed package reuse.");
             Require(received.Select(s => s.Sequence).SequenceEqual(received.Select(s => s.Sequence).Distinct().Order()),
                 "Out-of-order state changes.");
@@ -107,11 +111,15 @@ internal static class UpdateChecks
             await File.WriteAllBytesAsync(cached.File.Path, new byte[package.Size], ct);
             var refused = await updates.OpenAsync(1, _ => Yes(), Yes, ct);
             Require(refused.Phase == "error" && policy.Opened == 0, "File was changed before launch.");
-            var fresh = await manager.FetchAsync((_, _) => { }, ct);
+            var fresh = await manager.FetchAsync((_, _, _) => { }, ct) ?? throw new InvalidOperationException();
             Require(fresh.File.Path != cached.File.Path, "Modified file overwritten.");
-            await manager.OpenAsync(fresh, 1, ct);
+            await RejectAsync(() => manager.OpenAsync(fresh with { Metadata = [0] }, 1, Yes, ct));
+            await RejectAsync(() => manager.OpenAsync(fresh with { Signature = new byte[64] }, 1, Yes, ct));
+            Require(policy.Opened == 0, "Invalid handoff reached Windows.");
+            await manager.OpenAsync(fresh, 1, Yes, ct);
             Require(policy.Opened == 1, "Verified package not handed to mock policy.");
             Console.WriteLine("PASS cancellation, retry, single flight, cache, job guard and launch-time tamper check. No MSI executed.");
+            await CheckRestartAsync(http, policy, installed, directory, spki, ct);
 
             if (attachment)
             {
@@ -124,6 +132,86 @@ internal static class UpdateChecks
             }
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task CheckCurrentAsync(HttpClient http, Attachment policy, Fixture fixture,
+        DirectoryInfo directory, byte[] key, CancellationToken ct)
+    {
+        foreach (var version in new[] { Version.Parse(fixture.Description.Version), new Version(1, 2, 0, 0) })
+        {
+            var client = new UpdateClient(http, policy, version, directory.FullName, key);
+            var completion = new TaskCompletionSource<UpdateState>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var updates = new UpdateSession(client, status => completion.TrySetResult(status));
+            updates.Start(automatic: true);
+            var status = await completion.Task.WaitAsync(ct);
+            Require(status is { Phase: "idle", Error: null } && fixture.Packages == 0, "Reinstall or downgrade offered.");
+        }
+        Console.WriteLine("PASS silent background checks for current and ahead-of-feed installations.");
+    }
+
+    private static async Task CheckHandoffAsync(DirectoryInfo directory, byte[] metadata, byte[] signature,
+        ReleaseManifest release, CancellationToken ct)
+    {
+        var request = new UpdateHandoff(123, 12345678, Guid.Empty, metadata, signature);
+        using var buffer = new MemoryStream();
+        request.Write(buffer);
+        buffer.Position = 0;
+        var decoded = UpdateHandoff.Read(buffer);
+        Require(decoded.ParentId == 123 && decoded.StartedUtc == request.StartedUtc && decoded.Slot == request.Slot &&
+            decoded.Metadata.SequenceEqual(metadata) && decoded.Signature.SequenceEqual(signature) &&
+            decoded.PackagePath(directory.FullName, release) == Path.Combine(directory.FullName, release.FileName),
+            "The helper received an invalid request.");
+        foreach (var invalid in new[] { request with { Metadata = new byte[4097] },
+                     request with { Signature = [1] }, request with { ParentId = -1 } })
+        {
+            using var broken = new MemoryStream();
+            invalid.Write(broken);
+            broken.Position = 0;
+            await RejectAsync(() => Task.FromResult(UpdateHandoff.Read(broken)));
+        }
+        var work = directory.CreateSubdirectory("restart-" + Guid.NewGuid().ToString("N"));
+        var source = Path.Combine(work.FullName, "keep.txt");
+        var output = Path.Combine(work.FullName, UpdateHandoff.Helper);
+        await File.WriteAllBytesAsync(source, metadata, ct);
+        await using (var staged = await UpdateLauncher.StageAsync(source, output, ct))
+        {
+            await RejectAsync(() => File.WriteAllBytesAsync(output, signature, ct));
+            Require(staged.Length == metadata.Length, "Staging changed the helper size.");
+        }
+        var other = directory.CreateSubdirectory("restart-keep");
+        var unrelated = Path.Combine(other.FullName, UpdateHandoff.Helper);
+        await File.WriteAllBytesAsync(unrelated, signature, ct);
+        UpdateLauncher.Clean(directory.FullName);
+        Require(!File.Exists(output) && File.Exists(source) && File.Exists(unrelated), "Unsafe cleanup.");
+        work.Delete(recursive: true);
+        other.Delete(recursive: true);
+        Console.WriteLine("PASS bounded handoff, locked temporary copy and scoped cleanup.");
+    }
+
+    private static async Task CheckRestartAsync(HttpClient http, Attachment policy, Version installed,
+        DirectoryInfo directory, byte[] key, CancellationToken ct)
+    {
+        int started = 0;
+        var client = new UpdateClient(http, policy, installed, directory.FullName, key, async (package, pause, token) =>
+        {
+            await RejectAsync(() => File.WriteAllBytesAsync(package.File.Path, [42], token));
+            if (!await pause()) return false;
+            started++;
+            return true;
+        });
+        var ready = new TaskCompletionSource<UpdateState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var updates = new UpdateSession(client, s =>
+        {
+            if (s.Phase == "ready") ready.TrySetResult(s);
+        }, previousFailure: true);
+        updates.Start(automatic: true);
+        Require((await ready.Task.WaitAsync(ct)).Error == "install", "Rollback not surfaced.");
+        var busy = await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(false), ct);
+        Require(busy.Error == "busy" && started == 0, "Restart interrupted a running job.");
+        var opening = await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(true), ct);
+        await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(true), ct);
+        Require(opening.Phase == "opened" && started == 1 && policy.Opened == 1, "Duplicate installer or unsafe fallback.");
+        Console.WriteLine("PASS failure recovery, busy refusal, locked package and exactly one restart handoff.");
     }
 
     private sealed class Attachment : IAttachmentPolicy

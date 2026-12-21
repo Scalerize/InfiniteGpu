@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
+using InfiniteGPU.Desktop.Services.Updates;
 
 namespace InfiniteGPU.Desktop
 {
@@ -104,6 +105,13 @@ namespace InfiniteGPU.Desktop
         /// <param name="args">Details about the launch request and process.</param>
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
+            if (Mutex.TryOpenExisting(UpdateHandoff.InstallGate, out var installing))
+            {
+                // A manual launch while MSI is replacing the app could pin old DLLs in memory.
+                installing.Dispose();
+                Exit();
+                return;
+            }
             _serviceProvider = ConfigureServices();
             _window = _serviceProvider.GetRequiredService<MainWindow>();
             _window.Closed += OnWindowClosed;

@@ -28,25 +28,29 @@ function App() {
   const desktop = DesktopBridge.isAvailable();
   return (
     <Router>
-      {desktop && <UpdatePrompt />}
-      <Routes>
-        <Route element={<RouteContent />}>
-          {desktop && <Route path="/auth/login" element={<LoginPage />} />}
-          {desktop && <Route path="/auth/register" element={<RegisterPage />} />}
-          <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/auth/reset-password" element={<ResetPasswordPage />} />
-          <Route path="/reset-password" element={<ResetPasswordPage />} />
-        </Route>
-        {desktop && <Route element={<ProtectedAppShell />}>
-          <Route index element={<DashboardPage />} />
-          <Route element={<RouteContent />}>
-            <Route path="tasks" element={<TasksPage />} />
-            <Route path="requests" element={<RequestsPage />} />
-            <Route path="finance" element={<FinancePage />} />
-          </Route>
-        </Route>}
-        <Route path="*" element={desktop ? <Navigate to="/" replace /> : <WebsiteRedirect />} />
-      </Routes>
+      <div className="flex h-dvh flex-col">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Routes>
+            <Route element={<RouteContent />}>
+              {desktop && <Route path="/auth/login" element={<LoginPage />} />}
+              {desktop && <Route path="/auth/register" element={<RegisterPage />} />}
+              <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
+              <Route path="/auth/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
+            </Route>
+            {desktop && <Route element={<ProtectedAppShell />}>
+              <Route index element={<DashboardPage />} />
+              <Route element={<RouteContent />}>
+                <Route path="tasks" element={<TasksPage />} />
+                <Route path="requests" element={<RequestsPage />} />
+                <Route path="finance" element={<FinancePage />} />
+              </Route>
+            </Route>}
+            <Route path="*" element={desktop ? <Navigate to="/" replace /> : <WebsiteRedirect />} />
+          </Routes>
+        </div>
+        {desktop && <UpdatePrompt />}
+      </div>
     </Router>
   );
 }

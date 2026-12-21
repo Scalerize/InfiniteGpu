@@ -4,10 +4,19 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+  <Project Path="../../compute/InfiniteGPU.DirectX/InfiniteGPU.DirectX.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Node/InfiniteGPU.Node.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
   <Project Path="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+  <Project Path="../InfiniteGPU.Installer/InfiniteGPU.Installer.csproj" />
   <Project Path="InfiniteGPU.Desktop/InfiniteGPU.Desktop.csproj">
     <Platform Solution="*|ARM64" Project="ARM64" />
     <Platform Solution="*|x64" Project="x64" />
     <Platform Solution="*|x86" Project="x86" />
   </Project>
+  <Project Path="InfiniteGPU.Inference.Worker/InfiniteGPU.Inference.Worker.csproj" />
+  <Project Path="InfiniteGPU.Training.Worker/InfiniteGPU.Training.Worker.csproj" />
+  <Project Path="InfiniteGPU.Updater/InfiniteGPU.Updater.csproj" />
 </Solution>

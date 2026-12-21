@@ -1,0 +1,16 @@
+{
+  "solution": {
+    "path": "InfiniteGPU.sln",
+    "projects": [
+      "backend\\InfiniteGPU.Backend\\InfiniteGPU.Backend.csproj",
+      "compute\\InfiniteGPU.Compute\\InfiniteGPU.Compute.csproj",
+      "shared\\InfiniteGPU.Contracts\\InfiniteGPU.Contracts.csproj",
+      "tests\\InfiniteGPU.DispatchTests\\InfiniteGPU.DispatchTests.csproj",
+      "tests\\InfiniteGPU.ExecutionTests\\InfiniteGPU.ExecutionTests.csproj",
+      "tests\\InfiniteGPU.HubTests\\InfiniteGPU.HubTests.csproj",
+      "tests\\InfiniteGPU.MigrationTests\\InfiniteGPU.MigrationTests.csproj",
+      "tests\\InfiniteGPU.TrainingTests\\Coordination\\InfiniteGPU.Training.SqlTests.csproj",
+      "tests\\InfiniteGPU.Validation\\InfiniteGPU.Validation.csproj"
+    ]
+  }
+}

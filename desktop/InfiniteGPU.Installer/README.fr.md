@@ -2,7 +2,7 @@
 
 ## Préparer une release
 
-Sur Windows x64, utiliser PowerShell 7.4 ou ultérieur avec le SDK .NET 10 et les outils nécessaires à la compilation du projet WinUI. Le constructeur du MSI utilise Windows Installer, MakeCab et SetupAPI. Lancer les commandes depuis la racine du dépôt avec le compte Windows qui détient la clé de signature du canal stable.
+Sur Windows x64, utiliser PowerShell 7.4 ou ultérieur avec le SDK .NET 10 et les outils nécessaires à la compilation du projet WinUI. Le constructeur du MSI utilise Windows Installer, MakeCab et SetupAPI. Lancer les commandes depuis la racine du dépôt avec le compte Windows qui détient la clé de signature du canal stable. Depuis la 1.1.2.0, l’assistant de redémarrage est publié en [Native AOT](https://learn.microsoft.com/dotnet/core/deploying/native-aot/). Prévoir les outils Visual C++ x64 et le SDK Windows pour le lier sur la machine de compilation.
 
 Le client embarque la clé **publique** de [ReleasePublicKey.txt](./ReleasePublicKey.txt). La commande de construction utilise la clé de signature correspondante du compte Windows, via CNG. Elle signe les octets exacts de `release.json` avec ECDSA P-256 et SHA-256. En cas de clé absente ou différente, arrêter la publication et retrouver le compte ou la sauvegarde protégée de la clé d’origine. Conserver cette sauvegarde hors du dépôt. Remplacer la clé publique sur le serveur ne permettrait pas aux clients déjà installés de vérifier les futures mises à jour.
 
@@ -10,7 +10,7 @@ Le mode `-WhatIf`, les tests ci-dessous et `ReleaseSigning.ps1 -Operation Verify
 
 ```powershell
 ./update-version.ps1 -Check
-$previous = 'artifacts/previous/ScalerizeInfiniteGpuDesktopSetup.msi'
+$previous = 'artifacts/releases/1.1.1.0/InfiniteGPU.Desktop-1.1.1.0-x64.msi'
 ./desktop/InfiniteGPU.Desktop/build-installer.ps1 -PreviousMsi $previous -WhatIf
 ./desktop/InfiniteGPU.Desktop/build-installer.ps1 -PreviousMsi $previous
 ```
@@ -19,23 +19,36 @@ Le script publie dans un nouveau dossier le client WinUI, les processus d'infér
 
 Lors d'un changement de dépendances, partir d'un espace de compilation propre. Les cibles MSBuild réutilisent les sorties intermédiaires des processus `Training` et `Language` avant la copie dans le nouveau dossier de publication.
 
-La version 1.1.0.0 utilise par défaut `desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.0.0/`. On peut préciser `-OutputDirectory` avec un dossier neuf ou vide. Les versions existantes sont préservées. Les trois fichiers destinés à la publication sont les suivants.
+La version 1.1.2.0 utilise par défaut `desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.2.0/`. On peut préciser `-OutputDirectory` avec un dossier neuf ou vide. Les versions existantes sont préservées. Les trois fichiers destinés à la publication sont les suivants.
 
 | Fichier | Rôle |
 |---|---|
-| `InfiniteGPU.Desktop-1.1.0.0-x64.msi` | Installation ou mise à niveau de la version x64 |
+| `InfiniteGPU.Desktop-1.1.2.0-x64.msi` | Installation ou mise à niveau de la version x64 |
 | `release.json` | Version du fichier, nom exact, taille en octets et empreinte SHA-256 |
 | `release.json.sig` | Signature binaire de 64 octets du manifeste fourni |
 
-Conserver exactement les octets, les noms et la casse de ces fichiers. Le bouton de `landing/index.html` doit avoir un seul lien MSI vers `/releases/stable/InfiniteGPU.Desktop-1.1.0.0-x64.msi`. Placer le MSI à ce chemin versionné avant d'exposer le nouveau manifeste et sa signature dans le même répertoire. Le client contacte directement `https://www.infinite-gpu.scalerize.fr/releases/stable/`. Pour chacun des trois fichiers, vérifier qu'une requête GET sans compression renvoie HTTP 200, sans redirection ni en-tête `Content-Encoding`, et les mêmes octets que la publication locale. Empêcher la mise en cache des deux fichiers de métadonnées. Vérifier la copie téléchargée avec `-Operation Verify` avant de déployer la page d'accueil et le frontend qui exige cette version. Le script affiche également le dossier de publication de référence à conserver pour les contrôles ultérieurs.
+Conserver exactement les octets, les noms et la casse de ces fichiers. Le bouton de `landing/index.html` doit avoir un seul lien MSI vers `/releases/stable/InfiniteGPU.Desktop-1.1.2.0-x64.msi`. Placer le MSI à ce chemin versionné avant d'exposer le nouveau manifeste et sa signature dans le même répertoire. Le client contacte directement `https://www.infinite-gpu.scalerize.fr/releases/stable/`. Pour chacun des trois fichiers, vérifier qu'une requête GET sans compression renvoie HTTP 200, sans redirection ni en-tête `Content-Encoding`, et les mêmes octets que la publication locale. Empêcher la mise en cache des deux fichiers de métadonnées. Vérifier la copie téléchargée avec `-Operation Verify` avant de déployer la page d'accueil et le frontend qui exige cette version. Le script affiche également le dossier de publication de référence à conserver pour les contrôles ultérieurs.
 
 La signature du manifeste protège la mise à jour vérifiée par le client. Le MSI lui-même ne porte pas de signature Authenticode. La landing précise que Windows peut afficher un avertissement « Éditeur inconnu ».
 
-Le client 1.0.16.0 propose un lien de téléchargement et un bouton de copie. Attendre la fin des tâches et quitter l'application depuis la zone de notification avant d'ouvrir le MSI. À partir de 1.1.0.0, les prochaines mises à jour utilisent le téléchargement natif, la vérification du manifeste et la confirmation de Windows.
+## Parcours de mise à jour
+
+- En 1.0.16.0, télécharger le MSI, attendre la fin des tâches et quitter l’application depuis la zone de notification avant d’ouvrir le fichier. Si la WebView d’une 1.1.0.0 ne répond pas, utiliser la page de téléchargement.
+- En 1.1.1.0, le frontend déclenche le téléchargement natif. Sélectionner **Open installer**, puis rouvrir l’application une fois le MSI terminé.
+- À partir de la 1.1.2.0 installée, le client vérifie les mises à jour au démarrage puis environ toutes les six heures. Un bandeau permet d’annuler le téléchargement et de le relancer. **Restart to update** demande une confirmation, attend que le partage puisse être suspendu et confie la mise à niveau à Windows. Réessayer après la fin des calculs ou des transferts en cours.
+
+L’assistant `InfiniteGPU.Updater.exe` démarre sans élévation depuis une copie temporaire. Il revérifie le manifeste, la signature et le MSI. Après l’arrêt du client, il demande au gestionnaire de pièces jointes Windows d’ouvrir le MSI. La transaction appartient à Windows Installer. L’assistant contrôle l’enregistrement du produit et les versions de l’exécutable et de sa DLL avant de relancer le client. Si Windows annule l’opération et que l’ancienne version est intacte, il la rouvre et signale l’échec. La mise à jour ne redémarre jamais le PC automatiquement. L’application nettoie la copie temporaire après sa relance.
+
+Sur la publication de référence, l’essai suivant reproduit le défaut des bibliothèques WinUI multilingues. Il installe puis désinstalle des MSI miniatures dans le profil courant. Lancer cet essai depuis une session Windows non élevée réservée aux tests.
+
+```powershell
+dotnet run --project tests/InfiniteGPU.ClientTests -c Release -- --updates --attachment
+dotnet run --project desktop/InfiniteGPU.Installer/Tests -c Release -- --localized-upgrade $publish
+```
 
 ## Préparer la version suivante
 
-Utiliser par exemple `./update-version.ps1 1.1.1.0 -WhatIf`, puis `./update-version.ps1 1.1.1.0` et enfin `./update-version.ps1 -Check`. Le script met à jour les trois versions .NET du client, la version requise par le frontend, les champs de version racine de npm dans `frontend/package.json` et `frontend/package-lock.json` et le numéro de version du lien MSI de la landing. Il laisse intactes les versions des dépendances. Le mode `-Check` refuse un lien manquant, en double, hors de `/releases/stable/` ou décalé par rapport au client. Une quatrième composante seule ne suffit pas pour une mise à niveau Windows Installer. Pour chaque nouvelle release, transmettre le dernier MSI distribué à `-PreviousMsi`.
+Utiliser par exemple `./update-version.ps1 1.1.3.0 -WhatIf`, puis `./update-version.ps1 1.1.3.0` et enfin `./update-version.ps1 -Check`. Le script met à jour les trois versions .NET du client, la version requise par le frontend, les champs de version racine de npm dans `frontend/package.json` et `frontend/package-lock.json` et le numéro de version du lien MSI de la landing. Il laisse intactes les versions des dépendances. Le mode `-Check` refuse un lien manquant, en double, hors de `/releases/stable/` ou décalé par rapport au client. Une quatrième composante seule ne suffit pas pour une mise à niveau Windows Installer. Pour chaque nouvelle release, transmettre le dernier MSI distribué à `-PreviousMsi`.
 
 ## Contrôler une release déjà construite
 
@@ -44,8 +57,8 @@ Remplacer `$publish` par le chemin indiqué en fin de construction. Le premier c
 ```powershell
 $project = 'desktop/InfiniteGPU.Installer'
 $publish = 'artifacts/publish'
-$output = 'desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.0.0'
-$previous = 'artifacts/previous/ScalerizeInfiniteGpuDesktopSetup.msi'
+$output = 'desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.2.0'
+$previous = 'artifacts/releases/1.1.1.0/InfiniteGPU.Desktop-1.1.1.0-x64.msi'
 
 & "$project/ReleaseSigning.ps1" -Operation Verify -Directory $output
 if (-not $?) { throw 'Échec du contrôle de signature' }
@@ -67,9 +80,35 @@ Pour la distribution publique, viser Windows 11 x64. Le projet WinUI déclare un
 
 L'installeur x64 exécute [AppSearch](https://learn.microsoft.com/en-us/windows/win32/msi/appsearch-action) puis ses contrôles de lancement avant de retirer une version existante. Il ne lance aucun installateur externe. Si un composant indispensable manque, la personne peut l'installer depuis Microsoft puis relancer le MSI. Une installation déjà enregistrée reste désinstallable.
 
-- Les copies ONNX et LibTorch importent `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` et `vcruntime140_1.dll`. Le MSI cherche les quatre fichiers dans [System64Folder](https://learn.microsoft.com/en-us/windows/win32/msi/system64folder). Si nécessaire, installer le [redistribuable Visual C++ v14 x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La détection porte sur la présence des fichiers. Pour la compatibilité des versions, préférer le redistribuable actuel. Le paquet [Microsoft.VCRTForwarders.140](https://www.nuget.org/packages/Microsoft.VCRTForwarders.140/1.1.0) suppose le runtime déjà installé. La copie de bibliothèques depuis le système de compilation est exclue du script. Microsoft détaille les [conditions de redistribution](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+- À partir de `1.1.2.0`, le MSI fournit les DLL Visual C++ x64 à côté des exécutables. Il ne demande aucune installation Visual C++ supplémentaire. Les MSI antérieurs conservent le contrôle des quatre DLL dans [System64Folder](https://learn.microsoft.com/en-us/windows/win32/msi/system64folder). Pour ces anciennes versions, Microsoft propose le [redistribuable Visual C++ v14 x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 - L'interface utilise [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section). Le MSI lit les deux valeurs `pv` recommandées par [Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution), pour la machine et pour l'utilisateur. Une version absente, vide ou égale à `0.0.0.0` ne suffit pas. Sur un PC partagé, préférer une installation pour toute la machine.
 - Sur les éditions **Windows N**, les traitements d'images et de vidéos via OpenCV dépendent de Media Foundation. Pour ces usages, ajouter le [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-10-11-n-february-2023) dans les fonctionnalités facultatives de Windows et redémarrer. Son absence n'empêche pas l'installation du client pour les calculs de texte.
+
+### Visual C++ x64 intégré à partir de 1.1.2.0
+
+Le constructeur récupère le [VSIX x64 de Microsoft](https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix) pendant l’assemblage. Il s’agit du composant `Microsoft.VC.14.52.CRT.Redist.X64.base` version `14.52.37029` du catalogue stable de Visual Studio 2026. Pour assembler hors ligne avec les dépendances déjà restaurées, affecter à `$env:INFINITEGPU_VC_REDIST_VSIX` le chemin local du même fichier dans le processus PowerShell. Si ce fichier est invalide, le constructeur s’arrête. Le client et le MSI ne téléchargent aucun redistribuable.
+
+[VisualCppPackage.cs](Infrastructure/VisualCppPackage.cs) contrôle la taille et l’empreinte SHA-256 du VSIX avant ouverture. Seules les entrées attendues dans `Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/` sont extraites. Le constructeur impose une empreinte par DLL, l’architecture AMD64 et une [signature Authenticode vérifiée par Windows](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust) avec le signataire Microsoft attendu. La vérification utilise le magasin de confiance et le cache Windows locaux. Une machine de compilation doit donc disposer des certificats nécessaires. Aucun contenu de `debug_nonredist`, du répertoire système ou d’un paquet tiers n’alimente cette étape.
+
+Les imports directs et transitifs examinés avec `dumpbin /DEPENDENTS` donnent la répartition suivante.
+
+| Emplacement | Fichiers Microsoft fournis |
+| --- | --- |
+| Racine du client et du processus d’inférence | `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` |
+| `Training` | Les mêmes quatre DLL pour ONNX Runtime Training |
+| `Language` | `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` pour LibTorch et le transport |
+
+Lors d’un assemblage manuel, exécuter `vc-runtime --source <publication>` après `notices` et avant `build`. L’option `--archive <fichier.vsix>` utilise la copie locale. Le constructeur refuse de remplacer un fichier présent. Les commandes `build` et `verify` comparent les onze copies au manifeste de [VisualCppRuntime.cs](Infrastructure/VisualCppRuntime.cs). Elles exigent aussi l’avis `ThirdPartyNotices\Microsoft-Visual-Cpp.txt`. Les vérifications des fichiers extraits des cabinets restent obligatoires.
+
+Microsoft réserve la redistribution aux titulaires d’une licence Visual Studio appropriée. Les DLL propriétaires restent inchangées et la licence MIT du projet ne les couvre pas. Avant diffusion, contrôler les [conditions de l’édition utilisée](https://visualstudio.microsoft.com/license-terms/), les obligations envers les destinataires et la [liste Microsoft des fichiers redistribuables](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution). L’[avis fourni](Infrastructure/VisualCppRuntimeNotice.txt) rappelle la provenance et les conditions propres à ces composants.
+
+Avec le [déploiement local](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute?view=msvc-180), l’éditeur doit livrer les correctifs de sécurité des DLL avec ses mises à jour. Pour chaque évolution du runtime ou des dépendances natives, vérifier les imports des trois dossiers, y compris les chargements dynamiques. Relever le nouveau composant stable et son empreinte dans le catalogue Microsoft, puis vérifier sa signature, les versions et les empreintes des DLL. Mettre à jour la sélection par version, l’avis et les tests en préservant les empreintes des MSI déjà diffusés.
+
+Le contrôle suivant fabrique et relit de petits MSI temporaires avec un VSIX local. Il couvre la transition de 1.1.1.0 à 1.1.2.0, une version ultérieure, la détection WebView2 et le refus des composants absents, modifiés ou inattendus. Il ne lance aucune installation Windows.
+
+```powershell
+./desktop/InfiniteGPU.Installer/Tests/Test-VisualCppRuntime.ps1 -Archive $env:INFINITEGPU_VC_REDIST_VSIX
+```
 
 ### Compatibilité avec la version antérieure
 
