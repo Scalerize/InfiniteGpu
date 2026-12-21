@@ -4,11 +4,17 @@ using InfiniteGPU.Installer.Application;
 using InfiniteGPU.Installer.Domain;
 using InfiniteGPU.Installer.Infrastructure;
 
+if (args is ["--localized-upgrade", var publication])
+{
+    LocalizedUpgradeChecks.Run(publication);
+    return;
+}
 if (args.Length > 1) throw new ArgumentException("Expected an optional path to the previous MSI.");
 string? previous = args.Length == 0 ? null : Path.GetFullPath(args[0]);
 using var temporary = new Workspace();
 NoticeChecks.Run(temporary.Root);
-if (PackageSource.FileLanguage("1028,2052,1066,1091,1056,1058,1152,1092,1033") != "1033,1028,2052,1066" ||
+const string multilingual = "1028,2052,1066,1091,1056,1058,1152,1092,1033";
+if (PackageSource.FileLanguage(multilingual) != multilingual ||
     PackageSource.FileLanguage("1036") != "1036" || PackageSource.FileLanguage("") != "0")
     throw new InvalidDataException("A multilingual DLL has an invalid MSI language list.");
 var reader = new PackageSource();

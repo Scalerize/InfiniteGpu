@@ -16,7 +16,7 @@ export const AuthLayout = ({
   children,
 }: AuthLayoutProps) => {
   return (
-    <div className="grid min-h-dvh w-full bg-slate-100 lg:grid-cols-[1fr_minmax(420px,520px)] dark:bg-slate-950">
+    <div className="grid min-h-full w-full bg-slate-100 lg:grid-cols-[1fr_minmax(420px,520px)] dark:bg-slate-950">
       <aside className="relative hidden bg-gradient-to-br from-slate-900 via-indigo-900 to-indigo-700 lg:flex lg:flex-col lg:justify-between dark:from-slate-950 dark:via-indigo-950 dark:to-indigo-900">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.08),transparent_60%)]" />
         <div className="relative flex flex-1 flex-col justify-between gap-10 p-12">

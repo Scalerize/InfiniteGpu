@@ -473,6 +473,7 @@ namespace InfiniteGPU.Desktop
             {
                 ["version"] = version,
                 ["nativeUpdates"] = true,
+                ["backgroundUpdates"] = _backgroundUpdates,
                 ["nativeFileSave"] = true
             };
 

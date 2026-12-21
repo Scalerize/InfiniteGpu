@@ -65,14 +65,18 @@ dotnet run --project backend/InfiniteGPU.Backend --launch-profile http
 
 Check `http://localhost:5116/health/live` for HTTP 200 and `/health/ready` for HTTP 204. The second probe checks access to the expected SQL schema. Reuse the local JWT key between runs if sessions must survive restarts. Only development mode with `INFINITEGPU_LOAD_LOCAL_ENV=1` loads a backend `.env` from its working directory. Host environment variables take precedence.
 
-Start the [React frontend](frontend/README.md) in a second terminal and launch the x64 Debug target in [InfiniteGPU.Desktop.slnx](desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.slnx). The WebView2 shell supplies the bridge for sign-in, device monitoring, file pickers and sharing. Model execution uses the worker binaries packaged alongside the shell.
+Open [InfiniteGPU.sln](InfiniteGPU.sln) for all .NET projects, the frontend sources and the landing page. Use the x64 configuration for development on Windows. The [server filter](InfiniteGPU.Server.slnf) loads the API, shared libraries and server checks without the Windows toolchain.
+
+Start the [React frontend](frontend/README.md) in a second terminal and launch the x64 Debug target in the main solution or [InfiniteGPU.Desktop.slnx](desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.slnx). The WebView2 shell supplies the bridge for sign-in, device monitoring, file pickers and sharing. Model execution uses the worker binaries packaged alongside the shell.
 
 ## Verify changes
 
 Run from the repository root. The integration suites use disposable SQL Server LocalDB catalogs. Stripe and mail delivery use test doubles in these suites.
 
 ```powershell
-dotnet build InfiniteGPU.sln -c Release
+dotnet build InfiniteGPU.Server.slnf -c Release
+# Full Windows solution, including desktop and test programs
+dotnet build InfiniteGPU.sln -c Release -p:Platform=x64
 dotnet test tests/InfiniteGPU.HubTests -c Release
 dotnet run --project tests/InfiniteGPU.Validation -c Release
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release

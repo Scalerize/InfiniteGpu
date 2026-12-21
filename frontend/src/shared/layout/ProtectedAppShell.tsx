@@ -127,7 +127,7 @@ export const ProtectedAppShell = () => {
   };
 
   return (
-    <div className="flex h-screen flex-col bg-slate-100 md:flex-row dark:bg-slate-950">
+    <div className="flex h-full flex-col bg-slate-100 md:flex-row dark:bg-slate-950">
       <header className="relative flex items-start justify-between bg-white shadow md:hidden dark:bg-slate-900 dark:shadow-slate-800">
         <div className="flex items-center gap-2 px-4 py-3 ">
           <img src={scalerize} alt="" className="size-10 rounded-xl dark:bg-white" />

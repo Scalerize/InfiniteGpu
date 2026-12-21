@@ -9,6 +9,7 @@ internal sealed class WindowsPackage : IPackageWriter
 {
     public void Build(Package package, string destination)
     {
+        VisualCppRuntime.Verify(package);
         using var scratch = new Workspace();
         using var database = new MsiDatabase(destination, create: true);
         var tables = PackageTables.Create(package);
@@ -25,6 +26,7 @@ internal sealed class WindowsPackage : IPackageWriter
 
     public void Verify(Package package, string msi, string? previous)
     {
+        VisualCppRuntime.Verify(package);
         if (previous != null) VerifyPrevious(previous, package);
         using var scratch = new Workspace();
         using var database = new MsiDatabase(msi);

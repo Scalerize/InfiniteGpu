@@ -75,6 +75,16 @@ $publishArguments = @(
 )
 Invoke-InfiniteDotNet ($publishArguments + $common)
 
+if ([version]$version -ge [version]'1.1.2.0') {
+    # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
+    $updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
+    $helper = Join-Path $installer "bin\$Configuration\updater\$version-$session"
+    Invoke-InfiniteDotNet (@('publish', $updater, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+        '-p:PublishAot=true', "-p:Version=$version", "-p:FileVersion=$version", '-o', $helper) + $common)
+    Assert-InfiniteFile $helper 'InfiniteGPU.Updater.exe'
+    [System.IO.File]::Copy((Join-Path $helper 'InfiniteGPU.Updater.exe'), (Join-Path $publish 'InfiniteGPU.Updater.exe'))
+}
+
 foreach ($hostPath in 'InfiniteGPU.Desktop', 'InfiniteGPU.Inference.Worker',
     'Training\InfiniteGPU.Training.Worker', 'Language\InfiniteGPU.Node') {
     foreach ($suffix in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') {
@@ -115,6 +125,15 @@ Assert-InfiniteFile $publish 'ThirdPartyNotices\COPYING.LGPLv2.1'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-usrsctp.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-Protobuf.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-MIT.txt'
+
+if ([version]$version -ge [version]'1.1.2.0') {
+    $runtimeArgs = @($builder, 'vc-runtime', '--source', $publish)
+    if (-not [string]::IsNullOrWhiteSpace($env:INFINITEGPU_VC_REDIST_VSIX)) {
+        $runtimeArgs += @('--archive', $env:INFINITEGPU_VC_REDIST_VSIX)
+    }
+    Invoke-InfiniteDotNet $runtimeArgs
+    Assert-InfiniteFile $publish 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt'
+}
 
 Invoke-InfiniteDotNet (@($builder, 'build', '--source', $publish, '--output', $stagedRelease) + $previous)
 & $signer -Operation Sign -Directory $stagedRelease

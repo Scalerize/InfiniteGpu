@@ -73,12 +73,19 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
     status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0 },
   };
   const handlers = new Map();
-  bridge.fire = (name, value) => handlers.get(name)?.forEach(f => f(value));
+  let updateSequence = release?.updateStatus?.sequence ?? 0;
+  bridge.fire = (name, value) => {
+    if (name === "updates:progress" && Number.isSafeInteger(value?.sequence))
+      updateSequence = Math.max(value.sequence, updateSequence);
+    handlers.get(name)?.forEach(f => f(value));
+  };
   window.DesktopBridge = {
     invoke: async (method, payload) => {
       if (method === "device:getIdentifier") return { identifier: "local-desktop" };
+      if (method === "app:getVersion" && release?.missingVersion) throw new Error("Missing version response");
       if (method === "app:getVersion") return {
         version: release?.version ?? "999.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
+        backgroundUpdates: release?.background,
       };
       if (method.startsWith("updates:") || method.startsWith("files:")) {
         bridge.transferCalls.push({ method, payload });
@@ -90,10 +97,17 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
           bridge.fire("files:progress", { id: payload.id, phase: "canceled" });
           return true;
         }
-        if (method === "updates:status") return { phase: "idle", sequence: 0 };
-        if (method === "updates:start") return { phase: "checking", sequence: 1 };
-        if (method === "updates:cancel") return { phase: "idle", sequence: 5 };
-        if (method === "updates:open") return { phase: "ready", sequence: 9, version: release.targetVersion, error: "busy" };
+        if (method === "updates:status") {
+          if (release?.holdStatus) await new Promise(resolve => { bridge.resolveStatus = resolve; });
+          if (release?.statusError) throw new Error("Synthetic private update failure");
+          return release?.updateStatus ?? { phase: "idle", sequence: 0 };
+        }
+        if (method === "updates:start") return { phase: "checking", sequence: ++updateSequence };
+        if (method === "updates:cancel") return { phase: "idle", sequence: ++updateSequence };
+        if (method === "updates:open") return {
+          version: release.targetVersion, sequence: ++updateSequence,
+          ...(bridge.openUpdate ?? { phase: "ready", error: "busy" }),
+        };
         throw new Error("Unrecognized offline method.");
       }
       if (method === "auth:setToken") {

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
+    <UpdateSources>../InfiniteGPU.Desktop/Services/Updates</UpdateSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(UpdateSources)/ReleaseManifest.cs;$(UpdateSources)/UpdateHandoff.cs" Link="Updates/%(Filename)%(Extension)" />
+    <Compile Include="../../InfiniteGPU.Installer/Domain/Package.cs" Link="Installer/Package.cs" />
+    <EmbeddedResource Include="../../InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
+  </ItemGroup>
+</Project>
