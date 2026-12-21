@@ -53,18 +53,14 @@ const resolveStatus = (raw: unknown): SubtaskStatus => {
 
 const mapResourceSpecification = (input: unknown): ResourceSpecification => {
   const record = (input as Record<string, unknown>) ?? {};
-  const gpuUnits = toNumber(record.gpuUnits ?? record.GpuUnits) ?? 0;
-  const cpuCores = toNumber(record.cpuCores ?? record.CpuCores) ?? 0;
-  const diskGb = toNumber(record.diskGb ?? record.DiskGb) ?? 0;
-  const networkGb = toNumber(record.networkGb ?? record.NetworkGb) ?? 0;
-  const dataSizeGb = toNumber(record.dataSizeGb ?? record.DataSizeGb) ?? 0;
-
   return {
-    gpuUnits,
-    cpuCores,
-    diskGb,
-    networkGb,
-    dataSizeGb
+    ramBytes: toNumber(record.ramBytes ?? record.RamBytes) ?? 0,
+    videoMemoryBytes: toNumber(record.videoMemoryBytes ?? record.VideoMemoryBytes) ?? 0,
+    diskBytes: toNumber(record.diskBytes ?? record.DiskBytes) ?? 0,
+    minimumComputeTops: toNumber(record.minimumComputeTops ?? record.MinimumComputeTops) ?? 0,
+    minimumNetworkMbps: toNumber(record.minimumNetworkMbps ?? record.MinimumNetworkMbps) ?? 0,
+    requiresGpu: (record.requiresGpu ?? record.RequiresGpu) === true,
+    requiresNpu: (record.requiresNpu ?? record.RequiresNpu) === true,
   };
 };
 
@@ -84,10 +80,8 @@ export const mapHubSubtaskToProviderSubtask = (input: unknown): ProviderSubtaskD
   const taskType = resolveTaskType(record.taskType ?? record.TaskType);
   const status = resolveStatus(record.status ?? record.Status);
   const progress = toNumber(record.progress ?? record.Progress) ?? 0;
-  const parametersJson =
-    toStringValue(record.parametersJson ?? record.ParametersJson) ?? '{}';
   const estimatedEarnings =
-    toNumber(record.estimatedEarnings ?? record.EstimatedEarnings) ?? 0;
+    toNumber(record.estimatedEarnings ?? record.EstimatedEarnings) ?? null;
   const createdAtUtc =
     toStringValue(record.createdAtUtc ?? record.CreatedAtUtc) ?? new Date().toISOString();
   const resourceRequirements = mapResourceSpecification(
@@ -102,7 +96,7 @@ export const mapHubSubtaskToProviderSubtask = (input: unknown): ProviderSubtaskD
     taskType,
     status,
     progress,
-    parametersJson,
+    costUsd: toNumber(record.costUsd ?? record.CostUsd) ?? null,
     estimatedEarnings,
     resourceRequirements,
     createdAtUtc,

@@ -14,6 +14,7 @@ public sealed class UpdateExecutionEnvironmentCommandValidator : AbstractValidat
             .NotEmpty();
 
         RuleFor(x => x.Update)
+            .Cascade(CascadeMode.Stop)
             .NotNull()
             .Must(update => update.HasAnyChanges)
             .WithMessage("At least one execution environment property must be provided.");

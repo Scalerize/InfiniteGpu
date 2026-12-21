@@ -1,15 +1,23 @@
+import { displayMessage } from "../../../shared/utils/displayMessage";
+import { Message } from "../../../shared/components/Message";
+import { AuthField, AuthForm } from "./AuthForm";
 import { type FormEvent, useState, useEffect } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { resetPassword } from '../api';
+import { DesktopBridge } from "../../../shared/services/DesktopBridge";
+import { useAuthStore } from '../stores/authStore';
+import { RecoveryHint } from "./RecoveryHint";
 import { AuthLayout } from './AuthLayout';
 
 export const ResetPasswordPage = () => {
-  const [searchParams] = useSearchParams();
+  const { pathname, search, hash } = useLocation();
   const navigate = useNavigate();
-  
-  const email = searchParams.get('email');
-  const token = searchParams.get('token');
+  const [{ email, token }] = useState(() => {
+    const fragment = new URLSearchParams(hash.slice(1));
+    const values = fragment.has('token') ? fragment : new URLSearchParams(search);
+    return { email: values.get('email'), token: values.get('token') };
+  });
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -17,26 +25,29 @@ export const ResetPasswordPage = () => {
   const [success, setSuccess] = useState(false);
 
   useEffect(() => {
-    if (!email || !token) {
-      setError('Invalid password reset link.');
-    }
-  }, [email, token]);
+    if (hash || search) void navigate(pathname, { replace: true });
+  }, [hash, search, navigate, pathname]);
+
+  useEffect(() => {
+    if (!success || !DesktopBridge.isAvailable()) return;
+    const timer = window.setTimeout(() => { void navigate('/auth/login', { replace: true }); }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [success, navigate]);
 
   const mutation = useMutation({
-    mutationFn: resetPassword,
+    gcTime: 0,
+    retry: false,
+    mutationFn: () => resetPassword({ email: email!, token: token!, newPassword }),
     onSuccess: () => {
+      const current = useAuthStore.getState();
+      if (current.user?.email?.toLowerCase() === email?.toLowerCase()) current.clearAuth();
       setSuccess(true);
       setError(null);
-      setTimeout(() => {
-        navigate('/auth/login');
-      }, 3000);
+      setNewPassword('');
+      setConfirmPassword('');
     },
     onError: (mutationError: unknown) => {
-      const message =
-        mutationError instanceof Error
-          ? mutationError.message
-          : 'Unable to reset password. Please try again.';
-      setError(message);
+      setError(displayMessage(mutationError, "Unable to reset password. Please try again."));
     }
   });
 
@@ -56,35 +67,35 @@ export const ResetPasswordPage = () => {
       return;
     }
 
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    if (newPassword.length < 8) {
+      setError('Password must be at least 8 characters long.');
       return;
     }
 
-    if (email && token) {
-      mutation.mutate({ email, token, newPassword });
-    }
+    if (!isDisabled) mutation.mutate();
   };
 
-  const footerHint = (
-    <>
-      Remember your password?{' '}
-      <Link to="/auth/login" className="font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300">
-        Sign in
-      </Link>
-    </>
-  );
+  if (!email || !token) {
+    return (
+      <AuthLayout title="This link is incomplete" subtitle="Request a new link to reset your password." footerHint={<RecoveryHint />}>
+        <Message variant="danger">This reset link is missing the email address or reset code.</Message>
+        <Link to="/auth/forgot-password" className="mt-4 flex justify-center rounded-xl bg-indigo-600 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500">
+          Request reset link
+        </Link>
+      </AuthLayout>
+    );
+  }
 
   if (success) {
     return (
       <AuthLayout
         title="Password reset successful"
-        subtitle="Your password has been updated."
-        footerHint={footerHint}
+        subtitle="Your new password is ready to use."
+        footerHint={<RecoveryHint />}
       >
-        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-900/50 dark:bg-green-950/50 dark:text-green-400">
-          Password reset successfully. Redirecting to login...
-        </div>
+        <Message variant="success">
+          {DesktopBridge.isAvailable() ? "Password reset successfully. Redirecting to login..." : "You can close this tab and sign in to InfiniteGPU with your new password."}
+        </Message>
       </AuthLayout>
     );
   }
@@ -93,59 +104,15 @@ export const ResetPasswordPage = () => {
     <AuthLayout
       title="Set new password"
       subtitle="Please enter your new password below."
-      footerHint={footerHint}
+      footerHint={<RecoveryHint />}
     >
-      <form className="space-y-6" onSubmit={submitHandler} noValidate>
-        <div className="space-y-5">
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-slate-700 dark:text-slate-300" htmlFor="newPassword">
-              New Password
-            </label>
-            <input
-              id="newPassword"
-              type="password"
-              value={newPassword}
-              onChange={(event) => setNewPassword(event.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-indigo-600 dark:focus:ring-indigo-900/60"
-              placeholder="••••••••"
-              autoComplete="new-password"
-              disabled={isDisabled}
-              required
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-slate-700 dark:text-slate-300" htmlFor="confirmPassword">
-              Confirm Password
-            </label>
-            <input
-              id="confirmPassword"
-              type="password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-indigo-600 dark:focus:ring-indigo-900/60"
-              placeholder="••••••••"
-              autoComplete="new-password"
-              disabled={isDisabled}
-              required
-            />
-          </div>
-        </div>
-
-        {error ? (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/50 dark:text-rose-400">
-            {error}
-          </div>
-        ) : null}
-
-        <button
-          type="submit"
-          className="inline-flex w-full items-center justify-center rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/30 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:ring-offset-2 dark:shadow-indigo-950/50 dark:focus:ring-indigo-900 dark:focus:ring-offset-slate-900"
-          disabled={isDisabled}
-        >
-          {mutation.isPending ? 'Resetting...' : 'Reset password'}
-        </button>
-      </form>
+      <AuthForm submit="Reset password" submitting="Resetting…" busy={isDisabled}
+        error={error} onEdit={() => setError(null)} onSubmit={submitHandler}>
+        <AuthField id="newPassword" type="password" label="New Password" autoComplete="new-password"
+          value={newPassword} onValue={setNewPassword} />
+        <AuthField id="confirmPassword" type="password" label="Confirm Password" autoComplete="new-password"
+          value={confirmPassword} onValue={setConfirmPassword} />
+      </AuthForm>
     </AuthLayout>
   );
 };

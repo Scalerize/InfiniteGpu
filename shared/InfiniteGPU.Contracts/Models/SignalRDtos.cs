@@ -5,6 +5,7 @@ public sealed class SubtaskProgressUpdateDto
     public SubtaskDto Subtask { get; init; } = new();
     public string ProviderUserId { get; init; } = string.Empty;
     public int Progress { get; init; }
+    public LanguageProgressDto? Language { get; init; }
     public DateTime LastHeartbeatAtUtc { get; init; } // DateTime in backend, DateTime or DateTimeOffset?
     // Backend uses DateTime.UtcNow. Contracts usually prefer DateTimeOffset for clarity, but if backend sends DateTime, deserializer handles it.
     // Let's stick to DateTime to match Backend, or verify.
@@ -13,6 +14,8 @@ public sealed class SubtaskProgressUpdateDto
 
 public sealed class ExecutionRequestedDto
 {
+    /// <summary>Identifies one device reservation. Only the assigned worker receives it.</summary>
+    public Guid LeaseId { get; init; }
     public SubtaskDto Subtask { get; init; } = new();
     public string ProviderUserId { get; init; } = string.Empty;
     public DateTime RequestedAtUtc { get; init; }

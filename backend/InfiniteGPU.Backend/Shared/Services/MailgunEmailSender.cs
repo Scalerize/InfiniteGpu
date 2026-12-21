@@ -37,14 +37,9 @@ public sealed class MailgunEmailSender : IEmailSender
             throw new InvalidOperationException("Mailgun API key is not configured.");
         }
 
-        if (string.IsNullOrWhiteSpace(_options.Domain))
+        if (Uri.CheckHostName(_options.Domain) != UriHostNameType.Dns)
         {
-            throw new InvalidOperationException("Mailgun domain is not configured.");
-        }
-
-        if (string.IsNullOrWhiteSpace(_options.From))
-        {
-            _options.From = $"postmaster@{_options.Domain}";
+            throw new InvalidOperationException("Mailgun:Domain must be a DNS name.");
         }
     }
 
@@ -60,7 +55,7 @@ public sealed class MailgunEmailSender : IEmailSender
 
         var keyValues = new List<KeyValuePair<string, string>>
         {
-            new("from", _options.From),
+            new("from", string.IsNullOrWhiteSpace(_options.From) ? $"postmaster@{_options.Domain}" : _options.From),
             new("to", to),
             new("subject", subject),
             new("text", textBody)
@@ -74,23 +69,25 @@ public sealed class MailgunEmailSender : IEmailSender
         request.Content = new FormUrlEncodedContent(keyValues);
         request.Headers.Authorization = BuildAuthorizationHeader();
 
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            _logger.LogError("Mailgun email send failed with status {StatusCode}: {Body}", response.StatusCode, body);
+            _logger.LogError(new EventId(7321, "MailgunRejected"), "Email delivery failed with HTTP {StatusCode}",
+                (int)response.StatusCode);
             response.EnsureSuccessStatusCode();
         }
     }
 
     private string BuildRequestUri()
     {
-        var baseUrl = string.IsNullOrWhiteSpace(_options.BaseUrl)
-            ? "https://api.mailgun.net/v3"
-            : _options.BaseUrl.TrimEnd('/');
+        if (!Uri.TryCreate(_options.BaseUrl, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+            url.Host is not ("api.mailgun.net" or "api.eu.mailgun.net") || !url.IsDefaultPort ||
+            url.UserInfo.Length != 0 || !url.IsWellFormedOriginalString() || url.AbsolutePath.TrimEnd('/') != "/v3" ||
+            url.Query.Length != 0 || url.Fragment.Length != 0)
+            throw new InvalidOperationException("Mailgun:BaseUrl must target the Mailgun HTTPS API.");
 
-        return $"{baseUrl}/{_options.Domain}/messages";
+        return $"https://{url.Host}/v3/{_options.Domain}/messages";
     }
 
     private AuthenticationHeaderValue BuildAuthorizationHeader()

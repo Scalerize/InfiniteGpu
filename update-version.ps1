@@ -1,192 +1,120 @@
 <#
 .SYNOPSIS
-    Updates version numbers across the InfiniteGPU project.
-
-.DESCRIPTION
-    This script updates version numbers in:
-    - frontend/package.json (version and requiredDesktopVersion)
-    - desktop/Scalerize.InfiniteGpu.Desktop/Scalerize.InfiniteGpu.Desktop/Scalerize.InfiniteGpu.Desktop.csproj
-    - desktop/Scalerize.InfiniteGpu.Desktop/Scalerize.InfiniteGpu.Desktop.Installer/Product.wxs
-    - desktop/Scalerize.InfiniteGpu.Desktop/Scalerize.InfiniteGpu.Desktop.Installer/Package.wxs
-    - frontend/src/shared/components/UpdatePrompt.tsx
-
-.PARAMETER Version
-    The new version number in format X.X.X.X (e.g., 1.0.14.0)
-    For package.json, the version will be converted to X.X.X format
-
+    Check or update the shared desktop and frontend release version.
 .EXAMPLE
-    .\update-version.ps1 -Version 1.0.14.0
-
+    .\update-version.ps1 -Check
 .EXAMPLE
-    .\update-version.ps1 1.0.14.0
+    .\update-version.ps1 -Version 1.1.1.0 -WhatIf
 #>
-
+[CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Update')]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
-    [string]$Version
+    [Parameter(Mandatory, Position = 0, ParameterSetName = 'Update')]
+    [ValidatePattern('^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2,3}$')]
+    [string]$Version,
+
+    [Parameter(Mandatory, ParameterSetName = 'Check')]
+    [switch]$Check
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
 
-# Ensure version has 4 parts for consistency
-$versionParts = $Version -split '\.'
-if ($versionParts.Count -eq 3) {
-    $Version = "$Version.0"
-}
-
-# Convert to 3-part version for package.json (npm standard)
-$npmVersion = ($Version -split '\.')[0..2] -join '.'
-
-Write-Host "Updating versions to: $Version (npm: $npmVersion)" -ForegroundColor Cyan
-Write-Host ""
-
-$scriptRoot = $PSScriptRoot
-if (-not $scriptRoot) {
-    $scriptRoot = Get-Location
-}
-
-# File paths relative to script root
-$files = @{
-    PackageJson = Join-Path $scriptRoot "frontend\package.json"
-    CsProj = Join-Path $scriptRoot "desktop\Scalerize.InfiniteGpu.Desktop\Scalerize.InfiniteGpu.Desktop\Scalerize.InfiniteGpu.Desktop.csproj"
-    ProductWxs = Join-Path $scriptRoot "desktop\Scalerize.InfiniteGpu.Desktop\Scalerize.InfiniteGpu.Desktop.Installer\Product.wxs"
-    PackageWxs = Join-Path $scriptRoot "desktop\Scalerize.InfiniteGpu.Desktop\Scalerize.InfiniteGpu.Desktop.Installer\Package.wxs"
-    UpdatePrompt = Join-Path $scriptRoot "frontend\src\shared\components\UpdatePrompt.tsx"
-}
-
-# Verify all files exist
-foreach ($key in $files.Keys) {
-    if (-not (Test-Path $files[$key])) {
-        Write-Error "File not found: $($files[$key])"
-        exit 1
+function Read-InfiniteReleaseText([string]$RelativePath) {
+    $path = Join-Path $PSScriptRoot $RelativePath
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
+    $encoding = [System.Text.UTF8Encoding]::new($hasBom, $true)
+    $text = $encoding.GetString($bytes).TrimStart([char]0xFEFF)
+    $id = [guid]::NewGuid().ToString('N')
+    [pscustomobject]@{
+        Path = $path
+        Bytes = $bytes
+        Original = $text
+        Text = $text
+        Encoding = $encoding
+        Pending = "$path.$id.pending"
+        Backup = "$path.$id.previous"
     }
 }
 
-function Update-JsonVersion {
-    param(
-        [string]$FilePath,
-        [string]$NpmVersion,
-        [string]$DesktopVersion
-    )
-    
-    Write-Host "Updating package.json..." -ForegroundColor Yellow
-    
-    $content = Get-Content $FilePath -Raw
-    $json = $content | ConvertFrom-Json
-    
-    $oldVersion = $json.version
-    $oldDesktopVersion = $json.requiredDesktopVersion
-    
-    $json.version = $NpmVersion
-    $json.requiredDesktopVersion = $DesktopVersion
-    
-    $json | ConvertTo-Json -Depth 10 | Set-Content $FilePath -Encoding UTF8 -NoNewline
-    
-    Write-Host "  version: $oldVersion -> $NpmVersion" -ForegroundColor Green
-    Write-Host "  requiredDesktopVersion: $oldDesktopVersion -> $DesktopVersion" -ForegroundColor Green
+function Set-InfiniteReleaseField($Document, [string]$Pattern, [string]$NewVersion) {
+    $found = [regex]::Matches($Document.Text, $Pattern)
+    if ($found.Count -ne 1) { throw "Expected one version field in $($Document.Path). Found $($found.Count)." }
+    $field = $found[0].Groups['value']
+    $Document.Text = $Document.Text.Remove($field.Index, $field.Length).Insert($field.Index, $NewVersion)
 }
 
-function Update-CsProj {
-    param(
-        [string]$FilePath,
-        [string]$Version
-    )
-    
-    Write-Host "Updating .csproj..." -ForegroundColor Yellow
-    
-    $content = Get-Content $FilePath -Raw -Encoding UTF8
-    
-    # Update Version
-    $content = $content -replace '(<Version>)[\d\.]+(<\/Version>)', "`${1}$Version`${2}"
-    
-    # Update AssemblyVersion
-    $content = $content -replace '(<AssemblyVersion>)[\d\.]+(<\/AssemblyVersion>)', "`${1}$Version`${2}"
-    
-    # Update FileVersion
-    $content = $content -replace '(<FileVersion>)[\d\.]+(<\/FileVersion>)', "`${1}$Version`${2}"
-    
-    Set-Content $FilePath -Value $content -Encoding UTF8 -NoNewline
-    
-    Write-Host "  Version, AssemblyVersion, FileVersion -> $Version" -ForegroundColor Green
+$desktop = Read-InfiniteReleaseText 'desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop.csproj'
+$frontend = Read-InfiniteReleaseText 'frontend\package.json'
+$lock = Read-InfiniteReleaseText 'frontend\package-lock.json'
+$landing = Read-InfiniteReleaseText 'landing\index.html'
+$documents = @($desktop, $frontend, $lock, $landing)
+$current = [version]([xml]$desktop.Text).SelectSingleNode('/Project/PropertyGroup/FileVersion').InnerText
+if ($Check) {
+    $target = $current
+} else {
+    $target = [version]$Version
+    if ($target.Revision -lt 0) { $target = [version]"$Version.0" }
+}
+if ($target.Revision -lt 0 -or $target.Major -gt 255 -or $target.Minor -gt 255 -or
+    $target.Build -gt 65534 -or $target.Revision -gt 65534) {
+    throw 'Version exceeds the Windows Installer or .NET assembly version limits.'
+}
+$npm = $target.ToString(3)
+$full = $target.ToString(4)
+if ($target -ne $current -and [version]$npm -le [version]$current.ToString(3)) {
+    throw "A new MSI must advance the first three version fields beyond $current."
 }
 
-function Update-WixProduct {
-    param(
-        [string]$FilePath,
-        [string]$Version
-    )
-    
-    Write-Host "Updating Product.wxs..." -ForegroundColor Yellow
-    
-    $content = Get-Content $FilePath -Raw -Encoding UTF8
-    
-    # Update ProductVersion define
-    $content = $content -replace '(\<\?define ProductVersion = ")[\d\.]+(" \?\>)', "`${1}$Version`${2}"
-    
-    Set-Content $FilePath -Value $content -Encoding UTF8 -NoNewline
-    
-    Write-Host "  ProductVersion -> $Version" -ForegroundColor Green
+foreach ($tag in 'Version', 'AssemblyVersion', 'FileVersion') {
+    Set-InfiniteReleaseField $desktop "<$tag>(?<value>[0-9.]+)</$tag>" $full
 }
-
-function Update-WixPackage {
-    param(
-        [string]$FilePath,
-        [string]$Version
-    )
-    
-    Write-Host "Updating Package.wxs..." -ForegroundColor Yellow
-    
-    $content = Get-Content $FilePath -Raw -Encoding UTF8
-    
-    # Update Version attribute on Package element
-    $content = $content -replace '(<Package[^>]*Version=")[\d\.]+(")', "`${1}$Version`${2}"
-    
-    Set-Content $FilePath -Value $content -Encoding UTF8 -NoNewline
-    
-    Write-Host "  Version -> $Version" -ForegroundColor Green
+# Restrict substitutions to the root records. Nested dependency versions remain byte-for-byte unchanged.
+$root = '\A\s*\{[^{}]*?'
+$npmField = '"version"\s*:\s*"(?<value>[0-9.]+)"'
+Set-InfiniteReleaseField $frontend ($root + $npmField) $npm
+Set-InfiniteReleaseField $frontend ($root + '"requiredDesktopVersion"\s*:\s*"(?<value>[0-9.]+)"') $full
+Set-InfiniteReleaseField $lock ($root + $npmField) $npm
+Set-InfiniteReleaseField $lock ($root + '"packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?' + $npmField) $npm
+# A commented-out button, a data-href or a string inside a script cannot serve as the public link.
+$markup = [regex]::Replace($landing.Text, '(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>', '')
+$msiLinks = [regex]::Matches($markup, '(?i)<a(?=\s)[^<>]*?\shref\s*=\s*["''][^"''<>]*\.msi["''?#]')
+$downloadField = '\shref="/releases/stable/InfiniteGPU\.Desktop-(?<value>[0-9]+(?:\.[0-9]+){3})-x64\.msi"'
+if ($msiLinks.Count -ne 1 -or $msiLinks[0].Value -cnotmatch $downloadField) {
+    throw 'Expected one active Windows MSI download link in landing/index.html.'
 }
-
-function Update-UpdatePrompt {
-    param(
-        [string]$FilePath,
-        [string]$Version
-    )
-    
-    Write-Host "Updating UpdatePrompt.tsx..." -ForegroundColor Yellow
-    
-    $content = Get-Content $FilePath -Raw -Encoding UTF8
-    
-    # Update REQUIRED_DESKTOP_VERSION constant
-    $content = $content -replace "(const REQUIRED_DESKTOP_VERSION = ')[\d\.]+(')", "`${1}$Version`${2}"
-    
-    Set-Content $FilePath -Value $content -Encoding UTF8 -NoNewline
-    
-    Write-Host "  REQUIRED_DESKTOP_VERSION -> $Version" -ForegroundColor Green
+Set-InfiniteReleaseField $landing $downloadField $full
+$changed = @($documents | Where-Object { $_.Original -cne $_.Text })
+if ($Check) {
+    if ($changed.Count -gt 0) { throw "Release versions disagree. Check $($changed.Path -join ', ')." }
+    return $full
 }
+if ($changed.Count -eq 0) { return $full }
+if (-not $PSCmdlet.ShouldProcess(($changed.Path -join ', '), "Set desktop $full and npm $npm")) { return }
 
+$written = [System.Collections.Generic.Stack[object]]::new()
 try {
-    # Update all files
-    Update-JsonVersion -FilePath $files.PackageJson -NpmVersion $npmVersion -DesktopVersion $Version
-    Update-CsProj -FilePath $files.CsProj -Version $Version
-    Update-WixProduct -FilePath $files.ProductWxs -Version $Version
-    Update-WixPackage -FilePath $files.PackageWxs -Version $Version
-    Update-UpdatePrompt -FilePath $files.UpdatePrompt -Version $Version
-    
-    Write-Host ""
-    Write-Host "Version update complete!" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "Updated files:" -ForegroundColor Cyan
-    foreach ($key in $files.Keys) {
-        Write-Host "  - $($files[$key])" -ForegroundColor Gray
+    foreach ($document in $changed) {
+        [System.IO.File]::WriteAllText($document.Pending, $document.Text, $document.Encoding)
     }
-    Write-Host ""
-    Write-Host "Next steps:" -ForegroundColor Cyan
-    Write-Host "  1. Review the changes with 'git diff'" -ForegroundColor Gray
-    Write-Host "  2. Build and test the application" -ForegroundColor Gray
-    Write-Host "  3. Commit the version bump" -ForegroundColor Gray
+    foreach ($document in $changed) {
+        $currentBytes = [System.IO.File]::ReadAllBytes($document.Path)
+        if ([Convert]::ToBase64String($currentBytes) -cne [Convert]::ToBase64String($document.Bytes)) {
+            throw "Concurrent change in $($document.Path). The version update has been cancelled."
+        }
+        [System.IO.File]::Replace($document.Pending, $document.Path, $document.Backup)
+        $written.Push($document)
+    }
+} catch {
+    while ($written.Count -gt 0) {
+        $document = $written.Pop()
+        [System.IO.File]::Replace($document.Backup, $document.Path, $document.Pending)
+    }
+    throw
+} finally {
+    foreach ($document in $changed) {
+        if ([System.IO.File]::Exists($document.Pending)) { [System.IO.File]::Delete($document.Pending) }
+    }
 }
-catch {
-    Write-Error "Failed to update versions: $_"
-    exit 1
-}
+foreach ($document in $changed) { [System.IO.File]::Delete($document.Backup) }
+return $full

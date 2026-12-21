@@ -1,0 +1,53 @@
+<Project>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <InferenceWorkerProject>$(MSBuildThisFileDirectory)InfiniteGPU.Inference.Worker.csproj</InferenceWorkerProject>
+    <DefineConstants>$(DefineConstants);ISOLATE_ONNX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(InferenceWorkerProject)' != ''">
+    <!-- The child must resolve its own dependencies and can never be loaded into the UI as an assembly reference. -->
+    <ProjectReference Include="$(InferenceWorkerProject)" ReferenceOutputAssembly="false" PrivateAssets="all"
+                      Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="BuildInferenceWorker" AfterTargets="Build"
+          Condition="'$(InferenceWorkerProject)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_InferenceRid>$(RuntimeIdentifier)</_InferenceRid>
+      <_InferenceRid Condition="'$(_InferenceRid)' == '' and '$(Platform)' == 'x86'">win-x86</_InferenceRid>
+      <_InferenceRid Condition="'$(_InferenceRid)' == '' and '$(Platform)' == 'ARM64'">win-arm64</_InferenceRid>
+      <_InferenceRid Condition="'$(_InferenceRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_InferenceRid>
+      <_InferenceSelfContained Condition="'$(SelfContained)' == 'true'">true</_InferenceSelfContained>
+      <_InferenceSelfContained Condition="'$(_InferenceSelfContained)' == ''">false</_InferenceSelfContained>
+      <!-- In a normal MSI the same self-contained .NET, WinML and DirectML payload is already in the app root. -->
+      <_ShareDesktop Condition="'$(MSBuildProjectName)' == 'InfiniteGPU.Desktop' and '$(PublishSingleFile)' != 'true'">true</_ShareDesktop>
+    </PropertyGroup>
+    <MSBuild Projects="$(InferenceWorkerProject)" Targets="GetInferenceWorkerFiles"
+             RemoveProperties="TargetFramework;PublishProfile;PublishUrl;PublishDir;PublishSingleFile;PublishReadyToRun;PlatformTarget;OutputPath;OutDir;UseWinUI;WindowsAppSDKSelfContained;RuntimeIdentifiers"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=$(_InferenceRid);SelfContained=$(_InferenceSelfContained);ShareDesktopLibraries=$(_ShareDesktop)">
+      <Output TaskParameter="TargetOutputs" ItemName="_InferencePayload" />
+    </MSBuild>
+    <Error Condition="'@(_InferencePayload)' == ''" Text="Missing isolated ONNX runtime." />
+    <Copy SourceFiles="@(_InferencePayload)" DestinationFiles="@(_InferencePayload->'$(TargetDir)%(WorkerPath)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishInferenceWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="BuildInferenceWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_InferencePayload)">
+        <RelativePath>%(_InferencePayload.WorkerPath)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PackageInferenceWorker" BeforeTargets="_ComputeAppxPackagePayload"
+          Condition="'$(AppxPackage)' == 'true' and '$(DesignTimeBuild)' != 'true'" DependsOnTargets="BuildInferenceWorker">
+    <ItemGroup>
+      <PackagingOutputs Include="@(_InferencePayload)">
+        <TargetPath>%(_InferencePayload.WorkerPath)</TargetPath>
+        <ProjectName>$(ProjectName)</ProjectName>
+        <OutputGroup>ContentFilesProjectOutputGroup</OutputGroup>
+      </PackagingOutputs>
+    </ItemGroup>
+  </Target>
+</Project>

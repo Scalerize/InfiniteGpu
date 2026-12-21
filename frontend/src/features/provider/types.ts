@@ -3,11 +3,13 @@ export type SubtaskStatus = 'Pending' | 'Assigned' | 'Executing' | 'Completed' |
 export type ProviderTaskType = 'Train' | 'Inference';
 
 export interface ResourceSpecification {
-  gpuUnits: number;
-  cpuCores: number;
-  diskGb: number;
-  networkGb: number;
-  dataSizeGb: number;
+  ramBytes: number;
+  videoMemoryBytes: number;
+  diskBytes: number;
+  minimumNetworkMbps: number;
+  minimumComputeTops: number;
+  requiresGpu: boolean;
+  requiresNpu: boolean;
 }
 
 export interface ProviderSubtaskDto {
@@ -16,8 +18,7 @@ export interface ProviderSubtaskDto {
   taskType: ProviderTaskType;
   status: SubtaskStatus;
   progress: number;
-  parametersJson: string;
-  estimatedEarnings: number;
+  estimatedEarnings: number | null;
   resourceRequirements: ResourceSpecification;
   createdAtUtc: string;
   durationSeconds?: number | null;

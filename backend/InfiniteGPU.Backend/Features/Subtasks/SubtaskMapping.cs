@@ -9,12 +9,14 @@ internal static class SubtaskMapping
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
+        Converters = { new JsonStringEnumConverter() },
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static SubtaskDto CreateDto(Subtask subtask, bool isRequestorView = false)
+    public static SubtaskDto CreateDto(Subtask subtask, bool isRequestorView = false, bool compact = false, decimal? requesterDebit = null)
     {
         var task = subtask.Task ?? throw new InvalidOperationException("Subtask.Task must be included");
+        var spec = ParseExecutionSpec(subtask.ExecutionSpecJson, subtask.OnnxModelBlobUri, compact);
 
         return new SubtaskDto
         {
@@ -23,14 +25,39 @@ internal static class SubtaskMapping
             TaskType = task.Type,
             Status = subtask.Status,
             Progress = subtask.Progress,
+            TaskGraphPartitionId = subtask.BatchGroupId,
+            PartitionKey = spec?.Partition?.PartitionKey ?? (subtask.BatchGroupId.HasValue
+                ? $"{subtask.BatchGroupId:N}:{subtask.ShardIndex}"
+                : null),
+            IsPartitionReady = true,
+            Partition = spec?.Partition ?? (subtask.BatchGroupId.HasValue
+                ? new SubtaskDto.PartitionDto
+                {
+                    PartitionKey = $"{subtask.BatchGroupId:N}:{subtask.ShardIndex}",
+                    TopologyLevel = 0,
+                    IsTerminal = true,
+                    PendingDependencyCount = 0
+                }
+                : null),
             ParametersJson = subtask.Params,
-            AssignedProviderId = subtask.AssignedProviderId,
-            DeviceId = subtask.DeviceId,
-            ExecutionSpec = ParseExecutionSpec(subtask.ExecutionSpecJson, subtask.OnnxModelBlobUri),
+            AssignedProviderId = isRequestorView ? null : subtask.AssignedProviderId,
+            DeviceId = isRequestorView ? null : subtask.DeviceId,
+            ExecutionSpec = spec,
             ExecutionState = ParseExecutionState(subtask.ExecutionStateJson),
-            EstimatedEarnings = subtask.CostUsd ?? 0,
+            ResourceRequirements = new TaskResourceRequirementsDto
+            {
+                RamBytes = subtask.RequiredRamBytes,
+                VideoMemoryBytes = subtask.RequiredVideoMemoryBytes,
+                DiskBytes = subtask.RequiredDiskBytes,
+                MinimumComputeTops = subtask.RequiredComputeTops,
+                MinimumNetworkMbps = subtask.RequiredNetworkMbps,
+                RequiresGpu = subtask.RequiresGpu,
+                RequiresNpu = subtask.RequiresNpu,
+                SafetyFactor = subtask.ResourceSafetyFactor
+            },
+            EstimatedEarnings = isRequestorView ? null : subtask.CostUsd ?? 0,
             DurationSeconds = subtask.DurationSeconds,
-            CostUsd = isRequestorView ? subtask.CostUsd * 1.2m : subtask.CostUsd,
+            CostUsd = isRequestorView ? requesterDebit ?? subtask.CostUsd * 1.2m : subtask.CostUsd,
             CreatedAtUtc = subtask.CreatedAt,
             AssignedAtUtc = subtask.AssignedAt,
             StartedAtUtc = subtask.StartedAt,
@@ -45,7 +72,7 @@ internal static class SubtaskMapping
             OnnxModel = BuildOnnxModelMetadata(subtask, task),
             Timeline = BuildTimeline(subtask),
             ConcurrencyToken = EncodeRowVersion(subtask.RowVersion),
-            InputArtifacts = BuildInputArtifacts(task),
+            InputArtifacts = compact ? [] : BuildInputArtifacts(task),
             OutputArtifacts = ParseOutputArtifacts(subtask.ResultsJson)
         };
     }
@@ -80,7 +107,7 @@ internal static class SubtaskMapping
             .ToArray();
     }
 
-    private static SubtaskDto.ExecutionSpecDto? ParseExecutionSpec(string? executionSpecJson, string? onnxModelBlobUri)
+    private static SubtaskDto.ExecutionSpecDto? ParseExecutionSpec(string? executionSpecJson, string? onnxModelBlobUri, bool compact)
     {
         ExecutionSpecModel? spec = null;
 
@@ -106,9 +133,26 @@ internal static class SubtaskMapping
         return new SubtaskDto.ExecutionSpecDto
         {
             RunMode = spec?.RunMode ?? "inference",
+            Language = spec?.Language,
             OnnxModelUrl = modelUrl,
             ResolvedOnnxModelUri = modelUrl,
+            ExpectedModelSha256 = spec?.ExpectedModelSha256,
             InputTensorShape = spec?.InputTensorShape,
+            OptimizerModelUrl = spec?.OptimizerModelUrl,
+            CheckpointUrl = spec?.CheckpointUrl,
+            EvalModelUrl = spec?.EvalModelUrl,
+            CheckpointShardUrls = compact ? [] : spec?.CheckpointShardUrls ?? [],
+            TrainingRound = compact && spec?.TrainingRound is { } round ? round with { Workers = [] } : spec?.TrainingRound,
+            TrainConfig = spec?.TrainConfig is null
+                ? null
+                : new SubtaskDto.ExecutionSpecDto.TrainConfigDto
+                {
+                    Epochs = spec.TrainConfig.Epochs,
+                    BatchSize = spec.TrainConfig.BatchSize,
+                    LearningRate = spec.TrainConfig.LearningRate,
+                    GradientAccumulationSteps = spec.TrainConfig.GradientAccumulationSteps,
+                    Distributed = spec.TrainConfig.Distributed
+                },
             Shard = spec?.Shard is not null
                 ? new SubtaskDto.ExecutionSpecDto.ShardDescriptorDto
                 {
@@ -116,7 +160,11 @@ internal static class SubtaskMapping
                     Count = spec.Shard.Count,
                     Fraction = spec.Shard.Fraction
                 }
-                : null
+                : null,
+            Partitioning = spec?.Partitioning,
+            Partition = spec?.Partition,
+            SliceInputNames = spec?.SliceInputNames ?? Array.Empty<string>(),
+            SliceInputs = spec?.SliceInputs ?? false
         };
     }
 
@@ -199,12 +247,14 @@ internal static class SubtaskMapping
             }
 
             return result.Outputs
-                .Where(o => !string.IsNullOrWhiteSpace(o.FileUrl) || !string.IsNullOrWhiteSpace(o.Payload))
+                .Where(o => !string.IsNullOrWhiteSpace(o.FileUrl) || o.Payload != null)
                 .Select(output => new SubtaskDto.OutputArtifactDto
                 {
                     TensorName = output.TensorName ?? string.Empty,
                     FileUrl = output.FileUrl,
                     FileFormat = output.Format,
+                    Sha256 = output.Sha256,
+                    Training = output.Training,
                     PayloadType = output.PayloadType,
                     Payload = string.IsNullOrWhiteSpace(output.FileUrl) ? output.Payload : null
                 })
@@ -222,12 +272,38 @@ internal static class SubtaskMapping
     private sealed class ExecutionSpecModel
     {
         public string? RunMode { get; set; }
+        public LanguageStageDto? Language { get; set; }
 
         public string? OnnxModelUrl { get; set; }
+        public string? ExpectedModelSha256 { get; set; }
+
+        public string? OptimizerModelUrl { get; set; }
+
+        public string? CheckpointUrl { get; set; }
+
+        public string? EvalModelUrl { get; set; }
+        public IReadOnlyList<string>? CheckpointShardUrls { get; set; }
 
         public int[]? InputTensorShape { get; set; }
 
+        public TrainConfigModel? TrainConfig { get; set; }
+        public TrainingRoundDto? TrainingRound { get; set; }
+        public IReadOnlyList<string>? SliceInputNames { get; set; }
+
         public ShardDescriptorModel? Shard { get; set; }
+
+        public PartitioningOptionsDto? Partitioning { get; set; }
+        public SubtaskDto.PartitionDto? Partition { get; set; }
+        public bool SliceInputs { get; set; }
+
+        public sealed class TrainConfigModel
+        {
+            public int? Epochs { get; set; }
+            public int? BatchSize { get; set; }
+            public decimal? LearningRate { get; set; }
+            public int? GradientAccumulationSteps { get; set; }
+            public DistributedTrainingOptionsDto? Distributed { get; set; }
+        }
 
 
         public sealed class ShardDescriptorModel
@@ -279,6 +355,8 @@ internal static class SubtaskMapping
 
     private sealed class OutputArtifactModel
     {
+        public TrainingCheckpointReportDto? Training { get; set; }
+        public string? Sha256 { get; set; }
         public string? TensorName { get; set; }
         public string? FileUrl { get; set; }
         public string? Format { get; set; }

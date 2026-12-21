@@ -8,7 +8,6 @@ import {
 import { updateProfile } from "../../features/auth/api";
 import { UserProfileUpdateDialog } from "../../features/requestor/components/UserProfileUpdateDialog";
 import { AppNavigation } from "../components/AppNavigation";
-import { UpdatePrompt } from "../components/UpdatePrompt";
 import { useSignalRRefresh } from "../hooks/useSignalRRefresh";
 import scalerize from "../../assets/logo-blue.png";
 
@@ -50,7 +49,7 @@ const resolveUserPresentation = (user: AuthUser | null) => {
     };
   }
 
-  let label = user.userName!;
+  let label = user.userName?.trim() || user.email?.trim() || "Account";
 
   if (user.firstName && user.lastName) {
     label = `${user.firstName} ${user.lastName}`;
@@ -131,12 +130,14 @@ export const ProtectedAppShell = () => {
     <div className="flex h-screen flex-col bg-slate-100 md:flex-row dark:bg-slate-950">
       <header className="relative flex items-start justify-between bg-white shadow md:hidden dark:bg-slate-900 dark:shadow-slate-800">
         <div className="flex items-center gap-2 px-4 py-3 ">
-          <img src={scalerize} alt="logo" className="h-10 w-10" />
+          <img src={scalerize} alt="" className="size-10 rounded-xl dark:bg-white" />
           <button
             type="button"
             onClick={() => setMobileNavOpen((prev) => !prev)}
             className="inline-flex rounded-md items-center justify-center p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             aria-label="Toggle navigation menu"
+            aria-expanded={mobileNavOpen}
+            aria-controls="app-navigation"
           >
             {mobileNavOpen ? (
               <X className="h-5 w-5" />
@@ -162,27 +163,24 @@ export const ProtectedAppShell = () => {
         <Outlet />
       </main>
 
-      <UserProfileUpdateDialog
-        open={profileDialogOpen}
+      {profileDialogOpen && <UserProfileUpdateDialog
+        key={user.id}
+        open
         onDismiss={() => setProfileDialogOpen(false)}
         initialFirstName={currentFirstName}
         initialLastName={currentLastName}
         onSubmit={async ({ firstName, lastName }) => {
-          try {
-            const updatedUser = await updateProfile({ firstName, lastName });
-            setAuth({
-              ...user,
-              firstName: updatedUser.firstName,
-              lastName: updatedUser.lastName
-            }, token);
-            setCustomName({ firstName, lastName });
-          } catch (error) {
-            console.error("Failed to update profile", error);
-          }
+          const updatedUser = await updateProfile({ firstName, lastName });
+          const current = useAuthStore.getState();
+          if (current.user?.id !== user.id || current.token !== token) return;
+          setAuth({
+            ...user,
+            firstName: updatedUser.firstName,
+            lastName: updatedUser.lastName
+          }, token);
+          setCustomName({ firstName, lastName });
         }}
-      />
-
-      <UpdatePrompt />
+      />}
     </div>
   );
 };

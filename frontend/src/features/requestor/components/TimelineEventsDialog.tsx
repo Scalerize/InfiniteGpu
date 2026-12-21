@@ -1,4 +1,8 @@
+import { Message } from "../../../shared/components/Message";
 import { useMemo } from "react";
+import { useSubtaskDetails } from "../queries/useTaskSubtasksQuery";
+import { PageActions } from "../../../shared/components/PageActions";
+import { displayMessage } from "../../../shared/utils/displayMessage";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { DataTable } from "../../../shared/components/DataTable";
 import type { SubtaskTimelineEventDto } from "../types";
@@ -6,9 +10,8 @@ import { getRelativeTime } from "../../../shared/utils/dateTime";
 import { Clock, ScrollText } from "lucide-react";
 
 interface TimelineEventsDialogProps {
-  open: boolean;
+  taskId: string;
   onDismiss: () => void;
-  events: Array<SubtaskTimelineEventDto>;
   subtaskId: string;
 }
 
@@ -16,23 +19,26 @@ const formatDate = (iso: string) => {
   return Number.isNaN(new Date(iso).getTime()) ? "—" : getRelativeTime(iso);
 };
 
-const formatMetadata = (metadataJson?: string | null) => {
-  if (!metadataJson) return null;
-  
+const formatMetadata = (metadata?: string | null) => {
+  if (!metadata || metadata.length > 32768) return null;
   try {
-    const metadata = JSON.parse(metadataJson);
-    return JSON.stringify(metadata, null, 2);
+    return JSON.stringify(JSON.parse(metadata), (key, value) => {
+      if (/token|secret|password|credential|payload|prompt|apiKey|url|uri|authorization|signature|sas|^sig$/i.test(key))
+        return undefined;
+      if (typeof value === "string") return displayMessage(value, "Hidden");
+      return value;
+    }, 2);
   } catch {
-    return metadataJson;
+    return null;
   }
 };
 
 export const TimelineEventsDialog = ({
-  open,
+  taskId,
   onDismiss,
-  events,
   subtaskId,
 }: TimelineEventsDialogProps) => {
+  const query = useSubtaskDetails(taskId, subtaskId);
   const columns = useMemo(
     () => [
       {
@@ -64,8 +70,10 @@ export const TimelineEventsDialog = ({
         header: "Message",
         render: (event: SubtaskTimelineEventDto) => (
           <div className="max-w-md">
-            {event.message ? (
-              <span className="text-sm text-slate-700 dark:text-slate-300">{event.message}</span>
+            {/failed|failure|error|expired|rejected/i.test(event.eventType) ? (
+              <Message variant="danger" compact announce={false}>{displayMessage(event.message, "Execution failed.")}</Message>
+            ) : event.message ? (
+              <span className="text-sm text-slate-700 dark:text-slate-300">{displayMessage(event.message, "Activity recorded.")}</span>
             ) : (
               <span className="text-xs text-slate-400 dark:text-slate-500">No message</span>
             )}
@@ -98,25 +106,26 @@ export const TimelineEventsDialog = ({
 
   return (
     <DialogShell
-      open={open}
+      open managedFocus
       onDismiss={onDismiss}
       closeLabel="Close timeline events dialog"
       badgeIcon={<ScrollText className="h-3.5 w-3.5" />}
-      badgeLabel="Timeline Events"
-      title={`Timeline Events for Subtask`}
-      helperText={`Subtask ID: ${subtaskId}`}
+      badgeLabel="Activity"
+      title="Subtask timeline"
+      helperText={<span className="select-text [overflow-wrap:anywhere]">{subtaskId}</span>}
       containerClassName="max-w-6xl"
     >
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
         <DataTable
-          data={events}
+          data={query.data?.timeline ?? []}
           columns={columns}
           keyExtractor={(event) => event.id}
-          isLoading={false}
-          isError={false}
+          isLoading={query.isLoading}
+          isError={query.isError && !query.data}
           emptyMessage="No timeline events recorded for this subtask"
           errorMessage="Unable to load timeline events"
         />
+        <PageActions query={query} label="events" />
       </div>
     </DialogShell>
   );

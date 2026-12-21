@@ -1,64 +1,41 @@
-using System;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Security.Cryptography;
+using System.Text;
 using InfiniteGPU.Backend.Data;
-using InfiniteGPU.Backend.Data.Entities;
-using Microsoft.AspNetCore.Http;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using InfiniteGPU.Backend.Features.Auth.Infrastructure;
 
 namespace InfiniteGPU.Backend.Shared.Services;
 
-public sealed class ApiKeyAuthenticationService
+public sealed class ApiKeyAuthenticationService(AppDbContext db, TimeProvider time)
 {
     public const string ApiKeyHeaderName = "X-Api-Key";
 
-    private readonly AppDbContext _context;
-    private readonly ILogger<ApiKeyAuthenticationService> _logger;
-
-    public ApiKeyAuthenticationService(
-        AppDbContext context,
-        ILogger<ApiKeyAuthenticationService> logger)
+    private static bool Exact(string first, string second)
     {
-        _context = context;
-        _logger = logger;
+        Span<byte> expected = stackalloc byte[512];
+        Span<byte> actual = stackalloc byte[512];
+        try
+        {
+            int a = Encoding.UTF8.GetBytes(first, expected);
+            int b = Encoding.UTF8.GetBytes(second, actual);
+            return CryptographicOperations.FixedTimeEquals(expected[..a], actual[..b]);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(expected);
+            CryptographicOperations.ZeroMemory(actual);
+        }
     }
 
-    public static string? ReadApiKeyFromHeaders(IHeaderDictionary headers)
+    public async Task<string?> AuthenticateAsync(IHeaderDictionary headers, CancellationToken ct)
     {
-        if (headers.TryGetValue(ApiKeyHeaderName, out var values))
-        {
-            var candidate = values.ToString();
-            return string.IsNullOrWhiteSpace(candidate) ? null : candidate.Trim();
-        }
-
-        return null;
+        if (!headers.TryGetValue(ApiKeyHeaderName, out var values) || values.Count != 1 ||
+            values[0]?.Trim() is not { Length: > 0 and <= 128 } value || value.Any(char.IsControl)) return null;
+        var key = await ApiKeyStore.Active(db, value, ct);
+        if (key == null || !Exact(key.Value, value)) return null;
+        var now = time.GetUtcNow().UtcDateTime;
+        await ApiKeyStore.TouchAsync(db, key, now, now.AddMinutes(-5), ct);
+        return key.Owner;
     }
 
-    public async Task<ApiKeyAuthenticationResult?> AuthenticateAsync(
-        string? apiKeyValue,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(apiKeyValue))
-        {
-            return null;
-        }
-
-        var apiKey = await _context.ApiKeys
-            .Include(k => k.User)
-            .FirstOrDefaultAsync(k => k.Key == apiKeyValue && k.IsActive, cancellationToken);
-
-        if (apiKey is null || apiKey.User is null || !apiKey.User.IsActive)
-        {
-            _logger.LogWarning("Invalid API key");
-            return null;
-        }
-
-        apiKey.LastUsedAtUtc = DateTime.UtcNow;
-        await _context.SaveChangesAsync(cancellationToken);
-
-        return new ApiKeyAuthenticationResult(apiKey, apiKey.User);
-    }
+    public Task<string?> GetLatestAsync(string owner, CancellationToken ct) => ApiKeyStore.Latest(db, owner, ct);
 }
-
-public sealed record ApiKeyAuthenticationResult(ApiKey ApiKey, ApplicationUser User);

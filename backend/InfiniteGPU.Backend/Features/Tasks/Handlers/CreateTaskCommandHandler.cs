@@ -1,6 +1,7 @@
 using System.Linq;
+using System.Security.Cryptography;
+using Microsoft.Data.SqlClient;
 using System.Threading.Tasks;
-using MediatR;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
@@ -9,7 +10,7 @@ using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Backend.Shared.Services;
 using TaskEntity = InfiniteGPU.Backend.Data.Entities.Task;
 using TaskStatusEnum = InfiniteGPU.Contracts.Models.TaskStatus;
-using Microsoft.AspNetCore.Identity;
+using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,55 +22,56 @@ using Task = System.Threading.Tasks.Task;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Handlers;
 
-public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskDto>
+internal sealed class SubmissionConflictException() : Exception("Task or subtask ID already in use.");
+internal sealed class InsufficientFundsException() : Exception("Insufficient balance. Please add funds to your account before creating tasks.");
+
+public class CreateTaskCommandHandler
 {
     private readonly AppDbContext _context;
-    private readonly UserManager<ApplicationUser> _userManager;
-    private readonly IMediator _mediator;
-    private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly ILogger<CreateTaskCommandHandler> _logger;
     private readonly IHubContext<TaskHub, ITaskHubClient> _taskHubContext;
     private readonly TaskAssignmentService _assignmentService;
+    private readonly ITaskResourceEstimator _resourceEstimator;
 
     public CreateTaskCommandHandler(
         AppDbContext context,
-        UserManager<ApplicationUser> userManager,
-        IMediator mediator,
-        IServiceScopeFactory serviceScopeFactory,
         ILogger<CreateTaskCommandHandler> logger,
         IHubContext<TaskHub, ITaskHubClient> taskHubContext,
-        TaskAssignmentService assignmentService)
+        TaskAssignmentService assignmentService,
+        ITaskResourceEstimator resourceEstimator)
     {
         _context = context;
-        _userManager = userManager;
-        _mediator = mediator;
-        _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
         _taskHubContext = taskHubContext;
         _assignmentService = assignmentService;
+        _resourceEstimator = resourceEstimator;
     }
 
     public async Task<TaskDto> Handle(CreateTaskCommand request, CancellationToken cancellationToken)
     {
-        var user = await _userManager.FindByIdAsync(request.UserId);
-        if (user == null || !user.IsActive)
-        {
-            throw new UnauthorizedAccessException("User must be an active Requestor.");
-        }
-
-        if (user.Balance <= 0)
-        {
-            throw new InvalidOperationException(
-                "Insufficient balance. Please add funds to your account before creating tasks.");
-        }
+        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+        var account = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken)
+            ?? throw new UnauthorizedAccessException();
+        if (account.ExistingDigest is not null)
+            return await ReplayAsync(request, digest, account.ExistingDigest, cancellationToken);
+        if (account.Balance <= 0) throw new InsufficientFundsException();
 
         var now = DateTime.UtcNow;
+        var uris = new[] { request.ModelUrl, request.OptimizerModelUrl, request.CheckpointUrl, request.EvalModelUrl }
+            .Concat(request.Training?.Inputs.Select(x => x.FileUrl) ?? [])
+            .Concat(request.Training?.Outputs.Select(x => x.FileUrl) ?? [])
+            .Concat(request.Inference?.Bindings.Select(x => x.FileUrl) ?? []);
+        var resources = await _resourceEstimator.EstimateAsync(
+            request.UserId, request.Type, uris,
+            request.Resources,
+            cancellationToken);
         var inferenceBindings = MapInferenceBindings(request.Inference, request.FillBindingsViaApi);
         var outputBindings = MapOutputBindings(request.Inference);
         var task = new TaskEntity
         {
             Id = request.TaskId,
             Name = request.Name,
+            SubmissionSha256 = digest,
             UserId = request.UserId,
             Type = request.Type,
             OnnxModelBlobUri = request.ModelUrl,
@@ -79,33 +81,70 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskD
             Status = TaskStatusEnum.Pending,
             CreatedAt = now,
             FillBindingsViaApi = request.FillBindingsViaApi,
+            RequiredRamBytes = resources.RamBytes,
+            RequiredVideoMemoryBytes = resources.VideoMemoryBytes,
+            RequiredDiskBytes = resources.DiskBytes,
+            RequiredComputeTops = resources.MinimumComputeTops,
+            RequiredNetworkMbps = resources.MinimumNetworkMbps,
+            RequiresGpu = resources.RequiresGpu,
+            RequiresNpu = resources.RequiresNpu,
+            ResourceSafetyFactor = resources.SafetyFactor,
             InferenceBindings = inferenceBindings,
             OutputBindings = outputBindings,
             Subtasks = new List<Subtask>()
         };
 
-        Subtask? initialSubtask = null;
+        var initialSubtasks = new List<Subtask>();
 
         if (!request.FillBindingsViaApi)
         {
-            initialSubtask = CreateInitialSubtask(task, request, now);
-            task.Subtasks.Add(initialSubtask);
+            var workerCount = request.Type == TaskType.Train && request.Training?.Distributed?.Enabled == true
+                ? request.Training.Distributed.WorkerCount
+                : 1;
+            var batchGroupId = workerCount > 1 ? Guid.NewGuid() : (Guid?)null;
+            for (var workerIndex = 0; workerIndex < workerCount; workerIndex++)
+            {
+                var initialSubtask = CreateInitialSubtask(task, request, now, workerIndex, workerCount, batchGroupId);
+                initialSubtasks.Add(initialSubtask);
+                task.Subtasks.Add(initialSubtask);
+            }
         }
 
         _context.Tasks.Add(task);
 
-        await _context.SaveChangesAsync(cancellationToken);
-
-        if (initialSubtask is not null)
+        try
         {
-            await BroadcastNewSubtaskAsync(initialSubtask, cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            // SaveChanges rolled back the aggregate. Only the transaction that won the race dispatches.
+            _context.ChangeTracker.Clear();
+            var winner = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken);
+            return await ReplayAsync(request, digest, winner?.ExistingDigest, cancellationToken);
+        }
+
+        if (initialSubtasks.Count > 0)
+        {
+            foreach (var initialSubtask in initialSubtasks)
+                await BroadcastNewSubtaskAsync(initialSubtask, cancellationToken);
             await TaskHub.DispatchPendingSubtaskAsync(_taskHubContext, _assignmentService, cancellationToken);
         }
 
-        return MapTaskDto(task, initialSubtask is null);
+        return MapTaskDto(task, initialSubtasks.Count == 0);
     }
 
-    private Subtask CreateInitialSubtask(TaskEntity task, CreateTaskCommand request, DateTime createdAtUtc)
+    private async Task<TaskDto> ReplayAsync(CreateTaskCommand request, string digest, string? stored,
+        CancellationToken ct)
+    {
+        if (!string.Equals(digest, stored, StringComparison.Ordinal))
+            throw new SubmissionConflictException();
+        return await TaskReadStore.Detail(_context, request.UserId, request.TaskId, ct)
+            ?? throw new SubmissionConflictException();
+    }
+
+    private Subtask CreateInitialSubtask(TaskEntity task, CreateTaskCommand request, DateTime createdAtUtc,
+        int shardIndex, int shardCount, Guid? batchGroupId)
     {
         var serializationOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
@@ -120,7 +159,7 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskD
             training = request.Training
         }, serializationOptions);
 
-        var executionSpecRunMode = task.Type switch
+        var executionSpecRunMode = request.Partitioning?.Enabled == true ? "compile" : task.Type switch
         {
             TaskType.Train => "training",
             _ => "inference"
@@ -133,38 +172,51 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskD
             optimizerModelUrl = task.OptimizerModelBlobUri,
             checkpointUrl = task.CheckpointBlobUri,
             evalModelUrl = task.EvalModelBlobUri,
+            trainConfig = task.Type == TaskType.Train && request.Training is not null
+                ? new
+                {
+                    request.Training.Epochs,
+                    request.Training.BatchSize,
+                    request.Training.LearningRate,
+                    request.Training.GradientAccumulationSteps,
+                    request.Training.Distributed
+                }
+                : null,
+            shard = shardCount > 1 ? new { index = shardIndex, count = shardCount, fraction = 1m / shardCount } : null,
+            trainingRound = shardCount > 1
+                ? TrainingShardPlanner.FirstRound(request.Training!.Epochs, request.Training.Distributed!.LocalEpochs,
+                    request.Training.Distributed.AggregationStrategy, request.Training.BatchSize, request.TaskId)
+                : null,
+            partitioning = request.Partitioning,
             taskType = task.Type
         }, serializationOptions);
 
         return new Subtask
         {
-            Id = request.InitialSubtaskId ?? Guid.NewGuid(),
+            Id = shardIndex == 0 ? request.InitialSubtaskId ?? Guid.NewGuid() : Guid.NewGuid(),
             Task = task,
             TaskId = task.Id,
+            BatchGroupId = batchGroupId,
+            ShardIndex = shardIndex,
+            ShardCount = shardCount,
             Params = parametersPayload,
             ExecutionSpecJson = executionSpecPayload,
             OnnxModelBlobUri = task.OnnxModelBlobUri,
+            RequiredRamBytes = task.RequiredRamBytes,
+            RequiredVideoMemoryBytes = request.Partitioning?.Enabled == true ? 0 : task.RequiredVideoMemoryBytes,
+            RequiredDiskBytes = task.RequiredDiskBytes,
+            RequiredComputeTops = task.RequiredComputeTops,
+            RequiredNetworkMbps = task.RequiredNetworkMbps,
+            RequiresGpu = request.Partitioning?.Enabled == true ? false : task.RequiresGpu,
+            RequiresNpu = request.Partitioning?.Enabled != true && task.RequiresNpu,
+            ResourceSafetyFactor = task.ResourceSafetyFactor,
             CreatedAt = createdAtUtc
         };
     }
 
     private async Task BroadcastNewSubtaskAsync(Subtask subtask, CancellationToken cancellationToken)
     {
-        if (subtask.Task is null)
-        {
-            await _context.Entry(subtask)
-                .Reference(s => s.Task)
-                .LoadAsync(cancellationToken);
-        }
-
-        if (subtask.Task is not null && !_context.Entry(subtask.Task).Collection(t => t.Subtasks).IsLoaded)
-        {
-            await _context.Entry(subtask.Task)
-                .Collection(t => t.Subtasks)
-                .LoadAsync(cancellationToken);
-        }
-
-        var dto = SubtaskMapping.CreateDto(subtask, isRequestorView: false);
+        var dto = TaskHub.CreateAvailabilityDto(subtask);
         var taskDto = subtask.Task is null ? null : TaskHub.BuildTaskDto(subtask.Task);
         var timestampUtc = DateTime.UtcNow;
 
@@ -176,7 +228,6 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskD
                     SubtaskId = subtask.Id,
                     TaskId = subtask.TaskId,
                     Status = subtask.Status,
-                    CreatedByUserId = subtask.Task?.UserId,
                     TimestampUtc = timestampUtc,
                     Subtask = dto
                 })
@@ -200,7 +251,7 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskD
             Id = task.Id,
             Name = task.Name,
             Type = task.Type,
-            ModelUrl = task.OnnxModelBlobUri,
+            ModelUrl = task.OnnxModelBlobUri ?? "",
             OptimizerModelUrl = task.OptimizerModelBlobUri,
             CheckpointUrl = task.CheckpointBlobUri,
             EvalModelUrl = task.EvalModelBlobUri,

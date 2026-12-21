@@ -1,14 +1,16 @@
+import { Message } from "../../../shared/components/Message";
 import { type FormEvent, useId, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 
 import { DialogShell } from '../../../shared/components/DialogShell';
+import { ApiBindings } from './request/ApiBindings';
 
 interface UserProfileUpdateDialogProps {
   open: boolean;
   onDismiss: () => void;
   initialFirstName?: string;
   initialLastName?: string;
-  onSubmit?: (values: { firstName: string; lastName: string }) => void;
+  onSubmit?: (values: { firstName: string; lastName: string }) => void | Promise<void>;
 }
 
 export const UserProfileUpdateDialog = ({
@@ -24,6 +26,8 @@ export const UserProfileUpdateDialog = ({
 
   const [firstName, setFirstName] = useState(initialFirstName);
   const [lastName, setLastName] = useState(initialLastName);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const displayName = useMemo(() => {
     const parts = [firstName.trim(), lastName.trim()].filter(Boolean);
@@ -37,26 +41,36 @@ export const UserProfileUpdateDialog = ({
     return letters !== '' ? letters : 'YY';
   }, [firstName, lastName]);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    onSubmit?.({ firstName: firstName.trim(), lastName: lastName.trim() });
-    onDismiss();
+    if (saving) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await onSubmit?.({ firstName: firstName.trim(), lastName: lastName.trim() });
+      onDismiss();
+    } catch { setFailed(true); }
+    finally { setSaving(false); }
   };
 
   return (
     <DialogShell
       open={open}
+      managedFocus
+      dismissDisabled={saving}
       onDismiss={onDismiss}
       closeLabel="Close profile update dialog"
       badgeIcon={<Sparkles className="h-3.5 w-3.5" />}
       badgeLabel="Profile"
-      title="Update your profile identity"
-      helperText="Refine how collaborators see you across task timelines, real-time chat, and audit trails."
+      title="Update your profile"
+      helperText="Choose how your name appears in the app."
       helperId={helperId}
+      containerClassName="sm:!max-w-xl"
+      contentWrapperClassName="!space-y-5 !p-5 sm:!p-7"
     >
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <section className="space-y-6">
-          <div className="grid gap-6 md:grid-cols-2">
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <fieldset className="min-w-0 space-y-4" disabled={saving}>
+          <div className="grid gap-3 sm:grid-cols-2 sm:gap-5">
             <div className="space-y-2">
               <label htmlFor={firstNameId} className="text-sm font-semibold text-slate-700 dark:text-slate-300">
                 First name
@@ -89,19 +103,24 @@ export const UserProfileUpdateDialog = ({
             </div>
           </div>
 
-          <div className="grid gap-4 rounded-xl border border-slate-100 bg-slate-50/70 p-4 sm:grid-cols-[auto,1fr] sm:items-center dark:border-slate-700 dark:bg-slate-800/70">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-indigo-100 text-base font-semibold uppercase text-indigo-600 shadow-inner dark:bg-indigo-950/50 dark:text-indigo-400">
+          <div className="flex items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/70">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-sm font-semibold uppercase text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300">
               {initials}
             </div>
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{displayName}</p>
+            <div className="min-w-0 truncate">
+              <p className="truncate text-sm font-semibold text-slate-700 dark:text-slate-200" title={displayName}>{displayName}</p>
             </div>
           </div>
-        </section>
+          <ApiBindings profile />
+        </fieldset>
+        {failed && <Message variant="danger">
+          Couldn’t save your profile. Check your connection and try again.
+        </Message>}
 
         <footer className="flex flex-col gap-3 border-t border-slate-100 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-slate-700">
           <button
             type="button"
+            disabled={saving}
             onClick={onDismiss}
             className="w-full rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:w-auto dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
@@ -109,9 +128,10 @@ export const UserProfileUpdateDialog = ({
           </button>
           <button
             type="submit"
+            disabled={saving}
             className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 sm:w-auto dark:bg-indigo-700 dark:hover:bg-indigo-600"
           >
-            Save changes
+            {saving ? "Saving…" : "Save changes"}
           </button>
         </footer>
       </form>

@@ -18,6 +18,8 @@ public class Payment
 
     public decimal Amount { get; set; }
 
+    public decimal RefundedAmount { get; set; }
+
     public string StripeId { get; set; } = string.Empty;
 
     public PaymentStatus Status { get; set; } = PaymentStatus.Pending;

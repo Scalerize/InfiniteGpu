@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <Compile Include="../InfiniteGPU.DispatchTests/GlobalUsings.cs" Link="GlobalUsings.cs"/>
+    <Compile Include="../InfiniteGPU.DispatchTests/TestDatabase.cs" Link="TestDatabase.cs"/>
+    <None Include="../InfiniteGPU.DispatchTests/TestHost/appsettings.json" Link="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

@@ -1,197 +1,115 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using InfiniteGPU.Backend.Features.Finance.Application;
+using InfiniteGPU.Backend.Features.Finance.Handlers;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Stripe;
-using Microsoft.EntityFrameworkCore;
-using InfiniteGPU.Backend.Data;
-using InfiniteGPU.Backend.Data.Entities;
-using TaskEntity = InfiniteGPU.Backend.Data.Entities.Task;
 
 namespace InfiniteGPU.Backend.Features.Finance.Endpoints;
 
 public static class StripeWebhookEndpoints
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     public static void MapStripeWebhookEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        var options = endpoints.ServiceProvider.GetRequiredService<IOptions<FinanceOptions>>().Value;
         endpoints.MapPost("/api/webhooks/stripe", HandleStripeWebhook)
-            .WithName("StripeWebhook")
-            .WithOpenApi()
-            .AllowAnonymous(); // Stripe webhooks are authenticated via signature
+            .RequireRateLimiting(FinanceAdmission.Webhooks)
+            .WithMetadata(new RequestSizeLimitAttribute(options.WebhookMaxBytes))
+            .WithName("StripeWebhook").AllowAnonymous();
     }
 
-    private static async Task<IResult> HandleStripeWebhook(
-        HttpContext httpContext,
-        IConfiguration configuration,
-        AppDbContext context,
-        ILogger<Program> logger)
+    private static async Task<IResult> HandleStripeWebhook(HttpRequest request, IOptions<StripeKeys> configured,
+        IOptions<FinanceOptions> limits, StripeNotificationHandler handler, ILogger<StripeNotificationHandler> logger,
+        CancellationToken ct)
     {
-        var json = await new StreamReader(httpContext.Request.Body).ReadToEndAsync();
-        
+        var started = Stopwatch.GetTimestamp();
+        logger.LogInformation(new EventId(7222, "WebhookStarted"), "Checking Stripe notification");
+        var status = 500;
         try
         {
-            var stripeSignatureHeader = httpContext.Request.Headers["Stripe-Signature"].FirstOrDefault();
-            var webhookSecret = configuration["Stripe:WebhookSecret"];
-
-            if (string.IsNullOrWhiteSpace(webhookSecret))
-            {
-                logger.LogError("Stripe webhook secret not configured");
-                return Results.Problem("Webhook not configured", statusCode: 500);
-            }
-
-            if (string.IsNullOrWhiteSpace(stripeSignatureHeader))
-            {
-                logger.LogWarning("Stripe webhook received without signature");
-                return Results.Unauthorized();
-            }
-
-            Event stripeEvent;
-            try
-            {
-                stripeEvent = EventUtility.ConstructEvent(
-                    json,
-                    stripeSignatureHeader,
-                    webhookSecret
-                );
-            }
-            catch (StripeException ex)
-            {
-                logger.LogError(ex, "Failed to verify Stripe webhook signature");
-                return Results.Unauthorized();
-            }
-
-            logger.LogInformation("Stripe webhook received: {EventType}", stripeEvent.Type);
-
-            // Handle different event types
-            switch (stripeEvent.Type)
-            {
-                case "payout.paid":
-                    await HandlePayoutPaid(stripeEvent, context, logger);
-                    break;
-
-                case "payout.failed":
-                    await HandlePayoutFailed(stripeEvent, context, logger);
-                    break;
-
-                case "payout.canceled":
-                    await HandlePayoutCanceled(stripeEvent, context, logger);
-                    break;
-
-                case "account.updated":
-                    await HandleAccountUpdated(stripeEvent, context, logger);
-                    break;
-
-                default:
-                    logger.LogInformation("Unhandled webhook event type: {EventType}", stripeEvent.Type);
-                    break;
-            }
-
-            return Results.Ok();
+            status = await ProcessAsync(request, configured.Value, limits.Value.WebhookMaxBytes, handler, ct);
+            return Results.StatusCode(status);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
         {
-            logger.LogError(ex, "Error processing Stripe webhook");
-            return Results.Problem("Error processing webhook", statusCode: 500);
+            status = 400;
+            return Results.BadRequest();
+        }
+        catch (BadHttpRequestException ex)
+        {
+            status = ex.StatusCode;
+            return Results.StatusCode(status);
+        }
+        catch (OperationCanceledException) when (request.HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            status = 499;
+            throw;
+        }
+        finally
+        {
+            logger.LogInformation(new EventId(7223, "WebhookFinished"),
+                "Stripe notification ended with HTTP {StatusCode} in {ElapsedMs} ms", status, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
 
-    private static async System.Threading.Tasks.Task HandlePayoutPaid(Event stripeEvent, AppDbContext context, ILogger logger)
+    private static async Task<int> ProcessAsync(HttpRequest request, StripeKeys keys, int limit,
+        StripeNotificationHandler handler, CancellationToken ct)
     {
-        var payout = (Payout)stripeEvent.Data.Object;
-        
-        var settlement = await context.Settlements
-            .FirstOrDefaultAsync(s => s.StripeTransferId == payout.Id);
+        if (!keys.Configured) return 503;
+        if (request.ContentLength > limit) return 413;
+        var signature = request.Headers["Stripe-Signature"].ToString();
+        if (string.IsNullOrWhiteSpace(signature) || signature.Length > 4096) return 401;
 
-        if (settlement == null)
+        var bytes = ArrayPool<byte>.Shared.Rent(limit + 1);
+        string body;
+        try
         {
-            logger.LogWarning("Settlement not found for payout: {PayoutId}", payout.Id);
-            return;
+            var used = 0;
+            while (used <= limit)
+            {
+                var count = await request.Body.ReadAsync(bytes.AsMemory(used, limit + 1 - used), ct);
+                if (count == 0) break;
+                used += count;
+            }
+            if (used > limit) return 413;
+            body = StrictUtf8.GetString(bytes, 0, used);
         }
+        finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
 
-        settlement.Status = SettlementStatus.Completed;
-        settlement.CompletedAtUtc = DateTime.UtcNow;
-        settlement.UpdatedAtUtc = DateTime.UtcNow;
+        var platform = Signed(body, signature, keys.WebhookSecret!);
+        var connected = keys.ConnectConfigured && Signed(body, signature, keys.ConnectWebhookSecret!);
+        if (!platform && !connected) return 401;
 
-        await context.SaveChangesAsync();
-
-        logger.LogInformation(
-            "Settlement {SettlementId} marked as completed for payout {PayoutId}",
-            settlement.Id, payout.Id);
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("livemode", out var live) ||
+            live.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || live.GetBoolean() != keys.Live) return 400;
+        var account = StripeNotificationHandler.Text(root, "account");
+        if (root.TryGetProperty("account", out var destination) && destination.ValueKind != JsonValueKind.Null &&
+            !account.StartsWith("acct_", StringComparison.Ordinal)) return 400;
+        var type = StripeNotificationHandler.Text(root, "type");
+        if (account.Length == 0 ? !platform : !connected) return 401;
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("object", out var resource) || type.Length == 0) return 400;
+        return await handler.HandleAsync(type, resource, account.Length == 0 ? null : account, ct) ? 200 : 409;
     }
 
-    private static async System.Threading.Tasks.Task HandlePayoutFailed(Event stripeEvent, AppDbContext context, ILogger logger)
+    private static bool Signed(string body, string signature, string secret)
     {
-        var payout = (Payout)stripeEvent.Data.Object;
-        
-        var settlement = await context.Settlements
-            .Include(s => s.User)
-            .FirstOrDefaultAsync(s => s.StripeTransferId == payout.Id);
-
-        if (settlement == null)
+        try
         {
-            logger.LogWarning("Settlement not found for failed payout: {PayoutId}", payout.Id);
-            return;
+            EventUtility.ValidateSignature(body, signature, secret);
+            return true;
         }
-
-        // Refund user balance if not already done
-        if (settlement.Status != SettlementStatus.Failed)
+        catch (Exception e) when (e is StripeException or FormatException or ArgumentException or OverflowException
+            or IndexOutOfRangeException or KeyNotFoundException or InvalidOperationException)
         {
-            settlement.User.Balance += settlement.Amount;
+            return false;
         }
-
-        settlement.Status = SettlementStatus.Failed;
-        settlement.FailureReason = payout.FailureMessage ?? "Payout failed";
-        settlement.UpdatedAtUtc = DateTime.UtcNow;
-
-        await context.SaveChangesAsync();
-
-        logger.LogWarning(
-            "Settlement {SettlementId} failed for payout {PayoutId}: {Reason}",
-            settlement.Id, payout.Id, settlement.FailureReason);
-    }
-
-    private static async System.Threading.Tasks.Task HandlePayoutCanceled(Event stripeEvent, AppDbContext context, ILogger logger)
-    {
-        var payout = (Payout)stripeEvent.Data.Object;
-        
-        var settlement = await context.Settlements
-            .Include(s => s.User)
-            .FirstOrDefaultAsync(s => s.StripeTransferId == payout.Id);
-
-        if (settlement == null)
-        {
-            logger.LogWarning("Settlement not found for canceled payout: {PayoutId}", payout.Id);
-            return;
-        }
-
-        // Refund user balance if not already done
-        if (settlement.Status != SettlementStatus.Failed)
-        {
-            settlement.User.Balance += settlement.Amount;
-        }
-
-        settlement.Status = SettlementStatus.Failed;
-        settlement.FailureReason = "Payout canceled";
-        settlement.UpdatedAtUtc = DateTime.UtcNow;
-
-        await context.SaveChangesAsync();
-
-        logger.LogWarning(
-            "Settlement {SettlementId} canceled for payout {PayoutId}",
-            settlement.Id, payout.Id);
-    }
-
-    private static async System.Threading.Tasks.Task HandleAccountUpdated(Event stripeEvent, AppDbContext context, ILogger logger)
-    {
-        var account = (Account)stripeEvent.Data.Object;
-        
-        var user = await context.Users
-            .FirstOrDefaultAsync(u => u.StripeConnectedAccountId == account.Id);
-
-        if (user == null)
-        {
-            logger.LogInformation("User not found for account update: {AccountId}", account.Id);
-            return;
-        }
-
-        logger.LogInformation(
-            "Account updated for user {UserId}: {AccountId}, ChargesEnabled: {ChargesEnabled}, PayoutsEnabled: {PayoutsEnabled}",
-            user.Id, account.Id, account.ChargesEnabled, account.PayoutsEnabled);
     }
 }

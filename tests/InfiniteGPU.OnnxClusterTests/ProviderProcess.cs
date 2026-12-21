@@ -1,0 +1,135 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using InfiniteGPU.Desktop.Constants;
+using InfiniteGPU.Desktop.Services;
+
+namespace InfiniteGPU.OnnxClusterTests;
+
+/// <summary>One desktop worker per child process. Credentials never enter the command line.</summary>
+internal sealed class ProviderProcess : IAsyncDisposable
+{
+    private sealed record Boot(Uri Api, int StoragePort, string User, string Token);
+    internal sealed record Summary(int Id, int Executions, long Received, long Sent,
+        int Starts, int Replacements, int Reuses, long IsolatedBytes);
+    private readonly Process _child;
+    private readonly Task<string> _errors;
+    private bool _disposed;
+
+    private ProviderProcess(Process child)
+    {
+        _child = child;
+        _errors = child.StandardError.ReadToEndAsync();
+    }
+
+    internal int Id => _child.Id;
+    internal long WorkingSet { get { _child.Refresh(); return _child.HasExited ? 0 : _child.WorkingSet64; } }
+
+    public static async Task<ProviderProcess> StartAsync(Uri host, int storagePort, string user,
+        string token, CancellationToken ct)
+    {
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable.");
+        var info = new ProcessStartInfo(exe)
+        {
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = AppContext.BaseDirectory
+        };
+        if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        info.ArgumentList.Add("--provider");
+        info.Environment["DOTNET_PROCESSOR_COUNT"] = "2";
+        info.Environment["DOTNET_GCConserveMemory"] = "9";
+        var child = Process.Start(info) ?? throw new InvalidOperationException("Cannot start the provider.");
+        var provider = new ProviderProcess(child);
+        try
+        {
+            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token)));
+            var ready = await child.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
+            if (ready != "READY") throw new InvalidOperationException("Could not start the desktop worker.");
+            return provider;
+        }
+        catch
+        {
+            await provider.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async Task<Summary> FinishAsync(CancellationToken ct)
+    {
+        _child.StandardInput.Close();
+        string? text = await _child.StandardOutput.ReadLineAsync(ct);
+        await _child.WaitForExitAsync(ct);
+        if (_child.ExitCode != 0 || text == null) throw new InvalidOperationException("The provider failed.");
+        return JsonSerializer.Deserialize<Summary>(text)!;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try
+        {
+            if (!_child.HasExited)
+            {
+                _child.StandardInput.Close();
+                // Allow the provider to wait for its native worker and remove the private image/profile.
+                try { await _child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(24)); }
+                catch (TimeoutException)
+                {
+                    if (!_child.HasExited) _child.Kill(entireProcessTree: true);
+                    await _child.WaitForExitAsync();
+                }
+            }
+            var diagnostics = await _errors;
+            if (!string.IsNullOrWhiteSpace(diagnostics)) Console.Error.WriteLine($"Provider {_child.Id}: {diagnostics}");
+        }
+        finally { _child.Dispose(); }
+    }
+
+    public static async Task<int> RunAsync(CancellationToken ct)
+    {
+        var boot = JsonSerializer.Deserialize<Boot>(await Console.In.ReadLineAsync(ct) ?? string.Empty)!;
+        Constants.BackendBaseUri = boot.Api;
+        var settings = new ExecutionSettings
+        {
+            LocalStoragePort = boot.StoragePort, StorageHost = "unused.invalid", TransferSeconds = 30,
+            RetrySeconds = 2, HeartbeatSeconds = 3, MaxArtifactMiB = 48, MaxInputMiB = 16,
+            MaxCacheMiB = 64, MaxSessionModelMiB = 24, SessionIdleSeconds = 15
+        };
+        var cacheFolder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"worker-{Guid.NewGuid():N}"));
+        try
+        {
+            using var transport = new LocalHttp(boot.Api.Port, boot.StoragePort);
+            using var http = new HttpClient(transport, disposeHandler: false) { BaseAddress = boot.Api };
+            using var runtime = new OnnxRuntimeService(settings);
+            var transfers = new TransferMetrics();
+            var artifacts = new ArtifactClient(http, settings, transfers);
+            var tokenizer = new TokenizerService();
+            var parser = new OnnxParsingService();
+            var partitioner = new OnnxPartitionerService(parser, new OnnxSizeService());
+            await using var worker = new BackgroundWorkService(new DeviceIdentifierService($"{boot.User}-pc"),
+                settings, runtime, artifacts, new LanguageNodeClient(http, settings, transfers), http,
+                new InputParsingService(artifacts, tokenizer, settings),
+                new OutputParsingService(http, artifacts, tokenizer, settings, transfers),
+                parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(),
+                transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService());
+            await worker.UpdateAuthTokenAsync(boot.Token);
+            await worker.StartSharingAsync(worker.SharingStatus.Generation, direct: false);
+            while (!worker.IsConnected) await Task.Delay(50, ct);
+            Console.WriteLine("READY");
+            await Console.In.ReadLineAsync(ct);
+            var isolation = runtime.InferenceStatistics;
+            var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
+                isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes);
+            await worker.StopAsync();
+            Console.WriteLine(JsonSerializer.Serialize(summary));
+            return 0;
+        }
+        finally
+        {
+            foreach (var file in cacheFolder.EnumerateFiles()) file.Delete();
+            cacheFolder.Delete();
+        }
+    }
+}

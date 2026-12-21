@@ -46,7 +46,7 @@ export interface RequestorTaskInferenceBindingDto {
 }
 
 export interface RequestorTaskInferenceDto {
-  prompt: string;
+  prompt?: string;
   bindings: Array<RequestorTaskInferenceBindingDto>;
   outputs?: Array<RequestorTaskInferenceOutputBindingDto>;
 }
@@ -74,6 +74,9 @@ export interface RequestorTaskDto {
   name?: string | null;
   type: RequestorTaskType;
   modelUrl: string;
+  optimizerModelUrl?: string | null;
+  checkpointUrl?: string | null;
+  evalModelUrl?: string | null;
   fillBindingsViaApi: boolean;
   train?: {
     epochs: number;
@@ -81,10 +84,10 @@ export interface RequestorTaskDto {
   } | null;
   inference?: RequestorTaskInferenceDto | null;
   training?: RequestorTaskTrainingDto | null;
-  resources: RequestorTaskResourceSpecification;
-  dataSizeGb: number;
+  resources?: RequestorTaskResourceSpecification;
+  dataSizeGb?: number;
   status: RequestorTaskStatus;
-  partitionStatus: RequestorPartitionCompilationStatus;
+  partitionStatus?: RequestorPartitionCompilationStatus;
   estimatedCost: number;
   createdAt: string;
   updatedAt?: string | null;
@@ -92,10 +95,10 @@ export interface RequestorTaskDto {
   lastProgressAtUtc?: string | null;
   lastHeartbeatAtUtc?: string | null;
   subtasksCount: number;
-  completedSubtasksCount: number;
-  failedSubtasksCount: number;
-  activeSubtasksCount: number;
-  completionPercent: number;
+  completedSubtasksCount?: number;
+  failedSubtasksCount?: number;
+  activeSubtasksCount?: number;
+  completionPercent?: number;
   durationSeconds?: number | null;
   costUsd?: number | null;
 }
@@ -115,7 +118,7 @@ export interface RequestorTask {
   subtasksCount: number;
   cost: number;
   inferenceBindings: Array<RequestorTaskInferenceBindingDto>;
-  completionPercent: number;
+  completionPercent?: number;
 }
 
 export const SubtaskStatus = {
@@ -137,6 +140,7 @@ export interface SubtaskTimelineEventDto {
 
 export interface InputArtifactDto {
   tensorName: string;
+  fileFormat?: string | null;
   payloadType: string;
   fileUrl?: string | null;
   payload?: string | null;
@@ -144,6 +148,8 @@ export interface InputArtifactDto {
 
 export interface OutputArtifactDto {
   tensorName: string;
+  sha256?: string | null;
+  training?: CheckpointReport | null;
   payloadType: string;
   fileUrl?: string | null;
   fileFormat?: string | null;
@@ -154,6 +160,10 @@ export interface SubtaskDto {
   id: string;
   taskId: string;
   status: SubtaskStatus;
+  taskType?: RequestorTaskType;
+  progress?: number;
+  executionSpec?: ExecutionSpec | null;
+  partition?: { topologyLevel: number; isTerminal: boolean; partitionKey?: string } | null;
   createdAtUtc: string;
   assignedAtUtc?: string | null;
   startedAtUtc?: string | null;
@@ -167,4 +177,137 @@ export interface SubtaskDto {
   timeline: Array<SubtaskTimelineEventDto>;
   inputArtifacts: Array<InputArtifactDto>;
   outputArtifacts: Array<OutputArtifactDto>;
+}
+
+export interface LanguageTaskRequest {
+  taskId: string;
+  precision?: "float32" | "bfloat16" | "auto";
+  type: RequestorTaskType;
+  name?: string;
+  model: string;
+  revision?: string;
+  prompt: string;
+  workerCount: number;
+  maxNewTokens?: number;
+  contextTokens: number;
+  epochs?: number;
+  sequencesPerStep?: number;
+  jsonLines?: boolean;
+  datasetBytes?: number;
+  datasetUrl?: string;
+  datasetSha256?: string;
+  adapterRank?: number;
+  learningRate?: number;
+  resumeFromTaskId?: string;
+}
+
+export interface LanguageStage {
+  model: string;
+  revision: string;
+  index: number;
+  count: number;
+  firstLayer: number;
+  layerCount: number;
+  totalLayers: number;
+  peakBytes: number;
+  diskBytes: number;
+  adapterRank: number;
+}
+
+export interface LanguagePlan {
+  model: string;
+  precision?: "float32" | "bfloat16";
+  sequenceCount?: number;
+  revision: string;
+  queued: boolean;
+  workersOnline: number;
+  contextTokens: number;
+  totalModelBytes: number;
+  sequencesPerStep?: number;
+  concurrentSequences?: number;
+  chunkTokens?: number;
+  scratchBytes?: number;
+  stages: LanguageStage[];
+}
+
+export interface LanguageProgress {
+  phase: 'inference' | 'training';
+  completed: number;
+  total: number;
+  version: number;
+  loss?: number | null;
+  gradientNorm?: number | null;
+  text?: string | null;
+}
+
+export interface AdapterSource {
+  taskId: string;
+  name: string;
+  model: string;
+  revision: string;
+  rank: number;
+}
+
+export interface Partitioning {
+  enabled: true;
+  targetStageMemoryBytes: number;
+  requestedStageCount: number;
+  microBatchCount: number;
+}
+
+export interface DistributedTraining {
+  enabled: boolean;
+  workerCount: number;
+  localEpochs: number;
+  aggregationStrategy: 'synchronous-sgd' | 'local-sgd';
+}
+
+export interface TrainingOptions {
+  epochs: number;
+  batchSize: number;
+  learningRate?: number;
+  gradientAccumulationSteps: number;
+  distributed?: DistributedTraining;
+}
+
+export interface TrainingRound {
+  index: number;
+  epochOffset: number;
+  epochCount: number;
+  totalEpochs: number;
+  localEpochs: number;
+  globalBatchSize?: number | null;
+  batchOffset: number;
+  expectedSamples?: number | null;
+  isSynchronous: boolean;
+  isFinal: boolean;
+  writesCompact: boolean;
+}
+
+export interface CheckpointReport {
+  encoding?: string;
+  roundIndex: number;
+  shardIndex: number;
+  sampleCount: number;
+  totalSampleCount: number;
+  batchCount: number;
+  optimizerSteps: number;
+  meanLoss: number;
+  checkpointBytes: number;
+}
+
+export interface ExecutionSpec {
+  runMode?: string | null;
+  language?: LanguageStage | null;
+  trainingRound?: TrainingRound | null;
+  trainConfig?: TrainingOptions | null;
+  shard?: { index: number; count: number; fraction: number } | null;
+  partitioning?: Partitioning | null;
+}
+
+export interface SubtaskProgressUpdate {
+  subtask: Pick<SubtaskDto, 'taskId' | 'id'>;
+  progress: number;
+  language?: LanguageProgress | null;
+  lastHeartbeatAtUtc?: string;
 }

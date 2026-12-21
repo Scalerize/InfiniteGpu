@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsAppSDKDeploymentManagerInitialize>false</WindowsAppSDKDeploymentManagerInitialize>
+    <Microsoft_AI_DirectML_SkipLibraryCopy>true</Microsoft_AI_DirectML_SkipLibraryCopy>
+    <Microsoft_AI_DirectML_SkipDebugLayerCopy>true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
+    <DefineConstants>$(DefineConstants);ONNX_WORKER</DefineConstants>
+    <Desktop>../InfiniteGPU.Desktop</Desktop>
+    <Services>$(Desktop)/Services</Services>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.33.2" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="1.8.2109" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs" Link="Runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Hardware/WindowsAdapter.cs;$(Services)/Hardware/AcceleratorMetrics.cs;$(Services)/Hardware/ComputeCalibration.cs;$(Services)/Hardware/Npu*.cs;$(Services)/WinMlCatalog.cs" Link="Devices/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Partitioning/*.cs" Exclude="$(Services)/Partitioning/StagePlanner.cs;$(Services)/Partitioning/MicroBatches.cs;$(Services)/Partitioning/OnnxSignatureReader.cs" Link="Admission/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Isolation/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Sandbox/AppContainerToken.cs" Link="Runtime/AppContainerToken.cs" />
+  </ItemGroup>
+  <Target Name="GetInferenceWorkerFiles" DependsOnTargets="Build" Returns="@(_WorkerFiles)">
+    <ItemGroup>
+      <_WorkerSource Include="$(TargetDir)$(AssemblyName).*" Condition="'$(ShareDesktopLibraries)' == 'true'"
+                     Exclude="$(TargetDir)*.pdb;$(TargetDir)*.lib" />
+      <_WorkerSource Include="$(TargetDir)**/*" Condition="'$(ShareDesktopLibraries)' != 'true'"
+                     Exclude="$(TargetDir)**/*.pdb;$(TargetDir)**/*.lib" />
+      <_WorkerFiles Include="@(_WorkerSource)">
+        <WorkerPath Condition="'$(ShareDesktopLibraries)' == 'true'">%(_WorkerSource.Filename)%(_WorkerSource.Extension)</WorkerPath>
+        <WorkerPath Condition="'$(ShareDesktopLibraries)' != 'true'">Inference\%(_WorkerSource.RecursiveDir)%(_WorkerSource.Filename)%(_WorkerSource.Extension)</WorkerPath>
+      </_WorkerFiles>
+    </ItemGroup>
+  </Target>
+</Project>

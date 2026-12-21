@@ -26,6 +26,8 @@ public class TaskDto
 
     public decimal EstimatedCost { get; set; }
 
+    public decimal CompletionPercent { get; set; }
+
     public bool FillBindingsViaApi { get; set; }
 
     public TaskDto.InferenceParametersDto? Inference { get; set; }

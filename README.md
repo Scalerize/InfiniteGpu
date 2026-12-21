@@ -1,292 +1,96 @@
-# 🚀 InfiniteGPU
+# InfiniteGPU
 
-<img width="1907" height="1090" alt="image" src="https://github.com/user-attachments/assets/0e169d5f-3a19-43ed-93e6-607a1f1d12b6" />
+<img width="1907" height="1090" alt="InfiniteGPU" src="https://github.com/user-attachments/assets/0e169d5f-3a19-43ed-93e6-607a1f1d12b6" />
 
+InfiniteGPU runs inference and training on Windows computers that opt in to share resources. Requesters submit work from the desktop app or API. Providers choose whether to share a device and whether to allow direct connections. A .NET service schedules work, tracks progress and settles completed tasks in USD.
 
-InfiniteGPU is a production-ready platform that enables effortless exchange of compute resources for AI workloads. Requestors can offload intensive AI inference & training tasks to a distributed network of providers, while providers monetize their idle NPU/GPU/CPU capacity, orchestrated through a web interface and native desktop application.
+[Download for Windows](https://www.infinite-gpu.scalerize.fr/) · [API guide](https://www.infinite-gpu.scalerize.fr/public-inference-api.html) · [Windows packaging](desktop/InfiniteGPU.Installer/README.fr.md)
 
-## 🎯 Project Goal
+## Generate text
 
-Transform how compute power is accessed and shared by creating a frictionless marketplace where:
-- **Requestors** can execute AI inference & training tasks without expensive infrastructure
-- **Providers** earn passive income by sharing their device's computing resources
-- **The platform** orchestrates task distribution, execution monitoring, and automated payments
+Install the Python `openai` package and set `INFINITEGPU_API_KEY` in a server-side environment. Use the InfiniteGPU key from **Update profile**. This example submits real work to the marketplace and requires a funded account. The local test options below use disposable accounts.
 
-## ✨ Key Features
+```python
+import os
+from openai import OpenAI
 
-- 🧠 **ONNX Model Execution** - Run AI inference & training tasks using industry-standard ONNX models
-- 𓇲 **Neural processing units** - Ability to target NPUs can accelerate AI inference & training
-- 📁 **Multiple input/outputs formats** - Input can be plain text, images, videos, numpy tensors
-- 💰 **Automated Payments** - Stripe integration with platform commission, centralized
-- ⚡ **Real-time Updates** - SignalR-powered live task status and progress tracking
-- 🖥️ **Native Desktop Client** - WinUI 3 application for seamless and native background compute execution
-- 🔐 **Secure Authentication** - JWT-based auth with comprehensive user management
-- 📊 **Financial Dashboard** - Track earnings, settlements, and payment history
-- 🎨 **Modern UI** - Beautiful, responsive interface built with React and TailwindCSS
-
-## 🏗️ Architecture
-
-### Backend
-**ASP.NET Core 10.0** minimal API with clean architecture patterns
-
-- **CQRS Pattern** via MediatR for command/query separation
-- **Entity Framework Core** with SQL Server for data persistence
-- **ASP.NET Identity** for user management and authentication
-- **SignalR Hubs** for real-time bidirectional communication
-- **FluentValidation** for robust input validation
-- **Azure Blob Storage** for task data and model file storage
-- **Stripe API** for payment processing and webhook handling
-
-### Frontend
-**React 19** with modern tooling and state management
-
-- **Vite** for lightning-fast development and optimized builds
-- **TailwindCSS v4** for utility-first styling
-- **Radix UI** for accessible, unstyled component primitives
-- **TanStack Query** for powerful async state management
-- **Zustand** for lightweight client state
-- **React Hook Form + Zod** for type-safe form handling
-- **Framer Motion** for smooth animations
-
-### Desktop Application
-**WinUI 3** native Windows application
-
-- **ONNX Runtime** for high-performance AI inference execution & AI model training (on CPU, GPU and NPU)
-- **OpenCV Sharp** for image processing and computer vision tasks
-- **SignalR Client** for task orchestration and status updates
-- **System.Management** for hardware metrics collection
-- **Background Services** for autonomous task execution
-
-## 📂 Project Structure
-
-```
-Scalerize.InfiniteGpu/
-├── backend/
-│   └── InfiniteGPU.Backend/
-│       ├── Features/           # Feature-based modules (CQRS)
-│       │   ├── Auth/          # Authentication & user management
-│       │   ├── Tasks/         # Task creation and orchestration
-│       │   ├── Subtasks/      # Provider task claiming & execution
-│       │   ├── Finance/       # Payments, earnings, settlements
-│       │   └── Inference/     # AI inference endpoints
-│       ├── Shared/            # Cross-cutting concerns
-│       │   ├── Services/      # JWT, Email, Task assignment
-│       │   ├── Hubs/          # SignalR real-time hubs
-│       │   └── Models/        # Shared DTOs and enums
-│       ├── Data/              # EF Core DbContext & entities
-│       └── Migrations/        # Database migrations
-│
-├── frontend/
-│   └── src/
-│       ├── features/          # Feature modules
-│       │   ├── auth/          # Login, register, profile
-│       │   ├── requestor/     # Task requests and monitoring
-│       │   └── provider/      # Earnings and task execution
-│       ├── pages/             # Route-level components
-│       ├── shared/            # Shared utilities
-│       │   ├── components/    # Reusable UI components
-│       │   ├── layout/        # App shell and navigation
-│       │   ├── stores/        # Zustand stores
-│       │   └── utils/         # API client, helpers
-│       └── assets/            # Static assets
-│
-├── desktop/
-│   └── Scalerize.InfiniteGpu.Desktop/
-│       └── Scalerize.InfiniteGpu.Desktop/
-│           ├── Services/      # Background work, ONNX execution
-│           ├── Assets/        # App icons and resources
-│           └── MainWindow.xaml # Main application window
-│
-└── docs/                      # Architecture documentation
+client = OpenAI(
+    api_key=os.environ["INFINITEGPU_API_KEY"],
+    base_url="https://api.infinite-gpu.scalerize.fr/v1",
+)
+result = client.completions.create(
+    model="HuggingFaceTB/SmolLM2-135M",
+    prompt="Water freezes at zero degrees",
+    temperature=0,
+    max_tokens=1,
+    extra_body={"worker_count": 3},
+)
+print(result.choices[0].text)  # " Celsius"
 ```
 
-## 🚀 Quick Start
+Omit `worker_count` to let the scheduler choose. Each accepted generation creates one task, including a batch. To retry the same operation, use the same `Idempotency-Key` and request body. Streams and ordinary JSON responses report the same task and token usage. A model terminator ends the sequence and counts toward usage without appearing in the returned text. Stop strings, token limits and context limits can end a sequence earlier.
 
-### Prerequisites
-- **.NET 8.0 SDK** or later
-- **Node.js 18+** and npm
-- **SQL Server** (LocalDB or full instance)
-- **Visual Studio 2022** (for desktop app development)
+The compatible endpoints are `GET /v1/models`, `POST /v1/completions` and `POST /v1/chat/completions`, with status and cancellation routes for long jobs. The [API guide](landing/public-inference-api.html) describes supported parameters, asynchronous requests, API-driven ONNX templates and output formats.
 
-### 1. Backend Setup
+## Execution
 
-```bash
-cd backend/InfiniteGPU.Backend
+| Workload | How the work is divided | Execution and recovery |
+| --- | --- | --- |
+| Language inference | Contiguous decoder layers on devices with enough RAM and cache space. The planner considers cached layers, bandwidth, latency and available workers. | Providers fetch assigned ranges of pinned public Safetensors files. Each stage keeps its own attention cache. Windows workers can offload suitable matrix operations to a DirectX GPU. |
+| Language training | LoRA updates on the query and value projections of supported dense models. The frozen base stays in place. | Forward activations and reverse gradients cross stage boundaries. A complete versioned checkpoint can resume with a different number of workers. |
+| ONNX inference | Compatible graphs can be split into stages and batches. Input names, shapes, batch axes and output ordering are validated. | ONNX Runtime uses CPU, DirectML or compatible Windows ML hardware where supported. The Windows worker runs in an AppContainer. |
+| ONNX training | Training artifacts, input samples and labels are assigned to workers. Synchronous rounds wait for the required participants. | The coordinator validates the results before a reduced checkpoint advances the round. |
 
-# Restore dependencies
-dotnet restore
+The language engine supports selected dense Llama and Qwen2 architectures. Model context, available devices and memory limit each plan. Default service limits include 24 stages, 32,768 context tokens and 4,096 generated tokens per call. A single stage, including its working memory, must fit on an eligible device. More devices can make a larger model feasible. Network latency can make a single short response slower.
 
-# Update database (creates schema)
-dotnet ef database update
+The API coordinates real-time sessions on one instance. SignalR delivers assignments. Direct WebRTC links can carry intermediate tensors when participants opt in. A bounded relay handles eligible fallback traffic. The service records task state in SQL Server and stores task files in Azure Blob Storage. Keep the API on one instance until connection routing, admission and in-memory session state are shared.
 
-# Run the backend (starts on http://localhost:5000)
-dotnet watch run
+**Data handling.** Use inputs and models that you may share with other computers. Providers can see their inputs, activations or gradients. The API records requests and results. Peers on direct connections can see each other's network addresses. ONNX workers use network-isolated AppContainers, while the separate language worker needs network and model-cache access and runs with a Windows Job memory ceiling. Reviewed model formats and process isolation do not make an untrusted provider a confidential computing environment.
+
+## Develop locally
+
+Use .NET 10, SQL Server LocalDB, PowerShell 7.4 or newer and Node.js 22.12 or newer on Windows x64. For the desktop build, install WinUI tooling, the Windows SDK, WebView2 and the x64 Visual C++ runtime. A .NET build of the API alone does not require the desktop toolchain.
+
+In a clean PowerShell session, use a dedicated local database. The example creates a new catalog and a temporary JWT key. Start the Azurite Blob service for local storage operations. Leave Stripe and Mailgun unconfigured for local API checks. Use the isolated test hosts for external integrations.
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:ConnectionStrings__DefaultConnection = 'Server=(localdb)\MSSQLLocalDB;Database=InfiniteGPU_Dev;Integrated Security=true;TrustServerCertificate=true'
+$env:Database__ApplyMigrationsOnStartup = 'true'
+$env:Jwt__Key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+$env:Jwt__AcceptLegacySessions = 'false'
+$env:AzureStorage__ConnectionString = 'UseDevelopmentStorage=true'
+dotnet run --project backend/InfiniteGPU.Backend --launch-profile http
 ```
 
-**API Documentation:** Navigate to `http://localhost:5000/swagger` when running
+Check `http://localhost:5116/health/live` for HTTP 200 and `/health/ready` for HTTP 204. The second probe checks access to the expected SQL schema. Reuse the local JWT key between runs if sessions must survive restarts. Only development mode with `INFINITEGPU_LOAD_LOCAL_ENV=1` loads a backend `.env` from its working directory. Host environment variables take precedence.
 
-### 2. Frontend Setup
+Start the [React frontend](frontend/README.md) in a second terminal and launch the x64 Debug target in [InfiniteGPU.Desktop.slnx](desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.slnx). The WebView2 shell supplies the bridge for sign-in, device monitoring, file pickers and sharing. Model execution uses the worker binaries packaged alongside the shell.
 
-```bash
-cd frontend
+## Verify changes
 
-# Install dependencies
-npm install
+Run from the repository root. The integration suites use disposable SQL Server LocalDB catalogs. Stripe and mail delivery use test doubles in these suites.
 
-# Start development server (http://localhost:5173)
-npm run dev
+```powershell
+dotnet build InfiniteGPU.sln -c Release
+dotnet test tests/InfiniteGPU.HubTests -c Release
+dotnet run --project tests/InfiniteGPU.Validation -c Release
+dotnet run --project tests/InfiniteGPU.DispatchTests -c Release
+dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -- --stripe-mode
+dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release
+dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release -- --completions
+dotnet run --project tests/InfiniteGPU.TrainingTests/Coordination -c Release
+dotnet run --project tests/InfiniteGPU.MigrationTests -c Release
 ```
 
-### 3. Desktop Application Setup
+For a real three-process language run, see the [cluster tests](tests/InfiniteGPU.ClusterTests/README.md). Their model download is opt-in. The [browser checks](frontend/tests/README.md) run against fixtures. The [database guide](backend/README.md) lists the compiled queries and their expected access paths.
 
-```bash
-cd desktop/Scalerize.InfiniteGpu.Desktop
+## Operations
 
-# Open in Visual Studio 2022
-start Scalerize.InfiniteGpu.Desktop.slnx
+- Run reviewed migrations with a separate deployment identity. The production API does not apply schema changes on startup. The 1.1 migration keeps the original users, Identity hashes, API keys and ledger. Treat this upgrade as forward-only.
+- Keep secrets out of source control. The [configuration template](.env.example) separates backend credentials from the two public Vite variables. See [Stripe setup](backend/STRIPE.md) for the two webhook destinations and the required API permissions.
+- The provider rate uses elapsed time, device type and memory tier. The requester debit is the rounded provider amount multiplied by 1.2. The [settlement policy](backend/InfiniteGPU.Backend/Features/Dispatch/Domain/CompletionPolicy.cs) defines rates and rounding.
+- Keep signing keys, local datasets, credentials, deployment tokens, model files and release artifacts outside the public source tree. Use the [release guide](desktop/InfiniteGPU.Installer/README.fr.md) to verify the versioned MSI and signed update manifest. The manifest signature is independent of Windows publisher verification.
 
-# Build and run the desktop client
-# Set startup project to Scalerize.InfiniteGpu.Desktop (Package)
-# Press F5 to run
-```
-
-**If dependencies are already installed**: `./dev.ps1` launch dotnet and npm.
-
-### 4. Environment Configuration
-
-Copy `.env.example` to `.env` in the root directory and frontend and configure:
-
-```env
-# Database
-ConnectionStrings__DefaultConnection="Server=..."
-
-# JWT Configuration
-Jwt__Key="your-secret-key-here"
-Jwt__Issuer="InfiniteGPU"
-Jwt__Audience="InfiniteGPU"
-
-# Stripe (for payments)
-Stripe__SecretKey="sk_test_..."
-Stripe__WebhookSecret="whsec_..."
-
-# Email (Mailgun)
-Mailgun__ApiKey="your-mailgun-api-key"
-Mailgun__Domain="your-domain.com"
-
-# Azure Storage (for task files)
-AzureStorage__ConnectionString="DefaultEndpointsProtocol=https..."
-
-# Frontend URL (for CORS)
-Frontend__Url="http://localhost:5173"
-```
-
-## 🔧 Technology Stack
-
-### Backend Technologies
-- **Runtime:** .NET 10.0
-- **Framework:** ASP.NET Core Minimal APIs
-- **Database:** SQL Server with Entity Framework Core 
-- **Authentication:** ASP.NET Identity + JWT Bearer
-- **Architecture:** CQRS via MediatR 
-- **Validation:** FluentValidation 
-- **Real-time:** SignalR
-- **Payments:** Stripe.NET 
-- **Storage:** Azure Blob Storage 
-- **Documentation:** Swagger/OpenAPI
-
-### Frontend Technologies
-- **Framework:** React 19.1
-- **Build Tool:** Vite
-- **Language:** TypeScript
-- **Styling:** TailwindCSS 4.1
-- **UI Components:** Radix UI
-- **State Management:** Zustand + TanStack Query 
-- **Forms:** React Hook Form + Zod validation
-- **Routing:** React Router
-- **Icons:** Lucide React
-- **Animations:** Framer Motion
-- **Real-time:** @microsoft/signalr
-
-### Desktop Technologies
-- **Framework:** WinUI 3
-- **Runtime:** .NET 10.0
-- **AI Inference & training:** Microsoft.ML.OnnxRuntime 
-- **Image Processing:** OpenCvSharp4, ImageSharp 
-- **Real-time:** SignalR Client 
-- **DI Container:** Microsoft.Extensions.DependencyInjection 
-- **System Metrics:** System.Management
-- **Tray Icon:** H.NotifyIcon.WinUI
-
-## 📱 Application Flow
-
-1. **Requestor Journey**
-   - Register/Login to the platform
-   - Upload ONNX model and create inference or training task
-   - Configure task parameters and parallelization
-   - Fund wallet via Stripe payment
-   - Monitor task progress in real-time via SignalR
-   - Download results when complete
-
-2. **Provider Journey**
-   - Install desktop application
-   - Register device and authenticate
-   - Desktop app runs in background
-   - Automatically claims and executes available subtasks
-   - Earns credits for successful completions
-   - Request withdrawals when threshold reached
-
-3. **Platform Operations**
-   - Orchestrates task distribution to available providers
-   - Monitors subtask execution via heartbeats
-   - Handles failures with automatic reassignment
-   - Processes payments and calculates earnings
-   - Tracks 10% commission on transactions
-
-## 🧪 Development Commands
-
-### Backend
-```bash
-# Run with hot reload
-dotnet watch run
-
-# Run tests
-dotnet test
-
-# Create migration
-dotnet ef migrations add MigrationName
-
-# Apply migrations
-dotnet ef database update
-
-# Generate SQL script
-dotnet ef migrations script
-```
-
-### Frontend
-```bash
-# Development server
-npm run dev
-
-# Production build
-npm run build
-
-# Preview production build
-npm run preview
-
-# Lint code
-npm run lint
-```
-
-### Desktop
-```bash
-# Build for specific platform
-dotnet publish -c Release -r win-x64
-
-# Create package
-msbuild /t:Publish /p:Configuration=Release
-```
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit pull requests or open issues for bugs and feature requests.
+[MIT license](LICENSE). Third-party software and model weights retain their own license terms.
 

@@ -22,7 +22,16 @@ public class Settlement
 
     public string BankAccountDetails { get; set; } = string.Empty;
 
+    // Historic rows store the Stripe payout identifier here. Keep this column and its meaning.
     public string? StripeTransferId { get; set; }
+
+    public string? FundingTransferId { get; set; }
+
+    public string? ConnectedAccountId { get; set; }
+
+    public DateTime? ReservedAtUtc { get; set; }
+
+    public DateTime? ReleasedAtUtc { get; set; }
 
     public string? FailureReason { get; set; }
 
