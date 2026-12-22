@@ -25,6 +25,29 @@ internal sealed class AppContainerWorker : IDisposable
     internal string ImageDirectory => _image.DirectoryPath;
     internal string ProfileName => _profile.Name;
 
+    internal static bool PipelinesAvailable => File.Exists(Package) &&
+        File.Exists(Path.Combine(Path.GetDirectoryName(Package)!, "worker.py"));
+
+    private static string Package
+    {
+        get
+        {
+            string directory = Path.Combine(AppContext.BaseDirectory, "Pipelines");
+            string installed = Path.Combine(directory, "python.exe");
+            return File.Exists(installed) && WorkerImage.IsInstalled(installed)
+                ? installed : Path.Combine(directory, "InfiniteGPU.Pipelines.zip");
+        }
+    }
+
+    internal static AppContainerWorker StartPipeline(long memoryLimit)
+    {
+        if (!PipelinesAvailable || memoryLimit < 1024L * WindowsWorkerJob.MiB)
+            throw new InvalidOperationException("The offline Transformers runtime requires its installed package and a memory limit.");
+        var info = new ProcessStartInfo(Package) { UseShellExecute = false, CreateNoWindow = true };
+        WorkerEnvironment.Configure(info, training: false);
+        return new AppContainerWorker(info, memoryLimit);
+    }
+
     internal static AppContainerWorker Start(ProcessStartInfo info, long memoryLimit)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -74,6 +97,7 @@ internal sealed class AppContainerWorker : IDisposable
             new(direction, HandleInheritability.Inheritable, 65536);
     }
 
+    internal long PeakBytes => WindowsWorkerJob.PeakCommit(_job);
     internal void Stop() => _job.Dispose();
 
     public void Dispose()

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
@@ -68,6 +69,7 @@ public static class LanguageEndpoints
         if (string.IsNullOrWhiteSpace(user)) return Results.Unauthorized();
         try { return await run(user); }
         catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (AdmissionException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
         catch (InsufficientFundsException) { return Results.Json(new { error = "Insufficient balance." }, statusCode: 402); }
         catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
         catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }

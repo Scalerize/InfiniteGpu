@@ -2,14 +2,11 @@ import { AuthField, AuthForm } from "./AuthForm";
 import { type FormEvent, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useAccountSession } from '../useAccountSession';
-import { register } from '../api';
+import { register, type RegisterRequest } from '../api';
 import { AuthLayout } from './AuthLayout';
 import { useAuthStore } from '../stores/authStore';
 
-interface RegisterFormState {
-  userName: string;
-  email: string;
-  password: string;
+interface RegisterFormState extends RegisterRequest {
   confirmPassword: string;
 }
 
@@ -17,7 +14,8 @@ const DEFAULT_FORM: RegisterFormState = {
   userName: '',
   email: '',
   password: '',
-  confirmPassword: ''
+  confirmPassword: '',
+  subscribeToNewsletter: false
 };
 
 export const RegisterPage = () => {
@@ -54,7 +52,8 @@ export const RegisterPage = () => {
     mutation.mutate({
       userName: form.userName.trim(),
       email: form.email.trim().toLowerCase(),
-      password: form.password
+      password: form.password,
+      subscribeToNewsletter: form.subscribeToNewsletter
     });
   };
 
@@ -92,6 +91,24 @@ export const RegisterPage = () => {
           <AuthField id="confirmPassword" type="password" label="Confirm password" autoComplete="new-password"
             value={form.confirmPassword} onValue={confirmPassword => setForm(prev => ({ ...prev, confirmPassword }))} />
         </div>
+        <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm">
+          <input type="checkbox" name="subscribeToNewsletter" autoComplete="off"
+            aria-labelledby="newsletter-label" aria-describedby="newsletter-hint"
+            checked={form.subscribeToNewsletter}
+            onChange={event => {
+              const subscribeToNewsletter = event.target.checked;
+              setForm(prev => ({ ...prev, subscribeToNewsletter }));
+            }}
+            className="mt-0.5 size-4 shrink-0 accent-indigo-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500" />
+          <span>
+            <span id="newsletter-label" className="block font-medium text-slate-700 dark:text-slate-300">
+              Email me about new models and ways to save on compute.
+            </span>
+            <span id="newsletter-hint" className="mt-1 block text-slate-600 dark:text-slate-400">
+              Optional. Unsubscribe anytime.
+            </span>
+          </span>
+        </label>
       </AuthForm>
     </AuthLayout>
   );

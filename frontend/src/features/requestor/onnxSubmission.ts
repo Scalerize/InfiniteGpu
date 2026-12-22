@@ -82,7 +82,7 @@ export async function buildOnnxRequest(
     ...common,
     type: RequestorTaskType.Inference,
     resources: onnx.requiresGpu ? { requiresGpu: true } : onnx.requiresNpu ? { requiresNpu: true } : undefined,
-    partitioning: partitioning(onnx),
+    partitioning: fillBindingsViaApi ? undefined : partitioning(onnx),
     inference: {
       bindings,
       outputs: onnx.outputs.map(({ tensorName, payloadType, fileFormat }) => ({

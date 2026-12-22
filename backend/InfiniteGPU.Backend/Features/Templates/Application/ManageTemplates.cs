@@ -1,0 +1,107 @@
+using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Shared.Services;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
+
+namespace InfiniteGPU.Backend.Features.Templates.Application;
+
+internal sealed record EditTemplate(string Name, TemplateDefinition Definition, Guid? KeyId = null, int Revision = 0);
+internal sealed record PublishTemplate(int Revision, Guid? KeyId = null, int? Version = null);
+internal sealed record TemplateSummaryDto(Guid Id, string Name, TemplateState State, Guid? KeyId, int Revision, int? PublishedVersion,
+        int LatestVersion, DateTime UpdatedAtUtc, long Runs, Guid? LegacyTaskId);
+internal sealed record TemplateListDto(IEnumerable<TemplateSummaryDto> Items, int? Next);
+internal sealed record TemplateDetailsDto(TemplateSummaryDto Template, int Version, TemplateDefinition Definition);
+internal sealed record TemplateEditedDto(Guid Id, int Revision, int Version);
+internal sealed record TemplateChangedDto(Guid Id, int Revision, TemplateState State);
+
+internal interface ITemplateAdministration
+{
+    Task<TemplateListDto> ListAsync(string owner, int offset, CancellationToken ct);
+    Task<TemplateDetailsDto> ReadAsync(string owner, Guid id, int? version, CancellationToken ct);
+    Task<TemplateEditedDto> SaveAsync(string user, Guid? id, EditTemplate request, CancellationToken ct);
+    Task<TemplateChangedDto> ChangeAsync(string user, Guid id, PublishTemplate request, TemplateState state, CancellationToken ct);
+}
+
+// Source blobs are create-only and scoped to their owner. Keep only the inspected size,
+// never placement preferences, and never compete for the space reserved for accepted quotes.
+internal sealed class OnnxWorkloadCache(IOptions<QuoteSettings> settings) : IDisposable
+{
+    private readonly MemoryCache _entries = new(new MemoryCacheOptions { SizeLimit = settings.Value.Capacity });
+    private readonly TimeSpan _lifetime = TimeSpan.FromMinutes(settings.Value.LifetimeMinutes);
+
+    internal bool TryGet(string owner, string model, out long bytes) =>
+        _entries.TryGetValue<long>((owner, model), out bytes);
+
+    internal void Remember(string owner, string model, long bytes) =>
+        _entries.Set((owner, model), bytes, new MemoryCacheEntryOptions().SetSize(1).SetSlidingExpiration(_lifetime));
+
+    public void Dispose() => _entries.Dispose();
+}
+
+internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspector inspector, ModelInputs inputs,
+    ITaskResourceEstimator resources, OnnxWorkloadCache workloads)
+{
+    internal async ValueTask<long> OnnxWorkloadAsync(string owner, TemplateDefinition definition, CancellationToken ct)
+    {
+        // WorkloadRamBytes is server-only and absent when reading any published JSON revision,
+        // including imported templates. Never infer it from the requester's placement minimum.
+        if (definition.Resources is { WorkloadRamBytes: > 0 } inspected) return inspected.WorkloadRamBytes;
+        if (workloads.TryGet(owner, definition.Model, out var bytes)) return bytes;
+        var estimate = await resources.EstimateAsync(owner, TaskType.Inference, [definition.Model], null, ct);
+        workloads.Remember(owner, definition.Model, estimate.WorkloadRamBytes);
+        return estimate.WorkloadRamBytes;
+    }
+
+    internal async Task<TemplateDefinition> ValidateAsync(string owner, TemplateDefinition definition, CancellationToken ct)
+    {
+        if (definition == null || definition.MaxItems is < 1 or > 1024 || definition.MaxCostUsd is <= 0 or > 100000 ||
+            definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
+            definition.MaxNewTokens is < 1 or > 8192 || definition.WorkerCount is < 0 or > 256 ||
+            definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))
+            throw new AdmissionException(422, "Invalid model, budget or generation limits.");
+        ModelInspector.ValidateFields(definition.Inputs, definition.Outputs);
+        if (definition.Source == "onnx")
+        {
+            if (!ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
+                file.InputName != "model" || !file.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) ||
+                definition.Inputs.Any(i => i.Optional && !i.Fixed.HasValue) || definition.Partitioning is { Enabled: true } p &&
+                    (p.TargetStageMemoryBytes < 64L << 20 || p.RequestedStageCount is < 0 or > 256 ||
+                     p.MicroBatchCount is < 1 or > 1024 || p.RequestedStageCount * p.MicroBatchCount > 4096 ||
+                     p.WarmReplicaCount is < 0 or > 16 || definition.MaxItems != 1) ||
+                definition.Resources is { } r && (r.RequiresGpu && r.RequiresNpu || r.RamBytes is < 0 or > (1L << 42)
+                    || r.VideoMemoryBytes is < 0 or > (1L << 40) || r.DiskBytes is < 0 or > (1L << 43) ||
+                    r.MinimumComputeTops is < 0 or > 1000000 || r.MinimumNetworkMbps is < 0 or > 100000))
+                throw new AdmissionException(422, "Invalid ONNX model, resource limits or partitioning.");
+            var estimate = await resources.EstimateAsync(owner, TaskType.Inference,
+                [definition.Model], definition.Resources, ct);
+            return inputs.ValidatePresets(definition with { Resources = estimate });
+        }
+
+        var signature = await inspector.InspectAsync(owner, new InspectModel(definition.Model, definition.Revision,
+            definition.Pipeline, definition.Source), ct);
+        if (definition.Inputs.Length != signature.Inputs.Length || signature.Inputs.Any(f =>
+            !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
+            definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
+                !definition.Outputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
+            definition.MaxItems > 128 || !signature.Distributed && definition.WorkerCount > 1)
+            throw new AdmissionException(422, "These inputs or placement settings do not match the inspected model.");
+        return inputs.ValidatePresets(definition with
+        {
+            Source = signature.Source, Pipeline = signature.Pipeline, Revision = signature.Revision, Resources = null,
+            Partitioning = null, Outputs = signature.Outputs,
+            Inputs = signature.Inputs.Select(f => f with
+                { Fixed = definition.Inputs.Single(i => i.Name == f.Name).Fixed }).ToArray()
+        });
+    }
+
+    internal async Task<TemplateEditedDto> EditAsync(string user, Guid? id, EditTemplate request, CancellationToken ct)
+    {
+        if (request.Name?.Trim() is not { Length: > 0 and <= 128 } name || name.Any(char.IsControl) ||
+            id != null && request.Revision is < 1 or int.MaxValue) throw new AdmissionException(400, "Invalid name or revision.");
+        var definition = await ValidateAsync(user, request.Definition, ct);
+        if (definition.Source == "onnx")
+            workloads.Remember(user, definition.Model, definition.Resources!.WorkloadRamBytes);
+        return await admin.SaveAsync(user, id, request with { Name = name, Definition = definition }, ct);
+    }
+}

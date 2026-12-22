@@ -79,6 +79,7 @@ $stagedRelease = Join-Path (Split-Path -Parent $release) ".InfiniteGPU-signed-$s
 
 $common = @('-m:1', '--verbosity', 'minimal')
 if ($NoRestore) { $common += '--no-restore' }
+& (Join-Path $desktopRoot 'InfiniteGPU.Pipelines\prepare.ps1')
 Write-Host "Publishing desktop and workers to $publish"
 $publishArguments = @(
     'publish', $project, '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true',
@@ -88,6 +89,16 @@ $publishArguments = @(
     '-p:DebugType=None', '-p:DebugSymbols=false', '-p:GenerateAppxPackageOnBuild=false'
 )
 Invoke-InfiniteDotNet ($publishArguments + $common)
+# Install the offline interpreter once. AppContainers get read-only access from Program Files.
+$pipelines = Join-Path $publish 'Pipelines'
+$archive = Join-Path $pipelines 'InfiniteGPU.Pipelines.zip'
+Assert-InfiniteFile $pipelines 'worker.py'
+Assert-InfiniteFile $pipelines 'InfiniteGPU.Pipelines.zip'
+[IO.Compression.ZipFile]::ExtractToDirectory($archive, $pipelines)
+Assert-InfiniteFile $pipelines 'python.exe'
+Assert-InfiniteFile $pipelines 'Lib\site-packages\torch\__init__.py'
+Assert-InfiniteFile $pipelines 'Lib\site-packages\transformers\__init__.py'
+Remove-Item -LiteralPath $archive
 
 if ([version]$version -ge [version]'1.1.2.0') {
     # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.

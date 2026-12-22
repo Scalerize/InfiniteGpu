@@ -13,6 +13,7 @@ export interface RegisterRequest {
   userName: string;
   email: string;
   password: string;
+  subscribeToNewsletter: boolean;
 }
 
 const ensureToken = (context: 'login' | 'register', response: AuthTokenResponse) => {
@@ -87,15 +88,4 @@ export const updateProfile = async (payload: UpdateProfileRequest): Promise<Upda
     body: payload,
     authenticated: true
   });
-};
-
-export interface ApiKeyResponse {
-  apiKey: string;
-}
-
-export const getApiKey = async (): Promise<string> => {
-  const response = await apiRequest<ApiKeyResponse>('/api/auth/api-key', {
-    authenticated: true,
-  });
-  return response.apiKey;
 };

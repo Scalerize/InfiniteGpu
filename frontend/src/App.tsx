@@ -7,6 +7,7 @@ import {
 } from 'react-router-dom';
 import { ProtectedAppShell } from './shared/layout/ProtectedAppShell';
 import { UpdatePrompt } from './shared/components/UpdatePrompt';
+import { LoadingText } from './shared/components/LoadingText';
 import { RouteContent } from './shared/layout/RouteContent';
 import { DashboardPage } from './pages/DashboardPage';
 import { DesktopBridge } from './shared/services/DesktopBridge';
@@ -17,18 +18,20 @@ const ForgotPasswordPage = lazy(() => import('./features/auth/components/ForgotP
 const ResetPasswordPage = lazy(() => import('./features/auth/components/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then(m => ({ default: m.TasksPage })));
 const RequestsPage = lazy(() => import('./pages/RequestsPage').then(m => ({ default: m.RequestsPage })));
+const AccessPage = lazy(() => import('./pages/AccessPage').then(m => ({ default: m.AccessPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then(m => ({ default: m.FinancePage })));
 
 function WebsiteRedirect() {
   useEffect(() => { window.location.replace('https://www.infinite-gpu.scalerize.fr/'); }, []);
-  return <p role="status" className="p-6 text-sm text-slate-600 dark:text-slate-300">Opening InfiniteGPU…</p>;
+  return <LoadingText className="p-6">Opening InfiniteGPU…</LoadingText>;
 }
 
 function App() {
   const desktop = DesktopBridge.isAvailable();
   return (
     <Router>
-      <div className="flex h-dvh flex-col">
+      <div className="flex h-dvh flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         <div className="min-h-0 flex-1 overflow-auto">
           <Routes>
             <Route element={<RouteContent />}>
@@ -43,6 +46,8 @@ function App() {
               <Route element={<RouteContent />}>
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="requests" element={<RequestsPage />} />
+                <Route path="api-access" element={<AccessPage />} />
+                <Route path="settings" element={<SettingsPage />} />
                 <Route path="finance" element={<FinancePage />} />
               </Route>
             </Route>}

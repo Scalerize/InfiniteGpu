@@ -1,0 +1,49 @@
+InfiniteGPU offline inference runtime
+Third-party notices and source availability
+
+Third-party components retain their own copyright and license terms. No project
+license supersedes the rights granted by those terms. These notices do not
+license checkpoints or input data supplied separately by a requester.
+
+CPython 3.12.10 for Windows x64 is supplied under the terms in LICENSE.txt.
+Its python312._pth file enables the bundled Lib/site-packages directory.
+This distribution includes software developed by the OpenSSL Project for use
+in the OpenSSL Toolkit. See Licenses/OpenSSL.txt and Licenses/Expat.txt.
+The Windows C and C++ runtime components are copyright Microsoft Corporation.
+
+The original CMU US English Pronouncing Dictionary is provided as cmudict.dict.
+See Licenses/CMUdict.txt for Carnegie Mellon University's notice and terms.
+InfiniteGPU converts its phonetic notation to IPA when a VITS tokenizer
+requests US English pronunciation. No downloaded model code is required.
+
+This software is based in part on the work of the Independent JPEG Group.
+See the JPEG, libjpeg-turbo, libpng, WebP and zlib notices under Licenses.
+Pillow, NumPy, SciPy and PyTorch include additional notices in their respective
+distribution directories, including notices for the OpenBLAS runtime, the GCC
+runtime library exception and other upstream components. Intel OpenMP terms
+and third-party notices are provided under Licenses.
+
+Source availability
+-------------------
+The unmodified source distributions are included locally, free of charge.
+Use any standard tar reader to inspect the following files.
+
+* Sources/autocommand-2.2.2.tar.gz supplies the source for the LGPLv3 library
+  bundled in setuptools/_vendor. Its license accompanies the module, and the
+  full GNU GPLv3 is in Licenses/GPL-3.0.txt. This package is replaceable Python
+  source. You may modify this library and reverse engineer the combined work
+  for debugging such modifications as permitted by the LGPL.
+* Sources/tqdm-4.70.2.tar.gz supplies the source of the tqdm files subject to
+  the MIT and Mozilla licenses. Their original notices accompany the package.
+  See Licenses/MPL-2.0.txt for the Mozilla Public License, version 2.0.
+
+In an installed copy, paths are relative to the Pipelines directory. In a
+portable copy, open Pipelines/InfiniteGPU.Pipelines.zip with a ZIP reader.
+To test changes without altering an installation, work on a private copy
+of this directory, replace the relevant module files under Lib/site-packages,
+and use the bundled python.exe interpreter. In a portable copy, repack the
+contents at the archive root before running the host. Updates may replace a
+modified copy. Keep backups of your changes.
+
+Licenses/manifest.json lists the original resources, hashes and versions.
+The following index lists the Python distribution metadata and notice files.

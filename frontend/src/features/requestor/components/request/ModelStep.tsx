@@ -5,30 +5,44 @@ import type { Mode, RequestDraft } from "../../requestDraft";
 import { Advanced, Field, FileField } from "./Fields";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
+const examples = [
+  ["Chat", "Qwen/Qwen2.5-0.5B-Instruct"],
+  ["Qwen4", "Qwen/Qwen4-35B-A3B"],
+  ["Image to text", "HuggingFaceTB/SmolVLM-256M-Instruct"],
+  ["Text to audio", "kakao-enterprise/vits-ljs"],
+  ["Speech to text", "openai/whisper-tiny"],
+  ["Similarity", "sentence-transformers/all-MiniLM-L6-v2", "sentence-similarity"],
+];
+
 interface ModelStepProps {
   draft: RequestDraft;
   onChange: (draft: RequestDraft) => void;
+  editing?: boolean;
 }
 
-export function ModelStep({ draft, onChange }: ModelStepProps) {
-  const { mode, onnx, language, source } = draft;
+export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
+  const { mode, onnx, language, source, inference } = draft;
   const modeId = useId();
   const fileId = useId();
   const sourceId = useId();
   const training = mode === "training";
+  const template = !training && onnx.fillBindingsViaApi;
+  const changeRepo = (model: string, pipeline = "") => onChange({ ...draft, language: { ...language, model, revision: "" },
+    inference: { ...inference, signature: undefined, pipeline, values: {}, savedDefinition: undefined } });
   const setMode = (mode: Mode) => {
     if (mode === draft.mode) return;
-    onChange({ ...draft, mode, onnx: { ...onnx, inputs: [], targets: [], outputs: [] } });
+    onChange({ ...draft, mode, onnx: { ...onnx, fillBindingsViaApi: false, inputs: [], targets: [], outputs: [] } });
   };
   return (
     <section className="space-y-5">
       <div className={splitGrid}>
-        <Field type="text" label="Name" value={draft.name} maxLength={256}
+        <Field type="text" label={template ? "Template name" : "Name"} value={draft.name} maxLength={training ? 256 : 128}
           placeholder={source === "onnx" ? "Image classifier" : "Next token test"}
           onChange={name => onChange({ ...draft, name })} />
         <div className="space-y-1.5">
           <label htmlFor={modeId} className={labelStyle}>Execution mode</label>
           <SelectDropdown<Mode>
+            disabled={editing}
             id={modeId}
             value={mode}
             onValueChange={setMode}
@@ -36,6 +50,19 @@ export function ModelStep({ draft, onChange }: ModelStepProps) {
           />
         </div>
       </div>
+
+      {!language.adapter && !training && !editing && <fieldset className="space-y-2">
+        <legend className={labelStyle}>How will you run this model?</legend>
+        <div className={splitGrid}>
+          {[{ api: false, label: "Run now", help: "Provide inputs for one task." },
+            { api: true, label: "API template", help: "Create a task with each API call." }].map(({ api, label, help }) =>
+            <label key={label} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 has-checked:border-indigo-400 has-checked:bg-indigo-50/60 dark:border-slate-700 dark:has-checked:border-indigo-500 dark:has-checked:bg-indigo-950">
+              <input type="radio" name="delivery" checked={template === api} className="mt-1 accent-indigo-600"
+                onChange={() => onChange({ ...draft, onnx: { ...onnx, fillBindingsViaApi: api } })} />
+              <span><span className={labelStyle}>{label}</span><span className={hintStyle}>{help}</span></span>
+            </label>)}
+        </div>
+      </fieldset>}
 
       {!language.adapter && (
         <fieldset className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
@@ -59,13 +86,26 @@ export function ModelStep({ draft, onChange }: ModelStepProps) {
         ) : (
           <>
             <Field label="Hugging Face model ID" type="text" value={language.model}
-              onChange={model => onChange({ ...draft, language: { ...language, model } })}
-              hint="Use a public dense Llama or Qwen2 model with standard RoPE, SafeTensors and tokenizer.json." />
+              onChange={changeRepo}
+              hint={training ? "Use a public dense Llama or Qwen2 model with standard RoPE, SafeTensors and tokenizer.json."
+                : "Choose a public SafeTensors model. We’ll check the architecture, input types and available runtime."} />
+            {!training && <div className="flex flex-wrap gap-1.5" role="group" aria-label="Model examples">
+              {examples.map(([label, model, pipeline]) => <button key={model} type="button" onClick={() => changeRepo(model, pipeline)}
+                title={model} aria-pressed={language.model === model}
+                className="rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-50 aria-pressed:text-indigo-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-indigo-950 dark:aria-pressed:text-indigo-200">
+                {label}
+              </button>)}
+            </div>}
             <Advanced label="Model revision">
               <Field label="Commit hash" type="text" value={language.revision}
                 placeholder="Latest public revision"
                 hint="The selected revision is fixed when you preview the run."
-                onChange={revision => onChange({ ...draft, language: { ...language, revision } })} />
+                onChange={revision => onChange({ ...draft, language: { ...language, revision },
+                  inference: { ...inference, signature: undefined, values: {} } })} />
+              {!training && <Field type="text" label="Pipeline override (optional)" value={inference.pipeline}
+                placeholder="Use the repository task" maxLength={80}
+                hint="For models with multiple tasks, specify a compatible pipeline such as sentence-similarity."
+                onChange={pipeline => onChange({ ...draft, inference: { ...inference, pipeline, signature: undefined, values: {} } })}/>}
             </Advanced>
           </>
         )
@@ -79,7 +119,7 @@ export function ModelStep({ draft, onChange }: ModelStepProps) {
               accept=".onnx"
               emptyState={<>Drop your .onnx file here or <span className="text-indigo-600 dark:text-indigo-400">browse</span></>}
               helperText="Use a self-contained ONNX graph. Standard devices accept up to 1.5 GiB per model."
-              selectedFileName={onnx.model?.name ?? null}
+              selectedFileName={onnx.model?.name ?? (template && inference.storedModel ? "Saved ONNX graph" : null)}
               onFileSelect={model => onChange({ ...draft, onnx: { ...onnx, model, inputs: [], targets: [], outputs: [] } })}
             />
           </div>

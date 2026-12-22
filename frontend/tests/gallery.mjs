@@ -18,14 +18,15 @@ const groups = [
   ["Requêtes et modèles de langage", {
     history: "Historique", model: "Source du modèle", "model-hf": "Modèle Hugging Face", "prompt": "Prompt et exécution",
     preview: "Répartition des couches", progress: "Génération en cours", inference: "Texte généré",
-    timeline: "Journal d’un appareil", "lora-input": "Jeu de données", "lora-preview": "Plan d’entraînement",
+    timeline: "Journal d’un appareil", "lora-input": "Jeu de données", "lora-preview": "Devis et plan d’entraînement LoRA",
+    "lora-receipt": "Étapes facturées",
     adapter: "Adaptateur LoRA", "save-native": "Enregistrement local", "stop-task": "Arrêt d’une tâche",
   }],
   ["Modèles ONNX", {
     "onnx-api": "Entrées par API", pipeline: "Répartition du graphe", "onnx-output": "Sortie du graphe",
     "combined-results": "Résultats regroupés", combined: "Sorties sur petit écran",
     "training-model": "Modèle, optimiseur et point de reprise", "training-input": "Lot de données",
-    "training-target": "Cibles", "training-results": "Pertes et synchronisation",
+    "training-target": "Cibles", "training-quote": "Devis d’entraînement", "training-results": "Pertes et synchronisation",
   }],
   ["Compte et accès API", {
     login: "Connexion", register: "Inscription", forgot: "Récupération du compte",
@@ -41,6 +42,7 @@ const groups = [
     "login-error": "Connexion", "register-error": "Inscription", "forgot-error": "Demande de lien",
     "reset-error": "Mot de passe", "api-key-error": "Presse-papiers indisponible",
     "prompt-error": "Texte manquant", "model-error": "Révision du modèle", "batch-error": "Taille du lot",
+    "quote-expired": "Devis expiré pendant l’envoi",
     "save-error": "Fichier déjà présent", "finance-error": "Solde indisponible",
     "card-error": "Carte incorrecte", "country-error": "Vérification Stripe",
   }],

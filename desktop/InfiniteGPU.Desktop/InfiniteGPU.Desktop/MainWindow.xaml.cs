@@ -18,6 +18,7 @@ using System.Reflection;
 using System.Resources;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.System;
 using WinRT.Interop;
@@ -104,6 +105,9 @@ namespace InfiniteGPU.Desktop
         private Uri? _pendingDeepLinkUri;
         private AppWindow? _appWindow;
         private Task? _shutdown;
+        private CancellationTokenSource? _pendingTrayClose;
+        // Native file picker and signed update confirmation must remain mutually exclusive.
+        private int _consentOpen;
         private bool _isShuttingDown;
         private bool _isDarkTheme;
 
@@ -145,6 +149,7 @@ namespace InfiniteGPU.Desktop
         private async void PrepareAppAsync()
         {
             ConfigureTitleBar();
+            ConfigureTrayMenu();
             SetLoadingState(
                 true,
                 "Initializing local inference runtime...",
@@ -172,8 +177,6 @@ namespace InfiniteGPU.Desktop
             if (_isShuttingDown) return;
             ConfigureKeyboardAccelerators();
             InitializeWebView();
-
-            ConfigureTrayMenu();
         }
 
         private async void InitializeWebView()
@@ -264,6 +267,7 @@ namespace InfiniteGPU.Desktop
             {
                 _appWindow = AppWindow.GetFromWindowId(windowId);
                 _appWindow.Closing += OnAppWindowClosing;
+                _appWindow.Changed += OnAppWindowChanged;
             }
  
             _appWindow.Resize(new Windows.Graphics.SizeInt32(1450, 850));
@@ -460,8 +464,11 @@ namespace InfiniteGPU.Desktop
             }
 
             // Read only the graph signature off the UI thread. Keep WebView2 objects on their owning thread.
-            var inputOutputNames = await Task.Run(() => _onnxParsingService.GetInputOutputNames(filePath));
-            return System.Text.Json.JsonSerializer.SerializeToNode(inputOutputNames);
+            return await Task.Run(() =>
+            {
+                var signature = _onnxParsingService.GetInputOutputNames(filePath);
+                return System.Text.Json.JsonSerializer.SerializeToNode(signature);
+            });
         }
 
         private Task<JsonNode?> HandleAppGetVersionAsync(JsonNode? payload)
@@ -692,18 +699,48 @@ namespace InfiniteGPU.Desktop
         {
             args.Cancel = true;
             if (_isShuttingDown) return;
-            DispatcherQueue.TryEnqueue(() =>
+            DispatcherQueue.TryEnqueue(async () =>
             {
-                if (_isShuttingDown) return;
-                if (_backgroundWorkService.IsSharingEnabled && AppTrayIcon is not null) sender.Hide();
-                else _ = PrepareForShutdownAsync();
+                if (_isShuttingDown || _pendingTrayClose != null) return;
+                if (AppTrayIcon is not null)
+                {
+                    using var pending = new CancellationTokenSource();
+                    _pendingTrayClose = pending;
+                    try
+                    {
+                        sender.Hide();
+                        if (await _backgroundWorkService.KeepInTrayAsync(pending.Token) ||
+                            pending.IsCancellationRequested || _isShuttingDown || sender.IsVisible) return;
+                    }
+                    catch (OperationCanceledException) when (pending.IsCancellationRequested) { return; }
+                    finally
+                    {
+                        if (_pendingTrayClose == pending) _pendingTrayClose = null;
+                    }
+                }
+                await PrepareForShutdownAsync();
             });
+        }
+
+        private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+        {
+            // A second launch can show the window directly through Win32 during startup.
+            if (args.DidVisibilityChange && sender.IsVisible) CancelTrayClose();
+        }
+
+        private void CancelTrayClose()
+        {
+            var pending = _pendingTrayClose;
+            _pendingTrayClose = null;
+            pending?.Cancel();
         }
 
         public void RestoreFromTray()
         {
             DispatcherQueue.TryEnqueue(() =>
             {
+                if (_isShuttingDown) return;
+                CancelTrayClose();
                 _appWindow?.Show();
                 Activate();
             });
@@ -792,6 +829,7 @@ namespace InfiniteGPU.Desktop
         private async Task ShutdownAsync()
         {
             _isShuttingDown = true;
+            CancelTrayClose();
             _bridgeReady = false;
             _bridgeHandlersRegistered = false;
             try { await StopDownloadsAsync(); }
@@ -813,7 +851,11 @@ namespace InfiniteGPU.Desktop
             try { DisposeTrayIcon(); }
             catch (Exception ex) { Debug.WriteLine($"Tray cleanup failed with {ex.GetType().Name}."); }
 
-            if (_appWindow is not null) _appWindow.Closing -= OnAppWindowClosing;
+            if (_appWindow is not null)
+            {
+                _appWindow.Changed -= OnAppWindowChanged;
+                _appWindow.Closing -= OnAppWindowClosing;
+            }
             try { Close(); } // App.OnWindowClosed disposes the service provider.
             catch (Exception) { App.Current.Exit(); }
         }

@@ -19,6 +19,13 @@ public class ApiKey
     [MaxLength(256)]
     public string? Description { get; set; }
 
+    public bool TemplatesOnly { get; set; }
+    public bool Synthetic { get; set; }
+    public DateTime? ExpiresAtUtc { get; set; }
+    public Guid? RotatedFromId { get; set; }
+    [Column(TypeName = "decimal(28,12)")]
+    public decimal? MonthlyLimitUsd { get; set; }
+
     public bool IsActive { get; set; } = true;
 
     [Required]

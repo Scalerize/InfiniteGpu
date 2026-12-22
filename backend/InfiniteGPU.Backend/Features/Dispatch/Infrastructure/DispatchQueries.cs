@@ -61,6 +61,9 @@ internal static class DispatchQueries
                    (providerId == "" || d.ProviderUserId == providerId) && active < d.MaxConcurrentTasks
              from s in db.Subtasks
                  .Where(s => (jobId == Guid.Empty || s.Id == jobId) &&
+                     (d.MinimumGrossHourly <= 0 || s.Task.ReferenceHourly >= d.MinimumGrossHourly) &&
+                     (!s.Pipeline || d.SupportsPipelines && d.PipelineRuntime == Compute.Hub.PipelineBundle.Runtime) &&
+                     (s.PreviousDeviceId == null || s.PreviousDeviceId != d.Id || s.ReassignmentRequestedAtUtc <= retryBefore) &&
                      (!s.Cooperative || d.SupportsLanguage && s.ShardCount > 0 && s.ShardCount <= cooperativeLimit &&
                           s.RequiredRamBytes <= d.LanguageMemoryBytes && s.RequiredDiskBytes <= d.LanguageCacheBytes &&
                           !d.Subtasks.Any(activeJob => activeJob.Cooperative &&
@@ -114,10 +117,12 @@ internal static class DispatchQueries
             l.Device.ExecutionProvider, l.Device.TotalRamBytes, l.Device.HasGpu, l.Device.HasNpu,
             l.Subtask.ShardCount, l.Subtask.ShardIndex, l.Subtask.ExecutionStageId,
             l.Subtask.ExecutionSpecJson, l.Subtask.Params, l.Subtask.Status, l.Subtask.RowVersion,
-            l.Subtask.ExecutionLeases.Count(), l.Subtask.ResultsJson, l.Subtask.Cooperative,
+            l.Subtask.PriorAttempts + l.Subtask.ExecutionLeases.Count(), l.Subtask.ResultsJson, l.Subtask.Cooperative,
             l.Subtask.BatchGroupId, l.Subtask.RequiresGpu, l.Subtask.RequiresNpu,
             new WorkerLease(l.SubtaskId, l.Id, l.DeviceId,
-                l.ProviderUserId, l.Device.LastConnectionId));
+                l.ProviderUserId, l.Device.LastConnectionId), l.Subtask.Task.PricingJson != null,
+            l.Device.TotalVideoMemoryBytes, l.Subtask.ExecutionStage == null ? 0 : l.Subtask.ExecutionStage.ModelSizeBytes,
+            l.Subtask.RequiredRamBytes, l.Subtask.RequiredVideoMemoryBytes);
 
     internal static readonly Func<AppDbContext, Guid, Guid, Guid, string, string?, CancellationToken,
         Task<LeaseSnapshot?>> Lease =
@@ -179,7 +184,7 @@ internal static class DispatchQueries
                 !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null && l.ExpiresAtUtc > now))
             .OrderBy(s => s.NextHeartbeatDueAtUtc).ThenBy(s => s.Id)
             .Take(take)
-            .Select(s => new Expiry(s.Id, s.TaskId, s.Task.FillBindingsViaApi, s.ExecutionLeases.Count(),
+            .Select(s => new Expiry(s.Id, s.TaskId, s.Task.FillBindingsViaApi, s.PriorAttempts + s.ExecutionLeases.Count(),
                 s.Task.Status == TaskState.Completed || s.Task.Status == TaskState.Failed,
                 s.Cooperative ? s.ShardCount : 0)));
 
@@ -189,7 +194,7 @@ internal static class DispatchQueries
                 (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing))
             .OrderBy(s => s.TaskId).ThenBy(s => s.ShardIndex)
             .Take(take)
-            .Select(s => new CooperativeJob(s.Id, s.TaskId, s.ExecutionLeases.Count(),
+            .Select(s => new CooperativeJob(s.Id, s.TaskId, s.PriorAttempts + s.ExecutionLeases.Count(),
                 (s.NextHeartbeatDueAtUtc == null || s.NextHeartbeatDueAtUtc <= now) &&
                 !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null && l.ExpiresAtUtc > now))));
 

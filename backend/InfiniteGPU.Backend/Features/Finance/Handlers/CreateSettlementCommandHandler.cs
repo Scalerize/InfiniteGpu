@@ -65,7 +65,7 @@ internal sealed partial class CreateSettlementCommandHandler(
         if (existing is not null)
             return existing.Amount == command.Amount && existing.Reserved.HasValue
                 ? Describe(existing) : Result.Conflict("This request ID is already in use.");
-        if (FinancePolicy.Withdrawable(wallet.Balance, wallet.Earnings, wallet.Committed) < command.Amount)
+        if (wallet.Withdrawable < command.Amount)
             return Result.Invalid("This amount exceeds your available compute earnings.");
         if (string.IsNullOrEmpty(wallet.ConnectedAccountId)) return new SettlementReceipt(command.RequestId, "NeedsSetup");
 

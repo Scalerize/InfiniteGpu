@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace InfiniteGPU.Desktop.Services;
 
@@ -8,11 +10,30 @@ internal readonly record struct SharingSnapshot(bool SignedIn, bool Enabled, boo
 internal sealed class SharingSession
 {
     private readonly object _gate = new();
+    private readonly TaskCompletionSource _firstIdentity = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly (long Minute, int Count)[] _buckets = new (long, int)[60];
     private long _generation;
     private bool _authenticated;
     private bool _active;
     private bool _direct;
+
+    internal bool IdentityReceived => _firstIdentity.Task.IsCompleted;
+
+    // The WebView sends even a signed-out identity. Do not decide while a verified account's
+    // preference is still being restored, or while the user is saving a change.
+    internal async Task<bool> KeepInTrayAsync(SemaphoreSlim transition, CancellationToken token,
+        TimeSpan? startupTimeout = null)
+    {
+        try
+        {
+            await _firstIdentity.Task.WaitAsync(startupTimeout ?? TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+        }
+        catch (TimeoutException) { return false; }
+
+        await transition.WaitAsync(token).ConfigureAwait(false);
+        try { lock (_gate) return _active; }
+        finally { transition.Release(); }
+    }
 
     internal void OnIdentityChanged(bool signedIn)
     {
@@ -22,6 +43,7 @@ internal sealed class SharingSession
             _active = _direct = false;
             Array.Clear(_buckets);
             _generation++;
+            _firstIdentity.TrySetResult();
         }
     }
 

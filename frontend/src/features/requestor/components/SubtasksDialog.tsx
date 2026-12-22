@@ -1,6 +1,5 @@
-import { Message } from "../../../shared/components/Message";
 import { useMemo, useState } from "react";
-import { ListTree, Receipt } from "lucide-react";
+import { GitFork, List, ListTree, Receipt, TriangleAlert } from "lucide-react";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { DataTable } from "../../../shared/components/DataTable";
 import { PageActions } from "../../../shared/components/PageActions";
@@ -10,10 +9,15 @@ import { useTaskSubtasksQuery } from "../queries/useTaskSubtasksQuery";
 import { useTaskActivity } from "../queries/useTaskActivity";
 import type { AdapterSource, RequestorTaskDto, SubtaskDto } from "../types";
 import type { Mode } from "../requestDraft";
-import { languageReport, outputLabel, visibleOutputs, workLabel } from "../workResults";
+import { languageReport, outputLabel, visibleOutputs } from "../workResults";
+import { useTaskEvidence } from "../queries/useTaskEvidence";
+import { graphLayout, type PlacedNode } from "../subtaskGraph";
+import { ExecutionEdges, ExecutionNodeCell } from "./ExecutionGraph";
+import { TaskReceiptPanel } from "./TaskReceiptPanel";
 import { displayMessage } from "../../../shared/utils/displayMessage";
 import { progressPercent } from "../taskActivity";
 import { ArtifactDownload } from "./ArtifactDownload";
+import { ArtifactPreview } from "./ArtifactPreview";
 import { CombinedOutputs } from "./CombinedOutputs";
 import { TimelineEventsDialog } from "./TimelineEventsDialog";
 import { TaskSummary } from "./TaskSummary";
@@ -36,17 +40,19 @@ const states = {
   Failed: "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-400",
 };
 
-function StepState({ row }: { row: SubtaskDto }) {
+function StepState({ row, node }: { row: SubtaskDto; node?: PlacedNode }) {
   const snapshot = useTaskActivity(row.taskId);
   const progress = progressPercent(snapshot?.steps[row.id]?.percent ?? row.progress);
+  const stopped = node?.incident && node.incident !== "Error" ? node.incident : null;
   return (
     <div className="space-y-2">
-      <span className={`inline-flex items-center gap-1 text-nowrap rounded-full px-2.5 py-1 text-xs font-medium ${states[row.status]}`}>
-        {row.status}{row.status === "Executing" && ` ${progress}%`}
+      <span className={`inline-flex items-center gap-1 text-nowrap rounded-full px-2.5 py-1 text-xs font-medium ${stopped
+        ? "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300" : states[row.status]}`}>
+        {stopped ?? row.status}{row.status === "Executing" && ` ${progress}%`}
       </span>
-      {row.failureReason && <Message variant="danger" compact announce={false} className="max-w-52">
-        {displayMessage(row.failureReason, "Execution failed. See the timeline for details.")}
-      </Message>}
+      {row.failureReason && <p className={`max-w-52 text-left [overflow-wrap:anywhere] ${hintStyle}`}>
+        {displayMessage(row.failureReason, stopped ?? "Execution failed. See the timeline for details.")}
+      </p>}
     </div>
   );
 }
@@ -67,7 +73,10 @@ function Results({ row }: { row: SubtaskDto }) {
       {files.map((output, index) => {
         const label = outputLabel(output, row);
         const key = `${index}-${output.tensorName}`;
-        if (output.fileUrl) return <ArtifactDownload key={key} reference={output.fileUrl} label={label} />;
+        if (output.fileUrl) return <div key={key} className="space-y-1">
+          <ArtifactDownload reference={output.fileUrl} label={label} />
+          <ArtifactPreview reference={output.fileUrl} label={label} checksum={output.sha256} />
+        </div>;
         return output.payload != null ? <Payload key={key} label={label} text={output.payload} /> : null;
       })}
     </div>
@@ -77,26 +86,20 @@ function Results({ row }: { row: SubtaskDto }) {
 export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: SubtasksDialogProps) {
   const [detail, setDetail] = useState<string | null>(null);
   const query = useTaskSubtasksQuery(task.id);
-  const rows = useMemo(() => {
-    const current = query.data ?? [];
-    if (!current[0]?.executionSpec?.language) return current;
-    return [...current].sort((a, b) => (a.executionSpec?.language?.index ?? 0) - (b.executionSpec?.language?.index ?? 0));
-  }, [query.data]);
+  const [list, setList] = useState(false);
+  const { graph, receipt } = useTaskEvidence(task);
+  const plan = useMemo(() => graphLayout(graph.data?.nodes ?? [], query.data ?? []), [graph.data, query.data]);
+  const rows = plan.ordered;
+  const showGraph = !list && plan.byId.size > 0;
+  const errors = [...plan.byId.values()].filter(node => node.incident === "Error");
+  const current = detail ? plan.byId.get(detail) : undefined;
 
   const columns = useMemo(() => [
     {
       key: "step", header: "Subtask", cellClassName: "request-title px-6 py-4 align-top",
-      render: (row: SubtaskDto) => {
-        const { title, detail } = workLabel(row);
-        return (
-          <div className="space-y-1 text-sm font-medium text-slate-800 [overflow-wrap:anywhere] dark:text-slate-100">
-            <span>{title}</span>
-            {detail && <p className={hintStyle}>{detail}</p>}
-          </div>
-        );
-      },
+      render: (row: SubtaskDto) => <ExecutionNodeCell row={row} open={() => setDetail(row.id)} plan={plan} graph={showGraph} />,
     },
-    { key: "state", header: "State", cellClassName: "request-state px-6 py-4 align-top", render: (row: SubtaskDto) => <StepState row={row} /> },
+    { key: "state", header: "State", cellClassName: "request-state px-6 py-4 align-top", render: (row: SubtaskDto) => <StepState row={row} node={plan.byId.get(row.id)} /> },
     { key: "results", header: "Outputs", cellClassName: "request-model px-6 py-4 align-top", render: (row: SubtaskDto) => <Results row={row} /> },
     {
       key: "started", header: "Started", cellClassName: "request-duration px-6 py-4 align-top",
@@ -120,23 +123,55 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
         </button>
       ),
     },
-  ], []);
+  ], [plan, showGraph]);
 
   return (
     <DialogShell open managedFocus onDismiss={onDismiss} closeLabel="Close subtasks dialog"
       badgeIcon={<Receipt className="h-3.5 w-3.5" />} badgeLabel="Subtasks"
       title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
-      <TaskSummary task={task} rows={rows} onResume={onResume} />
+      <TaskSummary task={task} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
       {task.status === "Completed" && !task.fillBindingsViaApi &&
-        <CombinedOutputs key={task.id} taskId={task.id} rows={rows} />}
+        <CombinedOutputs key={task.id} taskId={task.id} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} />}
+      {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} />}
+      {plan.byId.size > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+          {plan.byId.size} {plan.byId.size === 1 ? "subtask" : "subtasks"} · {graph.data?.devices} {graph.data?.devices === 1 ? "PC" : "PCs"}
+        </h3>
+        <div role="group" aria-label="Subtask view" className="flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+          {[{ Icon: GitFork, label: "Graph", value: false }, { Icon: List, label: "List", value: true }].map(({ Icon, label, value }) =>
+            <button type="button" key={label} aria-pressed={list === value} onClick={() => setList(value)}
+              className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 aria-pressed:bg-white aria-pressed:text-indigo-700 aria-pressed:shadow-sm dark:text-slate-300 dark:aria-pressed:bg-slate-700 dark:aria-pressed:text-indigo-200">
+              <Icon size={14} /> {label}
+            </button>)}
+        </div>
+      </div>}
+      {!!errors.length && <section aria-label="Failed attempts"
+        className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
+        <h4 className="flex items-center gap-2 font-semibold"><TriangleAlert size={15} className="text-rose-600 dark:text-rose-400" />
+          {errors.length} failed {errors.length === 1 ? "attempt" : "attempts"}
+        </h4>
+        {task.status === "Completed" && <span>Completed after retry</span>}
+        <div className="flex max-h-24 flex-wrap gap-1.5 overflow-auto">
+          {errors.map(node => <button key={node.subtaskId} type="button" onClick={() => setDetail(node.subtaskId)}
+            aria-label={`View failed attempt S${node.ordinal} · ${node.pc ?? "No PC recorded"}`}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1.5 font-medium text-indigo-700 hover:underline dark:border-slate-700 dark:bg-slate-900 dark:text-indigo-300">
+            S{node.ordinal} · {node.pc ?? "No PC recorded"} <ListTree size={13} />
+          </button>)}
+        </div>
+      </section>}
+      {graph.isError && !graph.data && <p className={hintStyle}>PC assignments are unavailable. Showing subtask details.</p>}
       <div className="request-history request-subtasks overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+        <div className={showGraph ? "graph-stage relative" : undefined}>
         <DataTable data={rows} columns={columns} keyExtractor={row => row.id}
           isLoading={query.isLoading} isError={query.isError && !query.data}
           emptyMessage={task.fillBindingsViaApi ? "Waiting for API inputs." : "No subtasks yet."}
           errorMessage="Unable to load subtasks." />
+        {showGraph && <ExecutionEdges plan={plan} />}
+        </div>
         <PageActions query={query} label="subtasks" />
       </div>
-      {detail && <TimelineEventsDialog taskId={task.id} subtaskId={detail} onDismiss={() => setDetail(null)} />}
+      {detail && <TimelineEventsDialog taskId={task.id} subtaskId={detail} onDismiss={() => setDetail(null)}
+        nodeLabel={current && [`S${current.ordinal}`, current.pc, current.incident].filter(Boolean).join(" · ")} />}
     </DialogShell>
   );
 }

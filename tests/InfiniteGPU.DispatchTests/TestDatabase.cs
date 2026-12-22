@@ -2,12 +2,25 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
+using InfiniteGPU.Backend.Features.Artifacts.Application;
+using InfiniteGPU.Backend.Features.Artifacts.Domain;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace InfiniteGPU.DispatchTests;
+
+// Synthetic scheduler fixtures have no blob service. The real API host and the Azurite
+// scenarios use the production verifier.
+internal sealed class FixtureArtifacts(AppDbContext db) : IProviderArtifactVerifier
+{
+    public Task<bool> VerifyAsync(string owner, Guid lease, ProviderArtifact[] files, CancellationToken ct)
+    {
+        Require(db.Database.CurrentTransaction == null && lease != Guid.Empty && files.Length > 0);
+        return Task.FromResult(true);
+    }
+}
 
 internal static class Check
 {
@@ -39,6 +52,7 @@ internal sealed class SqlTrace : DbCommandInterceptor
     private readonly ConcurrentQueue<string> _sql = new();
     private (string Text, SqlParameter[] Parameters)? _capture;
     public bool CaptureNextSelect { get; set; }
+    public string? CaptureSelectTag { get; set; }
     public int SelectsToSkip { get; set; }
     public void Reset() => _sql.Clear();
     public string[] Statements => _sql.ToArray();
@@ -47,10 +61,18 @@ internal sealed class SqlTrace : DbCommandInterceptor
         DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
     {
         _sql.Enqueue(command.CommandText);
-        if (CaptureNextSelect && command.CommandText.StartsWith("SELECT", StringComparison.Ordinal))
+        var select = command.CommandText.AsSpan();
+        if (CaptureSelectTag != null)
+        {
+            if (!select.StartsWith("-- " + CaptureSelectTag + "\n", StringComparison.Ordinal) &&
+                !select.StartsWith("-- " + CaptureSelectTag + "\r\n", StringComparison.Ordinal)) return new(result);
+            select = select[(select.IndexOf('\n') + 1)..].TrimStart();
+        }
+        if ((CaptureNextSelect || CaptureSelectTag != null) && select.StartsWith("SELECT", StringComparison.Ordinal))
         {
             if (SelectsToSkip > 0) { SelectsToSkip--; return new(result); }
             CaptureNextSelect = false;
+            CaptureSelectTag = null;
             _capture = (command.CommandText, command.Parameters.Cast<SqlParameter>()
                 .Select(p => (SqlParameter)((ICloneable)p).Clone()).ToArray());
         }
@@ -135,9 +157,10 @@ internal sealed class TestDatabase : IAsyncDisposable
     public AppDbContext Open() => new(_dbOptions);
     public WorkerRegistry Registry(AppDbContext db) => new(db, new DispatchStore(db, Clock, Options, Sessions), Options);
     public TaskAssignmentService Service(AppDbContext db, IDistributedTrainingService? training = null,
-        IExecutionPlanService? plans = null) => new(
+        IExecutionPlanService? plans = null, IProviderArtifactVerifier? artifacts = null) => new(
             new DispatchStore(db, Clock, Options, Sessions), new DispatchWakeup(), plans ?? new ExecutionPlanService(db, Clock),
-            training ?? new DistributedTrainingService(db), Options, NullLogger<TaskAssignmentService>.Instance);
+            training ?? new DistributedTrainingService(db), Options, NullLogger<TaskAssignmentService>.Instance,
+            artifacts ?? new FixtureArtifacts(db));
 
     public async Task CreateAsync()
     {

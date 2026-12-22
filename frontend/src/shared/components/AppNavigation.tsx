@@ -3,6 +3,8 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   LayoutDashboard,
   ClipboardList,
+  Braces,
+  Settings,
   Send,
   Wallet,
   ChevronDown,
@@ -25,6 +27,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/", label: "Dashboard", Icon: LayoutDashboard },
   { to: "/tasks", label: "Provider Tasks", Icon: ClipboardList },
   { to: "/requests", label: "Requests", Icon: Send },
+  { to: "/api-access", label: "API access", Icon: Braces },
   { to: "/finance", label: "Payments & Earnings", Icon: Wallet },
 ];
 
@@ -62,7 +65,7 @@ export const AppNavigation = ({
       mobileNavOpen ? "flex flex-col" : "hidden md:flex"
     }`}
   >
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       <div className="border-b border-slate-200 px-6 md:py-5 dark:border-slate-700">
         <div className="items-center gap-3 hidden md:flex">
           <img src={scalerize} alt="" className="size-12 shrink-0 rounded-xl dark:bg-white"/>
@@ -98,6 +101,10 @@ export const AppNavigation = ({
       </ul>
 
       <div className="mt-auto border-t border-slate-200 p-3 dark:border-slate-700">
+        <NavLink to="/settings" onClick={onCloseMobileNav}
+          className="mb-2 flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-[current=page]:bg-indigo-950 dark:aria-[current=page]:text-indigo-300">
+          <Settings size={19} /> Settings
+        </NavLink>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button
@@ -107,8 +114,8 @@ export const AppNavigation = ({
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-200 text-sm font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
                 {userPresentation.initials}
               </span>
-              <div className="flex flex-1 flex-col">
-                <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">
                   {userPresentation.label}
                 </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">

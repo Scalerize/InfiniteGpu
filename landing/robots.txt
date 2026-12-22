@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /llms.txt
+
+Sitemap: https://www.infinite-gpu.scalerize.fr/sitemap.xml

@@ -78,10 +78,12 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
   const isTraining = task.type === RequestorTaskType.Train;
   const active = !hasFinished(task.status);
   const report = active ? live?.language : undefined;
-  const leader = language ? rows.find(row => row.executionSpec?.language?.index === 0) : undefined;
+  const leader = language ? rows.find(row => row.executionSpec?.language?.index === 0 && row.status !== "Failed") : undefined;
   const result = leader && languageReport(leader);
   const text = leader?.status === "Completed"
     ? leader.outputArtifacts.find(output => output.tensorName === "text")?.payload : report?.text;
+  const texts = leader?.status === "Completed"
+    ? leader.outputArtifacts.find(output => output.tensorName === "texts")?.payload : undefined;
   const adapter = adapterSource(task, rows);
   const part = rows.find(row => row.executionSpec?.trainingRound);
   const current = part?.executionSpec?.trainingRound;
@@ -104,7 +106,8 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         {language ? (
           <span className="text-sm font-medium text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
-            {language.model} · {task.subtasksCount} {task.subtasksCount === 1 ? "device" : "devices"}
+            {language.model}{task.modelUrl.endsWith("#pipeline") ? " · Hugging Face" :
+              ` · ${task.subtasksCount} ${task.subtasksCount === 1 ? "stage" : "stages"}`}
           </span>
         ) : <Sources taskId={task.id} />}
         <span className="flex items-center gap-2 text-sm tabular-nums text-slate-600 dark:text-slate-300">
@@ -125,6 +128,7 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
       {sync?.status === "Failed" && <Message variant="danger" compact announce={false}>Synchronization failed. See the timeline for details.</Message>}
       {isTraining && <LossTrend values={losses} />}
       {!isTraining && text != null && <Payload expanded text={text} label={active ? "Generating text" : "Generated text"} />}
+      {!isTraining && texts != null && <Payload expanded text={texts} label="Generated texts in input order" />}
       {adapter && <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={primaryButton} onClick={() => onResume(adapter, "inference")}>Use adapter</button>
         <button type="button" className={secondaryButton} onClick={() => onResume(adapter, "training")}>Continue training</button>

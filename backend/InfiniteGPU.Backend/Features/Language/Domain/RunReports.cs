@@ -156,7 +156,13 @@ internal static class RunReports
             Outputs = outputs, Metrics = new ExecutionMetricsDto
             {
                 Device = "cpu", DurationSeconds = TimeSpan.FromTicks(result.DurationTicks).TotalSeconds,
-                MemoryGBytes = member.Ram / 1073741824d
+                ComputeSeconds = TimeSpan.FromTicks(result.DurationTicks).TotalSeconds,
+                WorkingBytes = Math.Min(ready.AssignedBytes, ready.WorkingSet),
+                AcceleratorBytes = result.DirectX is { Recovered: false, ForwardCalls: > 0 } dx
+                    ? Math.Min(dx.MatrixBytes, ready.AssignedBytes) : 0,
+                InputUnits = assignment.Job.Epochs > 0 && result.Index == 0 ? ready.TotalSteps : result.Usage?.PromptTokens ?? 0,
+                OutputUnits = result.Usage?.GeneratedTokens.Sum() ?? 0,
+                MemoryGBytes = Math.Min(member.Ram, ready.AssignedBytes) / 1073741824d
             }
         };
     }

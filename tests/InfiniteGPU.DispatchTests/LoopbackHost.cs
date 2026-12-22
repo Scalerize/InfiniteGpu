@@ -4,6 +4,9 @@ using System.Text.Encodings.Web;
 using System.Text.Json.Serialization;
 using FluentValidation;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Artifacts.Application;
+using InfiniteGPU.Backend.Features.Artifacts.Domain;
+using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Subtasks.Endpoints;
 using InfiniteGPU.Backend.Features.Subtasks.Validators;
@@ -15,6 +18,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -70,6 +74,11 @@ internal sealed class LoopbackHost : IAsyncDisposable
         services.AddDispatch(settings);
         services.AddSubtaskHandlers();
         configure?.Invoke(services);
+        if (!services.Any(s => s.ServiceType == typeof(TaskArtifactStorage)))
+        {
+            services.RemoveAll<IProviderArtifactVerifier>();
+            services.AddSingleton<IProviderArtifactVerifier, NoFiles>();
+        }
         var app = builder.Build();
         try
         {
@@ -94,6 +103,13 @@ internal sealed class LoopbackHost : IAsyncDisposable
     {
         try { await _app.StopAsync(); }
         finally { await _app.DisposeAsync(); }
+    }
+
+    // Transport-only hosts have no storage. The cluster hosts register the real verifier.
+    private sealed class NoFiles : IProviderArtifactVerifier
+    {
+        public Task<bool> VerifyAsync(string owner, Guid lease, ProviderArtifact[] files, CancellationToken ct)
+            => Task.FromResult(false);
     }
 
     // No password, JWT, external identity provider or real account is ever used in this process.

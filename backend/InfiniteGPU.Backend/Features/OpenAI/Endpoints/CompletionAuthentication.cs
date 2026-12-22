@@ -21,8 +21,7 @@ internal sealed class CompletionAuthentication(IOptionsMonitor<AuthenticationSch
             headers.Authorization[0] is not { Length: > 7 and <= 135 } auth ||
             !auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) || auth.AsSpan(7).ContainsAnyExceptInRange('!', '~') ||
             auth.Contains(',')) return null;
-        var isolated = new HeaderDictionary { [ApiKeyAuthenticationService.ApiKeyHeaderName] = auth[7..] };
-        return await keys.AuthenticateAsync(isolated, ct);
+        return await keys.AuthenticateAsync(auth[7..], ct);
     }
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()

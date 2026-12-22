@@ -8,6 +8,8 @@ public static class NetworkStatistics
 {
     private const string Policy = "public-network-stats";
     private const string Route = "/api/tasks/network-stats";
+    private sealed record NetworkActivityDto(int ConnectedNodes, int TotalProvidedTasks,
+        int CompletionCountLastHour, DateTime MeasuredAtUtc);
 
     public static void AddNetworkStatistics(this IServiceCollection services, IConfiguration config)
     {
@@ -30,14 +32,14 @@ public static class NetworkStatistics
         {
             var stats = await history.IntakeAsync(ct);
             http.Response.Headers.CacheControl = "public, max-age=15, stale-while-revalidate=15";
-            return Results.Ok(new { stats.ConnectedNodes, stats.TotalProvidedTasks,
-                stats.CompletionCountLastHour, stats.MeasuredAtUtc });
+            return TypedResults.Ok(new NetworkActivityDto(stats.ConnectedNodes, stats.TotalProvidedTasks,
+                stats.CompletionCountLastHour, stats.MeasuredAtUtc));
         }).AllowAnonymous().RequireCors(Policy).RequireRateLimiting(Policy);
         // Latency measurement from a foreground desktop. No EF, payment data, location or third-party pings.
         endpoints.MapMethods(Route, ["HEAD"], (HttpContext http) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            return Results.NoContent();
+            return TypedResults.NoContent();
         }).AllowAnonymous().RequireCors(Policy).RequireRateLimiting(Policy);
     }
 }

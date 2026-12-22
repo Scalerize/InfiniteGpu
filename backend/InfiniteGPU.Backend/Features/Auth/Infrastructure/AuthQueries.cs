@@ -29,6 +29,6 @@ internal static class AuthQueries
 
     internal static readonly Func<AppDbContext, string, CancellationToken, Task<AuthIdentity?>> CreatedAccount =
         EF.CompileAsyncQuery((AppDbContext db, string id, CancellationToken ct) =>
-            db.Users.Where(u => u.Id == id && u.IsActive && u.ApiKeys.Any(k => k.IsActive))
+            db.Users.Where(u => u.Id == id && u.IsActive)
                 .Select(u => new AuthIdentity(u.Id, u.UserName, u.Email, u.SecurityStamp)).SingleOrDefault());
 }

@@ -69,9 +69,19 @@ internal static class PackageTables
             "File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i4");
         var hashes = new Table("MsiFileHash", "File_",
             "File_:s72 Options:i2 HashPart1:i4 HashPart2:i4 HashPart3:i4 HashPart4:i4");
+        // Hidden children keep each feature below Windows Installer's component limit.
+        // The advertised desktop shortcuts and protocol handler always use the main feature.
+        int runtimeIndex = 0;
         foreach (var payload in package.Files)
         {
-            links.Add(Product.Feature, payload.Component);
+            var target = Product.Feature;
+            if (payload.Path.StartsWith(@"Pipelines\", StringComparison.OrdinalIgnoreCase))
+            {
+                target = $"OfflineRuntime{runtimeIndex / 1400}";
+                if (runtimeIndex++ % 1400 == 0)
+                    feature.Add(target, Product.Feature, null, null, 0, 1, Product.InstallFolder, 2);
+            }
+            links.Add(target, payload.Component);
             components.Add(payload.Component, payload.ComponentCode, payload.Directory, 256, null, payload.Id);
             file.Add(payload.Id, payload.Component, payload.Name, payload.Size, payload.Version, payload.Language,
                 512, payload.Sequence);

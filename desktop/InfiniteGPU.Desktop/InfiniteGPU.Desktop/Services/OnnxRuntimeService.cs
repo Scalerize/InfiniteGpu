@@ -66,6 +66,7 @@ namespace InfiniteGPU.Desktop.Services
 #endif
             if (requireAccelerator && device.Kind == DeviceKind.Cpu)
                 throw new NotSupportedException("The reserved accelerator is unavailable.");
+            device = device with { Threads = settings.SharingThreads };
             return await _sessions.ExecuteAsync(model, inputs, taskId, verifiedHash, device, memoryBudgetBytes, cancellationToken)
                 .ConfigureAwait(false);
 #else
@@ -82,7 +83,7 @@ namespace InfiniteGPU.Desktop.Services
 
         private readonly Training.TrainingWorkerPool _trainingPool = new(
             TimeSpan.FromSeconds(settings.SessionIdleSeconds), (long)settings.MaxSessionModelMiB * 1048576,
-            TimeSpan.FromSeconds(settings.TransferSeconds), settings.MaxArtifactMiB * WindowsWorkerJob.MiB);
+            TimeSpan.FromSeconds(settings.TransferSeconds), settings.MaxArtifactMiB * WindowsWorkerJob.MiB, () => settings.SharingMemoryBytes);
 
         public void ReleaseCachedSession()
         {
@@ -129,7 +130,7 @@ namespace InfiniteGPU.Desktop.Services
                 new OnnxInferenceOutput("updated_weights", "byte[]", [result.Checkpoint.Length], result.Checkpoint),
                 new OnnxInferenceOutput("training_steps", "int64", [1], new[] { result.Report.BatchCount }),
                 new OnnxInferenceOutput("training_report", "json", null, result.Report)
-            });
+            }) { ComputeSeconds = result.ComputeSeconds, WorkingBytes = result.WorkingBytes };
         }
 
         public Task<Training.TrainingCheckpoint> AggregateTrainingCheckpointsAsync(

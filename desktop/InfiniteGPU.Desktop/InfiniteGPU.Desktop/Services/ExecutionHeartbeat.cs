@@ -53,6 +53,8 @@ public sealed class LanguageNodeSettings
 
 public sealed class ExecutionSettings
 {
+    internal long SharingMemoryBytes { get; set; } = long.MaxValue;
+    internal int SharingThreads { get; set; } = 2;
     public LanguageNodeSettings Language { get; set; } = new();
     public int HeartbeatSeconds { get; set; }
     public int RetrySeconds { get; set; }

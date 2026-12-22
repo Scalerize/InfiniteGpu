@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Google.Protobuf;
 using Onnx;
@@ -9,6 +10,47 @@ using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Partitioning;
 
 namespace InfiniteGPU.Desktop.Services;
+
+public sealed record OnnxSignature(
+    [property: JsonPropertyName("inputs")] IReadOnlyList<OnnxPort> Inputs,
+    [property: JsonPropertyName("outputs")] IReadOnlyList<OnnxPort> Outputs);
+
+public sealed record OnnxPort(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("dataType"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DataType,
+    [property: JsonPropertyName("shape"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? Shape)
+{
+    // Keep metadata representable both by the browser and the model-inspection API.
+    internal const int MaxRank = 16;
+    internal const long MaxSafeDimension = 9_007_199_254_740_991L;
+
+    internal static string? ElementName(int type) => (TensorProto.Types.DataType)type switch
+    {
+        TensorProto.Types.DataType.Undefined => null,
+        TensorProto.Types.DataType.Float => "float32",
+        TensorProto.Types.DataType.Double => "float64",
+        var element => Enum.GetName(element)?.ToLowerInvariant()
+    };
+
+    internal static OnnxPort From(ValueInfoProto value)
+    {
+        var type = value.Type;
+        var dense = type?.TensorType;
+        var sparse = type?.SparseTensorType;
+        var element = ElementName(dense?.ElemType ?? sparse?.ElemType ?? 0);
+        var dimensions = (dense?.Shape ?? sparse?.Shape)?.Dim;
+        if (dimensions == null || dimensions.Count > MaxRank)
+            return new OnnxPort(value.Name, element, null);
+        var shape = new long[dimensions.Count];
+        for (var i = 0; i < shape.Length; i++)
+        {
+            var dim = dimensions[i];
+            if (dim.DimValue > MaxSafeDimension) return new OnnxPort(value.Name, element, null);
+            shape[i] = dim.HasDimValue && dim.DimValue >= 0 ? dim.DimValue : -1;
+        }
+        return new OnnxPort(value.Name, element, shape);
+    }
+}
 
 public class OnnxParsingService
 {
@@ -78,27 +120,21 @@ public class OnnxParsingService
         return model;
     }
 
-    public object GetInputOutputNames(ModelProto model)
+    public OnnxSignature GetInputOutputNames(ModelProto model)
     {
         ArgumentNullException.ThrowIfNull(model);
         var graph = model.Graph ?? throw new InvalidOperationException("Missing ONNX graph.");
         var weights = new HashSet<string>(graph.Initializer.Select(t => t.Name), StringComparer.Ordinal);
         foreach (var sparse in graph.SparseInitializer)
             if (sparse.Values != null) weights.Add(sparse.Values.Name);
-        return Names(graph.Input.Select(v => v.Name).Where(name => name.Length > 0 && !weights.Contains(name)),
-            graph.Output.Select(v => v.Name).Where(name => name.Length > 0));
+        return new OnnxSignature(
+            graph.Input.Where(v => v.Name.Length > 0 && !weights.Contains(v.Name)).Select(OnnxPort.From).ToArray(),
+            graph.Output.Where(v => v.Name.Length > 0).Select(OnnxPort.From).ToArray());
     }
 
-    public object GetInputOutputNames(string path, CancellationToken token = default)
+    public OnnxSignature GetInputOutputNames(string path, CancellationToken token = default)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32768, FileOptions.RandomAccess);
-        var (inputs, outputs) = new OnnxSignatureReader(stream, token).Read();
-        return Names(inputs, outputs);
+        return new OnnxSignatureReader(stream, token).Read();
     }
-
-    private static object Names(IEnumerable<string> inputs, IEnumerable<string> outputs) => new
-    {
-        inputs = inputs.Select(name => new { name }).ToArray(),
-        outputs = outputs.Select(name => new { name }).ToArray()
-    };
 }

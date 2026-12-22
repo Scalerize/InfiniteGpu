@@ -1,0 +1,50 @@
+{
+  "cases": [
+    {
+      "model": "sentence-transformers/all-MiniLM-L6-v2",
+      "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+      "pipeline": "sentence-similarity",
+      "inputs": {"text": "A car.", "other": "A car."},
+      "expect": [{"path": ["result", "score"], "above": 0.99}]
+    },
+    {
+      "model": "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
+      "revision": "714eb0fa89d2f80546fda750413ed43d93601a13",
+      "pipeline": "text-classification",
+      "inputs": {"text": "I love this project."},
+      "expect": [{"path": ["result", 0, "label"], "equals": "POSITIVE"}]
+    },
+    {
+      "model": "google/vit-base-patch16-224",
+      "revision": "3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3",
+      "pipeline": "image-classification",
+      "inputs": {"image": {"$file": "image"}}
+    },
+    {
+      "model": "kakao-enterprise/vits-ljs",
+      "revision": "3bcb8321394f671bd948ebf0d086d694dda95464",
+      "pipeline": "text-to-audio",
+      "inputs": {"text": "Hello, welcome to the test."}
+    },
+    {
+      "model": "openai/whisper-tiny",
+      "revision": "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
+      "pipeline": "automatic-speech-recognition",
+      "inputs": {"audio": {"$file": "audio"}}
+    },
+    {
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "pipeline": "text-generation",
+      "inputs": {"prompt": "The capital of France is"},
+      "expect": [{"path": ["text"], "contains": "Paris"}]
+    },
+    {
+      "model": "HuggingFaceTB/SmolVLM-256M-Instruct",
+      "revision": "d039ab0d4b9311b617e8ffec1d06c8464364aeb3",
+      "pipeline": "image-text-to-text",
+      "inputs": {"image": {"$file": "image"}, "prompt": "What color is the image?"},
+      "expect": [{"path": ["text"], "contains": "red"}]
+    }
+  ]
+}

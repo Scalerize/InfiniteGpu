@@ -11,7 +11,7 @@ namespace InfiniteGPU.Desktop.Services.Training;
 /// entire dataset. A concurrent assignment never waits for the cached process or shares its native session.
 /// </summary>
 internal sealed class TrainingWorkerPool(TimeSpan idleTime, long modelByteLimit, TimeSpan? transferTimeout = null,
-    long artifactByteLimit = 0) : IDisposable
+    long artifactByteLimit = 0, Func<long>? memoryLimit = null) : IDisposable
 {
     internal long ArtifactByteLimit { get; } = artifactByteLimit > 0 ? Math.Min(artifactByteLimit, Array.MaxLength) : Array.MaxLength;
     private readonly TimeSpan _idleTime = idleTime;
@@ -80,7 +80,7 @@ internal sealed class TrainingWorkerPool(TimeSpan idleTime, long modelByteLimit,
             token.ThrowIfCancellationRequested();
             if (child is null)
             {
-                child = new TrainingProcess(_transferTimeout);
+                child = new TrainingProcess(_transferTimeout, memoryLimit?.Invoke() ?? long.MaxValue);
                 Interlocked.Increment(ref _starts);
             }
 

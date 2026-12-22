@@ -112,5 +112,5 @@ export function useDesktopUpdate(installed: string) {
 
   const version = state.version ?? (required ? requiredDesktopVersion : undefined);
   const visible = version != null && (state.sequence >= 0 || disconnected);
-  return { state, version, visible, pending, action, disconnected };
+  return { state, version, visible, pending, action, disconnected, required };
 }

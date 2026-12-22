@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
@@ -5,6 +6,8 @@ using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Backend.Features.Subtasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace InfiniteGPU.ExecutionTests;
 
@@ -15,13 +18,27 @@ internal sealed partial class BrokerScenarios
     private const int Waves = 5;
     private const int SimulatedWorkMs = 250;
 
+    // TestDatabase retries transient SQL errors. An eventual success can hide a deadlock, so
+    // count every failed attempt on the host as well as checking its final HTTP response.
+    private sealed class AdmissionTrace : DbCommandInterceptor
+    {
+        internal int Deadlocks;
+
+        public override Task CommandFailedAsync(DbCommand command, CommandErrorEventData data, CancellationToken ct = default)
+        {
+            if (data.Exception is SqlException { Number: 1205 }) Interlocked.Increment(ref Deadlocks);
+            return Task.CompletedTask;
+        }
+    }
+
     // A real loopback Kestrel / SQL Server orchestration run. The meters time admission through
     // response delivery, including a fixed delay instead of a native model and remote network.
     internal async Task AdmissionLoadAsync()
     {
         _devices = Enumerable.Range(0, Burst).Select(_ => Guid.NewGuid()).ToArray();
         await SeedApiAsync();
-        await using var app = await HostAsync(CompletionLimits(Sessions), completions: true);
+        var trace = new AdmissionTrace();
+        await using var app = await HostAsync(CompletionLimits(Sessions), completions: true, trace: trace);
         using var http = new HttpClient(new SocketsHttpHandler
         {
             AllowAutoRedirect = false, UseProxy = false, MaxResponseDrainSize = 0
@@ -29,6 +46,7 @@ internal sealed partial class BrokerScenarios
         try
         {
             await AdmissionWaveAsync(app, http, -1, [], []);
+            Require(trace.Deadlocks == 0, $"Warmup encountered {trace.Deadlocks} SQL deadlocks.");
             var admission = new List<double>();
             var completion = new List<double>();
             long bytesBefore = GC.GetTotalAllocatedBytes();
@@ -37,12 +55,14 @@ internal sealed partial class BrokerScenarios
                 await AdmissionWaveAsync(app, http, wave, admission, completion);
             var elapsed = timer.Elapsed.TotalSeconds;
             var bytes = GC.GetTotalAllocatedBytes() - bytesBefore;
+            Require(trace.Deadlocks == 0, $"Admission workload encountered {trace.Deadlocks} SQL deadlocks.");
             static double Percentile(List<double> values, double p) =>
                 values.Order().ElementAt((int)Math.Ceiling(p * values.Count) - 1);
             Console.WriteLine($"PASS {Waves} x {Burst} API jobs on {Sessions} WebSocket sessions with {SimulatedWorkMs} ms simulated work. " +
                 $"{Waves * Burst / elapsed:F2} jobs/s, admission p50/p95 {Percentile(admission, .5):F0}/{Percentile(admission, .95):F0} ms, " +
                 $"end-to-end p50/p95 {Percentile(completion, .5):F0}/{Percentile(completion, .95):F0} ms, " +
-                $"process allocations {bytes / 1048576d:F1} MiB including the harness.");
+                $"{trace.Deadlocks} SQL deadlocks, process allocations {bytes / 1048576d:F1} MiB including the harness.");
+            await CheckPaymentsAsync(inspectPlans: true);
         }
         finally { await app.StopAsync(CancellationToken.None); }
     }

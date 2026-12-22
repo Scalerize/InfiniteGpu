@@ -3,7 +3,8 @@ import { type FormEvent, useId, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 
 import { DialogShell } from '../../../shared/components/DialogShell';
-import { ApiBindings } from './request/ApiBindings';
+import { Link } from 'react-router-dom';
+import { textButton } from './request/formStyles';
 
 interface UserProfileUpdateDialogProps {
   open: boolean;
@@ -111,7 +112,7 @@ export const UserProfileUpdateDialog = ({
               <p className="truncate text-sm font-semibold text-slate-700 dark:text-slate-200" title={displayName}>{displayName}</p>
             </div>
           </div>
-          <ApiBindings profile />
+          <Link className={textButton} to="/api-access?tab=keys" onClick={onDismiss}>Manage API keys</Link>
         </fieldset>
         {failed && <Message variant="danger">
           Couldn’t save your profile. Check your connection and try again.

@@ -32,8 +32,18 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
         return (await PrepareAsync(request, owner, ct)).Plan;
     }
 
-    public async Task<TaskDto> CreateAsync(LanguageTaskRequest request, string owner, CancellationToken ct) =>
-        (await AdmitAsync(request, owner, null, ct)).Job;
+    public async Task<TaskDto> CreateAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
+    {
+        if (request.MaxTrainingSteps == null && request.QuoteId == null && request.MaxCostUsd == null)
+            return (await AdmitAsync(request, owner, null, ct)).Job;
+        if (request.Type != TaskType.Train || request.MaxTrainingSteps == null || request.MaxCostUsd is not > 0
+            || string.IsNullOrEmpty(request.QuoteId))
+            throw new ArgumentException("Supply the accepted training limit, price and quote.");
+        // Reissuing an identical quote must not create another training run.
+        var fingerprint = System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(request with { QuoteId = null }, LanguageStore.Json));
+        return (await AdmitAsync(request, owner, Convert.ToHexString(fingerprint), ct)).Job;
+    }
 
     internal async Task<(TaskDto Job, bool Replayed)> AdmitAsync(LanguageTaskRequest request, string owner,
         string? submissionSha256, CancellationToken ct)
@@ -117,6 +127,7 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
             request.Precision is not ("auto" or "float32" or "bfloat16") ||
             !training && (request.DatasetBytes != 0 || request.SequencesPerStep != 1) ||
             training && (request.Epochs < 1 || request.Epochs > _limits.MaxTrainingSteps ||
+                request.MaxTrainingSteps < request.Epochs || request.MaxTrainingSteps > _limits.MaxTrainingSteps ||
                 request.AdapterRank < 1 || request.AdapterRank > _limits.MaxAdapterRank ||
                 !double.IsFinite(request.LearningRate) || request.LearningRate is <= 0 or > 1) ||
             !training && (request.MaxNewTokens < 1 || request.MaxNewTokens > _limits.MaxNewTokens))
@@ -235,7 +246,8 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
             work.WeightBytes == 2 ? "bfloat16" : "float32");
         var job = new ClusterJob(request.TaskId, model, work, parts.Select(p => p.Layers).ToArray(),
             training ? 0 : request.MaxNewTokens, training ? request.Epochs : 0, training ? request.LearningRate : 0,
-            _limits.MaxTrainingSteps, _limits.FrameBytes, request.ResumeFromTaskId.HasValue,
+            training ? request.MaxTrainingSteps ?? _limits.MaxTrainingSteps : _limits.MaxTrainingSteps,
+            _limits.FrameBytes, request.ResumeFromTaskId.HasValue,
             request.SequencesPerStep, request.JsonLines, request.DatasetBytes, sequenceCount);
         return new(plan, job, parts.Select(p => Guid.TryParse(p.Worker, out var guid) ? guid : (Guid?)null).ToArray());
     }

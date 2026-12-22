@@ -31,6 +31,9 @@ public sealed class WorkerRegistry(
     {
         if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(identifier) || identifier.Length > 128 ||
             string.IsNullOrWhiteSpace(connectionId) || connectionId.Length > 128 ||
+            capabilities.MinimumGrossHourly is < 0 or > 10000 ||
+            capabilities.PipelineRuntime?.Length > 48 ||
+            capabilities.SupportsPipelines && string.IsNullOrWhiteSpace(capabilities.PipelineRuntime) ||
             capabilities.ProtocolVersion < 2 || capabilities.AvailableRamBytes <= 0 ||
             capabilities.TotalRamBytes < capabilities.AvailableRamBytes ||
             !ValidMetric(capabilities.MemoryBandwidthGBps) || capabilities.MemoryBandwidthGBps > 10000 ||
@@ -110,6 +113,9 @@ public sealed class WorkerRegistry(
                     .SetProperty(d => d.ProtocolVersion, worker.ProtocolVersion)
                     .SetProperty(d => d.SupportsLanguage, worker.SupportsLanguage)
                     .SetProperty(d => d.LanguageMemoryBytes, worker.LanguageMemoryBytes)
+                    .SetProperty(d => d.MinimumGrossHourly, worker.MinimumGrossHourly)
+                    .SetProperty(d => d.SupportsPipelines, worker.SupportsPipelines)
+                    .SetProperty(d => d.PipelineRuntime, worker.PipelineRuntime)
                     .SetProperty(d => d.LanguageCacheBytes, worker.LanguageCacheBytes)
                     .SetProperty(d => d.MemoryBandwidthGBps, worker.MemoryBandwidthGBps)
                     .SetProperty(d => d.TotalRamBytes, worker.TotalRamBytes)
@@ -149,6 +155,8 @@ public sealed class WorkerRegistry(
             LastConnectedAtUtc = now, LastSeenAtUtc = now, IsConnected = true, ProtocolVersion = input.ProtocolVersion,
             SupportsLanguage = input.SupportsLanguage,
             LanguageMemoryBytes = input.SupportsLanguage ? Math.Min(input.TotalRamBytes, input.LanguageMemoryBytes) : 0,
+            MinimumGrossHourly = input.MinimumGrossHourly, SupportsPipelines = input.SupportsPipelines,
+            PipelineRuntime = input.PipelineRuntime,
             LanguageCacheBytes = input.SupportsLanguage ? input.LanguageCacheBytes : 0,
             MemoryBandwidthGBps = input.MemoryBandwidthGBps,
             CapabilitiesMeasuredAtUtc = now, TotalRamBytes = input.TotalRamBytes,

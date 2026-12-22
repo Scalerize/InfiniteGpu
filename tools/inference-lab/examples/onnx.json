@@ -1,0 +1,13 @@
+{
+  "cases": [
+    {
+      "onnx": "identity",
+      "signature": {
+        "inputs": [{"name": "x", "kind": "json", "dataType": "float32", "shape": [1, 2]}],
+        "outputs": [{"name": "y", "kind": "json", "dataType": "float32", "shape": [1, 2]}]
+      },
+      "inputs": {"x": [[1.0, 2.0]]},
+      "expect": [{"path": ["y"], "equals": [[1.0, 2.0]]}]
+    }
+  ]
+}

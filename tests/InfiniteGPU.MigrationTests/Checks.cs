@@ -30,7 +30,8 @@ internal static class Checks
                     (N'ExecutionLeases', N'IX_ExecutionLeases_SubtaskId'),
                     (N'Payments', N'IX_Payments_StripeId'),
                     (N'Settlements', N'IX_Settlements_StripeTransferId'),
-                    (N'Settlements', N'IX_Settlements_FundingTransferId')
+                    (N'Settlements', N'IX_Settlements_FundingTransferId'),
+                    (N'NewsletterRegistrations', N'IX_NewsletterRegistrations_InitialContactId')
                 ) AS expected(tableName, indexName)
                 EXCEPT
                 SELECT OBJECT_NAME(object_id), name FROM sys.indexes
@@ -38,8 +39,41 @@ internal static class Checks
             ) THROW 51508, 'One or more filtered unique indexes are missing.', 1;
             IF COL_LENGTH('dbo.Tasks', 'SubmissionSha256') <> 128
                 THROW 51509, 'Unexpected task fingerprint width.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.NewsletterRegistrations')
+                AND name = N'IX_NewsletterRegistrations_NextAttemptUtc_UserId'
+                AND has_filter = 1 AND is_disabled = 0)
+                THROW 51510, 'The filtered registration queue index is missing.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.NewsletterRegistrations)
+                THROW 51511, 'Migration queued historical accounts for the newsletter.', 1;
             """;
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task NewsletterAsync(LocalCatalog db, CancellationToken ct)
+    {
+        await using var connection = await db.ConnectAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            DECLARE @now datetime2 = SYSUTCDATETIME();
+            INSERT dbo.NewsletterRegistrations
+                (UserId, CreatedUtc, ConsentUtc, Attempts, NextAttemptUtc, LeaseId, SucceededUtc, InitialContactId)
+            VALUES (N'legacy-provider', @now, @now, 2, DATEADD(second, 90, @now), NEWID(), NULL, NULL),
+                   (N'legacy-requester', @now, NULL, 1, NULL, NULL, @now, NEWID());
+            """;
+        Require(await command.ExecuteNonQueryAsync(ct) == 2);
+
+        command.CommandText = """
+            UPDATE dbo.NewsletterRegistrations
+            SET InitialContactId = (SELECT InitialContactId FROM dbo.NewsletterRegistrations WHERE UserId = N'legacy-requester')
+            WHERE UserId = N'legacy-provider';
+            """;
+        try
+        {
+            await command.ExecuteNonQueryAsync(ct);
+            throw new InvalidOperationException("Two registrations acquired the same initial contact.");
+        }
+        catch (SqlException ex) when (ex.Number is 2601 or 2627 &&
+            ex.Message.Contains("IX_NewsletterRegistrations_InitialContactId", StringComparison.Ordinal)) { }
     }
 
     internal static async Task IndexEnforcementAsync(LocalCatalog db, CancellationToken ct)

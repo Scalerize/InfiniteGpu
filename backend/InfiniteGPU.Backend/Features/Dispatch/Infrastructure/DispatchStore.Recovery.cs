@@ -1,3 +1,5 @@
+using InfiniteGPU.Backend.Data;
+using Subtask = InfiniteGPU.Backend.Data.Entities.Subtask;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +20,7 @@ public sealed partial class DispatchStore
         await ReleaseAsync(lease, Now, ct);
         var retry = !settlementRefused && work.Attempts < _limits.MaxAttempts;
         var terminalReason = settlementRefused ? reason : "A required worker exhausted its retry budget";
+        Dictionary<Guid, Guid> replacements;
         if (work.Cooperative)
         {
             var group = await DispatchQueries.CollectAsync(
@@ -30,15 +33,17 @@ public sealed partial class DispatchStore
                 retry = false;
                 terminalReason = reason = "The worker stopped after delivering partial output";
             }
-            await FailRowsAsync(group.Select(x => x.SubtaskId).ToArray(), retry, reason, now, null, ct);
+            var ids = group.Select(x => x.SubtaskId).ToArray();
+            replacements = await FailRowsAsync(ids, retry, reason, now, null, ct,
+                settlementRefused ? [] : ids.Where(id => id != lease.SubtaskId).ToHashSet(), settlementRefused);
         }
         else
-            await FailRowsAsync([lease.SubtaskId], retry, reason, now, work.Version, ct);
+            replacements = await FailRowsAsync([lease.SubtaskId], retry, reason, now, work.Version, ct, [], settlementRefused);
 
         if (!retry && (!work.Api || work.Cooperative))
             await StopTasksAsync([work.TaskId], null, terminalReason, now, ct);
 
-        var row = await LoadAsync(lease.SubtaskId, ct);
+        var row = await LoadAsync(replacements.GetValueOrDefault(lease.SubtaskId, lease.SubtaskId), ct);
         return new Failure(row.Attach(), row.Siblings, retry, row.Parent.Status == TaskState.Failed, reason);
     }
 
@@ -82,6 +87,7 @@ public sealed partial class DispatchStore
                 .ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct);
         }
 
+        var interrupted = new HashSet<Guid>();
         var groups = expired.Where(x => x.CooperativeSize > 0).ToDictionary(x => x.TaskId);
         if (groups.Count != 0)
         {
@@ -96,6 +102,8 @@ public sealed partial class DispatchStore
                 // A competing sweep might already have reassigned this exact task to a fresh cohort.
                 if (!group.Any(m => m.SubtaskId == seed.SubtaskId && m.Expired)) return null;
                 var attempts = group.Max(m => m.Attempts);
+                foreach (var member in group)
+                    if (!member.Expired) interrupted.Add(member.SubtaskId);
                 singles.AddRange(group.Select(m => seed with { SubtaskId = m.SubtaskId, Attempts = attempts }));
             }
             await RevokeGroupLeasesAsync(tasks, now, ct);
@@ -111,30 +119,97 @@ public sealed partial class DispatchStore
             x.Attempts < _limits.MaxAttempts).Select(x => x.SubtaskId).ToHashSet();
 
         const string reason = "The worker stopped reporting progress";
-        await FailRowsAsync(retry.ToArray(), true, reason, now, null, ct);
-        await FailRowsAsync(ids.Where(x => !retry.Contains(x)).ToArray(), false, reason, now, null, ct);
+        var replacements = await FailRowsAsync(retry.ToArray(), true, reason, now, null, ct, interrupted);
+        await FailRowsAsync(ids.Where(x => !retry.Contains(x)).ToArray(), false, reason, now, null, ct, interrupted);
         if (stopped.Count > 0) await StopTasksAsync(stopped.ToArray(), null, reason, now, ct);
 
-        var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, ids), ct);
+        foreach (var (oldId, newId) in replacements)
+            if (retry.Remove(oldId)) retry.Add(newId);
+        var current = ids.Select(id => replacements.GetValueOrDefault(id, id)).ToArray();
+        var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, current), ct);
         return rows.Select(row => new Failure(row.Attach(), row.Siblings,
             retry.Contains(row.Work.Id), row.Parent.Status == TaskState.Failed, reason)).ToArray();
     }
 
-    private async Task FailRowsAsync(Guid[] ids, bool retry, string reason,
-        DateTime now, byte[]? version, CancellationToken ct)
+    private sealed record NextJob(Guid OldId, Subtask Job);
+    private static readonly Func<AppDbContext, Guid[], IAsyncEnumerable<NextJob>> ReplacementJobs =
+        EF.CompileAsyncQuery((AppDbContext d, Guid[] ids) =>
+            d.Subtasks.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => ids.Contains(s.Id) && s.ReplacedById != null)
+                .Select(s => new NextJob(s.Id, new Subtask
+                {
+                    Id = s.ReplacedById!.Value, TaskId = s.TaskId, PreviousDeviceId = s.DeviceId,
+                    PriorAttempts = s.PriorAttempts + 1, Pipeline = s.Pipeline, BatchGroupId = s.BatchGroupId,
+                    Cooperative = s.Cooperative, ExecutionStageId = s.ExecutionStageId, ShardIndex = s.ShardIndex,
+                    ShardCount = s.ShardCount, ClientRequestId = s.ClientRequestId, RequiredRamBytes = s.RequiredRamBytes,
+                    RequiredVideoMemoryBytes = s.RequiredVideoMemoryBytes, RequiredDiskBytes = s.RequiredDiskBytes,
+                    RequiredComputeTops = s.RequiredComputeTops, RequiredNetworkMbps = s.RequiredNetworkMbps,
+                    RequiresGpu = s.RequiresGpu, RequiresNpu = s.RequiresNpu, ResourceSafetyFactor = s.ResourceSafetyFactor,
+                    Params = s.Params, ExecutionSpecJson = s.ExecutionSpecJson, OnnxModelBlobUri = s.OnnxModelBlobUri
+                })));
+
+    private async Task<Dictionary<Guid, Guid>> FailRowsAsync(Guid[] ids, bool retry, string reason,
+        DateTime now, byte[]? version, CancellationToken ct, HashSet<Guid> interrupted, bool settlementRefused = false)
     {
-        if (ids.Length == 0) return;
+        if (ids.Length == 0) return [];
+        // A cooperative retry stops every rank. Only the workers that signalled a failure
+        // or lost their own heartbeat are the source of the incident.
+        const string peerReason = "Interrupted because another worker stopped";
+        var peers = interrupted.ToArray();
+        void Record(Guid id, string eventType)
+        {
+            if (interrupted.Contains(id)) Append(id, "interrupted", peerReason, now);
+            else Append(id, settlementRefused ? "settlement-refused" : eventType, reason, now);
+        }
         var jobs = db.Subtasks.Where(s => ids.Contains(s.Id) &&
             (s.Status == SubtaskStatus.Executing || s.Status == SubtaskStatus.Assigned) &&
             !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null));
         jobs = version is null
             ? jobs.Where(s => s.Cooperative || s.NextHeartbeatDueAtUtc == null || s.NextHeartbeatDueAtUtc <= now)
             : jobs.Where(s => s.RowVersion == version);
+        var replacements = new Dictionary<Guid, Guid>();
+        if (retry)
+        {
+            // Keep the worker, lease, outputs and timeline on their original row. Only the logical
+            // work description moves to the pending attempt. NEWID is evaluated once per SQL row.
+            var changed = await jobs.Where(s => s.Task.PricingJson != null).ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.Status, SubtaskStatus.Failed)
+                .SetProperty(s => s.ReplacedById, s => Guid.NewGuid())
+                .SetProperty(s => s.FailureReason, s => peers.Contains(s.Id) ? peerReason : reason).SetProperty(s => s.FailedAtUtc, now)
+                .SetProperty(s => s.NextHeartbeatDueAtUtc, (DateTime?)null)
+                .SetProperty(s => s.RequiresReassignment, false)
+                .SetProperty(s => s.ExecutionStateJson, """{"phase":"replaced"}"""), ct);
+            if (changed > 0)
+            {
+                var next = await ReplacementJobs(db, ids).ToArrayAsync(ct);
+                Expect(next.Length, changed);
+                foreach (var (oldId, job) in next)
+                {
+                    replacements.Add(oldId, job.Id);
+                    job.CreatedAt = now;
+                    job.RequiresReassignment = true;
+                    job.ReassignmentRequestedAtUtc = now;
+                    job.ExecutionStateJson = """{"phase":"pending","message":"Waiting for a new worker"}""";
+                    db.Subtasks.Add(job);
+                    Record(oldId, "replaced");
+                    Append(job.Id, "reassignment-requested", "Waiting for a new worker", now);
+                }
+                await db.SaveChangesAsync(ct);
+                var remap = from item in db.TaskItems
+                            join old in db.Subtasks.IgnoreQueryFilters() on item.ResultSubtaskId equals old.Id
+                            where ids.Contains(old.Id) && old.ReplacedById != null && item.TaskId == old.TaskId
+                            select new { Item = item, Old = old };
+                var mapped = await remap.ExecuteUpdateAsync(setters => setters
+                    .SetProperty(r => r.Item.ResultSubtaskId, r => r.Old.ReplacedById), ct);
+                if (mapped < 0) throw new ReservationConflictException();
+                if (changed == ids.Length) return replacements;
+            }
+        }
         var phase = retry ? """{"phase":"pending","message":"Waiting for a new worker"}""" : """{"phase":"failed"}""";
         Expect(await jobs.ExecuteUpdateAsync(setters =>
         {
             setters.SetProperty(s => s.Status, retry ? SubtaskStatus.Pending : SubtaskStatus.Failed)
-                .SetProperty(s => s.FailureReason, reason)
+                .SetProperty(s => s.FailureReason, s => peers.Contains(s.Id) ? peerReason : reason)
                 .SetProperty(s => s.FailedAtUtc, now)
                 .SetProperty(s => s.LastCommandAtUtc, now)
                 .SetProperty(s => s.NextHeartbeatDueAtUtc, (DateTime?)null)
@@ -147,10 +222,11 @@ public sealed partial class DispatchStore
                     .SetProperty(s => s.StartedAt, (DateTime?)null)
                     .SetProperty(s => s.Progress, 0)
                     .SetProperty(s => s.ReassignmentRequestedAtUtc, now);
-        }, ct), ids.Length);
+        }, ct), ids.Length - replacements.Count);
 
         foreach (var id in ids)
-            Append(id, retry ? "reassignment-requested" : "failure", reason, now);
+            if (!replacements.ContainsKey(id)) Record(id, retry ? "reassignment-requested" : "failure");
+        return replacements;
     }
 
     internal async Task<string?> StopTasksAsync(Guid[] tasks, string? requester, string reason,

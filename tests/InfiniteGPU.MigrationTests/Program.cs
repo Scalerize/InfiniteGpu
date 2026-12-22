@@ -16,6 +16,7 @@ if (args is ["--script", var destination])
 if (args.Length != 0) throw new ArgumentException("Expected no arguments or --script <new-file>.");
 await PreserveAsync(false, ct);
 await PreserveAsync(true, ct);
+await PreserveTemplatesAsync(ct);
 await ConflictScenarios.RunAsync(script, ct);
 Console.WriteLine("All migration scenarios passed. Only disposable SQL Server LocalDB catalogues were used.");
 
@@ -36,7 +37,7 @@ async Task PreserveAsync(bool august, CancellationToken cancellation)
     else await ApplyScriptAsync(db, script, cancellation);
     var after = await DataSnapshot.ReadAsync(db, cancellation);
     before.Validate(after);
-    await CheckHistoryAsync(db, count, 13, cancellation);
+    await CheckHistoryAsync(db, count, ReleaseCount, cancellation);
     await seed.CheckCredentialsAsync(db, cancellation);
     await Checks.ReleaseAsync(db, cancellation);
     await Checks.IndexEnforcementAsync(db, cancellation);
@@ -44,7 +45,36 @@ async Task PreserveAsync(bool august, CancellationToken cancellation)
     await ApplyScriptAsync(db, script, cancellation);
     await MigrateAsync(db, Release, cancellation);
     after.Validate(await DataSnapshot.ReadAsync(db, cancellation), exact: true);
-    await CheckHistoryAsync(db, count, 13, cancellation);
+    await CheckHistoryAsync(db, count, ReleaseCount, cancellation);
     Console.WriteLine($"OK {original}: {before.Tables} populated tables, {before.Rows} rows, {before.Cells} cells unchanged, " +
         "password verified, API key and balances preserved, indexes and repeat runs checked.");
+}
+
+async Task PreserveTemplatesAsync(CancellationToken cancellation)
+{
+    await using var db = new LocalCatalog();
+    await db.CreateAsync(cancellation);
+    await MigrateAsync(db, August, cancellation);
+    var seed = new Seed();
+    await seed.LoadAsync(db, true, cancellation);
+    await MigrateAsync(db, Templates, cancellation);
+    await CheckHistoryAsync(db, 12, 14, cancellation);
+    var before = await DataSnapshot.ReadAsync(db, cancellation);
+
+    await ApplyScriptAsync(db, script, cancellation);
+    var after = await DataSnapshot.ReadAsync(db, cancellation);
+    before.Validate(after);
+    Require(after.Tables == before.Tables + 1 && after.Cells == before.Cells && after.Rows == before.Rows);
+    await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);
+    await seed.CheckCredentialsAsync(db, cancellation);
+    await Checks.ReleaseAsync(db, cancellation);
+    await Checks.NewsletterAsync(db, cancellation);
+
+    var pending = await DataSnapshot.ReadAsync(db, cancellation);
+    await ApplyScriptAsync(db, script, cancellation);
+    await MigrateAsync(db, Release, cancellation);
+    pending.Validate(await DataSnapshot.ReadAsync(db, cancellation), exact: true);
+    await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);
+    Console.WriteLine($"OK {Templates} -> {Release}. No enrollment of existing accounts. " +
+        "Pending registrations, suppressed contacts and consent preserved on replay.");
 }

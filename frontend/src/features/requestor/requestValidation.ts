@@ -64,6 +64,8 @@ function validateLanguage(text: LanguageDraft, mode: Mode) {
     return;
   }
   if (!integer(text.epochs, 1, 10000)) return "Choose between 1 and 10,000 epochs.";
+  if (!integer(text.maxTrainingSteps, Number(text.epochs), 10000))
+    return "Set a training step limit of at least one step per epoch and no more than 10,000 steps.";
   if (!integer(text.adapterRank, 1, 64)) return "Choose a LoRA rank between 1 and 64.";
   if (!integer(text.sequencesPerStep, 1, 32)) return "Choose between 1 and 32 sequences per step.";
   if (!(Number(text.learningRate) > 0 && Number(text.learningRate) <= 1))
@@ -115,8 +117,8 @@ function validateNames(rows: { tensorName: string }[], maximum: number) {
 }
 
 function validateSources(rows: TensorSource[], training: boolean, viaApi = false) {
-  if (viaApi) return;
   for (const row of rows) {
+    if (viaApi && !row.fixed) continue;
     if (training || row.payloadType === "Binary") {
       const fileError = checkFile(row.file, row.tensorName, training ? formats.training : inferenceFormats);
       if (fileError) return fileError;
@@ -140,6 +142,7 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
   const training = mode === "training";
   if (step === 1) {
     if (draft.name.length > 256) return "Shorten the name to 256 characters.";
+    if (source === "onnx" && !training && !onnx.model && draft.inference.storedModel && onnx.fillBindingsViaApi) return;
     return source === "language" ? validateModel(language) : validateOnnxModel(onnx, mode);
   }
   if (source === "language") return validateLanguage(language, mode);

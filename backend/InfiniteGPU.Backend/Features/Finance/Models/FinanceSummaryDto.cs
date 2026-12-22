@@ -17,7 +17,7 @@ public sealed record FinanceSummaryDto(
     IReadOnlyList<FinanceLedgerEntryDto> LedgerEntries,
     UserInfoDto UserInfo,
     decimal WithdrawableBalance,
-    int MinimumSettlementUsd);
+    int MinimumSettlementUsd, decimal ReservedUsd = 0m, decimal AvailableBalance = 0m);
 
 public sealed record UserInfoDto(string? Country, bool HasConnectedAccount);
 

@@ -1,3 +1,7 @@
+using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Domain;
+using Microsoft.Extensions.Options;
 using System.Linq.Expressions;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
@@ -14,7 +18,8 @@ using Subtask = InfiniteGPU.Backend.Data.Entities.Subtask;
 
 namespace InfiniteGPU.Backend.Features.Language.Infrastructure;
 
-public sealed class LanguageStore(AppDbContext db, TimeProvider time)
+public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<RateCard>? pricing = null, RunContext? scope = null,
+    ITrainingPrices? trainingPrices = null)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
 
@@ -76,7 +81,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time)
                     l.Subtask.ShardIndex, l.Subtask.ShardCount, l.Subtask.ExecutionSpecJson,
                     l.Subtask.ShardIndex == 0 ? l.Subtask.Params : "", l.SubtaskId, l.Id, l.DeviceId, l.ProviderUserId,
                     l.Device.LastConnectionId!, l.Device.TotalRamBytes, l.AcquiredAtUtc), l.ExpiresAtUtc, l.Subtask.Task.Type,
-                    l.Subtask.Task.SubmissionSha256 != null)));
+                    l.Subtask.Task.Type == TaskType.Inference && l.Subtask.Task.SubmissionSha256 != null)));
 
     private static readonly Func<AppDbContext, Guid, string, IAsyncEnumerable<AdapterRow>> Checkpoints =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner) =>
@@ -84,7 +89,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time)
                     s.Task.Type == TaskType.Train && s.Cooperative && s.Status == SubtaskStatus.Completed)
                 .OrderBy(s => s.ShardIndex).Select(s => new AdapterRow(s.ShardIndex, s.ShardCount, s.Id, s.ExecutionSpecJson, s.ResultsJson,
                     s.ExecutionLeases.Where(l => l.ReleasedAtUtc != null && l.DeviceId == s.DeviceId && l.ProviderUserId == s.AssignedProviderId)
-                        .OrderByDescending(l => l.AcquiredAtUtc).ThenByDescending(l => l.ReleasedAtUtc)
+                        .OrderByDescending(l => l.AcquiredAtUtc).ThenByDescending(l => l.ReleasedAtUtc).ThenByDescending(l => l.Id)
                         .Select(l => (Guid?)l.Id).FirstOrDefault())));
 
     internal async Task<WorkerProfile[]> CandidatesAsync(string owner, string prefix, int count, int ageMinutes,
@@ -226,8 +231,28 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time)
                 ExecutionSpecJson = JsonSerializer.Serialize(spec, Json)
             });
         }
-        db.Tasks.Add(task);
-        await db.SaveChangesAsync(ct);
+        var rates = pricing?.Value ?? new RateCard();
+        var price = command.Type switch
+        {
+            TaskType.Train when command.MaxTrainingSteps is { } limit =>
+                (trainingPrices ?? throw new AdmissionException(503, "Training prices unavailable."))
+                    .Accept(user, command.TaskId, "language", limit, task.RequiredRamBytes, command.QuoteId, command.MaxCostUsd),
+            TaskType.Train => rates.Compute(Math.Max(1, job.Epochs), task.RequiredRamBytes, 0, false, false, true),
+            _ => rates.Tokens(checked(job.Workload.ContextTokens * job.SequenceCount),
+                checked(job.MaxNewTokens * job.SequenceCount), task.RequiredRamBytes)
+        };
+        var leader = task.Subtasks.Single(s => s.ShardIndex == 0).Id;
+        if (job.SequenceCount > 1)
+            task.Items = Enumerable.Range(0, job.SequenceCount)
+                .Select(i => new Data.Entities.TaskItem { TaskId = task.Id, Position = i, ResultSubtaskId = leader }).ToList();
+        try
+        {
+            await RunAdmission.SaveAsync(db, task, price, scope, ct);
+        }
+        catch (AdmissionException e) when (e.Status == 402 && scope?.KeyId == null && scope?.Ceiling == null)
+        {
+            throw new Application.InsufficientFundsException();
+        }
         return task;
     }
 }

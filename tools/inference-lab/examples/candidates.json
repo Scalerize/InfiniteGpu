@@ -1,0 +1,53 @@
+{
+  "cases": [
+    {
+      "model": "facebook/bart-large-mnli",
+      "revision": "d7645e127eaf1aefc7862fd59a17a5aa8558b8ce",
+      "pipeline": "zero-shot-classification",
+      "inputs": {"text": "The orchestra performed a symphony.", "labels": ["music", "sports"]},
+      "expect": [{"path": ["result", "labels", 0], "equals": "music"}]
+    },
+    {
+      "model": "distilbert/distilbert-base-cased-distilled-squad",
+      "revision": "564e9b582944a57a3e586bbb98fd6f0a4118db7f",
+      "pipeline": "question-answering",
+      "inputs": {"question": "What is the capital of France?", "context": "Paris is the capital of France."},
+      "expect": [{"path": ["result", "answer"], "equals": "Paris"}]
+    },
+    {
+      "model": "google/siglip-base-patch16-224",
+      "revision": "7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed",
+      "pipeline": "zero-shot-image-classification",
+      "inputs": {"image": {"$file": "image"}, "labels": ["red", "blue"]},
+      "expect": [{"path": ["result", 0, "label"], "equals": "red"}]
+    },
+    {
+      "model": "hustvl/yolos-tiny",
+      "revision": "95a90f3c189fbfca3bcfc6d7315b9e84d95dc2de",
+      "pipeline": "object-detection",
+      "inputs": {"image": {"$file": "clock"}},
+      "expect": [{"path": ["result", 0, "label"], "equals": "clock"}]
+    },
+    {
+      "model": "google/flan-t5-small",
+      "revision": "0fc9ddf78a1e988dac52e2dac162b0ede4fd74ab",
+      "pipeline": "text2text-generation",
+      "inputs": {"text": "Translate to French: Thank you."},
+      "expect": [{"path": ["text"], "equals": "Merci."}]
+    },
+    {
+      "model": "MIT/ast-finetuned-audioset-10-10-0.4593",
+      "revision": "f826b80d28226b62986cc218e5cec390b1096902",
+      "pipeline": "audio-classification",
+      "inputs": {"audio": {"$file": "speech"}},
+      "expect": [{"path": ["result", 0, "label"], "equals": "Speech"}]
+    },
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "pipeline": "image-text-to-text",
+      "inputs": {"image": {"$file": "image"}, "prompt": "What color is this image? Answer with one word."},
+      "options": {"maxNewTokens": 16}
+    }
+  ]
+}

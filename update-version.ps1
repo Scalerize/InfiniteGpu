@@ -84,6 +84,11 @@ if ($msiLinks.Count -ne 1 -or $msiLinks[0].Value -cnotmatch $downloadField) {
     throw 'Expected one active Windows MSI download link in landing/index.html.'
 }
 Set-InfiniteReleaseField $landing $downloadField $full
+$schemaField = '<span itemprop="softwareVersion">(?<value>[0-9]+(?:\.[0-9]+){3})</span>'
+if ([regex]::Matches($markup, $schemaField).Count -ne 1) {
+    throw 'Expected one active softwareVersion in landing/index.html.'
+}
+Set-InfiniteReleaseField $landing $schemaField $full
 $changed = @($documents | Where-Object { $_.Original -cne $_.Text })
 if ($Check) {
     if ($changed.Count -gt 0) { throw "Release versions disagree. Check $($changed.Path -join ', ')." }

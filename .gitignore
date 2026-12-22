@@ -96,7 +96,6 @@ __queuestorage__/
 *.dmp
 *.etl
 
-# Local-only documentation and email templates
 docs/
 emails/
 

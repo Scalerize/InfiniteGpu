@@ -23,12 +23,21 @@ public sealed class ModelCacheService
     private readonly SemaphoreSlim[] _stripes = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private readonly string _directory;
     private readonly int _limit;
-    private readonly long _capacity;
+    private long _capacity;
     private readonly long _maxFile;
     private bool _ready;
     private long _access;
     private long _revision;
     internal long Revision => Interlocked.Read(ref _revision);
+
+    internal void UseBudget(int mebibytes)
+    {
+        lock (_gate)
+        {
+            _capacity = checked(mebibytes * 1048576L);
+            Evict(0, null);
+        }
+    }
 
     public ModelCacheService(ExecutionSettings settings)
         : this(settings, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

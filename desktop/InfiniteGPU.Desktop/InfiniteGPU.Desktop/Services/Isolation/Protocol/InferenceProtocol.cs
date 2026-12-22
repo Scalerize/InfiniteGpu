@@ -14,7 +14,7 @@ internal enum DeviceKind : byte { Cpu, Gpu, Npu }
 
 /// <summary>Identifiers come exclusively from the local inventory, never the task or a model.</summary>
 internal readonly record struct WorkerDevice(DeviceKind Kind, bool Required = false, int Index = -1,
-    long Luid = 0, uint Vendor = 0, uint Hardware = 0, string? Provider = null)
+    long Luid = 0, uint Vendor = 0, uint Hardware = 0, string? Provider = null, int Threads = 2)
 {
     internal static readonly WorkerDevice Cpu = new(DeviceKind.Cpu);
 }
@@ -23,7 +23,7 @@ internal readonly record struct InferenceBudget(long GraphBytes, int TensorBytes
 
 internal static class InferenceProtocol
 {
-    private const uint Magic = 0x314e4749; // IGN1
+    private const uint Magic = 0x324e4749; // IGN2
     internal const byte Execute = 1;
     internal const byte ReplaceModel = 2;
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -38,6 +38,7 @@ internal static class InferenceProtocol
         writer.Write(device.Vendor);
         writer.Write(device.Hardware);
         WriteText(writer, device.Provider ?? string.Empty);
+        writer.Write(device.Threads);
         writer.Write(budget.GraphBytes);
         writer.Write(budget.TensorBytes);
         writer.Write(model.Length);
@@ -50,7 +51,8 @@ internal static class InferenceProtocol
     {
         if (reader.ReadUInt32() != Magic) throw Invalid();
         var device = new WorkerDevice((DeviceKind)reader.ReadByte(), reader.ReadBoolean(), reader.ReadInt32(),
-            reader.ReadInt64(), reader.ReadUInt32(), reader.ReadUInt32(), ReadText(reader, 128));
+            reader.ReadInt64(), reader.ReadUInt32(), reader.ReadUInt32(), ReadText(reader, 128), reader.ReadInt32());
+        if (device.Threads is < 1 or > 1024) throw Invalid();
         if (device.Kind switch
         {
             DeviceKind.Cpu => device.Required,

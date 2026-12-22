@@ -25,6 +25,7 @@ internal static class UpdateChecks
         var directory = Directory.CreateTempSubdirectory("InfiniteGPU-Updater-");
         try
         {
+            UpdateCompletionChecks.Run(directory.FullName);
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var fixture = new Fixture(key);
             using var http = new HttpClient(fixture);
@@ -105,11 +106,11 @@ internal static class UpdateChecks
             Require(received.Any(s => s.Phase == "verifying" && s.Received == package.Size), "Missing validation status.");
             static Task<bool> No() => Task.FromResult(false);
             static Task<bool> Yes() => Task.FromResult(true);
-            await updates.OpenAsync(1, _ => No(), Yes, ct);
-            var busy = await updates.OpenAsync(1, _ => Yes(), No, ct);
-            Require(policy.Opened == 0 && busy.Error == "busy", "Consent or active job guard.");
+            Require(policy.Opened == 0, "Downloading alone must not open the installer.");
+            var busy = await updates.OpenAsync(1, No, ct);
+            Require(policy.Opened == 0 && busy.Error == "busy", "Active job guard.");
             await File.WriteAllBytesAsync(cached.File.Path, new byte[package.Size], ct);
-            var refused = await updates.OpenAsync(1, _ => Yes(), Yes, ct);
+            var refused = await updates.OpenAsync(1, Yes, ct);
             Require(refused.Phase == "error" && policy.Opened == 0, "File was changed before launch.");
             var fresh = await manager.FetchAsync((_, _, _) => { }, ct) ?? throw new InvalidOperationException();
             Require(fresh.File.Path != cached.File.Path, "Modified file overwritten.");
@@ -206,10 +207,10 @@ internal static class UpdateChecks
         }, previousFailure: true);
         updates.Start(automatic: true);
         Require((await ready.Task.WaitAsync(ct)).Error == "install", "Rollback not surfaced.");
-        var busy = await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(false), ct);
+        var busy = await updates.OpenAsync(1, () => Task.FromResult(false), ct);
         Require(busy.Error == "busy" && started == 0, "Restart interrupted a running job.");
-        var opening = await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(true), ct);
-        await updates.OpenAsync(1, _ => Task.FromResult(true), () => Task.FromResult(true), ct);
+        var opening = await updates.OpenAsync(1, () => Task.FromResult(true), ct);
+        await updates.OpenAsync(1, () => Task.FromResult(true), ct);
         Require(opening.Phase == "opened" && started == 1 && policy.Opened == 1, "Duplicate installer or unsafe fallback.");
         Console.WriteLine("PASS failure recovery, busy refusal, locked package and exactly one restart handoff.");
     }

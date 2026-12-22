@@ -2,8 +2,12 @@ import { apiRequest } from '../../../shared/utils/apiClient';
 import { DesktopBridge } from '../../../shared/services/DesktopBridge';
 import { getAuthUser } from '../../auth/stores/authStore';
 
+export const paymentMode = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith('pk_live_') ? 'live' : 'test';
+
 export interface FinanceSummary {
   balance: number;
+  availableBalance?: number;
+  reservedUsd?: number;
   totalCredits: number;
   totalDebits: number;
   creditsLast24Hours: number;
@@ -85,7 +89,7 @@ export async function processTopUp(userId: string, amount: number, confirm: (sec
   let receipt = await apiRequest<PaymentReceipt>('/api/finance/topup', {
     method: 'POST',
     headers: {
-      'X-InfiniteGPU-Stripe-Mode': import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith('pk_live_') ? 'live' : 'test',
+      'X-InfiniteGPU-Stripe-Mode': paymentMode,
     },
     body: request.body,
   });

@@ -1,19 +1,21 @@
 using System.Data;
-using System.Security.Cryptography;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Auth.Commands;
 using InfiniteGPU.Backend.Features.Auth.Domain;
 using InfiniteGPU.Backend.Features.Auth.Models;
+using InfiniteGPU.Backend.Features.Newsletter.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using ApiKey = InfiniteGPU.Backend.Data.Entities.ApiKey;
+using Microsoft.Extensions.Options;
 using ApplicationUser = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
+using NewsletterRegistration = InfiniteGPU.Backend.Data.Entities.NewsletterRegistration;
 
 namespace InfiniteGPU.Backend.Features.Auth.Infrastructure;
 
 internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> users,
-    SignInManager<ApplicationUser> signIn, UnknownAccountCheck unknown, TimeProvider time)
+    SignInManager<ApplicationUser> signIn, UnknownAccountCheck unknown, TimeProvider time,
+    IOptions<NewsletterOptions> newsletter)
 {
     internal async Task<AuthIdentity?> LoginAsync(LoginCommand command, CancellationToken ct)
     {
@@ -45,15 +47,17 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
                 {
                     Id = userId, Email = command.Email.Trim(), UserName = command.UserName.Trim(), IsActive = true
                 };
-                var value = $"pk-{user.Id[..8]}-{RandomNumberGenerator.GetHexString(32, lowercase: true)}";
-                user.ApiKeys.Add(new ApiKey
+                if (newsletter.Value.Enabled)
                 {
-                    Id = Guid.NewGuid(), UserId = user.Id, Prefix = value[..16], Key = value,
-                    Description = "Default requestor key", CreatedAtUtc = time.GetUtcNow().UtcDateTime
-                });
-
-                // Identity validates the unique normalized email within this transaction. Its EF store
-                // persists the new user and the related initial API key in the same SaveChanges.
+                    // Identity saves this dependent with the new user, including on transaction retries.
+                    var now = time.GetUtcNow().UtcDateTime;
+                    user.NewsletterRegistration = new NewsletterRegistration
+                    {
+                        UserId = userId, CreatedUtc = now, NextAttemptUtc = now,
+                        ConsentUtc = command.SubscribeToNewsletter ? now : null
+                    };
+                }
+                // Programmatic credentials are created explicitly after the user signs in.
                 var result = await users.CreateAsync(user, command.Password);
                 if (!result.Succeeded) return null;
                 await tx.CommitAsync(token);

@@ -16,6 +16,7 @@ const sizes = [
   ["-narrow", 320, 640, "dark"],
 ];
 const button = (page, name) => page.getByRole("button", { name, exact: true });
+const dialogSizes = [...sizes, ["-landscape", 700, 420, "light"], ["-landscape-dark", 700, 420, "dark"]];
 
 async function danger(page) {
   const alert = page.getByRole("alert").first();
@@ -45,6 +46,15 @@ async function capture(page, name, variants = sizes) {
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const overflow = [];
+      if (innerWidth < 768) {
+        for (const dialog of document.querySelectorAll(".ig-dialog")) {
+          const box = dialog.getBoundingClientRect();
+          if (!box.width || !box.height) continue;
+          if (Math.abs(box.left) > 1 || Math.abs(box.top) > 1 ||
+              Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1)
+            overflow.push({ tag: "mobile-dialog", width: innerWidth, height: innerHeight, box: box.toJSON() });
+        }
+      }
       const targets = document.querySelectorAll("main, [role=dialog], form, nav, section, article, button, input, select, table");
       for (const node of targets) {
         const box = node.getBoundingClientRect();
@@ -120,6 +130,47 @@ try {
       }
     }, null);
   }
+  for (const [subscribe, size] of [[false, sizes[3]], [true, sizes[0]]]) {
+    await scenario("/auth/register", async (page, state) => {
+      await resize(page, size);
+      const choice = page.getByRole("checkbox", { name: /Email me about new models/i });
+      await choice.waitFor();
+      assert.equal(await choice.isChecked(), false);
+      assert.equal(await choice.evaluate(input => input.required), false);
+      assert.match(await page.locator("#newsletter-hint").innerText(), /optional.*unsubscribe anytime/i);
+      const fits = await choice.evaluate(input => {
+        const label = input.labels[0];
+        const box = label.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.height >= 44 && label.scrollWidth <= label.clientWidth + 1;
+      });
+      assert.ok(fits, "The whole newsletter choice should be a readable touch target");
+      await page.getByLabel("Username").fill(" Casey ");
+      await page.getByLabel("Email address").fill("CASEY@example.test");
+      await page.getByLabel("Password", { exact: true }).fill("test".repeat(5));
+      const confirm = page.getByLabel("Confirm password");
+      await confirm.fill("test".repeat(5));
+      await confirm.press("Tab");
+      assert.equal(await choice.evaluate(input => document.activeElement === input), true);
+      const submit = button(page, "Create account");
+      if (subscribe) {
+        await choice.press("Space");
+        assert.equal(await choice.isChecked(), true);
+        state.rejectRegistration = true;
+        await submit.click();
+        await danger(page);
+        assert.equal(await choice.isChecked(), true, "A failed registration must retain the choice");
+        await page.locator("#newsletter-label").click();
+        assert.equal(await choice.isChecked(), false);
+        await choice.check();
+      }
+      await submit.click();
+      await page.waitForURL(url => url.pathname === "/");
+      await page.waitForFunction(() => window.fixtureRuntime.authenticated.includes(true));
+      assert.deepEqual(state.newsletterChoices, subscribe ? [true, true] : [false]);
+      assert.equal(state.allRequests.includes("/api/newsletter/subscribe"), false);
+      assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("subscribeToNewsletter")), false);
+    }, null);
+  }
   await scenario("/", async page => {
     await page.getByText("8 cores").waitFor();
     await button(page, "Share this PC").waitFor();
@@ -136,7 +187,7 @@ try {
     await capture(page, "themes", [sizes[0]]);
     await page.getByRole("menuitem", { name: "Update profile" }).click();
     await page.getByLabel("First name").waitFor();
-    await capture(page, "profile");
+    await capture(page, "profile", dialogSizes);
     await page.evaluate(() => {
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
         async writeText(value) {
@@ -148,22 +199,36 @@ try {
         },
       } });
     });
-    await button(page, "Copy API key").click();
+    await page.getByRole("link", { name: "Manage API keys" }).click();
+    await button(page, "Create API key").click();
+    await page.getByLabel("Key name").fill("Test integration");
+    await button(page, "Create key").click();
+    await button(page, "Copy key").click();
     await danger(page);
-    await capture(page, "api-key-error", [sizes[0], sizes[1]]);
-    await button(page, "Copy API key").click();
-    await button(page, "Key copied").waitFor();
+    await capture(page, "api-key-error", dialogSizes);
+    await button(page, "Copy key").click();
+    await button(page, "Copied").waitFor();
     assert.ok(await page.evaluate(() => window.fixtureRuntime.copyOk));
+    await button(page, "Done").click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
     assert.doesNotMatch(await page.content(), /offline-synthetic-copy-only/);
     await capture(page, "api-key", [sizes[0]]);
   });
   await scenario("/finance", async (page, state) => {
     await button(page, "Top Up").waitFor();
+    const balance = page.getByRole("region", { name: "Available balance" });
+    const earnings = page.getByRole("region", { name: "Eligible for withdrawal" });
+    await balance.getByText("$125.25", { exact: true }).waitFor();
+    await balance.getByText("$137.25", { exact: true }).waitFor();
+    await balance.getByText("$12.00", { exact: true }).waitFor();
+    await earnings.getByText("$61.25", { exact: true }).waitFor();
+    await page.getByText(/-\$0\.000000000001$/).waitFor();
+    await page.getByText(/-\$2\.000000000001$/).waitFor();
     await capture(page, "finance");
     await button(page, "Top Up").click();
     await page.getByRole("dialog").getByText("Card information").waitFor();
     await page.getByLabel("Offline card component").waitFor();
-    await capture(page, "topup");
+    await capture(page, "topup", dialogSizes);
     const cardTone = () => page.getByLabel("Offline card component").evaluate(node => getComputedStyle(node).color);
     const lightTone = await cardTone();
     await resize(page, sizes[1]);
@@ -174,9 +239,10 @@ try {
     await resize(page, sizes[0]);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.ok(await button(page, "Top Up").evaluate(node => document.activeElement === node));
     await button(page, "New Settlement").click();
     await page.getByRole("dialog").getByRole("combobox").selectOption("US");
-    await capture(page, "country");
+    await capture(page, "country", dialogSizes);
     state.failConnect = true;
     await button(page, "Continue to Stripe").click();
     await danger(page);
@@ -184,13 +250,39 @@ try {
     state.failConnect = false;
     await button(page, "Continue to Stripe").click();
     await button(page, "Withdraw").waitFor();
-    await capture(page, "withdraw");
+    await capture(page, "withdraw", dialogSizes);
     assert.ok(await page.getByRole("dialog").evaluate(node => node.contains(document.activeElement)));
+    const amount = page.getByRole("dialog").getByRole("spinbutton");
+    assert.equal(await amount.getAttribute("max"), "61.25");
+    await amount.fill("61.26");
+    assert.ok(await button(page, "Withdraw").isDisabled());
+    await amount.fill("61.25");
+    assert.ok(await button(page, "Withdraw").isEnabled());
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.ok(await button(page, "New Settlement").evaluate(node => document.activeElement === node));
     assert.equal(await page.getByRole("checkbox").count(), 0);
     assert.ok(await button(page, "Top Up").isEnabled());
     assert.equal(state.allRequests.some(request => /topup|settlement/i.test(request)), false);
+    state.financeSummary = { availableBalance: 0, reservedUsd: 137.25, withdrawableBalance: 0,
+      ledgerEntries: [], nextPayout: { amount: 4.50 } };
+    await page.reload();
+    await balance.getByText("$0.00", { exact: true }).waitFor();
+    await earnings.getByText("$4.50", { exact: true }).waitFor();
+    await page.getByText("No transactions yet.").waitFor();
+    assert.ok(await button(page, "Top Up").isEnabled());
+    assert.ok(await button(page, "New Settlement").isDisabled());
+    state.financeSummary = { balance: 0.000000000005, reservedUsd: 0.000000000002,
+      availableBalance: 0.000000000003, withdrawableBalance: 0 };
+    await page.reload();
+    await balance.getByText("$0.000000000003", { exact: true }).waitFor();
+    await balance.getByText("$0.000000000002", { exact: true }).waitFor();
+    await capture(page, "finance-tiny", [sizes[1], sizes[3]]);
+    state.financeSummary = { reservedUsd: undefined, availableBalance: undefined };
+    await page.reload();
+    await balance.getByText("$137.25", { exact: true }).first().waitFor();
+    await balance.getByText("$0.00", { exact: true }).waitFor();
+    assert.ok(await button(page, "New Settlement").isEnabled());
     state.failSummary = true;
     await page.reload();
     await danger(page);

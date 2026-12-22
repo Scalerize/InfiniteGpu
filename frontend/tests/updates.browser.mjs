@@ -6,6 +6,8 @@ const button = (parent, name) => parent.getByRole("button", { name, exact: true 
 export async function checkBackgroundUpdates(browser, files, required, shot) {
   const future = required.split(".").map((part, i) => i === 2 ? Number(part) + 1 : part).join(".");
   const desktop = { version: required, targetVersion: future, native: true, background: true };
+  const official = `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${required}-x64.msi`;
+  const installer = bar => bar.getByRole("link", { name: `Download MSI ${required}`, exact: true });
 
   async function run(release, check, path = "/auth/login") {
     const { page, context, state } = await mockedDesktop(browser, files, null, path, false, release);
@@ -59,14 +61,124 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     await page.evaluate(() => { window.fixtureRuntime.openUpdate = { phase: "ready", error: "install" }; });
     await restart.click();
     await bar.getByRole("alert").getByText(/couldn’t finish the update/).waitFor();
+    assert.equal(await bar.getByRole("link").count(), 0, "Never offer the version already installed");
     await fits();
     await shot(page, "background-install-error");
     await page.evaluate(() => { window.fixtureRuntime.openUpdate = { phase: "opened" }; });
     await restart.click();
     await bar.getByText("Restarting InfiniteGPU…", { exact: true }).waitFor();
     assert.equal(await restart.count(), 0);
+    assert.equal(await installer(bar).count(), 0);
     assert.deepEqual(await methods(), ["updates:status", "updates:open", "updates:open"]);
   });
+
+  const untrusted = "https://untrusted.invalid/installer.msi";
+  await run({ version: "1.1.2.0", targetVersion: required, native: true, background: true,
+    updateStatus: { sequence: 7, phase: "ready", version: required, downloadUrl: untrusted } },
+    async ({ page, bar, methods, fits, frame, event }) => {
+      await page.getByRole("textbox").first().waitFor();
+      await bar.getByText("Quit InfiniteGPU from the system tray, then run the MSI.").waitFor();
+      const link = installer(bar);
+      assert.equal(await button(bar, "Restart to update").count(), 0);
+      assert.equal(await button(bar, "Open installer").count(), 0);
+      assert.equal(await link.getAttribute("href"), official);
+      assert.equal(await link.getAttribute("target"), "_blank");
+      assert.match(await link.getAttribute("rel"), /noopener/);
+      assert.match(await link.getAttribute("rel"), /noreferrer/);
+      assert.doesNotMatch(await bar.innerHTML(), /untrusted\.invalid/);
+      await fits();
+      await shot(page, "download-manual");
+
+      // Intercept the new window at context level, including its very first request.
+      let request;
+      const context = page.context();
+      await context.route(official, route => {
+        request = route.request();
+        return route.fulfill({ contentType: "text/html", body: "<title>Offline MSI link</title>" });
+      });
+      const [popup] = await Promise.all([context.waitForEvent("page", { timeout: 7500 }), link.click()]);
+      await popup.waitForLoadState("domcontentloaded");
+      assert.equal(await popup.title(), "Offline MSI link");
+      assert.equal(await popup.evaluate(() => window.opener), null);
+      assert.equal(request.method(), "GET");
+      assert.equal(request.url(), official);
+      assert.equal(request.headers().referer, undefined);
+      assert.equal(request.headers().authorization, undefined);
+      await popup.close();
+
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true, value: { writeText: async value => { window.fixtureRuntime.copiedUrl = value; } },
+        });
+      });
+      await button(bar, "Copy link").click();
+      await button(bar, "Link copied").waitFor();
+      assert.equal(await page.evaluate(() => window.fixtureRuntime.copiedUrl), official);
+      await page.setViewportSize({ width: 320, height: 600 });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await frame();
+      await fits();
+      assert.ok(await link.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
+      assert.ok(await bar.evaluate(node => [...node.querySelectorAll("div")].every(box => box.scrollWidth <= box.clientWidth + 1)));
+      await shot(page, "download-manual-mobile");
+
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async () => { throw new DOMException("Denied", "NotAllowedError"); };
+      });
+      await button(bar, "Link copied").click();
+      const address = bar.getByRole("textbox", { name: "Download link" });
+      await address.waitFor();
+      assert.equal(await address.inputValue(), official);
+      assert.ok(await address.evaluate(field => field.readOnly && document.activeElement === field &&
+        field.selectionStart === 0 && field.selectionEnd === field.value.length));
+      assert.ok(await address.evaluate(field => field.scrollHeight <= field.clientHeight + 1 &&
+        field.scrollWidth <= field.clientWidth + 1 && field.getBoundingClientRect().bottom < innerHeight),
+        "Even when copying is denied, the entire official URL must remain visible");
+      await fits();
+      await shot(page, "download-manual-copy-denied");
+      assert.deepEqual(await methods(), ["updates:status"], "Manual actions must not start a native update");
+      await event({ sequence: 8, phase: "error", error: "install", downloadUrl: untrusted });
+      await frame();
+      assert.equal(await link.getAttribute("href"), official);
+      assert.equal(await button(bar, "Retry download").count(), 0);
+      await event({ sequence: 9, phase: "error", error: "install: " + untrusted });
+      await bar.getByRole("alert").waitFor();
+      assert.equal(await address.count(), 0);
+      assert.doesNotMatch(await bar.innerHTML(), /untrusted\.invalid/);
+      assert.equal(await bar.getByRole("link").count(), 0, "Only the known install error offers the pinned MSI");
+    });
+
+  for (const version of ["1.2.0.0", "1.2.1.0"]) {
+    await run({ ...desktop, version, targetVersion: required,
+      updateStatus: { sequence: 1, phase: "ready", version: required } },
+      async ({ page, bar, methods, event, fits, frame }) => {
+        await page.setViewportSize({ width: 320, height: 600 });
+        await bar.getByText("Install this update manually").waitFor();
+        await button(bar, "Copy link").waitFor();
+        assert.equal(await installer(bar).getAttribute("href"), official);
+        assert.equal(await button(bar, "Restart to update").count(), 0);
+        await fits();
+        await event({ sequence: 2, phase: "ready", version: future, error: "install", downloadUrl: untrusted });
+        await frame();
+        assert.equal(await installer(bar).getAttribute("href"), official);
+        assert.equal(await button(bar, "Restart to update").count(), 0);
+        assert.deepEqual(await methods(), ["updates:status"]);
+      });
+  }
+  await run({ version: "1.2.1.0", targetVersion: required, native: true, background: false,
+    updateStatus: { sequence: 1, phase: "ready", version: required } },
+    async ({ bar }) => {
+      await button(bar, "Open installer").waitFor();
+      assert.equal(await bar.getByRole("link").count(), 0, "The manual path only affects background updaters");
+    });
+  const later = future.split(".").map((part, i) => i === 2 ? Number(part) + 1 : part).join(".");
+  await run({ ...desktop, version: future, targetVersion: later,
+    updateStatus: { sequence: 1, phase: "ready", version: later, error: "install" } },
+    async ({ bar }) => {
+      await button(bar, "Restart to update").waitFor();
+      assert.equal(await bar.getByRole("link").count(), 0, "Never link to an earlier desktop release");
+    });
 
   const old = { version: "1.1.1.0", native: true, targetVersion: required };
   await run({ ...old, holdStatus: true, updateStatus: { sequence: 4, phase: "idle" } },
@@ -93,6 +205,12 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     await page.goBack();
     await button(bar, "Open installer").waitFor();
     assert.deepEqual(await methods(), ["updates:status"]);
+    await event({ sequence: 3, phase: "error", error: "install" });
+    await button(bar, "Retry download").waitFor();
+    assert.equal(await installer(bar).getAttribute("href"), official);
+    await button(bar, "Retry download").click();
+    await button(bar, "Cancel download").waitFor();
+    assert.equal(await installer(bar).count(), 0);
   });
 
   await run({ ...desktop, updateStatus: { sequence: 1, phase: "downloading", version: future } },

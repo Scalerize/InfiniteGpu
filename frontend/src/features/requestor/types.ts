@@ -89,6 +89,10 @@ export interface RequestorTaskDto {
   status: RequestorTaskStatus;
   partitionStatus?: RequestorPartitionCompilationStatus;
   estimatedCost: number;
+  viaApi?: boolean;
+  synthetic?: boolean;
+  templateId?: string;
+  templateVersion?: number;
   createdAt: string;
   updatedAt?: string | null;
   completedAt?: string | null;
@@ -179,7 +183,13 @@ export interface SubtaskDto {
   outputArtifacts: Array<OutputArtifactDto>;
 }
 
-export interface LanguageTaskRequest {
+export interface TrainingBudget {
+  maxTrainingSteps: number;
+  maxCostUsd: number;
+  quoteId: string;
+}
+
+export interface LanguageTaskRequest extends Partial<TrainingBudget> {
   taskId: string;
   precision?: "float32" | "bfloat16" | "auto";
   type: RequestorTaskType;
@@ -253,6 +263,7 @@ export interface Partitioning {
   targetStageMemoryBytes: number;
   requestedStageCount: number;
   microBatchCount: number;
+  warmReplicaCount?: number;
 }
 
 export interface DistributedTraining {

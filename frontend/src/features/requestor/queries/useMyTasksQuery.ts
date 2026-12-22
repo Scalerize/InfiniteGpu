@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/authStore";
-import { getMyTasks } from "../api";
+import { getMyTasks, getRequestTotals } from "../api";
 import type { RequestorTaskStatus } from "../types";
 import { flattenPages, nextPage, requestKeys } from "./pages";
 
@@ -19,3 +19,12 @@ export const useMyTasksQuery = (status?: RequestorTaskStatus) => {
 };
 
 export const invalidateMyTasksQueryKey = requestKeys.lists;
+
+export function useRequestTotals() {
+  const owner = useAuthStore(state => state.user?.id);
+  return useQuery({
+    queryKey: [...requestKeys.account(owner ?? ""), "summary"],
+    queryFn: ({ signal }) => getRequestTotals(signal), enabled: !!owner,
+    staleTime: 15_000, refetchInterval: 60_000, retry: 1,
+  });
+}

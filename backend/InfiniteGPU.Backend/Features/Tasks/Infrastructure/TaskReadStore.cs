@@ -21,19 +21,42 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
     private static readonly SemaphoreSlim RefreshSummary = new(1, 1);
     private sealed record Work(Subtask Job, decimal Debit);
 
+    // Sum posted debits independently of reservations and of the visible history page.
+    private static readonly Func<AppDbContext, string, DateTime, CancellationToken, Task<RequestTotalsDto?>> Totals =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, DateTime since, CancellationToken ct) =>
+            d.Users.Where(u => u.Id == owner && u.IsActive)
+                .Select(u => new RequestTotalsDto(
+                    d.Tasks.LongCount(t => t.UserId == u.Id && t.Status != TaskState.Completed &&
+                        t.Status != TaskState.Failed && (!t.FillBindingsViaApi || t.Subtasks.Any())),
+                    d.Tasks.LongCount(t => t.UserId == u.Id && t.CreatedAt >= since &&
+                        (!t.FillBindingsViaApi || t.Subtasks.Any())),
+                    d.Tasks.LongCount(t => t.UserId == u.Id && t.CreatedAt >= since && t.Status == TaskState.Completed &&
+                        (!t.FillBindingsViaApi || t.Subtasks.Any())),
+                    d.Withdrawals.Where(w => w.RequestorUserId == u.Id && w.Status == WithdrawalStatus.Settled)
+                        .Sum(w => w.Amount)))
+                .SingleOrDefault());
+
+    public Task<RequestTotalsDto?> TotalsAsync(string owner, CancellationToken ct) =>
+        Totals(db, owner, time.GetUtcNow().UtcDateTime.AddDays(-1), ct);
+
     // Keep LOBs and owned output collections off the history page. The debit ledger is authoritative.
     private static readonly Func<AppDbContext, string, TaskState?, int, int, IAsyncEnumerable<TaskDto>> Page =
         EF.CompileAsyncQuery((AppDbContext d, string owner, TaskState? status, int skip, int take) =>
-            d.Tasks.AsNoTracking().Where(t => t.UserId == owner && t.User.IsActive && (!status.HasValue || t.Status == status))
+            d.Tasks.AsNoTracking().Where(t => t.UserId == owner && t.User.IsActive &&
+                    (!t.FillBindingsViaApi || t.Subtasks.Any()) && (!status.HasValue || t.Status == status))
                 .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id).Skip(skip).Take(take)
                 .Select(t => new TaskDto
                 {
                     Id = t.Id, Name = t.Name, Type = t.Type, ModelUrl = t.OnnxModelBlobUri ?? "",
                     Status = t.Status, FillBindingsViaApi = t.FillBindingsViaApi, CreatedAt = t.CreatedAt,
+                    TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
+                    ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     CompletionPercent = t.CompletionPercent,
                     SubtasksCount = t.Subtasks.Count,
                     DurationSeconds = t.Subtasks.Sum(s => s.DurationSeconds) ?? 0,
-                    EstimatedCost = t.Withdrawals.Where(w => w.Status == WithdrawalStatus.Settled).Sum(w => w.Amount),
+                    EstimatedCost = t.PricingJson == null
+                        ? t.Withdrawals.Where(w => w.Status == WithdrawalStatus.Settled).Sum(w => w.Amount)
+                        : t.ChargedUsd ?? (t.Status == TaskState.Failed ? 0m : t.EstimatedCost),
                     Inference = t.FillBindingsViaApi ? new TaskDto.InferenceParametersDto
                     {
                         Bindings = t.InferenceBindings.Where(b => t.FillBindingsViaApi).OrderBy(b => b.TensorName)
@@ -51,8 +74,12 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     OptimizerModelUrl = t.OptimizerModelBlobUri, CheckpointUrl = t.CheckpointBlobUri,
                     EvalModelUrl = t.EvalModelBlobUri, FillBindingsViaApi = t.FillBindingsViaApi,
                     Status = t.Status, CreatedAt = t.CreatedAt, CompletionPercent = t.CompletionPercent,
+                    TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
+                    ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     SubtasksCount = t.Subtasks.Count, DurationSeconds = t.Subtasks.Sum(s => s.DurationSeconds) ?? 0,
-                    EstimatedCost = t.Withdrawals.Where(w => w.Status == WithdrawalStatus.Settled).Sum(w => w.Amount),
+                    EstimatedCost = t.PricingJson == null
+                        ? t.Withdrawals.Where(w => w.Status == WithdrawalStatus.Settled).Sum(w => w.Amount)
+                        : t.ChargedUsd ?? (t.Status == TaskState.Failed ? 0m : t.EstimatedCost),
                     Inference = t.Type == TaskType.Inference ? new TaskDto.InferenceParametersDto
                     {
                         Bindings = t.InferenceBindings.OrderBy(b => b.TensorName).ThenBy(b => b.Id)
@@ -71,7 +98,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
 
     private static readonly Func<AppDbContext, string, Guid, Guid?, int, int, IAsyncEnumerable<Work>> WorkPage =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id, Guid? work, int skip, int take) =>
-            d.Subtasks.AsNoTracking().Where(s => s.TaskId == id && (!work.HasValue || s.Id == work) && s.Task.UserId == owner && s.Task.User.IsActive)
+            d.Subtasks.IgnoreQueryFilters().AsNoTracking().Where(s => s.TaskId == id && (!work.HasValue || s.Id == work) && s.Task.UserId == owner && s.Task.User.IsActive)
                 .OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id).Skip(skip).Take(take)
                 .Select(s => new Work(new Subtask
                 {
@@ -91,7 +118,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
 
     private static readonly Func<AppDbContext, string, Guid, Guid, int, int, IAsyncEnumerable<SubtaskTimelineEvent>> Timeline =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id, Guid work, int skip, int take) =>
-            d.SubtaskTimelineEvents.AsNoTracking().Where(e => e.SubtaskId == work && e.Subtask.TaskId == id &&
+            d.SubtaskTimelineEvents.IgnoreQueryFilters().AsNoTracking().Where(e => e.SubtaskId == work && e.Subtask.TaskId == id &&
                 e.Subtask.Task.UserId == owner && e.Subtask.Task.User.IsActive)
                 .OrderByDescending(e => e.CreatedAtUtc).ThenByDescending(e => e.Id).Skip(skip).Take(take));
 

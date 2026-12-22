@@ -69,10 +69,10 @@ public sealed class TaskArtifactStorage : IDisposable
         }
     }
 
-    internal async Task ConfirmAsync(ArtifactAddress key, string owner, Guid lease, long expectedBytes, CancellationToken ct)
+    internal async Task ConfirmAsync(ArtifactAddress key, string owner, Guid lease, long? expectedBytes, CancellationToken ct)
     {
         var properties = await Resolve(key, owner, lease).GetPropertiesAsync(cancellationToken: ct);
-        if (properties.Value.ContentLength != expectedBytes || expectedBytes <= 0)
+        if (properties.Value.ContentLength <= 0 || expectedBytes.HasValue && properties.Value.ContentLength != expectedBytes.Value)
             throw new InvalidDataException("A provider artifact is missing or incomplete.");
     }
 

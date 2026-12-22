@@ -46,12 +46,16 @@ internal sealed partial class BrokerScenarios
         database.Clock.Advance(121);
         var restored = await scheduler.RecoverExpiredAsync(_ct);
         Require(restored.Count == 2 && restored.All(r => r.WasReassigned));
-        database.Clock.Advance(database.Options.Value.SweepSeconds + 1);
+        // During the cooldown each rank must move to the other PC. Preserve the old assignments
+        // and leases for the final SQL audit, including rows hidden by the active plan filter.
+        _previousAttempts.Add(old.Job.TaskId, old.Leases);
         var grants = await scheduler.ReserveBatchAsync(old.Leases.Select(l => l.DeviceId).ToArray(), _ct);
         Require(grants.Count == 2 && grants.All(g => g.Subtask.TaskId == old.Job.TaskId));
         var leases = grants.OrderBy(g => g.Subtask.ShardIndex).Select(g => new WorkerLease(g.Subtask.Id,
             g.LeaseId, g.Subtask.DeviceId!.Value, g.Subtask.AssignedProviderId!, g.ConnectionId)).ToArray();
         var next = old with { Leases = leases };
+        Require(leases.Zip(old.Leases).All(pair => pair.First.DeviceId != pair.Second.DeviceId &&
+            pair.First.SubtaskId != pair.Second.SubtaskId && pair.First.LeaseId != pair.Second.LeaseId));
         await using var session = await TicketsAsync(app, next);
         await StartAsync(session, next);
         var broker = app.Services.GetRequiredService<ExecutionBroker>();

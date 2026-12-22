@@ -23,6 +23,10 @@ public class Device
 
     public int ProtocolVersion { get; set; }
 
+    public bool SupportsPipelines { get; set; }
+    [MaxLength(48)] public string? PipelineRuntime { get; set; }
+    [Column(TypeName = "decimal(18,6)")] public decimal MinimumGrossHourly { get; set; }
+
     public bool SupportsLanguage { get; set; }
     public long LanguageMemoryBytes { get; set; }
     public long LanguageCacheBytes { get; set; }

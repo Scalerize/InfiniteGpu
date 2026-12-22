@@ -1,12 +1,14 @@
 using System.Security.Claims;
 using FluentValidation;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Tasks.Application;
 using InfiniteGPU.Backend.Features.Tasks.Handlers;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Contracts.Models;
 using TaskStatusEnum = InfiniteGPU.Contracts.Models.TaskStatus;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http.HttpResults;
 using InfiniteGPU.Backend.Shared.Services;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Endpoints;
@@ -47,6 +49,9 @@ public static class TaskEndpoints
         group.MapGet("/my-tasks", GetMyTasksAsync)
             .WithName("GetMyTasks");
 
+        group.MapGet("/my-tasks/summary", GetRequestTotalsAsync)
+            .WithName("GetRequestTotals");
+
         group.MapGet("/{id:guid}", GetTaskByIdAsync)
             .WithName("GetTaskById");
 
@@ -62,6 +67,15 @@ public static class TaskEndpoints
         group.MapPost("/{id:guid}/cancel", CancelTaskAsync)
             .WithName("CancelTask")
             .RequireAuthorization();
+    }
+
+    private static async Task<Results<Ok<RequestTotalsDto>, UnauthorizedHttpResult>> GetRequestTotalsAsync(
+        ClaimsPrincipal principal, ITaskHistory history, CancellationToken ct)
+    {
+        var owner = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(owner)) return TypedResults.Unauthorized();
+        var totals = await history.TotalsAsync(owner, ct);
+        return totals == null ? TypedResults.Unauthorized() : TypedResults.Ok(totals);
     }
 
     private static async Task<IResult> CreateTaskAsync(
@@ -112,6 +126,7 @@ public static class TaskEndpoints
         }
         catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
         catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+        catch (AdmissionException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
         catch (SubmissionConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
         catch (InsufficientFundsException ex)
         {

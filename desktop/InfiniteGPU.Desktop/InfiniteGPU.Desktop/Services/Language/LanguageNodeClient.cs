@@ -35,6 +35,7 @@ public sealed class LanguageNodeClient
     private readonly TransferMetrics? _transfers;
     private readonly Lazy<double> _bandwidth = new(MeasureBandwidth);
     public bool Enabled => _limits.Enabled && File.Exists(_binary);
+    internal int Threads => _budget.Threads;
     public long CacheBytes => _budget.CacheMiB * 1048576L;
     public long MemoryBytes => _budget.MemoryMiB * 1048576L;
     public double BandwidthGBps => _bandwidth.Value;
@@ -62,11 +63,17 @@ public sealed class LanguageNodeClient
 
     internal void UseBudget(LanguageBudget? approved)
     {
-        if (approved != null && (approved.MemoryMiB < _limits.MemoryMiB || approved.MemoryMiB > _limits.ExpandedMemoryMiB ||
-            approved.CacheMiB < _limits.CacheMiB || approved.CacheMiB > _limits.ExpandedCacheMiB ||
-            approved.Threads < _limits.Threads || approved.Threads > _limits.ExpandedThreads))
+        if (Enabled && approved != null && (approved.MemoryMiB < 128 ||
+            approved.MemoryMiB > Math.Max(_limits.MemoryMiB, _limits.ExpandedMemoryMiB) ||
+            approved.CacheMiB < 1 || approved.CacheMiB > Math.Max(_limits.CacheMiB, _limits.ExpandedCacheMiB) ||
+            approved.Threads < 1 || approved.Threads > Math.Max(_limits.Threads, _limits.ExpandedThreads)))
             throw new InvalidOperationException("Sharing allowance exceeds configured limits.");
         _budget = approved ?? _limits.Standard;
+        if (Enabled && Directory.Exists(_cache))
+        {
+            using var cache = new TensorCache(_cache, CacheBytes);
+            cache.TrimToLimit();
+        }
     }
 
     internal void ConfigureAdapter(long? luid, long freeBytes, double? cpuSpeed, double? gpuSpeed)

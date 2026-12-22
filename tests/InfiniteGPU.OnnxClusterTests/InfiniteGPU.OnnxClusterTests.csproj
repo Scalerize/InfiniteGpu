@@ -20,6 +20,7 @@
     <Compile Include="../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
     <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackIdentity.cs" Link="TestHost/LoopbackIdentity.cs" />
     <None Include="../InfiniteGPU.DispatchTests/TestHost/appsettings.json" Link="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(Desktop)/appsettings.json" Link="TestHost/desktop.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
     <Compile Include="$(Services)/Updates/ArtifactDownload.cs;$(Services)/Updates/VerifiedDownload.cs;$(Services)/Updates/WindowsAttachment.cs;$(Services)/Updates/ReleaseManifest.cs"
              Link="Desktop/Updates/%(Filename)%(Extension)" />
@@ -27,7 +28,7 @@
     <Compile Include="$(Services)/Sandbox/*.cs" Link="Desktop/Sandbox/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Inference/**/*.cs;$(Services)/Partitioning/**/*.cs;$(Services)/Training/*.cs;$(Services)/Isolation/**/*.cs"
              Link="Client/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="$(Services)/Onnx*Service.cs;$(Services)/BackgroundWorkService.cs;$(Services)/ArtifactClient.cs;$(Services)/ModelCacheService.cs;$(Services)/SharingSession.cs;$(Services)/ExecutionHeartbeat.cs;$(Services)/Hardware/TransferMetrics.cs;$(Services)/Language/LanguageNodeClient.cs;$(Services)/TokenizerService.cs;$(Services)/InputParsingService.cs;$(Services)/OutputParsingService.cs"
+    <Compile Include="$(Services)/Onnx*Service.cs;$(Services)/BackgroundWorkService*.cs;$(Services)/SharingPreferences.cs;$(Services)/ArtifactClient.cs;$(Services)/ModelCacheService.cs;$(Services)/SharingSession.cs;$(Services)/ExecutionHeartbeat.cs;$(Services)/Hardware/TransferMetrics.cs;$(Services)/Language/LanguageNodeClient.cs;$(Services)/TokenizerService.cs;$(Services)/InputParsingService.cs;$(Services)/OutputParsingService.cs"
              Link="Desktop/%(Filename)%(Extension)" />
   </ItemGroup>
   <Import Project="$(Desktop)/../InfiniteGPU.Inference.Worker/InferenceWorker.targets" />

@@ -1,4 +1,5 @@
 import { Message } from "../components/Message";
+import { LoadingText } from "../components/LoadingText";
 import { Component, Suspense, type ReactNode } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 
@@ -26,7 +27,7 @@ export function RouteContent() {
   const { pathname } = useLocation();
   return (
     <PageBoundary key={pathname}>
-      <Suspense fallback={<p role="status" className="p-6 text-sm text-slate-600 dark:text-slate-300">Loading…</p>}>
+      <Suspense fallback={<LoadingText className="p-6">Loading…</LoadingText>}>
         <Outlet />
       </Suspense>
     </PageBoundary>

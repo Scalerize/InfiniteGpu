@@ -10,15 +10,15 @@ namespace InfiniteGPU.Backend.Features.OpenAI.Application;
 /// One shared admission and final SQL read per live request ID on this single-instance host.
 /// The latest complete prefix replaces the previous one, so a slow reader never queues tokens.
 /// </summary>
-public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicationLifetime app,
+public sealed partial class CompletionFeed(IServiceScopeFactory services, IHostApplicationLifetime app,
     IOptions<InferenceOptions> settings, ILogger<CompletionFeed> log)
 {
     internal sealed record Snapshot(Guid Attempt, string Prefix, bool Terminal, bool Interrupted, Task Changed);
 
-    internal sealed class Entry(CompletionInput input, string owner)
+    internal sealed class Entry(CompletionInput input)
     {
         internal readonly Guid Job = input.Id;
-        internal readonly string Owner = owner;
+        internal readonly CompletionAccess Access = input.Access;
         internal readonly string Digest = input.Digest;
         internal readonly bool Chat = input.Chat;
         internal Task<CompletionTicket> Admission = null!;
@@ -52,7 +52,7 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
         .Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private int _readers;
 
-    internal Subscription Listen(CompletionInput input, string owner)
+    internal Subscription Listen(CompletionInput input)
     {
         lock (_gate)
         {
@@ -60,10 +60,10 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
             if (!_active.TryGetValue(input.Id, out var item))
             {
                 if (_active.Count >= settings.Value.MaxWaiters) throw CompletionError.Busy();
-                item = new Entry(input, owner) { Admission = SubmitAsync(input, owner) };
+                item = new Entry(input) { Admission = SubmitAsync(input) };
                 _active.Add(input.Id, item);
             }
-            else if (item.Owner != owner || item.Digest != input.Digest || item.Closing)
+            else if (item.Access != input.Access || item.Digest != input.Digest || item.Closing)
                 throw CompletionError.Conflict();
             _readers++;
             item.Readers++;
@@ -75,7 +75,7 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
     {
         lock (_gate)
         {
-            if (!_active.TryGetValue(job, out var item) || item.Owner != owner || item.Closing || item.Terminal ||
+            if (!_active.TryGetValue(job, out var item) || item.Access.Owner != owner || item.Closing || item.Terminal ||
                 item.Interrupted || item.Failing || item.Attempt != Guid.Empty || attempt == Guid.Empty) return;
             item.Attempt = attempt;
             item.Notify();
@@ -88,7 +88,7 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
         {
             // A revoked room can still have a buffered progress frame. Only Started may bind
             // a new attempt, and an old lease cannot publish into its replacement.
-            if (!_active.TryGetValue(job, out var item) || item.Owner != owner || item.Closing || item.Terminal ||
+            if (!_active.TryGetValue(job, out var item) || item.Access.Owner != owner || item.Closing || item.Terminal ||
                 item.Interrupted || item.Failing || item.Attempt != attempt || attempt == Guid.Empty || item.Prefix == prefix) return;
             item.Prefix = prefix;
             item.Notify();
@@ -126,18 +126,18 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
         }
     }
 
-    private async Task<CompletionTicket> SubmitAsync(CompletionInput input, string owner)
+    private async Task<CompletionTicket> SubmitAsync(CompletionInput input)
     {
         // The stream is installed before the first DB operation. An immediate worker completion
         // cannot be lost. One HTTP cancellation cannot dispose a scope another subscriber needs.
         await Task.Yield();
         await using var scope = services.CreateAsyncScope();
         var admissions = scope.ServiceProvider.GetRequiredService<CompletionAdmission>();
-        if (!input.Detached) return await admissions.SubmitAsync(input, owner, app.ApplicationStopping);
-        var index = (int)((uint)StringComparer.Ordinal.GetHashCode(owner) % (uint)_detached.Length);
+        if (!input.Detached) return await admissions.SubmitAsync(input, app.ApplicationStopping);
+        var index = (int)((uint)StringComparer.Ordinal.GetHashCode(input.Access.Owner) % (uint)_detached.Length);
         var gate = _detached[index];
         if (!await gate.WaitAsync(TimeSpan.FromSeconds(5), app.ApplicationStopping)) throw CompletionError.Busy();
-        try { return await admissions.SubmitAsync(input, owner, app.ApplicationStopping); }
+        try { return await admissions.SubmitAsync(input, app.ApplicationStopping); }
         finally { gate.Release(); }
     }
 
@@ -146,9 +146,12 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
         await Task.Yield();
         await using var scope = services.CreateAsyncScope();
         var output = await scope.ServiceProvider.GetRequiredService<CompletionStore>()
-            .ReadAsync(item.Job, item.Owner, item.Chat, app.ApplicationStopping);
+            .ReadAsync(item.Job, item.Access, item.Chat, app.ApplicationStopping);
         return output.Result ?? throw CompletionError.Interrupted();
     }
+
+    [LoggerMessage(4711, LogLevel.Warning, "Could not cancel abandoned completion {TaskId} ({Reason})")]
+    private static partial void AbandonmentFailed(ILogger logger, Guid taskId, string reason);
 
     private async ValueTask LeaveAsync(Entry item, bool keep)
     {
@@ -178,12 +181,12 @@ public sealed class CompletionFeed(IServiceScopeFactory services, IHostApplicati
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await using var scope = services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<TaskAssignmentService>()
-                .AbandonCompletionAsync(item.Job, item.Owner, item.Digest, timeout.Token);
+                .AbandonCompletionAsync(item.Job, item.Access.Owner, item.Digest, timeout.Token);
         }
         catch (Exception ex)
         {
             if (item.Admission.IsCompletedSuccessfully)
-                log.LogWarning("Could not cancel abandoned completion {TaskId} ({Reason})", item.Job, ex.GetType().Name);
+                AbandonmentFailed(log, item.Job, ex.GetType().Name);
         }
         finally { lock (_gate) _active.Remove(item.Job); }
     }

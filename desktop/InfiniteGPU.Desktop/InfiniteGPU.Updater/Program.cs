@@ -70,29 +70,25 @@ internal static class Program
         catch { file.Dispose(); throw; }
     }
 
-    private enum Outcome { Updated, Restored, Reboot, Unknown }
-
     private static Outcome Install(Version current, ReleaseManifest release, string path)
     {
         var target = Version.Parse(release.Version);
-        uint? result;
-        try { result = WindowsInstaller.Run(path, release.PackageUri); }
-        catch (Exception) { result = 1602; } // A declined Windows prompt also leaves the previous version installed.
-        if (result is 1641 or 3010) return Outcome.Reboot;
+        var started = Environment.TickCount64;
+        Installation installation;
+        try { installation = new(WindowsInstaller.Run(path, release.PackageUri), null); }
+        catch (Exception ex) { installation = new(null, ex.HResult); }
 
-        // A successful shell request alone is insufficient. Verify the MSI registration and both entry files.
-        if (result is null)
+        var deadline = Environment.TickCount64 + 600_000;
+        var result = installation.Confirm(() => Installed(target), () => Installed(current), WaitForRegistration);
+        installation.Record(UpdateHandoff.Cache, current, target, result, Environment.TickCount64 - started);
+        return result;
+
+        bool WaitForRegistration()
         {
-            long deadline = Environment.TickCount64 + 600_000;
-            do
-            {
-                if (Installed(target)) return Outcome.Updated;
-                Thread.Sleep(1000);
-            } while (Environment.TickCount64 < deadline);
-            return Outcome.Unknown;
+            if (Environment.TickCount64 >= deadline) return false;
+            Thread.Sleep(1000);
+            return true;
         }
-        if (Installed(target)) return Outcome.Updated;
-        return Installed(current) ? Outcome.Restored : Outcome.Unknown;
     }
 
     private static bool Installed(Version version)
