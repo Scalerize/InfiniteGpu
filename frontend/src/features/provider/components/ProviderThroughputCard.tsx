@@ -58,7 +58,8 @@ export const ProviderThroughputCard = () => {
     retry: false,
   });
   const stats = measuredDevice(metrics, isLoading);
-  const { status: sharing } = useSharing();
+  const controls = useSharing();
+  const sharing = controls.status;
 
   return (
     <div className="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-100 dark:bg-slate-900 dark:ring-slate-800">
@@ -71,16 +72,16 @@ export const ProviderThroughputCard = () => {
             <p className="mt-2 text-xl font-semibold text-white">
               {sharing ? `${sharing.completedLastHour.toLocaleString()} completed in the last hour` : "Device sharing"}
             </p>
-            <p className="text-sm text-indigo-100">
+            <p role="status" className="text-sm text-indigo-100">
               {sharing?.enabled
                 ? sharing.connected
                   ? sharing.direct ? "Sharing · Direct connections allowed" : "Sharing · Connected"
                   : sharing.capacity.ready ? "Connecting to the network…" : "Waiting for free memory or disk space…"
                 : sharing?.signedIn ? "Sharing is off on this PC."
-                : sharing ? "Waiting for Windows to confirm your sign-in…" : "Manage sharing in the latest Windows app."}
+                : controls.notice}
             </p>
           </div>
-          <SharingControls dashboard />
+          <SharingControls sharing={controls} dashboard />
         </div>
       </div>
 

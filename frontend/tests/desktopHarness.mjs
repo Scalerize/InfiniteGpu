@@ -76,7 +76,8 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
     authenticated: [], changes: [], consent: "cancel",
     transferCalls: [], nativeFileSave: false,
     status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0,
-      capacity: { ready: true, ramGiB: 8, cacheGiB: 84, threads: 7 }, generation: 1, configured: true,
+      // Desktop 1.2.2 sends the three limits without the internal Ready property.
+      capacity: { ramGiB: 8, cacheGiB: 84, threads: 7 }, generation: 1, configured: true,
       ramGiB: 4, cacheGiB: 32, threads: 2, accelerators: true, minimumGrossHourly: 0 },
   };
   const handlers = new Map();

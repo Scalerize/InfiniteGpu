@@ -15,13 +15,36 @@ import { adapterSource, languageReport, visibleOutputs, workLabel } from "../src
 import { recordProgress } from "../src/features/requestor/taskActivity.ts";
 import { inspectDataset } from "../src/features/requestor/datasetDigest.ts";
 import { flattenPages } from "../src/shared/utils/flattenPages.ts";
-import { normalizeHardwareMetrics } from "../src/shared/services/DesktopBridge.ts";
+import { normalizeHardwareMetrics, normalizeSharingStatus } from "../src/shared/services/DesktopBridge.ts";
 import { validJsonTensor } from "../src/features/requestor/jsonTensor.ts";
 
 const taskId = crypto.randomUUID();
 const subtaskId = crypto.randomUUID();
 const model = "HuggingFaceTB/SmolLM2-135M";
 const revision = "a".repeat(40);
+
+test("Windows 1.2.2 sharing replies omit ready, including after saving limits", () => {
+  const capacity = { ramGiB: 8, cacheGiB: 84, threads: 7 };
+  const status = {
+    signedIn: true, enabled: false, connected: false, direct: false, completedLastHour: 0,
+    capacity, generation: 1, configured: true, ramGiB: 4, cacheGiB: 32, threads: 2,
+    accelerators: true, minimumGrossHourly: 0,
+  };
+  const read = overrides => normalizeSharingStatus({ ...status, capacity: { ...capacity, ...overrides } });
+  assert.deepEqual(normalizeSharingStatus(status), { ...status, capacity: { ...capacity, ready: true } });
+  assert.equal("ready" in capacity, false);
+  assert.equal(read({ ramGiB: 1, cacheGiB: 1 }).capacity.ready, true);
+  assert.equal(read({ ramGiB: 0 }).capacity.ready, false);
+  assert.equal(read({ cacheGiB: 0 }).capacity.ready, false);
+  assert.equal(read({ ready: false }).capacity.ready, false);
+  assert.equal(read({ ready: true, ramGiB: 0 }).capacity.ready, false);
+  assert.equal(normalizeSharingStatus({ ...status, enabled: true, connected: true }).capacity.ready, true);
+  for (const invalid of [{}, { ...status, capacity: null }, { ...status, signedIn: false, enabled: true }])
+    assert.throws(() => normalizeSharingStatus(invalid), /sharing settings/);
+  for (const invalid of [{ ready: "true" }, { ready: null }, { ramGiB: -1 }, { cacheGiB: undefined },
+    { threads: 0 }, { threads: 1.5 }])
+    assert.throws(() => read(invalid), /sharing settings/);
+});
 
 function modelDraft(pipeline, inputs) {
   const draft = initialDraft();

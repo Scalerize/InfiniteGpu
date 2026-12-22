@@ -55,13 +55,13 @@ async function keys() {
   await click("Create API key");
   await dialog.getByLabel("Key name").fill("Model tests");
   await dialog.getByRole("radio", { name: /direct inference/ }).check();
-  await dialog.getByLabel(/Label runs as synthetic/).check();
+  assert.equal(await dialog.getByRole("checkbox", { name: /synthetic/i }).count(), 0);
   await click("Create key", dialog);
   await click("Done", dialog);
   await hidden();
   assert.equal(state.keys.length, 2);
   assert.equal(state.keys[0].templatesOnly, false);
-  assert.equal(state.keys[0].synthetic, true);
+  assert.equal(state.keys[0].synthetic, false);
   await page.getByText("Model tests", { exact: true }).waitFor();
   await shot("api-keys");
   await checkMobile("api-keys");

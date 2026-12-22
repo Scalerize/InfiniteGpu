@@ -3,16 +3,26 @@ import { Pause, Play, SlidersHorizontal } from "lucide-react";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import { primaryButton, secondaryButton } from "../../requestor/components/request/formStyles";
-import { useSharing } from "../queries/useSharing";
+import type { useSharing } from "../queries/useSharing";
 import { SharingDialog } from "./SharingDialog";
 
-export function SharingControls({ dashboard = false }: { dashboard?: boolean }) {
-  const { status, loading, change } = useSharing();
+interface Props {
+  sharing: ReturnType<typeof useSharing>;
+  dashboard?: boolean;
+}
+
+export function SharingControls({ sharing, dashboard = false }: Props) {
+  const { status, notice, retry, checking, change } = sharing;
   const [dialog, setDialog] = useState<"edit" | "start">();
   if (!status || !status.signedIn) {
-    if (dashboard) return null;
-    return loading ? <LoadingText>Checking this PC…</LoadingText> :
-      <p className="text-sm text-slate-600 dark:text-slate-300">Sign in with the latest Windows app to manage sharing.</p>;
+    if (dashboard && !retry) return null;
+    return <div className="flex flex-wrap items-center gap-3">
+      {!dashboard && <LoadingText>{notice}</LoadingText>}
+      {retry && <button type="button" disabled={checking} onClick={() => void retry()}
+        className={dashboard ? "rounded-lg border border-white/40 px-3 py-2 text-sm text-white hover:bg-white/10" : secondaryButton}>
+        {checking ? "Checking…" : "Try again"}
+      </button>}
+    </div>;
   }
   const busy = change.isPending || !status.configured;
   const open = (mode: "edit" | "start") => { change.reset(); setDialog(mode); };

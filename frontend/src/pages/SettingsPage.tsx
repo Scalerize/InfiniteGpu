@@ -3,7 +3,8 @@ import { SharingControls } from "../features/provider/components/SharingControls
 import { WorkspacePage } from "../shared/components/WorkspacePage";
 
 export function SettingsPage() {
-  const { status } = useSharing();
+  const sharing = useSharing();
+  const { status } = sharing;
   return <WorkspacePage title="Settings" description="Manage resources and earning preferences for this PC.">
     <section className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 dark:border-slate-800 dark:bg-slate-900">
       <header className="flex flex-wrap items-center justify-between gap-4">
@@ -18,7 +19,7 @@ export function SettingsPage() {
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{status?.enabled
             ? "Sharing resumes on this PC when you sign back in." : "Share spare capacity to earn money on completed jobs."}</p>
         </div>
-        <SharingControls />
+        <SharingControls sharing={sharing} />
       </header>
       {status?.configured && <>
         <dl className="mt-6 grid grid-cols-2 gap-6 border-y border-slate-100 py-5 sm:grid-cols-3 dark:border-slate-800">

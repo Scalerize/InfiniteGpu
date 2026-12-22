@@ -30,13 +30,15 @@ interface Props {
 export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed }: Props) {
   const { capacity } = status;
   const fit = (p: Pick<SharingPreferences, "ramGiB" | "cacheGiB" | "threads">) => ({
-    ramGiB: Math.min(capacity.ramGiB, p.ramGiB),
-    cacheGiB: Math.min(capacity.cacheGiB, p.cacheGiB),
+    ramGiB: Math.min(Math.max(1, capacity.ramGiB), p.ramGiB),
+    cacheGiB: Math.min(Math.max(1, capacity.cacheGiB), p.cacheGiB),
     threads: Math.min(capacity.threads, p.threads),
   });
-  const [values, setValues] = useState<SharingPreferences>(() => ({
+  // Capacity can recover while this dialog is open. Preserve any manual choices.
+  const [draft, setValues] = useState<SharingPreferences>();
+  const values = draft ?? {
     ...fit(status), accelerators: status.accelerators, direct: status.direct, minimumGrossHourly: status.minimumGrossHourly,
-  }));
+  };
   const valid = fields.every(({ key }) => Number.isInteger(values[key]) && values[key] > 0 && values[key] <= capacity[key])
     && values.minimumGrossHourly >= 0 && values.minimumGrossHourly <= 1000;
   const index = profiles.findIndex(p => fields.every(({ key }) => fit(p)[key] === values[key]));
@@ -47,7 +49,8 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       : paymentMode === "test" ? "Earn test credits for each job your PC completes. Choose how much to share and pause at any time."
       : "Earn money when this PC completes jobs. Choose how much to share and pause at any time."}
     containerClassName="sm:!max-w-[35rem]" contentWrapperClassName="!space-y-5 !p-5 sm:!p-7">
-    <fieldset disabled={saving} className="min-w-0 space-y-5">
+    {!capacity.ready && <Message variant="info">Waiting for available memory and disk space. This PC will check again automatically.</Message>}
+    <fieldset disabled={saving || !capacity.ready} className="min-w-0 space-y-5">
       <legend className="sr-only">Resources to share on this PC</legend>
       <div role="group" aria-label="Sharing profiles" className="grid grid-cols-3 gap-2">
         {profiles.map((p, i) => <button key={p.title} type="button" aria-pressed={i === index}
@@ -60,17 +63,19 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       </div>
       <div className="grid grid-cols-3 gap-2 sm:gap-4">
         {fields.map(({ key, title, icon: Icon, unit }) => {
-          const invalid = !Number.isInteger(values[key]) || values[key] < 1 || values[key] > capacity[key];
+          const invalid = capacity[key] > 0 && (!Number.isInteger(values[key]) || values[key] < 1 || values[key] > capacity[key]);
           return <label key={key} className="min-w-0 text-xs font-medium text-slate-700 dark:text-slate-200">
             <span className="mb-2 flex items-center gap-1.5"><Icon size={15} className="hidden text-slate-400 sm:block" />{title}</span>
             <span className="relative block">
-              <input aria-label={title} type="number" step={1} min={1} max={capacity[key]} inputMode="numeric"
+              <input aria-label={title} type="number" step={1} min={1} max={Math.max(1, capacity[key])} inputMode="numeric"
                 value={Number.isNaN(values[key]) ? "" : values[key]} aria-invalid={invalid}
                 onChange={e => setValues({ ...values, [key]: e.currentTarget.valueAsNumber })}
                 className={`${inputStyle} !px-2 aria-invalid:border-rose-500 ${unit ? "!pr-8" : ""}`} />
               {unit && <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[11px] font-normal text-slate-500 dark:text-slate-400">{unit}</span>}
             </span>
-            <span className={`mt-1 block text-[11px] font-normal ${invalid ? "text-rose-600" : "text-slate-500 dark:text-slate-400"}`}>1–{capacity[key]} {unit}</span>
+            <span className={`mt-1 block text-[11px] font-normal ${invalid ? "text-rose-600" : "text-slate-500 dark:text-slate-400"}`}>
+              {capacity[key] ? `1–${capacity[key]} ${unit}` : "Unavailable"}
+            </span>
           </label>;
         })}
       </div>
@@ -97,7 +102,6 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       </div>
       <p className={hintStyle}>Sharing continues in the tray and resumes when you reopen InfiniteGPU. Pause in Settings to keep it off.</p>
     </fieldset>
-    {!capacity.ready && <Message variant="danger">Free up some memory and disk space before sharing.</Message>}
     {failed && <Message variant="danger">Could not save your limits. Check available resources or pause the current job before trying again.</Message>}
     <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
       <button type="button" className={secondaryButton} disabled={saving} onClick={onDismiss}>{edit ? "Cancel" : "Not now"}</button>

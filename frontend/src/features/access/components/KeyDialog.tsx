@@ -19,7 +19,6 @@ export function KeyDialog({ previous, onDismiss }: KeyDialogProps) {
   const [templatesOnly, setRestricted] = useState(true);
   const [limit, setLimit] = useState("");
   const [expiry, setExpiry] = useState("");
-  const [synthetic, setSynthetic] = useState(false);
   const [clipboard, setClipboard] = useState<"ready" | "copied" | "manual">("ready");
   const dismiss = () => {
     if (issuing.isPending) return;
@@ -31,7 +30,7 @@ export function KeyDialog({ previous, onDismiss }: KeyDialogProps) {
     event.preventDefault();
     event.stopPropagation();
     if (issued || issuing.isPending) return;
-    issuing.mutate(previous?.id ?? { name: name.trim(), templatesOnly, synthetic,
+    issuing.mutate(previous?.id ?? { name: name.trim(), templatesOnly, synthetic: false,
       monthlyLimitUsd: limit ? Number(limit) : undefined, expiresAtUtc: expiry ? new Date(expiry).toISOString() : undefined });
   };
   const copy = async () => {
@@ -92,12 +91,6 @@ export function KeyDialog({ previous, onDismiss }: KeyDialogProps) {
             <input className={`mt-1.5 ${inputStyle}`} type="datetime-local" value={expiry} onChange={e => setExpiry(e.target.value)} />
           </label>
         </div>
-        <label className="flex cursor-pointer items-start gap-2">
-          <input type="checkbox" className="mt-1 accent-indigo-600" checked={synthetic} onChange={e => setSynthetic(e.target.checked)} />
-          <span><span className={labelStyle}>Label runs as synthetic</span>
-            <span className={hintStyle}>Mark test runs in your history and receipts. Standard rates apply.</span>
-          </span>
-        </label>
       </>}
       {issuing.isError && <Message variant="danger">{displayMessage(issuing.error, "Couldn’t create the key. Check your limit and expiration date.")}</Message>}
       <div className="flex flex-wrap justify-end gap-3">

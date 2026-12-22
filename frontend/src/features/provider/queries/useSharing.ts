@@ -4,6 +4,7 @@ import { useAuthStore } from "../../auth/stores/authStore";
 
 export function useSharing() {
   const account = useAuthStore(state => state.user?.id);
+  const available = DesktopBridge.isAvailable();
   const client = useQueryClient();
   const key = ["desktop", "sharing", account] as const;
   const change = useMutation({
@@ -21,8 +22,14 @@ export function useSharing() {
   });
   const state = useQuery({
     queryKey: key, queryFn: () => DesktopBridge.sharing(),
-    enabled: !!account && DesktopBridge.isAvailable() && !change.isPending,
+    enabled: !!account && available && !change.isPending,
     refetchInterval: 5_000, staleTime: 2_000, gcTime: 0, retry: false, networkMode: "always",
   });
-  return { status: state.data, loading: state.isLoading, change };
+  const status = state.data;
+  const retry = !status && state.isError && available && !!account ? state.refetch : undefined;
+  const notice = !available ? "Open InfiniteGPU on Windows to manage sharing."
+    : retry ? "Couldn’t load sharing settings."
+    : !account || (status && !status.signedIn) ? "Waiting for Windows to confirm your sign-in…"
+    : "Checking sharing settings…";
+  return { status, notice, retry, checking: state.isFetching, change };
 }

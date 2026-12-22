@@ -335,7 +335,7 @@ async function requester({ page, state }) {
   await checkMeter(dialog, "Overall progress", 50);
   await shot(page, "progress");
   await close();
-  assert.equal(await byName(page, "Story generator").evaluate(node => node === document.activeElement), true);
+  await byName(page, "Story generator").and(page.locator(":focus")).waitFor({ timeout: 1500 });
   console.log("Live completion, preserved whitespace and keyboard focus passed.");
 
   dialog = await open("Next token");
@@ -789,6 +789,8 @@ async function sharing({ page, state }) {
   assert.equal(await page.locator("time[datetime]").count(), 3);
   assert.match(metrics, /4 GiB budget/);
   await start.waitFor();
+  assert.equal(await page.evaluate(() => "ready" in window.fixtureRuntime.status.capacity), false);
+  assert.doesNotMatch(metrics, /latest Windows app/);
   assert.deepEqual(await auth(), [true, true], "Restored sign-in should survive a transient native bridge failure");
   assert.deepEqual(await calls(), [], "A fresh account does not start sharing");
   await start.click();
@@ -816,19 +818,23 @@ async function sharing({ page, state }) {
   await page.getByText("Sharing · Connected").waitFor();
   await page.evaluate(() => {
     window.fixtureRuntime.status.connected = false;
-    window.fixtureRuntime.status.capacity.ready = false;
+    window.fixtureRuntime.status.capacity.ramGiB = 0;
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.getByText("Waiting for free memory or disk space…").waitFor();
   await pause.click();
   await start.waitFor();
+  await start.click();
+  await consent.getByText(/Waiting for available memory/).waitFor();
+  assert.equal(await accept.isDisabled(), true);
+  assert.doesNotMatch(await consent.textContent(), /1–0/);
   await page.evaluate(() => {
-    window.fixtureRuntime.status.capacity.ready = true;
+    window.fixtureRuntime.status.capacity.ramGiB = 8;
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await answer("allow-direct");
-  await start.click();
   await consent.getByLabel(/Allow direct connections/).check();
+  assert.equal(await consent.getByLabel("RAM", { exact: true }).inputValue(), "4");
   await accept.click();
   await page.getByText("Sharing · Direct connections allowed").waitFor();
   await page.evaluate(() => {
@@ -861,8 +867,10 @@ async function olderDesktop({ page, state }) {
   await page.getByText("2 cores", { exact: true }).waitFor();
   await page.getByText("Measurement time unavailable").first().waitFor();
   await page.getByText(/Update the Windows app to measure/).waitFor();
+  await page.getByText("Couldn’t load sharing settings.").waitFor();
+  await byName(page, "Try again").waitFor();
   const text = await page.locator("body").textContent();
-  assert.doesNotMatch(text, /1000|234 ms|TOPS|1[.,]65 GHz|5 tasks\/hour|\$0.0/);
+  assert.doesNotMatch(text, /1000|234 ms|TOPS|1[.,]65 GHz|5 tasks\/hour|\$0.0|latest Windows app/);
   assert.match(text, /Unavailable/);
   assert.equal(await byName(page, "Share this PC").count(), 0);
   await shot(page, "legacy-metrics");
@@ -1010,7 +1018,8 @@ async function desktopUpdates(native, signedIn = true) {
 
 async function run() {
   const requesterOnly = process.argv.includes("--requester");
-  if (!requesterOnly) {
+  const sharingOnly = process.argv.includes("--sharing");
+  if (!requesterOnly && !sharingOnly) {
     await desktopUpdates(false, false);
     await desktopUpdates(false);
     await desktopUpdates(true);
@@ -1024,6 +1033,7 @@ async function run() {
     ["Provider", "/", olderDesktop, true],
   ]) {
     if (requesterOnly && run !== requester) continue;
+    if (sharingOnly && run !== sharing && run !== olderDesktop) continue;
     const desktop = await mockedDesktop(browser, files, role, route, legacy);
     try {
       await run(desktop);
@@ -1038,7 +1048,7 @@ async function run() {
       await desktop.context.close();
     }
   }
-  if (!requesterOnly) await publicMetrics();
+  if (!requesterOnly && !sharingOnly) await publicMetrics();
 }
 
 try {

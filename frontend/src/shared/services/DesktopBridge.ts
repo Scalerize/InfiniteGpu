@@ -59,14 +59,18 @@ export interface SharingChange {
   preferences?: SharingPreferences;
 }
 
-export interface SharingStatus extends SharingPreferences {
+interface SharingReply extends SharingPreferences {
   signedIn: boolean;
   enabled: boolean;
   connected: boolean;
   completedLastHour: number;
   generation: number;
   configured: boolean;
-  capacity: { ramGiB: number; cacheGiB: number; threads: number; ready: boolean };
+  capacity: { ramGiB: number; cacheGiB: number; threads: number; ready?: boolean };
+}
+
+export interface SharingStatus extends SharingReply {
+  capacity: Required<SharingReply["capacity"]>;
 }
 
 interface HardwareMetricsRaw extends Partial<Record<keyof HardwareMetrics, unknown>> {
@@ -159,25 +163,35 @@ export function normalizeHardwareMetrics(raw: HardwareMetricsRaw): HardwareMetri
   };
 }
 
+export function normalizeSharingStatus(state: SharingReply): SharingStatus {
+  const capacity = state?.capacity;
+  if (!capacity || typeof state.signedIn !== "boolean" || typeof state.enabled !== "boolean" ||
+      typeof state.connected !== "boolean" || typeof state.direct !== "boolean" ||
+      typeof state.configured !== "boolean" || typeof state.accelerators !== "boolean" ||
+      (capacity.ready !== undefined && typeof capacity.ready !== "boolean") ||
+      !Number.isSafeInteger(state.generation) || !Number.isFinite(state.minimumGrossHourly) ||
+      ![state.ramGiB, state.cacheGiB, state.threads, capacity.ramGiB, capacity.cacheGiB, capacity.threads]
+        .every(value => Number.isSafeInteger(value) && value >= 0) || capacity.threads < 1 ||
+      !Number.isSafeInteger(state.completedLastHour) || state.completedLastHour < 0 ||
+      (state.enabled && !state.signedIn) || (state.connected && !state.enabled))
+    throw new Error("Could not read sharing settings from Windows.");
+
+  // Desktop 1.2.2 omits the internal SharingCapacity.Ready property from JSON.
+  // Match its GiB thresholds and keep an explicit refusal from the desktop.
+  const ready = capacity.ramGiB >= 1 && capacity.cacheGiB >= 1 && capacity.ready !== false;
+  return { ...state, capacity: { ...capacity, ready } };
+}
+
 export const DesktopBridge = {
   async sharing(change?: SharingChange): Promise<SharingStatus> {
     const bridge = getBridge();
     if (!bridge) throw new Error("Open the Windows app to share this PC.");
     const state = change === undefined
-      ? await bridge.invoke<SharingStatus>("provider:getSharing")
-      : await bridge.invoke<SharingStatus>("provider:setSharing", change && {
+      ? await bridge.invoke<SharingReply>("provider:getSharing")
+      : await bridge.invoke<SharingReply>("provider:setSharing", {
         ...change, preferences: change.preferences ? { ...change.preferences, consentVersion: 2 } : undefined,
       });
-    if (!state || typeof state.signedIn !== "boolean" || typeof state.enabled !== "boolean" ||
-        typeof state.connected !== "boolean" || typeof state.direct !== "boolean" ||
-        typeof state.configured !== "boolean" || typeof state.capacity?.ready !== "boolean" ||
-        !Number.isSafeInteger(state.generation) || !Number.isFinite(state.minimumGrossHourly) ||
-        ![state.ramGiB, state.cacheGiB, state.threads, state.capacity.ramGiB, state.capacity.cacheGiB, state.capacity.threads]
-          .every(value => Number.isSafeInteger(value) && value >= 0) ||
-        !Number.isSafeInteger(state.completedLastHour) || state.completedLastHour < 0 ||
-        (state.enabled && !state.signedIn) || (state.connected && !state.enabled))
-      throw new Error("Update the Windows app to manage sharing.");
-    return state;
+    return normalizeSharingStatus(state);
   },
 
   isAvailable(): boolean {
