@@ -14,6 +14,8 @@ if (args.Contains("--updates") || args.Contains("--attachment"))
 }
 
 var settings = ExecutionSettings.Load();
+SharingChecks.Run(settings);
+if (args is ["--sharing"]) return;
 var handler = new Stub();
 using var http = new HttpClient(handler) { BaseAddress = new Uri("https://loopback.invalid") };
 var timer = new Clock();

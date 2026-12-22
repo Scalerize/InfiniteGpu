@@ -35,7 +35,7 @@ internal sealed class InferenceWorkerPool(ExecutionSettings settings) : IDisposa
             throw new ArgumentOutOfRangeException(nameof(reservationBytes));
         long input = settings.MaxInputMiB * mib;
         long local = settings.MaxArtifactMiB * 3 * mib + 3 * input;
-        long host = WindowsWorkerJob.HostCeiling();
+        long host = Math.Min(WindowsWorkerJob.HostCeiling(), settings.SharingMemoryBytes);
         long baseline = (accelerated ? 768 : 384) * mib;
         long graph = Math.Min(reservationBytes > 0 ? Math.Min(local, reservationBytes) : local, host - baseline);
         if (graph <= 0) throw new InsufficientMemoryException("Not enough local memory for the isolated ONNX runtime.");

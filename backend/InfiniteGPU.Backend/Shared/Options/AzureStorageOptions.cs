@@ -24,4 +24,10 @@ public sealed class AzureStorageOptions
 
     [Range(1, 30)]
     public int ReadUrlTtlMinutes { get; set; } = 5;
+
+    [Range(1, 8)]
+    public int OutputVerificationConcurrency { get; set; } = 4;
+
+    [Range(1, 45)]
+    public int OutputVerificationSeconds { get; set; } = 15;
 }

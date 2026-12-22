@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Landmark } from 'lucide-react';
+import { taskCost } from '../../../shared/utils/taskDisplay';
 import { createSettlement, setupPayout, type FinanceSummary } from '../api/financeApi';
 import { AmountInput, FinanceDialog, type FinanceNotice } from './FinanceDialog';
 
@@ -35,7 +36,7 @@ const statusMessages = {
 };
 
 export function SettlementDialog({ userId, summary, onClose, onRefresh }: SettlementDialogProps) {
-  const { userInfo, withdrawableBalance: available, minimumSettlementUsd: minimum } = summary;
+  const { userInfo, withdrawableBalance: withdrawable, minimumSettlementUsd: minimum } = summary;
   const [step, setStep] = useState<Step>(userInfo.hasConnectedAccount ? 'check' : 'country');
   const [country, setCountry] = useState(userInfo.country?.toUpperCase() ?? '');
   const [amount, setAmount] = useState('');
@@ -71,15 +72,15 @@ export function SettlementDialog({ userId, summary, onClose, onRefresh }: Settle
       title="Withdraw your earnings" badge="New Settlement" icon={<Landmark className="h-5 w-5" />}
       onClose={() => onClose()} onSubmit={submit} busy={busy}
       submitLabel={transferring ? 'Withdraw' : step === 'check' ? 'Check setup' : 'Continue to Stripe'}
-      canSubmit={transferring ? dollars >= minimum && dollars <= available :
+      canSubmit={transferring ? dollars >= minimum && dollars <= withdrawable :
         step !== 'country' || countries.some((item) => item.code === country)}
       error={transferring
         ? withdrawal.isError ? 'Withdrawal unconfirmed. Check your balance and pending payouts before retrying.' : undefined
         : setup.isError ? setupError : undefined}
     >
       <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-        <span>Available earnings</span>
-        <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">${available.toFixed(2)}</strong>
+        <span>Eligible for withdrawal</span>
+        <strong className="select-text font-semibold tabular-nums text-slate-900 dark:text-slate-100">{taskCost(withdrawable)}</strong>
       </div>
       {step === 'country' && (
         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -95,9 +96,9 @@ export function SettlementDialog({ userId, summary, onClose, onRefresh }: Settle
       )}
       {transferring ? (
         <>
-          <AmountInput value={amount} min={minimum} max={available} onChange={setAmount} disabled={busy} />
+          <AmountInput value={amount} min={minimum} max={withdrawable} onChange={setAmount} disabled={busy} />
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Your connected Stripe account will receive the funds. The minimum withdrawal is ${minimum.toFixed(2)}.
+            Your connected Stripe account will receive the funds. The minimum withdrawal is {taskCost(minimum)}.
           </p>
         </>
       ) : (

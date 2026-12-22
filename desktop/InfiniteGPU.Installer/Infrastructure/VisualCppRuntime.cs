@@ -4,7 +4,7 @@ using InfiniteGPU.Installer.Domain;
 
 namespace InfiniteGPU.Installer.Infrastructure;
 
-/// <summary>The native import closure of the desktop and two independent worker directories.</summary>
+/// <summary>The native import closure of the desktop and its independent worker directories.</summary>
 internal static class VisualCppRuntime
 {
     internal sealed record Library(string Name, int Size, string Digest, bool Language);
@@ -20,14 +20,36 @@ internal static class VisualCppRuntime
 
     internal static bool Required(Version version) => version >= new Version(1, 1, 2);
 
-    internal static IEnumerable<(string Path, Library File)> Copies()
+    internal static IEnumerable<(string Path, Library File)> Copies(bool includePipelines = false)
     {
         foreach (var file in Libraries)
         {
             yield return (file.Name, file);
             yield return (Path.Combine("Training", file.Name), file);
             if (file.Language) yield return (Path.Combine("Language", file.Name), file);
+            if (includePipelines && file.Name == "msvcp140.dll")
+                yield return (Path.Combine("Pipelines", file.Name), file);
         }
+    }
+
+    // CPython 3.12.10 and the pinned NumPy and SentencePiece wheels carry signed runtimes.
+    // Keep their wheel-specific import names and check the same digest and signer as app-local copies.
+    private static IEnumerable<(string Path, Library File)> BundledLibraries()
+    {
+        const string packages = @"Pipelines\Lib\site-packages";
+        Library runtime = new("vcruntime140.dll", 120400,
+            "052AD6A20D375957E82AA6A3C441EA548D89BE0981516CA7EB306E063D5027F4", false);
+        Library runtimeOne = new("vcruntime140_1.dll", 49776,
+            "6A99BC0128E0C7D6CBBF615FCC26909565E17D4CA3451B97F8987F9C6ACBC6C8", false);
+        Library cpp = new("msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll", 575056,
+            "A4C2229BDC2A2A630ACDC095B4D86008E5C3E3BC7773174354F3DA4F5BEB9CDE", false);
+        Library openMp = new("vcomp140-f96f3a14d88d8846f31f3ab38a490304.dll", 213072,
+            "F96F3A14D88D8846F31F3AB38A490304CE7D6E4F70FAE4304C63E59C7AEA2D30", false);
+        yield return (Path.Combine("Pipelines", runtime.Name), runtime);
+        yield return (Path.Combine("Pipelines", runtimeOne.Name), runtimeOne);
+        yield return (Path.Combine(packages, "numpy.libs", cpp.Name), cpp);
+        yield return (Path.Combine(packages, "sentencepiece.libs", cpp.Name), cpp);
+        yield return (Path.Combine(packages, "sentencepiece.libs", openMp.Name), openMp);
     }
 
     internal static byte[] NoticeBytes()
@@ -41,7 +63,10 @@ internal static class VisualCppRuntime
     internal static void Verify(Package package)
     {
         if (!Required(package.Version)) return;
-        var expected = Copies().ToDictionary(item => item.Path, item => item.File, StringComparer.OrdinalIgnoreCase);
+        var pipelines = package.Version >= new Version(1, 2, 0);
+        var expected = Copies(pipelines).ToDictionary(item => item.Path, item => item.File, StringComparer.OrdinalIgnoreCase);
+        if (pipelines)
+            foreach (var (path, library) in BundledLibraries()) expected.Add(path, library);
         var files = package.Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
         foreach (string path in files.Keys)
         {

@@ -104,7 +104,7 @@ export async function apiRequest<TResponse, TBody = unknown>(
     throw new ApiRequestError(errorMessage, response.status, errorCode);
   }
 
-  if (response.status === 204 || response.status === 202) {
+  if (response.status === 204) {
     return undefined as TResponse;
   }
 

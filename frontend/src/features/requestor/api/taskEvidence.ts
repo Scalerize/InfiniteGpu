@@ -1,0 +1,61 @@
+import { apiRequest } from "../../../shared/utils/apiClient";
+
+export interface ExecutionNode {
+  subtaskId: string;
+  pc?: string | null;
+  incident?: "Error" | "Interrupted" | "Cancelled" | "Stopped" | null;
+  phase: string;
+  level: number;
+  firstLayer?: number | null;
+  lastLayer?: number | null;
+  stage?: number | null;
+  itemIndex: number;
+  itemCount: number;
+  attempt: number;
+  predecessors: string[];
+  replacedBy?: string | null;
+  chargedUsd: string;
+}
+
+export interface Topology {
+  taskId: string;
+  devices: number;
+  nodes: ExecutionNode[];
+}
+
+export interface ReceiptLine {
+  subtaskId: string;
+  chargedUsd: string;
+  providerUsd: string;
+  activeSeconds?: number;
+  normalizedSeconds?: number;
+  engine?: string;
+  phase?: string;
+  ramBytes?: number;
+  videoBytes?: number;
+  inputUnits?: number;
+  outputUnits?: number;
+}
+
+export interface TaskReceipt {
+  taskId: string;
+  templateId?: string;
+  version?: number;
+  synthetic: boolean;
+  profile?: string;
+  unit?: string;
+  rateVersion?: string;
+  maxTrainingSteps?: number | null;
+  billedTrainingSteps?: number | null;
+  maximumUsd: string;
+  chargedUsd: string;
+  reservedUsd: string;
+  feeUsd: string;
+  providerUsd: string;
+  lines: ReceiptLine[];
+}
+
+export const getTopology = (taskId: string, signal: AbortSignal) =>
+  apiRequest<Topology>(`/api/tasks/${encodeURIComponent(taskId)}/topology`, { signal });
+export const getReceipt = (taskId: string, signal: AbortSignal) =>
+  apiRequest<TaskReceipt>(`/api/tasks/${encodeURIComponent(taskId)}/receipt`, { signal });

@@ -63,7 +63,8 @@ internal static class SandboxLaunch
                 .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(x => x.Key + "=" + x.Value)) + '\0';
             env = Marshal.StringToHGlobalUni(block);
-            var command = new StringBuilder("\"" + image.Executable + "\" --pipe");
+            var command = new StringBuilder("\"" + image.Executable + "\"" +
+                (image.IsPipeline ? " -I -B -u worker.py --pipe" : " --pipe"));
             if (!CreateProcessW(image.Executable, command, IntPtr.Zero, IntPtr.Zero, true,
                     StartSuspended | Unicode | Extended | NoWindow, env, image.DirectoryPath, ref startup, out instance))
                 throw NativeError("Windows could not create the isolated worker.");

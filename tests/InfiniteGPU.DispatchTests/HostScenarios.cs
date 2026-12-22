@@ -38,6 +38,7 @@ internal sealed partial class DispatchScenarios
         await SaveAsync(db);
 
         ValidateOrigins();
+        await CheckPricingSettingsAsync(gateway);
         await using (var untrusted = await StartHostAsync(gateway, false))
         {
             using var client = HostClient(untrusted);
@@ -62,8 +63,41 @@ internal sealed partial class DispatchScenarios
         Console.WriteLine("All full host scenarios passed.");
     }
 
+    private async Task CheckPricingSettingsAsync(FakeGateway gateway)
+    {
+        foreach (var (setting, invalid) in new[]
+        {
+            ("GpuMultiplier", "0"), ("CustomerFactor", "1.1"),
+            ("Quotes:LifetimeMinutes", "61"), ("Quotes:Capacity", "0")
+        })
+        {
+            try
+            {
+                await using var unexpected = await StartHostAsync(gateway, false,
+                    configure: cfg => cfg["Pricing:" + setting] = invalid);
+                throw new InvalidOperationException($"Unexpected startup with Pricing:{setting} outside limits.");
+            }
+            catch (OptionsValidationException e) when (e.OptionsType.Name is "RateCard" or "QuoteSettings") { }
+        }
+        await using var app = await StartHostAsync(gateway, false, configure: cfg =>
+        {
+            cfg["Pricing:Version"] = "custom-settings";
+            cfg["Pricing:GlobalMultiplier"] = "2";
+            cfg["Pricing:CpuMultiplier"] = "0.5";
+            cfg["Pricing:OutputMultiplier"] = "0.25";
+        });
+        using var http = HostClient(app);
+        await ReadyAsync(http, true);
+        var prices = await http.GetFromJsonAsync<Dictionary<string, string>>("/api/pricing", _ct);
+        Require(prices is not null && prices["version"] == "custom-settings"
+            && prices["inputPerMillion"] == "0.0855" && prices["outputPerMillion"] == "0.127125"
+            && prices["cpuPerThousand"] == "0.1005" && prices["gpuPerThousand"] == "0.35");
+        await app.StopAsync(_ct);
+        Console.WriteLine("PASS pricing overrides, public rate card, schema readiness and invalid startup settings.");
+    }
+
     private async Task<WebApplication> StartHostAsync(FakeGateway gateway, bool proxy, ProbeRig? ingress = null,
-        Action<IConfiguration>? configure = null)
+        Action<IConfiguration>? configure = null, Action<IServiceCollection>? replace = null)
     {
         await using var db = database.Open();
         var connection = db.Database.GetDbConnection();
@@ -112,6 +146,7 @@ internal sealed partial class DispatchScenarios
         services.AddSingleton<IFinanceGateway>(gateway);
         services.RemoveAll<IEmailSender>();
         services.AddSingleton<IEmailSender>(new Mailbox());
+        replace?.Invoke(services);
         var app = builder.Build();
         try
         {

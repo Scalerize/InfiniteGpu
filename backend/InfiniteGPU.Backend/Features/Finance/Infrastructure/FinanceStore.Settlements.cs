@@ -15,6 +15,7 @@ internal sealed partial class FinanceStore
     internal Task<Outgoing?> ReserveAsync(CreateSettlementCommand command, string accountId, CancellationToken ct) =>
         AtomicAsync<Outgoing>(async token =>
         {
+            if (command.RequestId == Guid.Empty || !FinancePolicy.TryCents(command.Amount, out _)) return null;
             // Serialize withdrawals of the same user's earnings, including concurrent compute spending.
             // A second transaction must read the first reservation before it recalculates the eligible amount.
             var stamp = Guid.NewGuid().ToString();
@@ -32,10 +33,11 @@ internal sealed partial class FinanceStore
 
             var wallet = await FindWalletAsync(command.UserId, token);
             if (wallet is null || wallet.UserId != command.UserId || wallet.ConnectedAccountId != accountId ||
-                FinancePolicy.Withdrawable(wallet.Balance, wallet.Earnings, wallet.Committed) < command.Amount)
+                wallet.Withdrawable < command.Amount)
                 return null;
+            var required = command.Amount + wallet.Reserved;
             var debited = await db.Users.Where(u => u.Id == command.UserId && u.IsActive &&
-                    u.StripeConnectedAccountId == accountId && u.ConcurrencyStamp == stamp && u.Balance >= command.Amount)
+                    u.StripeConnectedAccountId == accountId && u.ConcurrencyStamp == stamp && u.Balance >= required)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Balance, u => u.Balance - command.Amount), token);
             if (debited != 1) return null;
 
@@ -76,7 +78,7 @@ internal sealed partial class FinanceStore
 
         if (changed == 0 && review)
         {
-            await db.Settlements.Where(s => s.Id == transfer.OperationId &&
+            changed = await db.Settlements.Where(s => s.Id == transfer.OperationId &&
                     EF.Functions.Collate(s.ConnectedAccountId!, "Latin1_General_100_BIN2") == transfer.AccountId &&
                     EF.Functions.Collate(s.FundingTransferId!, "Latin1_General_100_BIN2") == transfer.Id &&
                     s.Amount == amount && s.ReleasedAtUtc == null &&
@@ -88,7 +90,8 @@ internal sealed partial class FinanceStore
         }
 
         var current = await FinanceQueries.ByDestination(db, transfer.OperationId, transfer.AccountId, ct);
-        return current is not null && current.AccountId == transfer.AccountId &&
+        return current is not null && (!review || changed == 1 || current.Released.HasValue || current.NeedsReview) &&
+            current.AccountId == transfer.AccountId &&
             current.TransferId == transfer.Id && current.Amount == amount ? current : null;
     }
 
@@ -104,6 +107,12 @@ internal sealed partial class FinanceStore
             if (current.Released.HasValue)
                 return current.TransferId == reversedTransfer ? current : null;
 
+            // Take the account lock before writing the settlement, in the same order as ReserveAsync.
+            // A second delivery may already have restored the balance while we waited.
+            var stamp = Guid.NewGuid().ToString();
+            if (await db.Users.Where(u => u.Id == current.UserId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.ConcurrencyStamp, stamp), token) != 1)
+                return null;
             var now = Now;
             var records = db.Settlements.Where(s => s.Id == id && s.UserId == current.UserId && s.Amount == amount &&
                 s.ConnectedAccountId == accountId && s.ReservedAtUtc != null && s.ReleasedAtUtc == null);
@@ -118,6 +127,12 @@ internal sealed partial class FinanceStore
                 .SetProperty(s => s.FailureReason, reason)
                 .SetProperty(s => s.ReleasedAtUtc, now)
                 .SetProperty(s => s.UpdatedAtUtc, now), token);
+            if (changed == 0)
+            {
+                var previous = await FinanceQueries.ByDestination(db, id, accountId, token);
+                return previous?.Released != null && previous.UserId == current.UserId && previous.AccountId == accountId &&
+                    previous.Amount == amount && previous.TransferId == reversedTransfer ? previous : null;
+            }
             if (changed != 1 || !await ApplyBalanceAsync(current.UserId, current.Amount, token)) return null;
             return current with { Status = SettlementStatus.Failed, TransferId = reversedTransfer, Released = now };
         }, ct);

@@ -10,6 +10,11 @@
     <Services>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</Services>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="..\..\artifacts\hf\InfiniteGPU.Pipelines.zip" Link="Pipelines\InfiniteGPU.Pipelines.zip"
+             Condition="Exists('..\..\artifacts\hf\InfiniteGPU.Pipelines.zip')"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\desktop\InfiniteGPU.Pipelines\worker.py" Link="Pipelines\worker.py"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="$(Services)/Sandbox/*.cs;$(Services)/WorkerEnvironment.cs;$(Services)/Inference/Safety/WindowsWorkerJob.cs" Link="Isolation/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

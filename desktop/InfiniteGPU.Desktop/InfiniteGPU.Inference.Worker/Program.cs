@@ -51,6 +51,10 @@ internal static class Program
                 failure = device.Required ? WorkerStatus.UnavailableDevice : WorkerStatus.Execution;
                 var result = await sessions.ExecuteAsync(model, feeds, default, scope,
                     device.Kind == DeviceKind.Gpu, fingerprint, device.Kind == DeviceKind.Npu, device.Required).ConfigureAwait(false);
+                if (result.Device == "gpu" && WindowsAdapter.Enumerate(device.Index).FirstOrDefault(
+                    adapter => adapter.Luid == device.Luid && adapter.VendorId == device.Vendor)?.Info
+                    is { BudgetGb: double budget, AvailableGb: double free } && budget > free)
+                    result = result with { AcceleratorBytes = (long)((budget - free) * 1073741824d) };
                 failure = WorkerStatus.InvalidTensor;
                 InferenceTensorsPipe.WriteResult(output, result, tensorLimit);
             }
@@ -91,8 +95,8 @@ internal static class Program
             var target = WindowsAdapter.Enumerate(device.Index).SingleOrDefault(
                 gpu => gpu.VendorId == device.Vendor && gpu.Luid == device.Luid)
                 ?? throw new NotSupportedException("Selected GPU is unavailable.");
-            return new(limits, InferenceDevices.CreateCpu,
-                model => WindowsAdapter.Read(target) != null ? InferenceDevices.CreateGpu(model, target.Index)
+            return new(limits, model => InferenceDevices.CreateCpu(model, device.Threads),
+                model => WindowsAdapter.Read(target) != null ? InferenceDevices.CreateGpu(model, target.Index, device.Threads)
                     : throw new NotSupportedException("The selected GPU changed."),
                 verifyGpu: session => WindowsAdapter.Read(target) != null &&
                     InferenceDevices.HasGpuPlacement(session, target.VendorId));
@@ -101,9 +105,9 @@ internal static class Program
         {
             var target = new NpuDevice(new("NPU", device.Provider!, string.Empty, null), device.Vendor, device.Hardware);
             await target.ReopenAsync().ConfigureAwait(false);
-            return new(limits, InferenceDevices.CreateCpu, createNpu: data => target.CreateSession(data),
+            return new(limits, model => InferenceDevices.CreateCpu(model, device.Threads), createNpu: data => target.CreateSession(data),
                 verifyNpu: target.HasPlacement);
         }
-        return new(limits, InferenceDevices.CreateCpu);
+        return new(limits, model => InferenceDevices.CreateCpu(model, device.Threads));
     }
 }

@@ -1,100 +1,46 @@
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 using InfiniteGPU.Desktop.Services;
 using System;
+using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace InfiniteGPU.Desktop;
 
 public sealed partial class MainWindow
 {
-    private int _consentOpen;
+    private sealed record SharingChange(bool Enabled, long Generation, SharingPreferences? Preferences);
 
-    private Task<JsonNode?> ReadSharingAsync(JsonNode? _)
+    private async Task<JsonNode?> ReadSharingAsync(JsonNode? _)
     {
+        await _backgroundWorkService.RetrySharingIdentityAsync();
         var status = _backgroundWorkService.SharingStatus;
-        JsonNode node = new JsonObject
+        var current = _backgroundWorkService.Preferences;
+        return new JsonObject
         {
-            ["signedIn"] = status.SignedIn, ["enabled"] = status.Enabled,
+            ["signedIn"] = status.SignedIn, ["enabled"] = status.Enabled, ["generation"] = status.Generation,
             ["connected"] = status.Enabled && _backgroundWorkService.IsConnected,
-            ["direct"] = status.Direct, ["completedLastHour"] = status.LastHour
+            ["direct"] = current.Direct, ["completedLastHour"] = status.LastHour,
+            ["ramGiB"] = current.RamGiB, ["cacheGiB"] = current.CacheGiB, ["threads"] = current.Threads,
+            ["accelerators"] = current.Accelerators, ["minimumGrossHourly"] = current.MinimumGrossHourly,
+            ["configured"] = _backgroundWorkService.SharingAccountReady,
+            ["capacity"] = JsonSerializer.SerializeToNode(_backgroundWorkService.SharingCapacityNow(), JsonSerializerOptions.Web)
         };
-        return Task.FromResult<JsonNode?>(node);
     }
 
     private async Task<JsonNode?> ChangeSharingAsync(JsonNode? input)
     {
-        if (input?["enabled"] is not JsonValue request || !request.TryGetValue<bool>(out var enabled))
+        if (_shutdown != null || input?["enabled"] is not JsonValue ||
+            input["generation"] is not JsonValue || input.Deserialize<SharingChange>(JsonSerializerOptions.Web) is not { } change)
             throw new ArgumentException("Expected a sharing preference.");
-        if (!enabled)
-        {
-            await _backgroundWorkService.StopAsync();
-            return await ReadSharingAsync(null);
-        }
         var state = _backgroundWorkService.SharingStatus;
-        if (_shutdown != null || state.Enabled || !state.SignedIn || Interlocked.Exchange(ref _consentOpen, 1) != 0)
-            return await ReadSharingAsync(null);
-        try
-        {
-            if (!DispatcherQueue.HasThreadAccess)
-                throw new InvalidOperationException("Sharing can only be confirmed in the desktop window.");
-            var direct = new CheckBox
-            {
-                Content = new TextBlock { Text = "Allow direct connections to other providers", TextWrapping = TextWrapping.Wrap },
-                IsChecked = false
-            };
-            var dialog = new ContentDialog
-            {
-                XamlRoot = AppWebView.XamlRoot, Title = "Share this PC?",
-                PrimaryButtonText = "Start sharing", CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-                Content = new StackPanel
-                {
-                    Spacing = 12,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = "InfiniteGPU will run jobs for other people on this PC. Jobs use processing power, memory, storage, electricity and network data. Earnings depend on completed work.",
-                            TextWrapping = TextWrapping.Wrap
-                        },
-                        new TextBlock
-                        {
-                            Text = "Sharing continues in the system tray when you close the window. Pause here or quit from the tray to stop. Signing out or restarting the app resets your choice.",
-                            TextWrapping = TextWrapping.Wrap
-                        },
-                        direct,
-                        new TextBlock
-                        {
-                            Text = "Direct connections can reduce transfer time. Other providers and the configured network discovery service can see your IP address.",
-                            TextWrapping = TextWrapping.Wrap, Opacity = 0.8, FontSize = 12
-                        }
-                    }
-                }
-            };
-            var offer = _backgroundWorkService.LargerOffer(HardwareMetricsService.GetStorageInfo().FreeGb);
-            CheckBox? expanded = null;
-            if (offer != null)
-            {
-                expanded = new CheckBox
-                {
-                    Content = new TextBlock
-                    {
-                        Text = $"Allow larger language models this session (up to {offer.MemoryMiB / 1024d:0.#} GiB RAM, " +
-                               $"{offer.CacheMiB / 1024d:0.#} GiB disk cache and {offer.Threads} CPU threads).",
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    IsChecked = false
-                };
-                ((StackPanel)dialog.Content).Children.Insert(2, expanded);
-            }
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary && _shutdown == null)
-                await _backgroundWorkService.StartSharingAsync(state.Generation, direct.IsChecked == true,
-                    expanded?.IsChecked == true ? offer : null);
-            return await ReadSharingAsync(null);
-        }
-        finally { Volatile.Write(ref _consentOpen, 0); }
+        if (!state.SignedIn || state.Generation != change.Generation || !_backgroundWorkService.SharingAccountReady)
+            throw new InvalidOperationException("Reopen the sharing settings for this account.");
+        if (change.Enabled && change.Preferences == null)
+            throw new ArgumentException("Select the resources to share.");
+        var selected = (change.Preferences ?? _backgroundWorkService.Preferences) with { Enabled = change.Enabled };
+        if (!selected.IsValid || change.Preferences != null && selected != selected.Fit(_backgroundWorkService.SharingCapacityNow()))
+            throw new ArgumentException("These settings exceed current limits.");
+        await _backgroundWorkService.ApplySharingAsync(state.Generation, selected);
+        return await ReadSharingAsync(null);
     }
 }

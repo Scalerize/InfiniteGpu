@@ -1,10 +1,13 @@
 import { apiRequest } from "../../shared/utils/apiClient";
+import type { Quote } from "../access/contracts";
+import type { Source } from "./requestDraft";
 import type {
   RequestorTaskDto,
   RequestorTaskStatus,
   LanguagePlan,
   LanguageTaskRequest,
   Partitioning,
+  TrainingBudget,
   TrainingOptions,
   SubtaskDto,
 } from "./types";
@@ -78,7 +81,8 @@ export interface CreateTaskRequestBody {
   };
   partitioning?: Partitioning;
   resources?: { requiresGpu: true } | { requiresNpu: true };
-  training?: TrainingOptions & {
+  training?: TrainingOptions & Partial<TrainingBudget> & {
+    sampleCount?: number;
     inputs: Array<{
       tensorName: string;
       payloadType: InferencePayloadType;
@@ -92,6 +96,14 @@ export interface CreateTaskRequestBody {
   };
 }
 
+interface TrainingQuoteRequest {
+  taskId: string;
+  source: Source;
+  maxTrainingSteps: number;
+}
+
+export const quoteTraining = (payload: TrainingQuoteRequest, signal: AbortSignal) =>
+  apiRequest<Quote, TrainingQuoteRequest>("/api/tasks/training/quote", { method: "POST", body: payload, signal });
 
 export const createTask = (payload: CreateTaskRequestBody, signal?: AbortSignal) =>
   apiRequest<RequestorTaskDto, CreateTaskRequestBody>("/api/tasks/create", {
@@ -119,6 +131,10 @@ export const getMyTasks = async (status?: RequestorTaskStatus, signal?: AbortSig
   const rows = await apiRequest<RequestorTaskDto[]>(`/api/tasks/my-tasks${params}`, { signal });
   return rows.map(readTask);
 };
+
+export const getRequestTotals = (signal: AbortSignal) =>
+  apiRequest<{ active: number; requested24h: number; completed24h: number; chargedUsd: number }>(
+    "/api/tasks/my-tasks/summary", { signal });
 
 export const getTask = async (taskId: string, signal?: AbortSignal) =>
   readTask(await apiRequest<RequestorTaskDto>(`/api/tasks/${encodeURIComponent(taskId)}`, { signal }));

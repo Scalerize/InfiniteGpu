@@ -1,3 +1,8 @@
+using InfiniteGPU.Backend.Features.Templates.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Domain;
+using Microsoft.Extensions.Options;
 using System.Linq;
 using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
@@ -27,6 +32,9 @@ internal sealed class InsufficientFundsException() : Exception("Insufficient bal
 
 public class CreateTaskCommandHandler
 {
+    private readonly RateCard _rates;
+    private readonly RunContext? _scope;
+    private readonly ITrainingPrices? _trainingPrices;
     private readonly AppDbContext _context;
     private readonly ILogger<CreateTaskCommandHandler> _logger;
     private readonly IHubContext<TaskHub, ITaskHubClient> _taskHubContext;
@@ -38,9 +46,13 @@ public class CreateTaskCommandHandler
         ILogger<CreateTaskCommandHandler> logger,
         IHubContext<TaskHub, ITaskHubClient> taskHubContext,
         TaskAssignmentService assignmentService,
-        ITaskResourceEstimator resourceEstimator)
+        ITaskResourceEstimator resourceEstimator, IOptions<RateCard>? pricing = null, RunContext? scope = null,
+        ITrainingPrices? trainingPrices = null)
     {
         _context = context;
+        _rates = pricing?.Value ?? new RateCard();
+        _scope = scope;
+        _trainingPrices = trainingPrices;
         _logger = logger;
         _taskHubContext = taskHubContext;
         _assignmentService = assignmentService;
@@ -49,7 +61,10 @@ public class CreateTaskCommandHandler
 
     public async Task<TaskDto> Handle(CreateTaskCommand request, CancellationToken cancellationToken)
     {
-        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+        // A refresh of a price with the same accepted ceiling must not change replay identity.
+        var fingerprint = request.Training is { QuoteId: not null } train
+            ? request with { Training = train with { QuoteId = null } } : request;
+        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fingerprint)));
         var account = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken)
             ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest is not null)
@@ -110,11 +125,25 @@ public class CreateTaskCommandHandler
             }
         }
 
-        _context.Tasks.Add(task);
-
         try
         {
-            await _context.SaveChangesAsync(cancellationToken);
+            if (task.FillBindingsViaApi)
+            {
+                var keys = await TemplateStore.CurrentKeys(_context, task.UserId, now).ToArrayAsync(cancellationToken);
+                _context.RequestTemplates.Add(TemplateStore.ConvertLegacy(task, keys.Length == 1 ? keys[0] : null));
+                _context.Tasks.Add(task);
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+            else
+            {
+                var ram = resources.WorkloadRamBytes > 0 ? resources.WorkloadRamBytes : 1L << 30;
+                var price = Price(request, ram, task.RequiresGpu, task.RequiresNpu);
+                await RunAdmission.SaveAsync(_context, task, price, _scope, cancellationToken);
+            }
+        }
+        catch (AdmissionException e) when (e.Status == 402 && _scope?.KeyId == null && _scope?.Ceiling == null)
+        {
+            throw new InsufficientFundsException();
         }
         catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
         {
@@ -132,6 +161,40 @@ public class CreateTaskCommandHandler
         }
 
         return MapTaskDto(task, initialSubtasks.Count == 0);
+    }
+
+    private FrozenPrice Price(CreateTaskCommand request, long ram, bool gpu, bool npu)
+    {
+        if (request.Type != TaskType.Train)
+            return _rates.Compute(1, ram, gpu ? ram : 0, gpu, npu);
+        var training = request.Training ?? throw new ArgumentException("Training settings are required.");
+        if (training.MaxTrainingSteps == null && training.MaxCostUsd == null && training.QuoteId == null && training.SampleCount == null)
+            return _rates.Compute(training.Epochs, ram, gpu ? ram : 0, gpu, npu, training: true);
+
+        if (gpu || npu || training.MaxTrainingSteps is not { } steps || training.SampleCount is <= 0 ||
+            training.BatchSize > 0 && training.SampleCount == null ||
+            training.Distributed is { Enabled: true } distributed && training.SampleCount < distributed.WorkerCount)
+            throw new ArgumentException("Check the CPU training limit and the number of examples.");
+        // Reference steps are computed over the whole dataset. Splitting a partial batch
+        // amongst more workers must never turn it into additional billable updates.
+        var reference = TrainingShardPlanner.ComputeSteps(training.SampleCount ?? 1, training.Epochs,
+            training.BatchSize, training.GradientAccumulationSteps);
+        if (reference.OptimizerSteps != steps)
+            throw new ArgumentException("Review the training price after changing examples, epochs or batch size.");
+        return (_trainingPrices ?? throw new AdmissionException(503, "Training prices unavailable."))
+            .Accept(request.UserId, request.TaskId, "onnx", steps, ram, training.QuoteId, training.MaxCostUsd);
+    }
+
+    private static TrainingRoundDto? FirstRound(CreateTaskCommand request, int workers)
+    {
+        if (request.Type != TaskType.Train || request.Training is not { } training) return null;
+        if (workers > 1)
+            return TrainingShardPlanner.FirstRound(training.Epochs, training.Distributed!.LocalEpochs,
+                training.Distributed.AggregationStrategy, training.BatchSize, request.TaskId)
+                with { ExpectedSamples = training.SampleCount };
+        if (training.MaxTrainingSteps == null) return null;
+        return TrainingShardPlanner.FirstRound(training.Epochs, training.Epochs)
+            with { TaskId = request.TaskId, ExpectedSamples = training.SampleCount };
     }
 
     private async Task<TaskDto> ReplayAsync(CreateTaskCommand request, string digest, string? stored,
@@ -156,7 +219,8 @@ public class CreateTaskCommandHandler
         var parametersPayload = JsonSerializer.Serialize(new
         {
             inference = request.Inference,
-            training = request.Training
+            training = request.Training is { } settings
+                ? settings with { QuoteId = null, MaxCostUsd = null, MaxTrainingSteps = null, SampleCount = null } : null
         }, serializationOptions);
 
         var executionSpecRunMode = request.Partitioning?.Enabled == true ? "compile" : task.Type switch
@@ -183,10 +247,7 @@ public class CreateTaskCommandHandler
                 }
                 : null,
             shard = shardCount > 1 ? new { index = shardIndex, count = shardCount, fraction = 1m / shardCount } : null,
-            trainingRound = shardCount > 1
-                ? TrainingShardPlanner.FirstRound(request.Training!.Epochs, request.Training.Distributed!.LocalEpochs,
-                    request.Training.Distributed.AggregationStrategy, request.Training.BatchSize, request.TaskId)
-                : null,
+            trainingRound = FirstRound(request, shardCount),
             partitioning = request.Partitioning,
             taskType = task.Type
         }, serializationOptions);

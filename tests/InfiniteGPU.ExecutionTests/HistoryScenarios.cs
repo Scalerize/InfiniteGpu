@@ -62,6 +62,13 @@ internal static class HistoryScenarios
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var history = new TaskReadStore(db, cache, database.Clock);
         var sql = database.Sql;
+        sql.Reset();
+        sql.CaptureNextSelect = true;
+        var totals = await history.TotalsAsync(owner, ct);
+        Require(totals is { Active: 0, Requested24h: 129, Completed24h: 129, ChargedUsd: 0.00312m } &&
+            sql.Statements.Length == 1 && !sql.Statements[0].Contains("[Params]"));
+        await sql.InspectPlanAsync("request totals", db, ct);
+        Require(await history.TotalsAsync("foreign-owner", ct) == null);
         Require(HistoryPage.Parse(-1, 25) == null && HistoryPage.Parse(null, 201) == null);
         foreach (int take in new[] { 1, 100 })
         {
@@ -253,6 +260,18 @@ internal static class HistoryScenarios
             Finished(now.AddHours(1), now, 10m, Entity.EarningStatus.Failed);
             Finished(now.AddDays(-2), null, 10m);
             Finished(now.AddDays(-2), now.AddDays(-1).AddTicks(-1), 10m);
+            var benchmark = AddTask(state: TaskState.Completed);
+            benchmark.Synthetic = true;
+            var recent = AddWork(benchmark, SubtaskStatus.Completed);
+            recent.CompletedAt = now.AddMinutes(-20);
+            AddWork(benchmark, SubtaskStatus.Completed).CompletedAt = now.AddHours(-3);
+            AddWork(benchmark, SubtaskStatus.Completed).CompletedAt = now.AddHours(-25);
+            AddWork(benchmark, SubtaskStatus.Failed, retry: true);
+            db.Earnings.Add(new Entity.Earning
+            {
+                TaskId = benchmark.Id, ProviderUserId = provider, SubtaskId = recent.Id,
+                Status = Entity.EarningStatus.Paid, Amount = 0.01m, PaidAtUtc = now, CreatedAtUtc = now
+            });
             await db.SaveChangesAsync(ct);
             db.ChangeTracker.Clear();
 
@@ -261,8 +280,8 @@ internal static class HistoryScenarios
             var sql = database.Sql;
             sql.Reset();
             var results = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => reader.IntakeAsync(ct)));
-            Require(results.All(s => s.AvailableTasks == 4 && s.TotalProvidedTasks == 132 &&
-                s.CompletionCountLastHour == 130 && s.ProviderEarningsUsd24h == 1.334569m &&
+            Require(results.All(s => s.AvailableTasks == 4 && s.TotalProvidedTasks == 134 &&
+                s.CompletionCountLastHour == 131 && s.ProviderEarningsUsd24h == 1.344569m &&
                 s.MeasuredAtUtc == now && s.MeasuredAtUtc.Kind == DateTimeKind.Utc));
             Require(sql.Statements.Length == 1 && sql.Statements[0].Contains("UNION ALL") &&
                 sql.Statements[0].Contains("[PaidAtUtc]") && !sql.Statements[0].Contains("[CostUsd]"));
@@ -270,8 +289,8 @@ internal static class HistoryScenarios
             Require((await reader.IntakeAsync(ct)).MeasuredAtUtc == now && sql.Statements.Length == 1);
             clock.Advance(1);
             var fresh = await reader.IntakeAsync(ct);
-            Require(fresh.MeasuredAtUtc == now.AddSeconds(15) && fresh.TotalProvidedTasks == 131);
-            Require(fresh.CompletionCountLastHour == 129 && fresh.ProviderEarningsUsd24h == 1.234568m);
+            Require(fresh.MeasuredAtUtc == now.AddSeconds(15) && fresh.TotalProvidedTasks == 133);
+            Require(fresh.CompletionCountLastHour == 130 && fresh.ProviderEarningsUsd24h == 1.244568m);
             Require(sql.Statements.Length == 2 && !db.ChangeTracker.Entries().Any());
             await tx.RollbackAsync(ct);
         });

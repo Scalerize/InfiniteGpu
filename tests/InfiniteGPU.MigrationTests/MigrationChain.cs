@@ -7,7 +7,10 @@ internal static partial class MigrationChain
 {
     internal const string Deployed = "20260531152120_ChangeDeviceIdentifierUniqueIndex";
     internal const string August = "20260806202713_AddExecutionPlansAndLeases";
-    internal const string Release = "20261221173639_EnableDistributedExecutionAndSettlements";
+    internal const string Previous = "20261221173639_EnableDistributedExecutionAndSettlements";
+    internal const string Templates = "20261222094434_UsefulWorkAndRequestTemplates";
+    internal const string Release = "20261222133602_NewsletterRegistrations";
+    internal const int ReleaseCount = 15;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -16,29 +19,50 @@ internal static partial class MigrationChain
         Require(!offline.Database.HasPendingModelChanges());
         var assembly = offline.GetService<IMigrationsAssembly>();
         var ids = assembly.Migrations.Keys.ToArray();
-        Require(ids[8] == Deployed && ids[11] == August && ids[12] == Release);
-        var changes = ids.Skip(9).Take(4).Select(id =>
+        Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
+            ids[12] == Previous && ids[13] == Templates && ids[14] == Release);
+        var changes = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
+        var upgrade = changes[^3];
+        var templates = changes[^2];
+        var newsletter = changes[^1];
         foreach (var migration in changes)
             foreach (var operation in migration.UpOperations)
                 Require(operation is AddColumnOperation or CreateTableOperation or CreateIndexOperation or
-                    AddForeignKeyOperation or DropIndexOperation or SqlOperation { SuppressTransaction: false });
+                    AddForeignKeyOperation or DropIndexOperation or SqlOperation { SuppressTransaction: false } ||
+                    migration == templates && operation is AlterColumnOperation
+                    { ColumnType: "decimal(28,12)", OldColumn.ColumnType: "decimal(18,6)" or "decimal(18,2)" });
 
-        var upgrade = changes[^1];
+        Require(templates.UpOperations.OfType<AlterColumnOperation>().Count() == 5);
         Require(upgrade.UpOperations[0] is SqlOperation);
         Require(upgrade.UpOperations.OfType<AddColumnOperation>().Count() == 15);
         Require(upgrade.UpOperations.OfType<CreateIndexOperation>().Count() == 13);
         Require(upgrade.UpOperations.OfType<DropIndexOperation>().Count() == 3);
+        Require(newsletter.UpOperations.Count == 3);
+        var registrations = newsletter.UpOperations.OfType<CreateTableOperation>().Single();
+        Require(registrations.Name == "NewsletterRegistrations" && registrations.PrimaryKey?.Columns is ["UserId"]);
+        Require(registrations.ForeignKeys.Single() is
+            { PrincipalTable: "AspNetUsers", Columns: ["UserId"], PrincipalColumns: ["Id"], OnDelete: ReferentialAction.Cascade });
+        Require(registrations.Columns.Select(c => c.Name).Order().SequenceEqual(new[]
+            { "Attempts", "ConsentUtc", "CreatedUtc", "InitialContactId", "LeaseId", "NextAttemptUtc", "SucceededUtc", "UserId" }));
+        var indexes = newsletter.UpOperations.OfType<CreateIndexOperation>().ToArray();
+        Require(indexes.Length == 2 && indexes.All(i => i.Table == registrations.Name));
+        Require(indexes.Any(i => i is { IsUnique: true, Columns: ["InitialContactId"], Filter: "[InitialContactId] IS NOT NULL" }));
+        Require(indexes.Any(i => i is { Columns: ["NextAttemptUtc", "UserId"], Filter: "[NextAttemptUtc] IS NOT NULL" } &&
+            i["SqlServer:Include"] is string[] fields && fields.SequenceEqual(["Attempts", "ConsentUtc", "InitialContactId"])));
         var migrator = offline.GetService<IMigrator>();
         var script = migrator.GenerateScript(Deployed, Release, MigrationsSqlGenerationOptions.Idempotent);
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
-        try
+        foreach (var (from, to) in new[] { (Release, Templates), (Templates, August) })
         {
-            migrator.GenerateScript(Release, August);
-            throw new InvalidOperationException("Destructive downgrade was generated.");
+            try
+            {
+                migrator.GenerateScript(from, to);
+                throw new InvalidOperationException("Destructive downgrade was generated.");
+            }
+            catch (NotSupportedException ex) when (ex.Message.Contains("downgrade", StringComparison.Ordinal)) { }
         }
-        catch (NotSupportedException ex) when (ex.Message.Contains("downgrade", StringComparison.Ordinal)) { }
 
         Console.WriteLine("OK offline model, reviewed upgrade operations, forward-only policy and zero pending model changes.");
         // Execute separate DDL batches within a single SQL command. Even a client that continues
@@ -46,7 +70,7 @@ internal static partial class MigrationChain
         var commands = BatchBoundary().Split(script).Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
         Require(commands.Length == changes.Length);
         var sql = string.Join("\n", commands.Select(s => $"EXEC sys.sp_executesql N'{s.Trim().Replace("'", "''")}';"));
-        var known = string.Join(",\n", ids.Take(13).Select((id, i) => $"({i + 1}, N'{id.Replace("'", "''")}')"));
+        var known = string.Join(",\n", ids.Select((id, i) => $"({i + 1}, N'{id.Replace("'", "''")}')"));
         return $"""
             -- InfiniteGPU. Run on a verified copy first. Execute this entire command in a dedicated session.
             -- Requires the existing EF schema in dbo. No connection or cost settings are embedded.
@@ -66,12 +90,12 @@ internal static partial class MigrationChain
             INSERT @steps ([Ordinal], [MigrationId]) VALUES
             {known};
             DECLARE @applied int = (SELECT COUNT(*) FROM [dbo].[__EFMigrationsHistory] WITH (UPDLOCK, HOLDLOCK));
-            IF @applied NOT BETWEEN 9 AND 13 OR EXISTS (
+            IF @applied NOT BETWEEN 9 AND {ReleaseCount} OR EXISTS (
                 SELECT [MigrationId] FROM [dbo].[__EFMigrationsHistory]
                 EXCEPT SELECT [MigrationId] FROM @steps WHERE [Ordinal] <= @applied)
                 THROW 51013, 'Unexpected migration history. Check the target and reconcile the schema first.', 1;
             {sql}
-            IF XACT_STATE() <> 1 OR @@TRANCOUNT <> 1 OR (SELECT COUNT(*) FROM [dbo].[__EFMigrationsHistory]) <> 13
+            IF XACT_STATE() <> 1 OR @@TRANCOUNT <> 1 OR (SELECT COUNT(*) FROM [dbo].[__EFMigrationsHistory]) <> {ReleaseCount}
                 THROW 51014, 'Incomplete upgrade. Do not start the new API.', 1;
             COMMIT;
             END TRY

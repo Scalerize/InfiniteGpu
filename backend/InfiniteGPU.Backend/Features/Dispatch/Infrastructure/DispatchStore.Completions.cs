@@ -1,6 +1,7 @@
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Task = System.Threading.Tasks.Task;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
@@ -14,6 +15,12 @@ public sealed partial class DispatchStore
     {
         if (receipt.Compiler && !await DispatchQueries.HasPlan(db, work.TaskId, lease.SubtaskId, lease.LeaseId, ct))
             return false;
+        RunAdmission.LegacyDebit? legacy = null;
+        if (receipt.ProviderAmount > 0)
+        {
+            legacy = await RunAdmission.CheckLegacyDebitAsync(db, work.RequestorId, receipt.RequesterAmount, ct);
+            if (legacy == null) return false;
+        }
         await LockParentsAsync([work.TaskId], Now, ct);
         var now = Now;
         await ReleaseAsync(lease, now, ct);
@@ -31,17 +38,18 @@ public sealed partial class DispatchStore
                 .SetProperty(s => s.Progress, 100)
                 .SetProperty(s => s.RequiresReassignment, false)
                 .SetProperty(s => s.DurationSeconds, receipt.Seconds)
-                .SetProperty(s => s.CostUsd, receipt.ProviderAmount)
+                .SetProperty(s => s.MeterJson, receipt.MeterJson)
+                .SetProperty(s => s.CostUsd, receipt.MeterJson == null ? receipt.ProviderAmount : (decimal?)null)
                 .SetProperty(s => s.ExecutionStateJson, """{"phase":"completed","onnxModelReady":true}"""), ct));
 
-        if (receipt.ProviderAmount > 0) await SettleAsync(lease, work, receipt, now, ct);
+        if (legacy != null) await SettleAsync(lease, work, receipt, legacy, now, ct);
         Append(lease.SubtaskId, "completion", "Worker completed the subtask", now);
         await db.SaveChangesAsync(ct);
         return true;
     }
 
     private async Task SettleAsync(
-        WorkerLease lease, LeaseSnapshot work, AcceptedResult receipt, DateTime now, CancellationToken ct)
+        WorkerLease lease, LeaseSnapshot work, AcceptedResult receipt, RunAdmission.LegacyDebit legacy, DateTime now, CancellationToken ct)
     {
         // Both account updates, ledger rows, status, next stages and lease release commit or roll back together.
         // Rotate the concurrency stamp so an Identity write using a stale user cannot undo a ledger entry.
@@ -49,7 +57,8 @@ public sealed partial class DispatchStore
         var debit = receipt.RequesterAmount;
         var credit = receipt.ProviderAmount;
         Expect(await db.Users.Where(u => u.IsActive &&
-                (u.Id == work.RequestorId && u.Balance >= debit || u.Id == lease.ProviderId))
+                (u.Id == work.RequestorId && u.ConcurrencyStamp == legacy.Stamp && u.Balance >= legacy.RequiredBalance ||
+                 u.Id == lease.ProviderId))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(u => u.Balance, u => u.Id == work.RequestorId ? u.Balance - debit : u.Balance + credit)
                 .SetProperty(u => u.ConcurrencyStamp, stamp), ct), 2);
@@ -58,16 +67,19 @@ public sealed partial class DispatchStore
     }
 
     private void AddLedger(WorkerLease lease, Guid taskId, AcceptedResult receipt, string requester, DateTime now)
+        => AddLedger(lease.SubtaskId, lease.ProviderId, taskId, receipt.ProviderAmount, receipt.RequesterAmount, requester, now);
+
+    private void AddLedger(Guid jobId, string providerId, Guid taskId, decimal credit, decimal debit, string requester, DateTime now)
     {
         db.Earnings.Add(new Earning
         {
-            ProviderUserId = lease.ProviderId, TaskId = taskId, SubtaskId = lease.SubtaskId,
-            Amount = receipt.ProviderAmount, Status = EarningStatus.Paid, CreatedAtUtc = now, PaidAtUtc = now
+            ProviderUserId = providerId, TaskId = taskId, SubtaskId = jobId,
+            Amount = credit, Status = EarningStatus.Paid, CreatedAtUtc = now, PaidAtUtc = now
         });
         db.Withdrawals.Add(new Withdrawal
         {
-            RequestorUserId = requester, TaskId = taskId, SubtaskId = lease.SubtaskId,
-            Amount = receipt.RequesterAmount, Status = WithdrawalStatus.Settled, CreatedAtUtc = now, SettledAtUtc = now
+            RequestorUserId = requester, TaskId = taskId, SubtaskId = jobId,
+            Amount = debit, Status = WithdrawalStatus.Settled, CreatedAtUtc = now, SettledAtUtc = now
         });
     }
 
@@ -78,6 +90,7 @@ public sealed partial class DispatchStore
         if (!await DispatchQueries.HasIncomplete(db, taskId, ct))
         {
             var now = Now;
+            await SettleMeteredAsync(taskId, now, ct);
             Expect(await db.Tasks.Where(t => t.Id == taskId && t.Status != TaskState.Failed)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(t => t.Status, TaskState.Completed)

@@ -32,17 +32,41 @@ export interface HardwareMetrics {
   storageTotalGb: number | null;
 }
 
-export interface OnnxModelParseResult {
-  inputs: Array<{ name: string }>;
-  outputs: Array<{ name: string }>;
+export interface OnnxPort {
+  name: string;
+  dataType?: string;
+  /** Unknown axes are -1. A scalar has shape [] and unknown rank has no shape. */
+  shape?: number[];
 }
 
-export interface SharingStatus {
+export interface OnnxModelParseResult {
+  inputs: OnnxPort[];
+  outputs: OnnxPort[];
+}
+
+export interface SharingPreferences {
+  ramGiB: number;
+  cacheGiB: number;
+  threads: number;
+  direct: boolean;
+  accelerators: boolean;
+  minimumGrossHourly: number;
+}
+
+export interface SharingChange {
+  enabled: boolean;
+  generation: number;
+  preferences?: SharingPreferences;
+}
+
+export interface SharingStatus extends SharingPreferences {
   signedIn: boolean;
   enabled: boolean;
   connected: boolean;
-  direct: boolean;
   completedLastHour: number;
+  generation: number;
+  configured: boolean;
+  capacity: { ramGiB: number; cacheGiB: number; threads: number; ready: boolean };
 }
 
 interface HardwareMetricsRaw extends Partial<Record<keyof HardwareMetrics, unknown>> {
@@ -136,14 +160,20 @@ export function normalizeHardwareMetrics(raw: HardwareMetricsRaw): HardwareMetri
 }
 
 export const DesktopBridge = {
-  async sharing(enabled?: boolean): Promise<SharingStatus> {
+  async sharing(change?: SharingChange): Promise<SharingStatus> {
     const bridge = getBridge();
     if (!bridge) throw new Error("Open the Windows app to share this PC.");
-    const state = enabled === undefined
+    const state = change === undefined
       ? await bridge.invoke<SharingStatus>("provider:getSharing")
-      : await bridge.invoke<SharingStatus>("provider:setSharing", { enabled });
+      : await bridge.invoke<SharingStatus>("provider:setSharing", change && {
+        ...change, preferences: change.preferences ? { ...change.preferences, consentVersion: 2 } : undefined,
+      });
     if (!state || typeof state.signedIn !== "boolean" || typeof state.enabled !== "boolean" ||
         typeof state.connected !== "boolean" || typeof state.direct !== "boolean" ||
+        typeof state.configured !== "boolean" || typeof state.capacity?.ready !== "boolean" ||
+        !Number.isSafeInteger(state.generation) || !Number.isFinite(state.minimumGrossHourly) ||
+        ![state.ramGiB, state.cacheGiB, state.threads, state.capacity.ramGiB, state.capacity.cacheGiB, state.capacity.threads]
+          .every(value => Number.isSafeInteger(value) && value >= 0) ||
         !Number.isSafeInteger(state.completedLastHour) || state.completedLastHour < 0 ||
         (state.enabled && !state.signedIn) || (state.connected && !state.enabled))
       throw new Error("Update the Windows app to manage sharing.");

@@ -87,8 +87,14 @@ internal sealed partial class DispatchScenarios
         finally { foreach (var response in submissions) response.Dispose(); }
 
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", initial);
-        var key = await ReadKeyAsync(http);
-        Require(key.StartsWith("pk-", StringComparison.Ordinal) && key.Length == 44);
+        using var created = await http.PostAsJsonAsync("/api/keys", new { name = "Test key", templatesOnly = false }, _ct);
+        Require(created.StatusCode == HttpStatusCode.Created && created.Headers.CacheControl?.NoStore == true);
+        var secret = await FieldAsync(created, "secret");
+        var key = secret[..16];
+        Require(secret.StartsWith("igpu_", StringComparison.Ordinal) && secret.Length >= 48);
+        using var oldProfile = await http.GetAsync("/api/auth/api-key", _ct);
+        Require(oldProfile.StatusCode == HttpStatusCode.NotFound);
+        Require(await ReadKeyAsync(http) == key);
         await ProfileAsync(http);
 
         http.DefaultRequestHeaders.Authorization = null;
@@ -167,9 +173,12 @@ internal sealed partial class DispatchScenarios
 
     private async Task<string> ReadKeyAsync(HttpClient http)
     {
-        using var response = await http.GetAsync("/api/auth/api-key", _ct);
+        using var response = await http.GetAsync("/api/keys", _ct);
         Require(response.StatusCode == HttpStatusCode.OK && response.Headers.CacheControl?.NoStore == true);
-        return await FieldAsync(response, "apiKey");
+        using var listing = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(_ct));
+        var entry = listing.RootElement.GetProperty("items")[0];
+        Require(!entry.TryGetProperty("secret", out _) && !entry.TryGetProperty("key", out _));
+        return entry.GetProperty("prefix").GetString()!;
     }
 
     private async Task<string> ForgotAsync(HttpClient http, string email)

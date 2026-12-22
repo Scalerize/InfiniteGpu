@@ -4,6 +4,46 @@ using System.Net.Sockets;
 using System.Text;
 using InfiniteGPU.Desktop.Services;
 
+if (args is ["--pipeline", var checkpointFolder, var taskName])
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+    using var worker = AppContainerWorker.StartPipeline(4L << 30);
+    var ct = timeout.Token;
+    var errors = new StreamReader(worker.Error).ReadToEndAsync(ct);
+    var model = Directory.CreateDirectory(Path.Combine(worker.TempDirectory, "model"));
+    foreach (var file in new DirectoryInfo(checkpointFolder).EnumerateFiles())
+    {
+        if (file.Extension is not (".safetensors" or ".json" or ".txt" or ".jinja" or ".model"))
+            throw new InvalidDataException("Unexpected file in test bundle");
+        file.CopyTo(Path.Combine(model.FullName, file.Name));
+    }
+    var payload = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        threads = 2, pipeline = taskName, inputs = new { text = "Hello, welcome to the test.", other = "Hello, welcome to the test." }
+    });
+    try
+    {
+        await worker.Input.WriteAsync(Encoding.UTF8.GetBytes(payload + "\n"), ct);
+        await worker.Input.FlushAsync(ct);
+        var result = await new StreamReader(worker.Output).ReadLineAsync(ct);
+        await worker.Process.WaitForExitAsync(ct);
+        if (result == null || !result.StartsWith('{') || result.Contains("\"ok\": false") || worker.Process.ExitCode != 0)
+            throw new Exception($"Worker returned {worker.Process.ExitCode:X8} {result?[..Math.Min(200, result.Length)]} {await errors}");
+        using var entry = System.Text.Json.JsonDocument.Parse(result);
+        Ensure(entry.RootElement.GetProperty("ok").GetBoolean(), "pipeline");
+        if (taskName == "sentence-similarity") Ensure(entry.RootElement.GetProperty("json").GetProperty("score").GetDouble() > .99, "model");
+        if (taskName == "text-to-audio") Ensure(entry.RootElement.GetProperty("binary").GetBytesFromBase64().Length > 4096, "WAV");
+        Console.WriteLine($"PASS offline {taskName} in AppContainer. {result.Length} response bytes.");
+    }
+    catch (IOException)
+    {
+        await worker.Process.WaitForExitAsync(ct);
+        Console.WriteLine($"Worker exit {worker.Process.ExitCode:X8} {await errors}");
+        throw;
+    }
+    return;
+}
+
 const long budget = 384L << 20;
 if (args is ["--pipe"])
 {

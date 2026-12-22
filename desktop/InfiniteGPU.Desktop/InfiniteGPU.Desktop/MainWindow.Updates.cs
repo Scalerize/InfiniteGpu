@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Desktop.Services.Updates;
-using Microsoft.UI.Xaml.Controls;
 using WinRT.Interop;
 
 namespace InfiniteGPU.Desktop;
@@ -75,27 +74,13 @@ public sealed partial class MainWindow
         try
         {
             if (_fileTask is { IsCompleted: false }) return JsonSerializer.SerializeToNode(_updates.State with { Error = "busy" }, JsonSerializerOptions.Web);
-            var result = await _updates.OpenAsync(WindowNative.GetWindowHandle(this), ConfirmAsync,
+            var result = await _updates.OpenAsync(WindowNative.GetWindowHandle(this),
                 _backgroundWorkService.TryPauseForUpdateAsync, _downloads.Token);
             if (result.Phase == "opened")
                 _ = PrepareForShutdownAsync();
             return JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web);
         }
         finally { Volatile.Write(ref _consentOpen, 0); }
-
-        async Task<bool> ConfirmAsync(string version)
-        {
-            var confirmation = new ContentDialog
-            {
-                XamlRoot = AppWebView.XamlRoot, Title = $"Install InfiniteGPU {version}?",
-                Content = _backgroundUpdates
-                    ? "The download is verified. Sharing will pause and InfiniteGPU will reopen after the update. Windows may ask for permission and show an unknown publisher warning."
-                    : "The download is verified. Sharing will pause and InfiniteGPU will close. Reopen it after Windows Installer finishes. Windows may show an unknown publisher warning.",
-                PrimaryButtonText = _backgroundUpdates ? "Restart and update" : "Open installer", CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close
-            };
-            return await confirmation.ShowAsync() == ContentDialogResult.Primary && !_isShuttingDown;
-        }
     }
 
     private async Task StopDownloadsAsync()

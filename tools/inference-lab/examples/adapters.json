@@ -1,0 +1,53 @@
+{
+  "cases": [
+    {
+      "model": "Salesforce/blip-vqa-base",
+      "revision": "787b3d35d57e49572baabd22884b3d5a05acf072",
+      "pipeline": "visual-question-answering",
+      "inputs": {"image": {"$file": "image"}, "question": "What color is the image?"},
+      "options": {"maxNewTokens": 8},
+      "expect": [{"path": ["result", "answer"], "equals": "red"}]
+    },
+    {
+      "model": "SergioAnaut/vilt-finetuned-fashion-vqa-1000",
+      "revision": "f4306494e02a25e164e9694ed954881b977b7ad7",
+      "pipeline": "visual-question-answering",
+      "inputs": {"image": {"$file": "image"}, "question": "What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? What color? "},
+      "options": {"maxNewTokens": 8},
+      "expect": [{"path": ["result", "answer"], "equals": "Red"}]
+    },
+    {
+      "model": "impira/layoutlm-document-qa",
+      "revision": "beed3c4d02d86017ebca5bd0fdf210046b907aa6",
+      "pipeline": "document-question-answering",
+      "inputs": {
+        "question": "What is the invoice number?",
+        "word_boxes": [
+          ["Invoice", [40, 30, 120, 105]],
+          ["number:", [140, 30, 220, 105]],
+          ["12345", [240, 30, 320, 105]],
+          ["Date", [40, 140, 120, 215]],
+          ["2026", [140, 140, 220, 215]],
+          ["Total", [240, 140, 320, 215]],
+          ["USD", [40, 250, 120, 325]],
+          ["42", [140, 250, 220, 325]]
+        ]
+      },
+      "expect": [{"path": ["result"], "equals": {"answer": "12345", "start": 2, "end": 2}}]
+    },
+    {
+      "model": "laion/clap-htsat-fused",
+      "revision": "365dea6ef167def6676140ed93bbc43f84dabb28",
+      "pipeline": "zero-shot-audio-classification",
+      "inputs": {"audio": {"$file": "tone"}, "labels": ["sine wave", "traffic", "shouting"]},
+      "expect": [{"path": ["result", 0, "label"], "equals": "sine wave"}]
+    },
+    {
+      "model": "FastFlowLM/Parakeet-TDT-0.6B-v2-NPU2",
+      "revision": "222a14eb7705e76b3a3dddd060f1f190507e2c6a",
+      "pipeline": "automatic-speech-recognition",
+      "inputs": {"audio": {"$file": "speech"}},
+      "expect": [{"path": ["text"], "containsAll": ["hello", "test"]}]
+    }
+  ]
+}

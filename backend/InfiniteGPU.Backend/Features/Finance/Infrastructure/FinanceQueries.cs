@@ -1,12 +1,17 @@
 using System.Linq.Expressions;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Finance.Domain;
 using Microsoft.EntityFrameworkCore;
 
 namespace InfiniteGPU.Backend.Features.Finance.Infrastructure;
 
 internal sealed record Wallet(string UserId, string? Email, string? ConnectedAccountId,
-    decimal Balance, decimal Earnings, decimal Committed);
+    decimal Balance, decimal Reserved, decimal Earnings, decimal Committed)
+{
+    internal decimal Available => Balance - Reserved;
+    internal decimal Withdrawable => FinancePolicy.Withdrawable(Available, Earnings, Committed);
+}
 
 internal sealed record CardPayment(Guid Id, string UserId, decimal Amount, decimal Refunded, string IntentId,
     PaymentStatus Status, DateTime CreatedAt);
@@ -18,8 +23,11 @@ internal static class FinanceQueries
 {
     internal static readonly Func<AppDbContext, string, CancellationToken, Task<Wallet?>> WalletByOwner =
         EF.CompileAsyncQuery((AppDbContext db, string owner, CancellationToken ct) =>
-            db.Users.Where(u => u.Id == owner && u.IsActive)
+            db.Users.TagWith("Finance.Wallet").Where(u => u.Id == owner && u.IsActive)
                 .Select(u => new Wallet(u.Id, u.Email, u.StripeConnectedAccountId, u.Balance,
+                    db.Tasks.Where(t => t.UserId == u.Id && t.PricingJson != null &&
+                        (t.Status == Contracts.Models.TaskStatus.Pending || t.Status == Contracts.Models.TaskStatus.Assigned ||
+                         t.Status == Contracts.Models.TaskStatus.InProgress)).Sum(t => t.EstimatedCost),
                     db.Earnings.Where(e => e.ProviderUserId == u.Id && e.Status == EarningStatus.Paid).Sum(e => e.Amount),
                     db.Settlements.Where(s => s.UserId == u.Id && s.Status != SettlementStatus.Failed &&
                         (s.Status != SettlementStatus.Pending || s.ReservedAtUtc != null)).Sum(s => s.Amount)))

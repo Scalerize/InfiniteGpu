@@ -8,6 +8,7 @@ using InfiniteGPU.Backend.Features.OpenAI.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Infrastructure;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Backend.Shared.Services;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
@@ -16,28 +17,31 @@ namespace InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore store, ApiKeyAuthenticationService keys,
     IOptions<InferenceOptions> inference, IOptions<LanguageOptions> language, IOptions<JwtOptions> sessions, TimeProvider time)
 {
-    internal async Task<IResult> GetAsync(HttpContext http, string id, bool chat)
+    internal async Task<Results<Ok<CompletionResponseDto>, Accepted<PendingCompletionDto>>> GetAsync(
+        HttpContext http, string id, bool chat)
     {
         var job = CompletionTicket.ParseId(id, chat);
-        var saved = await store.ReadAsync(job, Owner(http), chat, http.RequestAborted);
+        var saved = await store.ReadAsync(job, Access(http), chat, http.RequestAborted);
         Identify(http, saved.Ticket);
-        return saved.Result == null ? Pending(http, saved.Ticket) : Results.Ok(saved.Result.Response);
+        return saved.Result == null ? Pending(http, saved.Ticket) : TypedResults.Ok(CompletionResponseDto.From(saved.Result));
     }
 
-    internal async Task<IResult> CancelAsync(HttpContext http, string id, bool chat, TaskAssignmentService dispatcher)
+    internal async Task<Ok<CancelledCompletionDto>> CancelAsync(
+        HttpContext http, string id, bool chat, TaskAssignmentService dispatcher)
     {
-        var owner = Owner(http);
+        var access = Access(http);
         var job = CompletionTicket.ParseId(id, chat);
-        var ticket = await store.TicketAsync(job, owner, chat, http.RequestAborted);
+        var ticket = await store.TicketAsync(job, access, chat, http.RequestAborted);
         Identify(http, ticket);
-        if (ticket.Terminal || !await dispatcher.CancelTaskAsync(job, owner, http.RequestAborted))
+        if (ticket.Terminal || !await dispatcher.CancelTaskAsync(job, access.Owner, http.RequestAborted))
             throw new CompletionError(409, "already_finished", "Only a queued or running calculation can be cancelled.");
-        return Results.Ok(new { id = ticket.Id, @object = "infinitegpu.job", status = "cancelled" });
+        return TypedResults.Ok(new CancelledCompletionDto(ticket.Id, "infinitegpu.job", "cancelled"));
     }
 
-    internal async Task<IResult> SubmitAsync(HttpContext http, bool chat)
+    internal async Task<Results<Ok<CompletionResponseDto>, Accepted<PendingCompletionDto>, EmptyHttpResult>> SubmitAsync(
+        HttpContext http, bool chat)
     {
-        string owner = Owner(http);
+        var access = Access(http);
         var request = http.Request;
         if (!request.HasJsonContentType())
             throw new CompletionError(415, "invalid_content_type", "Send an application/json body.");
@@ -52,7 +56,7 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
         {
             var body = await request.ReadFromJsonAsync<CompletionBody>(CompletionBody.Json, http.RequestAborted)
                 ?? throw CompletionError.Invalid(null, "A JSON request is required.");
-            input = CompletionInput.Parse(body, owner, key.Count == 0 ? null : key[0], chat, detached, language.Value);
+            input = CompletionInput.Parse(body, access, key.Count == 0 ? null : key[0], chat, detached, language.Value);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -60,7 +64,8 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
             throw CompletionError.Invalid(null, "Malformed JSON or unsupported parameter. Use text inputs and greedy decoding.");
         }
 
-        await using var subscription = feed.Listen(input, owner);
+        input = await store.ResolveReplayAsync(input, http.RequestAborted);
+        await using var subscription = feed.Listen(input);
         var ticket = await subscription.Admission.WaitAsync(http.RequestAborted);
         Identify(http, ticket);
         if (!ticket.Terminal && input.Detached)
@@ -96,8 +101,7 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
                     {
                         // A cold model may have taken hours to load since the initial API key check.
                         // Only new progress can trigger a recheck. Keep-alives do not poll SQL.
-                        if (await CompletionAuthentication.ResolveAsync(http, keys, ct) != owner)
-                            throw CompletionError.Unauthorized();
+                        await ReauthorizeAsync(http, access, ct);
                         recheckAt = time.GetUtcNow().AddSeconds(sessions.Value.SessionCacheSeconds);
                     }
                     await stream.PrefixAsync(subscription, snapshot, ct);
@@ -114,14 +118,13 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
 
         // Recheck long-lived requests before releasing the stored answer. No API key, user token
         // or EF context is captured by the shared generation feed.
-        if (!ticket.Terminal && await CompletionAuthentication.ResolveAsync(http, keys, ct) != owner)
-            throw CompletionError.Unauthorized();
+        if (!ticket.Terminal) await ReauthorizeAsync(http, access, ct);
         var result = await subscription.ResultAsync().WaitAsync(ct);
         subscription.Retain();
-        if (stream == null) return Results.Ok(result.Response);
+        if (stream == null) return TypedResults.Ok(CompletionResponseDto.From(result));
         if (ticket.Terminal) await stream.StartAsync(ct);
         await stream.FinishAsync(result, ct);
-        return Results.Empty;
+        return TypedResults.Empty;
     }
 
     private (bool Detached, int? Wait) Preference(IHeaderDictionary headers)
@@ -142,12 +145,20 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
         http.Response.Headers["X-InfiniteGPU-Task-Id"] = ticket.Job.ToString("D");
     }
 
-    private static IResult Pending(HttpContext http, CompletionTicket ticket)
+    private static Accepted<PendingCompletionDto> Pending(HttpContext http, CompletionTicket ticket)
     {
         http.Response.Headers.RetryAfter = "3";
-        return Results.Json(ticket.Pending, statusCode: StatusCodes.Status202Accepted);
+        return TypedResults.Accepted(ticket.Location, PendingCompletionDto.From(ticket));
     }
 
-    private static string Owner(HttpContext http) =>
-        http.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw CompletionError.Unauthorized();
+    private CompletionAccess Access(HttpContext http) =>
+        new(http.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw CompletionError.Unauthorized(),
+            keys.Scope.KeyId ?? throw CompletionError.Unauthorized());
+
+    private async Task ReauthorizeAsync(HttpContext http, CompletionAccess expected, CancellationToken ct)
+    {
+        if (await CompletionAuthentication.ResolveAsync(http, keys, ct) != expected.Owner || keys.Scope.KeyId != expected.KeyId)
+            throw CompletionError.Unauthorized();
+        if (keys.Scope.TemplatesOnly) throw CompletionError.Restricted();
+    }
 }

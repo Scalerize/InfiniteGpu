@@ -8,6 +8,9 @@ public class HardwareCapabilitiesDto
     public int ProtocolVersion { get; init; }
     public bool SupportsLanguage { get; init; }
     public long LanguageMemoryBytes { get; init; }
+    public decimal MinimumGrossHourly { get; init; }
+    public bool SupportsPipelines { get; init; }
+    public string? PipelineRuntime { get; init; }
     public long LanguageCacheBytes { get; init; }
     public double? MemoryBandwidthGBps { get; init; }
     public double? CpuEstimatedTops { get; init; }

@@ -16,7 +16,7 @@ const secondary = "flex w-full items-center justify-center gap-1.5 rounded-lg px
 
 const errors: Record<string, string> = {
   busy: "A job is running or a file is being saved. Wait for it to finish, then try again.",
-  install: "Windows couldn’t finish the update. Your previous version is still installed. Save your work and retry.",
+  install: "Windows couldn’t finish the update. Your previous version is still installed.",
   invalid: "The release could not be verified. No installer was opened. Try again later.",
   network: "The connection was interrupted. Check your network and try again.",
   storage: "Couldn’t save the update. Check your available disk space.",
@@ -24,38 +24,63 @@ const errors: Record<string, string> = {
   unavailable: "The update service isn’t available. Try again later.",
 };
 
-function LegacyDownload() {
-  const [copied, setCopied] = useState(false);
-  const [showUrl, setShowUrl] = useState(false);
+const actionStyle = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60";
+const installStyle = actionStyle + " bg-indigo-600 text-white hover:bg-indigo-500";
+const controlStyle = actionStyle + " text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950";
+const updateBar = "shrink-0 border-t border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
+
+// These background updaters can fail before Windows Installer starts. Fixed in 1.2.2.0.
+const manualInstallVersions = new Set(["1.1.2.0", "1.2.0.0", "1.2.1.0"]);
+
+// Old shells cannot request an external browser through the bridge. Always offer a copyable, build-pinned link.
+function InstallerDownload({ mode = "legacy" }: { mode?: "legacy" | "fallback" | "manual" }) {
+  const compact = mode !== "legacy";
+  const downloadStyle = mode === "manual" ? installStyle : controlStyle + " border border-indigo-200 dark:border-indigo-800";
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
+  const copied = copyState === "copied";
   async function copy() {
     try {
       await navigator.clipboard.writeText(downloadUrl);
-      setCopied(true);
-    } catch { setShowUrl(true); }
+      setCopyState("copied");
+    } catch { setCopyState("manual"); }
   }
   return (
     <div className="space-y-2">
-      <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
-        Download the Windows installer, then quit InfiniteGPU from the system tray before opening it.
-        Windows may show an unknown publisher warning.
-      </p>
-      <a className={primary} href={downloadUrl} rel="noreferrer" target="_blank">
-        <Download size={17} /> Download for Windows
-      </a>
-      <button type="button" className={secondary} onClick={copy}>
-        {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? "Link copied" : "Copy download link"}
-      </button>
-      {showUrl && <input readOnly aria-label="Download link" className="w-full rounded border p-2 text-sm" onFocus={e => e.currentTarget.select()} value={downloadUrl} />}
+      <div className={compact ? "flex flex-wrap items-center gap-x-5 gap-y-1" : "space-y-2"}>
+        {mode === "manual" ? <div role="status" className="space-y-1 text-xs leading-4 sm:text-sm">
+          <p className="font-semibold">Install this update manually</p>
+          <p className="text-slate-600 dark:text-slate-300">Quit InfiniteGPU from the system tray, then run the MSI.</p>
+        </div> : compact ? <div className="space-y-1 text-xs leading-4 sm:text-sm">
+          <div role="alert" className="font-medium text-slate-800 dark:text-slate-100"><p>{errors.install}</p></div>
+          <p>Quit InfiniteGPU from the system tray before opening the MSI.</p>
+        </div> : <p className="mb-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+          Download the Windows installer, then quit InfiniteGPU from the system tray before opening it.
+          Windows may show an unknown publisher warning.
+        </p>}
+        <div className={compact ? "flex flex-wrap items-center gap-1 sm:ml-auto" : "space-y-2"}>
+          <a className={compact ? downloadStyle + " max-sm:px-2 max-sm:text-xs" : primary}
+            href={downloadUrl} rel="noopener noreferrer" target="_blank">
+            <Download aria-hidden size={16} /> {compact ? `Download MSI ${requiredDesktopVersion}` : "Download for Windows"}
+          </a>
+          <button type="button" className={compact ? controlStyle + " max-sm:px-2 max-sm:text-xs" : secondary}
+            onClick={copy} aria-live="polite">
+            {copied ? <Check aria-hidden size={16} /> : <Copy aria-hidden size={16} />}
+            {copied ? "Link copied" : compact ? "Copy link" : "Copy download link"}
+          </button>
+        </div>
+      </div>
+      {copyState === "manual" && <label className="flex flex-col gap-1 text-xs">
+        <span>Copy this link and paste it into your browser.</span>
+        <textarea readOnly autoFocus rows={3} aria-label="Download link"
+          className="w-full resize-none rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono leading-4 break-all text-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-500 sm:field-sizing-content dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+          onFocus={e => e.currentTarget.select()} onClick={e => e.currentTarget.select()} value={downloadUrl} />
+      </label>}
     </div>
   );
 }
 
-const actionStyle = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60";
-const installStyle = actionStyle + " bg-indigo-600 text-white hover:bg-indigo-500";
-const controlStyle = actionStyle + " text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950";
-
 function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: boolean }) {
-  const { state, version, visible, pending, action, disconnected } = useDesktopUpdate(current.version);
+  const { state, version, visible, pending, action, disconnected, required } = useDesktopUpdate(current.version);
   const [expanded, setExpanded] = useState<boolean>();
   const toggle = useRef<HTMLButtonElement>(null);
   const detailsId = useId();
@@ -68,6 +93,11 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
     Number.isSafeInteger(received) && received >= 0 && received <= total
     ? Math.floor(100 * received / total) : undefined;
   const reason = disconnected ? "unavailable" : state.error ?? (phase === "error" ? "unavailable" : null);
+  if (required && background && manualInstallVersions.has(current.version) && (phase === "ready" || reason === "install")) {
+    return <section aria-label="InfiniteGPU update" className={`${updateBar} max-h-[50dvh] overflow-auto px-4 py-3 sm:px-7`}>
+      <InstallerDownload mode="manual" />
+    </section>;
+  }
   const error = reason && Object.hasOwn(errors, reason) ? errors[reason] : errors.unavailable;
   const showDetails = expanded ?? (Boolean(reason) || (!background && phase === "ready"));
   const label = {
@@ -99,7 +129,7 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
   }
 
   return (
-    <section aria-label="InfiniteGPU update" className="shrink-0 border-t border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+    <section aria-label="InfiniteGPU update" className={updateBar}
       onKeyDown={event => {
         if (event.key !== "Escape" || !showDetails) return;
         event.stopPropagation();
@@ -134,9 +164,10 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
           )}
         </div>
       </div>
-      <div id={detailsId} hidden={!showDetails} className="max-h-[30dvh] space-y-2 overflow-auto px-4 pb-3 text-sm text-slate-600 sm:px-7 dark:text-slate-300">
+      <div id={detailsId} hidden={!showDetails} className={`space-y-2 overflow-auto px-4 pb-3 text-sm text-slate-600 sm:px-7 dark:text-slate-300 ${reason === "install" ? "max-h-[42dvh]" : "max-h-[30dvh]"}`}>
         <p className="text-xs tabular-nums">Installed {current.version} · Update {version}</p>
-        {reason && <Message compact variant={reason === "busy" ? "warning" : "danger"}>{error}</Message>}
+        {reason === "install" && required ? <InstallerDownload mode="fallback" /> : reason &&
+          <Message compact variant={reason === "busy" ? "warning" : "danger"}>{error}</Message>}
         {!reason && hint && <p>{hint}</p>}
       </div>
     </section>
@@ -154,7 +185,7 @@ export function UpdatePrompt() {
     <Dialog.Root open>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-sm" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[81] max-h-[92dvh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl bg-white p-6 text-slate-900 shadow-xl dark:bg-slate-800 dark:text-white">
+        <Dialog.Content className="ig-dialog fixed left-1/2 top-1/2 z-[81] max-h-[92dvh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl bg-white p-6 text-slate-900 shadow-xl dark:bg-slate-800 dark:text-white">
           <div className="flex items-center gap-3">
             <span className="grid size-11 shrink-0 place-items-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
               <ArrowDownToLine size={22} />
@@ -169,7 +200,7 @@ export function UpdatePrompt() {
           <div className="my-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-700/50 dark:text-slate-300">
             <span>Installed version</span><span className="font-mono">{current.version}</span>
           </div>
-          <LegacyDownload />
+          <InstallerDownload />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

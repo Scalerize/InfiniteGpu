@@ -11,11 +11,13 @@ internal readonly record struct HistoryPage(int Skip, int Take)
 }
 
 internal sealed record RequestHistory(string Owner, TaskState? Status, HistoryPage Page);
+internal sealed record RequestTotalsDto(long Active, long Requested24h, long Completed24h, decimal ChargedUsd);
 internal sealed record WorkHistory(string Owner, Guid TaskId, HistoryPage Page);
 internal sealed record WorkDetails(string Owner, Guid TaskId, Guid WorkId, HistoryPage Timeline);
 
 internal interface ITaskHistory
 {
+    Task<RequestTotalsDto?> TotalsAsync(string owner, CancellationToken ct);
     Task<TaskDto[]> ListAsync(RequestHistory request, CancellationToken ct);
     Task<TaskDto?> FindAsync(string owner, Guid id, CancellationToken ct);
     Task<SubtaskDto[]> ListWorkAsync(WorkHistory request, CancellationToken ct);

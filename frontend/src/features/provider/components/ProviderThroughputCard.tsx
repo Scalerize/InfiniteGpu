@@ -1,8 +1,8 @@
-import { Message } from "../../../shared/components/Message";
-import { useEffect, useState } from "react";
+import { useSharing } from "../queries/useSharing";
+import { SharingControls } from "./SharingControls";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, BrainCircuit, Cpu, HardDrive, MemoryStick, Pause, Play, Wifi } from "lucide-react";
-import { DesktopBridge, type HardwareMetrics, type SharingStatus } from "../../../shared/services/DesktopBridge";
+import { Activity, BrainCircuit, Cpu, HardDrive, MemoryStick, Wifi } from "lucide-react";
+import { DesktopBridge, type HardwareMetrics } from "../../../shared/services/DesktopBridge";
 import { MeasurementTime } from "../../../shared/components/MeasurementTime";
 import { MeasurementGrid } from "../../../shared/components/MeasurementGrid";
 
@@ -58,48 +58,7 @@ export const ProviderThroughputCard = () => {
     retry: false,
   });
   const stats = measuredDevice(metrics, isLoading);
-  const [sharing, setSharing] = useState<SharingStatus | null>(null);
-  const [changing, setChanging] = useState(false);
-  const [sharingError, setSharingError] = useState("");
-
-  useEffect(() => {
-    if (!DesktopBridge.isAvailable() || changing) return;
-    let active = true;
-    let pending = false;
-    const refresh = async () => {
-      if (pending || !active || document.visibilityState !== "visible") return;
-      pending = true;
-      try {
-        const status = await DesktopBridge.sharing();
-        if (active) setSharing(status);
-      } catch {
-        if (active) setSharing(null);
-      } finally {
-        pending = false;
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(refresh, 5000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [changing]);
-
-  const toggleSharing = async () => {
-    if (!sharing?.signedIn || changing) return;
-    setChanging(true);
-    setSharingError("");
-    try {
-      setSharing(await DesktopBridge.sharing(!sharing.enabled));
-    } catch {
-      setSharingError("Could not change sharing. Check the Windows app.");
-    } finally {
-      setChanging(false);
-    }
-  };
+  const { status: sharing } = useSharing();
 
   return (
     <div className="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-100 dark:bg-slate-900 dark:ring-slate-800">
@@ -116,23 +75,16 @@ export const ProviderThroughputCard = () => {
               {sharing?.enabled
                 ? sharing.connected
                   ? sharing.direct ? "Sharing · Direct connections allowed" : "Sharing · Connected"
-                  : "Connecting to the network…"
+                  : sharing.capacity.ready ? "Connecting to the network…" : "Waiting for free memory or disk space…"
                 : sharing?.signedIn ? "Sharing is off on this PC."
                 : sharing ? "Waiting for Windows to confirm your sign-in…" : "Manage sharing in the latest Windows app."}
             </p>
           </div>
-          {sharing?.signedIn && (
-            <button type="button" disabled={changing} onClick={toggleSharing}
-              className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 py-2 text-sm font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-70">
-              {sharing.enabled ? <Pause size={15} /> : <Play size={15} />}
-              {changing ? "Please wait…" : sharing.enabled ? "Pause sharing" : "Share this PC"}
-            </button>
-          )}
+          <SharingControls dashboard />
         </div>
       </div>
 
       <div className="space-y-6 p-6">
-        {sharingError && <Message variant="danger">{sharingError}</Message>}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wide text-indigo-500 dark:text-indigo-400">

@@ -47,7 +47,7 @@ public class ApplicationUser : IdentityUser
     [Column(TypeName = "nvarchar(max)")]
     public string? ResourceCapabilities { get; set; }
 
-    [Column(TypeName = "decimal(18,6)")]
+    [Column(TypeName = "decimal(28,12)")]
     public decimal Balance { get; set; } = 0m;
 
     [Column(TypeName = "nvarchar(255)")]
@@ -65,4 +65,5 @@ public class ApplicationUser : IdentityUser
     public UserAddress? Address { get; set; }
 
     public virtual ICollection<ApiKey> ApiKeys { get; set; } = new List<ApiKey>();
+    public NewsletterRegistration? NewsletterRegistration { get; set; }
 }

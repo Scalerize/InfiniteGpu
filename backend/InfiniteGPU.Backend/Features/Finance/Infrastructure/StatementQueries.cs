@@ -6,7 +6,7 @@ namespace InfiniteGPU.Backend.Features.Finance.Infrastructure;
 
 internal sealed record Totals(decimal Balance, string? Country, bool Connected,
     decimal Earned, decimal PaidIn, decimal Spent, decimal Committed,
-    decimal EarnedToday, decimal PaidInToday, decimal SpentToday, decimal CommittedToday, decimal Pending);
+    decimal EarnedToday, decimal PaidInToday, decimal SpentToday, decimal CommittedToday, decimal Pending, decimal Reserved);
 
 internal sealed record Snapshot(Guid Id, decimal Amount, DateTime CreatedAt, DateTime? CompletedAt,
     SettlementStatus Status, bool Review);
@@ -37,7 +37,10 @@ internal static class StatementQueries
                     db.Settlements.Where(s => s.UserId == u.Id && s.Status != SettlementStatus.Failed &&
                         (s.Status != SettlementStatus.Pending || s.ReservedAtUtc != null) &&
                         s.CreatedAtUtc >= since).Sum(s => s.Amount),
-                    db.Earnings.Where(e => e.ProviderUserId == u.Id && e.Status == EarningStatus.Pending).Sum(e => e.Amount)))
+                    db.Earnings.Where(e => e.ProviderUserId == u.Id && e.Status == EarningStatus.Pending).Sum(e => e.Amount),
+                    db.Tasks.Where(t => t.UserId == u.Id && t.PricingJson != null &&
+                        (t.Status == Contracts.Models.TaskStatus.Pending || t.Status == Contracts.Models.TaskStatus.Assigned ||
+                         t.Status == Contracts.Models.TaskStatus.InProgress)).Sum(t => t.EstimatedCost)))
                 .SingleOrDefault());
 
     internal static readonly Func<AppDbContext, string, DateTime, CancellationToken, Task<Snapshot?>> Next =

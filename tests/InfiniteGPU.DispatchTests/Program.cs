@@ -3,10 +3,31 @@ using InfiniteGPU.DispatchTests;
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
 
-using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+bool pipelines = args is ["--pipelines-real", ..];
+#if !DISPATCH_REAL_PIPELINES
+if (pipelines)
+    throw new PlatformNotSupportedException("Use a Windows build with -p:EnableRealPipelines=true to run --pipelines-real.");
+#endif
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(pipelines ? 30 : 4));
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
 var scenarios = new DispatchScenarios(database);
+#if DISPATCH_REAL_PIPELINES
+if (pipelines)
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    await scenarios.RealPipelinesAsync(args[1..]);
+    return;
+}
+#endif
+if (args is ["--newsletter"]) { await scenarios.NewsletterAsync(); return; }
+if (args is ["--keys"]) { await scenarios.ApiKeysAsync(); return; }
+if (args is ["--files", var azurite]) { await scenarios.ApiFilesAsync(azurite); return; }
+if (args is ["--files", ..]) throw new ArgumentException("Expected --files <path to azurite/dist/src/blob/main.js>");
+if (args is ["--templates" or "--templates-online"]) { await scenarios.TemplatesAsync(args[0].EndsWith("-online")); return; }
+if (args is ["--pricing"]) { await scenarios.MeteringAsync(); return; }
+if (args is ["--pricing-admission"]) { await scenarios.PricingAdmissionAsync(); return; }
+if (args is ["--training-quotes"]) { await scenarios.TrainingQuotesAsync(); return; }
 if (args is ["--stripe-mode"])
 {
     await scenarios.RunStripeModeAsync();

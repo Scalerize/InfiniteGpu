@@ -7,17 +7,17 @@ using Onnx;
 
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
-/// <summary>Read only graph port and weight names. A multi-GB raw_data field costs a single seek.</summary>
+/// <summary>Read only graph signatures and weight names. A multi-GB raw_data field costs a single seek.</summary>
 internal sealed class OnnxSignatureReader(Stream source, CancellationToken token)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly HashSet<string> _weights = new(StringComparer.Ordinal);
-    private readonly List<string> _inputs = [];
-    private readonly List<string> _outputs = [];
+    private readonly List<OnnxPort> _inputs = [];
+    private readonly List<OnnxPort> _outputs = [];
     private int _fieldsRemaining = 4_000_000;
     private int _nameBytesRemaining = 8 * 1024 * 1024;
 
-    internal (List<string> Inputs, List<string> Outputs) Read()
+    internal OnnxSignature Read()
     {
         token.ThrowIfCancellationRequested();
         if (!source.CanSeek || !source.CanRead) throw new ArgumentException("Expected a readable seekable model.", nameof(source));
@@ -33,8 +33,8 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
             Skip(next);
         }
         if (!found) throw new InvalidDataException("Missing ONNX graph.");
-        _inputs.RemoveAll(_weights.Contains);
-        return (_inputs, _outputs);
+        _inputs.RemoveAll(port => _weights.Contains(port.Name));
+        return new OnnxSignature(_inputs, _outputs);
     }
 
     private void ReadGraph(long end)
@@ -45,8 +45,8 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
             {
                 case GraphProto.InputFieldNumber:
                 case GraphProto.OutputFieldNumber:
-                    var port = Name(next, ValueInfoProto.NameFieldNumber);
-                    if (port.Length != 0)
+                    var port = ReadPort(next);
+                    if (port.Name.Length != 0)
                     {
                         var ports = field == GraphProto.InputFieldNumber ? _inputs : _outputs;
                         if (ports.Count == 4096) throw new InvalidDataException("Too many graph ports to preview.");
@@ -54,13 +54,13 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
                     }
                     break;
                 case GraphProto.InitializerFieldNumber:
-                    _weights.Add(Name(next, TensorProto.NameFieldNumber));
+                    _weights.Add(WeightName(next));
                     break;
                 case GraphProto.SparseInitializerFieldNumber:
                     while (NextMessage(next, out int inner, out long nested))
                     {
                         if (inner == SparseTensorProto.ValuesFieldNumber)
-                            _weights.Add(Name(nested, TensorProto.NameFieldNumber));
+                            _weights.Add(WeightName(nested));
                         Skip(nested);
                     }
                     break;
@@ -69,29 +69,108 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
         }
     }
 
-    private string Name(long end, int target)
+    private string WeightName(long end)
     {
         string name = "";
         while (NextMessage(end, out int field, out long next))
         {
-            if (field == target)
-            {
-                long count = next - source.Position;
-                if (count > 4096 || count > _nameBytesRemaining)
-                    throw new InvalidDataException("Graph names exceed the preview limit.");
-                _nameBytesRemaining -= (int)count;
-                byte[] bytes = new byte[(int)count];
-                source.ReadExactly(bytes);
-                name = Utf8.GetString(bytes);
-            }
+            if (field == TensorProto.NameFieldNumber) name = ReadName(next);
             Skip(next);
         }
         return name;
     }
 
-    // The fields of interest are all length-delimited. Unknown fields never escape the enclosing message.
+    private string ReadName(long end)
+    {
+        long count = end - source.Position;
+        if (count > 4096 || count > _nameBytesRemaining)
+            throw new InvalidDataException("Graph names exceed the preview limit.");
+        _nameBytesRemaining -= (int)count;
+        byte[] bytes = new byte[(int)count];
+        source.ReadExactly(bytes);
+        return Utf8.GetString(bytes);
+    }
+
+    private OnnxPort ReadPort(long end)
+    {
+        string name = "";
+        int element = 0;
+        long[]? shape = null;
+        while (NextMessage(end, out int field, out long next))
+        {
+            if (field == ValueInfoProto.NameFieldNumber) name = ReadName(next);
+            if (field == ValueInfoProto.TypeFieldNumber)
+            {
+                while (NextMessage(next, out int kind, out long nested))
+                {
+                    // Both tensor encodings use the same elem_type and shape fields.
+                    // Do not recurse into containers or read unknown type payloads.
+                    if (kind is TypeProto.TensorTypeFieldNumber or TypeProto.SparseTensorTypeFieldNumber)
+                        (element, shape) = ReadTensor(nested);
+                    else if (kind is TypeProto.MapTypeFieldNumber or TypeProto.SequenceTypeFieldNumber or
+                        TypeProto.OptionalTypeFieldNumber)
+                        (element, shape) = (0, null);
+                    Skip(nested);
+                }
+            }
+            Skip(next);
+        }
+        return new OnnxPort(name, OnnxPort.ElementName(element), shape);
+    }
+
+    private (int Element, long[]? Shape) ReadTensor(long end)
+    {
+        int element = 0;
+        long[]? shape = null;
+        while (NextField(end, out int field, out long next, out ulong? value))
+        {
+            if (field == TypeProto.Types.Tensor.ElemTypeFieldNumber && value.HasValue)
+                element = value.Value <= int.MaxValue ? (int)value.Value : 0;
+            if (field == TypeProto.Types.Tensor.ShapeFieldNumber && !value.HasValue)
+                shape = ReadShape(next);
+            Skip(next);
+        }
+        return (element, shape);
+    }
+
+    private long[]? ReadShape(long end)
+    {
+        Span<long> dimensions = stackalloc long[OnnxPort.MaxRank];
+        int rank = 0;
+        while (NextMessage(end, out int field, out long next))
+        {
+            if (field == TensorShapeProto.DimFieldNumber)
+            {
+                if (rank == dimensions.Length) return null;
+                long axis = -1;
+                while (NextField(next, out int inner, out long nested, out ulong? value))
+                {
+                    if (inner == TensorShapeProto.Types.Dimension.DimValueFieldNumber && value.HasValue)
+                        axis = Math.Max(-1L, unchecked((long)value.Value));
+                    if (inner == TensorShapeProto.Types.Dimension.DimParamFieldNumber && !value.HasValue)
+                        axis = -1;
+                    Skip(nested);
+                }
+                if (axis > OnnxPort.MaxSafeDimension) return null;
+                dimensions[rank++] = axis;
+            }
+            Skip(next);
+        }
+        return dimensions[..rank].ToArray();
+    }
+
     private bool NextMessage(long end, out int number, out long next)
     {
+        while (NextField(end, out number, out next, out ulong? value))
+            if (!value.HasValue) return true;
+        return false;
+    }
+
+    // A null value denotes a length-delimited field. Each scalar and nested length
+    // is bounded by the current message and consumes the same global field budget.
+    private bool NextField(long end, out int number, out long next, out ulong? value)
+    {
+        value = null;
         while (source.Position < end)
         {
             if (--_fieldsRemaining < 0) throw new InvalidDataException("Too many fields to preview.");
@@ -101,8 +180,10 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
             switch (tag & 7)
             {
                 case 0:
-                    Varint(end);
-                    break;
+                    value = Varint(end);
+                    number = (int)(tag >> 3);
+                    next = source.Position;
+                    return true;
                 case 1:
                     if (end - source.Position < 8) throw Invalid();
                     Skip(source.Position + 8);

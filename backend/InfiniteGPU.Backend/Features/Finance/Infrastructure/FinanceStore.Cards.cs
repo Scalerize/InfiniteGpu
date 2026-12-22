@@ -82,19 +82,26 @@ internal sealed partial class FinanceStore
         var cumulative = refunded / 100m;
         var result = await AtomicAsync<CardPayment>(async token =>
         {
+            // Serialize new cumulative amounts on the same payment row used by CreditCardAsync.
+            // A delayed or duplicate notification has no timestamp or balance change to apply.
+            var now = Now;
+            var acquired = await db.Payments.Where(p => p.StripeId == intentId && p.Amount == amount &&
+                    p.RefundedAmount < cumulative && (p.Status == PaymentStatus.Pending || p.Status == PaymentStatus.Paid) &&
+                    (paymentId == null || p.Id == paymentId) && (userId == null || p.UserId == userId))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAtUtc, now), token);
             var payment = await FinanceQueries.ByIntent(db, intentId, token);
             if (payment is null || payment.IntentId != intentId || payment.Amount != amount ||
                 paymentId.HasValue && payment.Id != paymentId || userId != null && payment.UserId != userId ||
                 payment.Status == PaymentStatus.Failed) return null;
             // Stripe sends the total refunded so far. The difference is safe for retries and out-of-order events.
             if (payment.Refunded >= cumulative || payment.Status == PaymentStatus.Refunded) return payment;
-            var now = Now;
+            if (acquired != 1) return null;
             var changed = await db.Payments.Where(p => p.Id == payment.Id && p.UserId == payment.UserId &&
                     p.StripeId == intentId && p.Amount == amount && p.RefundedAmount == payment.Refunded &&
                     p.Status == payment.Status)
                 .ExecuteUpdateAsync(setters =>
                 {
-                    setters.SetProperty(p => p.RefundedAmount, cumulative).SetProperty(p => p.UpdatedAtUtc, now);
+                    setters.SetProperty(p => p.RefundedAmount, cumulative);
                     if (cumulative == amount) setters.SetProperty(p => p.Status, PaymentStatus.Refunded);
                 }, token);
             if (changed != 1) return null;

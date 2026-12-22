@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Artifacts.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
@@ -134,7 +135,9 @@ public sealed class TaskHub(
     public async Task SubmitResult(SubmitResultDto result)
     {
         var lease = RequireLease(result.SubtaskId, result.LeaseId);
-        var completion = await assignmentService.CompleteSubtaskAsync(lease, result, Context.ConnectionAborted);
+        Completion? completion;
+        try { completion = await assignmentService.CompleteSubtaskAsync(lease, result, Context.ConnectionAborted); }
+        catch (ArtifactStorageUnavailableException ex) { throw new HubException(ex.Message); }
         if (completion is null) throw new HubException("The result or the worker lease was rejected.");
         if (!completion.Replay)
             await DispatchEvents.CompletedAsync(Clients, completion, lease.ProviderId, result.Outputs);

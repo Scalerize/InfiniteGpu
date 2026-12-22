@@ -1,3 +1,4 @@
+@layer mobile-dialogs;
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 @custom-variant light (&:where(.light, .light *));
@@ -24,6 +25,27 @@ label,
   -webkit-user-select: text;
   -ms-user-select: text;
   user-select: text;
+}
+
+@layer utilities {
+  /* Match native number spinners and checkboxes to the selected app theme. */
+  :root.dark :where(input, textarea, select) {
+    color-scheme: dark;
+  }
+
+  /* :disabled also matches fields locked by an enclosing fieldset. */
+  :is(
+    input:not([type="file"], [type="checkbox"], [type="radio"], [type="hidden"]),
+    textarea, select, button[role="combobox"]
+  ):disabled {
+    @apply cursor-not-allowed border-slate-200 bg-slate-100 text-slate-600 shadow-none
+      dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400;
+  }
+
+  :is(input, textarea):disabled::placeholder {
+    color: currentColor;
+    opacity: 1;
+  }
 }
 
 /* Scrollbar Styling - Light Theme */
@@ -86,4 +108,19 @@ label,
 :root.dark * {
   scrollbar-width: thin;
   scrollbar-color: #3e3e3e #1e1e1e;
+}
+
+/* Mobile dialogs fill the visual viewport, including nested dialogs. Keep internal padding for readability. */
+@layer mobile-dialogs {
+  @media (width < 48rem) {
+    .ig-dialog {
+      width: 100% !important;
+      max-width: none !important;
+      height: 100dvh !important;
+      max-height: 100dvh !important;
+      margin: 0 !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+    }
+  }
 }

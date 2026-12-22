@@ -1,0 +1,12 @@
+@media (prefers-reduced-motion: no-preference) {
+  /* The centered marker is a third of the track. One marker width reaches either end. */
+  @keyframes ig-progress-sweep {
+    from { transform: translateX(-100%); opacity: 0.4; }
+    50% { opacity: 1; }
+    to { transform: translateX(100%); opacity: 0.4; }
+  }
+
+  .ig-progress-indeterminate {
+    animation: ig-progress-sweep 1.6s ease-in-out infinite alternate;
+  }
+}

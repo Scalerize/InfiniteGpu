@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
 using Microsoft.AspNetCore.Http.Features;
@@ -8,6 +9,13 @@ namespace InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 /// <summary>Convert stable prefixes from the native leader to append-only SSE deltas.</summary>
 internal sealed class CompletionStream(HttpContext context, CompletionTicket ticket, bool includeUsage)
 {
+    // Without stream_options.include_usage the key must be absent. With it, each ordinary
+    // chunk contains usage:null and a final empty choices array carries the token counts.
+    private static readonly JsonSerializerOptions WithoutUsage = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private string _visible = "";
     private Guid _attempt;
 
@@ -17,7 +25,7 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
         context.Response.ContentType = "text/event-stream; charset=utf-8";
         context.Response.Headers["X-Accel-Buffering"] = "no";
         await KeepAliveAsync(ct);
-        if (ticket.Chat) await ChoiceAsync(new { role = "assistant", content = "" }, 0, null, ct);
+        if (ticket.Chat) await ChunkAsync([CompletionChoiceDto.Chunk(0, new("assistant", ""), null)], null, ct);
     }
 
     internal Task KeepAliveAsync(CancellationToken ct) => WriteAsync(context.Response, ": keep-alive\n\n", ct);
@@ -44,7 +52,7 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
         var written = false;
         try
         {
-            await TextAsync(snapshot.Prefix[_visible.Length..end], 0, ct);
+            await ChoiceAsync(0, snapshot.Prefix[_visible.Length..end], null, ct);
             written = true;
             _attempt = snapshot.Attempt;
             _visible = snapshot.Prefix[..end];
@@ -59,31 +67,27 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
             var sent = i == 0 ? _visible : "";
             string value = result.Text[i];
             if (!value.StartsWith(sent, StringComparison.Ordinal)) throw CompletionError.Interrupted();
-            if (value.Length > sent.Length) await TextAsync(value[sent.Length..], i, ct);
-            await ChoiceAsync(ticket.Chat ? new { } : "", i, result.Tokens.FinishReasons[i], ct);
+            if (value.Length > sent.Length) await ChoiceAsync(i, value[sent.Length..], null, ct);
+            await ChoiceAsync(i, "", result.Tokens.FinishReasons[i], ct);
         }
-        if (includeUsage) await ChunkAsync([], result.Usage, ct);
+        if (includeUsage) await ChunkAsync([], CompletionUsageDto.From(result), ct);
         await WriteAsync(context.Response, "data: [DONE]\n\n", ct);
     }
 
-    private Task TextAsync(string text, int index, CancellationToken ct) =>
-        ChoiceAsync(ticket.Chat ? new { content = text } : text, index, null, ct);
-
-    private Task ChoiceAsync(object value, int index, string? reason, CancellationToken ct)
+    private Task ChoiceAsync(int index, string text, string? reason, CancellationToken ct)
     {
-        object choice = ticket.Chat
-            ? new { index, delta = value, logprobs = (object?)null, finish_reason = reason }
-            : new { index, text = value, logprobs = (object?)null, finish_reason = reason };
+        var choice = ticket.Chat
+            ? CompletionChoiceDto.Chunk(index, new(null, reason == null ? text : null), reason)
+            : CompletionChoiceDto.Plain(index, text, reason);
         return ChunkAsync([choice], null, ct);
     }
 
-    private Task ChunkAsync(object[] choices, object? usage, CancellationToken ct)
+    private Task ChunkAsync(CompletionChoiceDto[] choices, CompletionUsageDto? usage, CancellationToken ct)
     {
         var type = ticket.Chat ? "chat.completion.chunk" : "text_completion";
-        object chunk = includeUsage
-            ? new { id = ticket.Id, @object = type, created = ticket.Created, model = ticket.Model, choices, usage }
-            : new { id = ticket.Id, @object = type, created = ticket.Created, model = ticket.Model, choices };
-        return WriteAsync(context.Response, "data: " + JsonSerializer.Serialize(chunk) + "\n\n", ct);
+        var chunk = new CompletionResponseDto(ticket.Id, type, ticket.Created, ticket.Model, choices, usage);
+        var json = JsonSerializer.Serialize(chunk, includeUsage ? JsonSerializerOptions.Web : WithoutUsage);
+        return WriteAsync(context.Response, "data: " + json + "\n\n", ct);
     }
 
     internal static Task ErrorAsync(HttpResponse response, CompletionError error, CancellationToken ct) =>

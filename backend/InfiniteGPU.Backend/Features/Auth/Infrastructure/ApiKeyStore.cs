@@ -5,17 +5,23 @@ namespace InfiniteGPU.Backend.Features.Auth.Infrastructure;
 
 internal static class ApiKeyStore
 {
-    internal sealed record Entry(Guid Id, string Owner, string Value, DateTime? LastUsed);
+    internal sealed record Entry(Guid Id, string Owner, string Value, DateTime? LastUsed, bool TemplatesOnly, bool Synthetic)
+    {
+        public override string ToString() => nameof(Entry);
+    }
 
     // Keep the index predicate sargable. SQL collation can be insensitive, so check exact bytes in the handler.
-    internal static readonly Func<AppDbContext, string, CancellationToken, Task<Entry?>> Active =
-        EF.CompileAsyncQuery((AppDbContext db, string key, CancellationToken ct) =>
-            db.ApiKeys.Where(k => k.Key == key && k.IsActive && k.User.IsActive)
-                .Select(k => new Entry(k.Id, k.UserId, k.Key, k.LastUsedAtUtc)).SingleOrDefault());
+    internal static readonly Func<AppDbContext, string, DateTime, CancellationToken, Task<Entry?>> Active =
+        EF.CompileAsyncQuery((AppDbContext db, string lookup, DateTime now, CancellationToken ct) =>
+            db.ApiKeys.Where(k => k.Key == lookup &&
+                    k.IsActive && k.User.IsActive && (k.ExpiresAtUtc == null || k.ExpiresAtUtc > now))
+                .Select(k => new Entry(k.Id, k.UserId, k.Key, k.LastUsedAtUtc, k.TemplatesOnly, k.Synthetic))
+                .SingleOrDefault());
 
-    internal static readonly Func<AppDbContext, string, CancellationToken, Task<string?>> Latest =
-        EF.CompileAsyncQuery((AppDbContext db, string owner, CancellationToken ct) =>
-            db.ApiKeys.Where(k => k.UserId == owner && k.IsActive && k.User.IsActive)
+    internal static readonly Func<AppDbContext, string, DateTime, CancellationToken, Task<string?>> Latest =
+        EF.CompileAsyncQuery((AppDbContext db, string owner, DateTime now, CancellationToken ct) =>
+            db.ApiKeys.Where(k => k.UserId == owner && k.IsActive && !k.Key.StartsWith("v1:") && k.User.IsActive &&
+                    (k.ExpiresAtUtc == null || k.ExpiresAtUtc > now))
                 .OrderByDescending(k => k.CreatedAtUtc).ThenByDescending(k => k.Id)
                 .Select(k => k.Key).FirstOrDefault());
 

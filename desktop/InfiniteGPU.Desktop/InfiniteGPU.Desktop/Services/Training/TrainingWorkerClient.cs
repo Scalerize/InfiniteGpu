@@ -9,7 +9,11 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace InfiniteGPU.Desktop.Services.Training;
 
-public sealed record TrainingCheckpoint(byte[] Checkpoint, TrainingCheckpointReportDto Report);
+public sealed record TrainingCheckpoint(byte[] Checkpoint, TrainingCheckpointReportDto Report)
+{
+    public double ComputeSeconds { get; init; }
+    public long WorkingBytes { get; init; }
+}
 
 internal static class TrainingWorkerClient
 {

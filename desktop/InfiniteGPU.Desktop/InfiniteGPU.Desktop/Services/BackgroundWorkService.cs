@@ -26,7 +26,7 @@ using TaskType = InfiniteGPU.Contracts.Models.TaskType;
 
 namespace InfiniteGPU.Desktop.Services
 {
-    public sealed class BackgroundWorkService : IAsyncDisposable
+    public sealed partial class BackgroundWorkService : IAsyncDisposable
     {
         private readonly ExecutionSettings _settings;
         private readonly ArtifactClient _artifacts;
@@ -67,6 +67,7 @@ namespace InfiniteGPU.Desktop.Services
         private readonly SharingSession _sharing = new();
         internal SharingSnapshot SharingStatus => _sharing.Read(DateTimeOffset.UtcNow);
         public bool IsSharingEnabled => SharingStatus.Enabled;
+        internal Task<bool> KeepInTrayAsync(CancellationToken token) => _sharing.KeepInTrayAsync(_transition, token);
         public bool IsConnected { get { lock (_syncRoot) return _hubConnection?.State == HubConnectionState.Connected; } }
 
         public BackgroundWorkService(DeviceIdentifierService deviceIdentifierService, ExecutionSettings settings,
@@ -104,27 +105,7 @@ namespace InfiniteGPU.Desktop.Services
             _modelCacheService.Initialize();
         }
 
-        internal LanguageBudget? LargerOffer(double? freeDisk)
-        {
-            if (!_language.Enabled) return null;
-            var memory = _hardwareMetricsService.GetMemoryInfo();
-            return _settings.Language.LargerOffer(memory.TotalGb, memory.AvailableGb, freeDisk, Environment.ProcessorCount);
-        }
-
-        internal async Task StartSharingAsync(long generation, bool direct, LanguageBudget? approved = null)
-        {
-            await _transition.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                if (_authToken == null || !_sharing.Enable(generation, direct)) return;
-                _settings.Language.DirectConnections = direct;
-                _language.UseBudget(approved);
-                StartWorkers();
-            }
-            finally { _transition.Release(); }
-        }
-
-        private void StartWorkers()
+        private void StartWorkers(bool waitForCapacity)
         {
             lock (_syncRoot)
             {
@@ -142,7 +123,7 @@ namespace InfiniteGPU.Desktop.Services
                 });
 
                 var token = _cts.Token;
-                _connectionLoopTask = Task.Run(() => RunConnectionLoopAsync(token), token);
+                _connectionLoopTask = Task.Run(() => RunConnectionLoopAsync(waitForCapacity, token), token);
                 _workerLoopTask = Task.Run(() => RunWorkerLoopAsync(token), token);
             }
         }
@@ -238,10 +219,14 @@ namespace InfiniteGPU.Desktop.Services
             await _transition.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (string.Equals(_authToken, next, StringComparison.Ordinal)) return;
+                if (_sharing.IdentityReceived && string.Equals(_authToken, next, StringComparison.Ordinal) &&
+                    (next == null || _preferencesFile != null)) return;
                 _sharing.OnIdentityChanged(next != null);
                 await StopWorkersAsync().ConfigureAwait(false);
                 Volatile.Write(ref _authToken, next);
+                _preferencesFile = null;
+                _preferences = new();
+                if (next != null) await RestoreSharingAsync(next).ConfigureAwait(false);
             }
             finally { _transition.Release(); }
         }
@@ -254,7 +239,7 @@ namespace InfiniteGPU.Desktop.Services
 
         public ValueTask DisposeAsync() => new(StopAsync());
 
-        private async Task RunConnectionLoopAsync(CancellationToken cancellationToken)
+        private async Task RunConnectionLoopAsync(bool waitForCapacity, CancellationToken cancellationToken)
         {
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -272,6 +257,16 @@ namespace InfiniteGPU.Desktop.Services
 
                 try
                 {
+                    // A saved opt-in survives a low-memory launch. Never register or accept work
+                    // before the approved limits can be applied.
+                    if (waitForCapacity)
+                    {
+                        while (!TryApplySharingLimits(_preferences))
+                            await Task.Delay(ConnectionStatePollInterval, cancellationToken).ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        waitForCapacity = false;
+                    }
+
                     connection = BuildHubConnection(token, _deviceIdentifier!);
 
                     // Strongly typed registration
@@ -306,15 +301,18 @@ namespace InfiniteGPU.Desktop.Services
                     var storageInfo = snapshot.Storage;
                     var networkInfo = snapshot.Network;
 
-                    bool gpuReady = _onnxRuntimeService.IsGpuReady && gpuInfo.Gflops > 0 && gpuInfo.AvailableGb > 0 &&
+                    bool gpuReady = _preferences.Accelerators && _onnxRuntimeService.IsGpuReady && gpuInfo.Gflops > 0 && gpuInfo.AvailableGb > 0 &&
                         gpuInfo.AdapterLuid.HasValue && gpuInfo.AdapterLuid == _onnxRuntimeService.SelectedGpuLuid;
                     _language.ConfigureAdapter(gpuReady ? gpuInfo.AdapterLuid : null,
                         GigabytesToBytes(gpuInfo.AvailableGb), cpuInfo.Gflops, gpuInfo.Gflops);
                     // A quantized-only NPU can execute QDQ with no FP32 throughput to report.
-                    bool npuReady = _onnxRuntimeService.IsNpuReady && npuInfo != null;
+                    bool npuReady = _preferences.Accelerators && _onnxRuntimeService.IsNpuReady && npuInfo != null;
                     var hardwareCapabilities = new HardwareCapabilitiesDto
                     {
                         ProtocolVersion = 2,
+                        MinimumGrossHourly = _preferences.MinimumGrossHourly,
+                        SupportsPipelines = AppContainerWorker.PipelinesAvailable,
+                        PipelineRuntime = AppContainerWorker.PipelinesAvailable ? Compute.Hub.PipelineBundle.Runtime : null,
                         SupportsLanguage = _language.Enabled,
                         LanguageMemoryBytes = _language.MemoryBytes,
                         LanguageCacheBytes = _language.CacheBytes,
@@ -322,9 +320,9 @@ namespace InfiniteGPU.Desktop.Services
                         CpuEstimatedTops = cpuInfo.Gflops / 1000,
                         GpuEstimatedTops = gpuReady ? gpuInfo.Gflops / 1000 : null,
                         NpuEstimatedTops = npuReady ? npuInfo!.Gflops / 1000 : null,
-                        CpuCoreCount = cpuInfo.Cores,
+                        CpuCoreCount = Math.Min(cpuInfo.Cores, _settings.SharingThreads),
                         TotalRamBytes = GigabytesToBytes(memoryInfo?.TotalGb),
-                        AvailableRamBytes = GigabytesToBytes(memoryInfo?.AvailableGb),
+                        AvailableRamBytes = SharedMemory(memoryInfo?.AvailableGb),
                         GpuName = gpuReady ? gpuInfo.Name : null,
                         GpuVendor = gpuReady ? gpuInfo.Vendor : null,
                         TotalVideoMemoryBytes = gpuReady ? GigabytesToBytes(gpuInfo.BudgetGb) : 0,
@@ -332,7 +330,7 @@ namespace InfiniteGPU.Desktop.Services
                         NpuName = npuReady ? npuInfo!.Name : null,
                         NpuVerified = npuReady,
                         TotalDiskBytes = GigabytesToBytes(storageInfo?.TotalGb),
-                        AvailableDiskBytes = GigabytesToBytes(storageInfo?.FreeGb),
+                        AvailableDiskBytes = SharedDisk(storageInfo?.FreeGb),
                         NetworkDownloadMbps = networkInfo?.DownlinkMbps,
                         NetworkUploadMbps = networkInfo?.UplinkMbps,
                         NetworkLatencyMs = networkInfo?.LatencyMs,
@@ -375,8 +373,8 @@ namespace InfiniteGPU.Desktop.Services
                         var current = await _hardwareMetricsService.CollectAsync(cancellationToken).ConfigureAwait(false);
                         if (Volatile.Read(ref _executing) != 0) continue;
                         await taskHub.ReportCapacity(new AvailableCapacityDto(
-                            GigabytesToBytes(current.Memory.AvailableGb), GigabytesToBytes(current.Gpu.AvailableGb),
-                            GigabytesToBytes(current.Storage.FreeGb), current.Network.DownlinkMbps,
+                            SharedMemory(current.Memory.AvailableGb), gpuReady ? GigabytesToBytes(current.Gpu.AvailableGb) : 0,
+                            SharedDisk(current.Storage.FreeGb), current.Network.DownlinkMbps,
                             current.Network.UplinkMbps, current.Network.LatencyMs));
                         transferVersion = latest.Revision;
                         lastReport = Stopwatch.GetTimestamp();
@@ -540,9 +538,17 @@ namespace InfiniteGPU.Desktop.Services
             await taskHub.ReportLeaseProgress(subtask.Id, payload.LeaseId, 5);
             await using var heartbeat = new ExecutionHeartbeat(taskHub, subtask.Id, payload.LeaseId, lease,
                 TimeSpan.FromSeconds(_settings.HeartbeatSeconds));
-            Stopwatch stopwatch;
             try
             {
+                if (subtask.ExecutionSpec?.RunMode == "pipeline")
+                {
+                    _onnxRuntimeService.ReleaseCachedSession();
+                    var result = await ExecutePipelineAsync(subtask, payload.LeaseId, authToken, heartbeat, cancellationToken)
+                        .ConfigureAwait(false);
+                    await taskHub.SubmitResult(result);
+                    _sharing.Record(DateTimeOffset.UtcNow);
+                    return;
+                }
                 if (subtask.ExecutionSpec is { RunMode: "language-stage", Language: not null })
                 {
                     try
@@ -565,9 +571,7 @@ namespace InfiniteGPU.Desktop.Services
 
                 if (string.Equals(subtask.ExecutionSpec?.RunMode, "compile", StringComparison.OrdinalIgnoreCase))
                 {
-                    stopwatch = Stopwatch.StartNew();
-                    await CompileAndSubmitPlanAsync(subtask, payload.LeaseId, authToken, cancellationToken).ConfigureAwait(false);
-                    stopwatch.Stop();
+                    var compilation = await CompileAndSubmitPlanAsync(subtask, payload.LeaseId, authToken, cancellationToken).ConfigureAwait(false);
                     await taskHub.SubmitResult(new SubmitResultDto
                     {
                         SubtaskId = subtask.Id,
@@ -575,9 +579,9 @@ namespace InfiniteGPU.Desktop.Services
                         CompletedAtUtc = DateTimeOffset.UtcNow,
                         Metrics = new ExecutionMetricsDto
                         {
-                            DurationSeconds = stopwatch.Elapsed.TotalSeconds,
+                            DurationSeconds = compilation.Seconds, ComputeSeconds = compilation.Seconds,
                             Device = "compiler-cpu",
-                            MemoryGBytes = _hardwareMetricsService.GetMemoryInfo().TotalGb ?? 0
+                            WorkingBytes = Math.Min(compilation.Bytes, subtask.ResourceRequirements?.RamBytes ?? 0)
                         },
                         Outputs = Array.Empty<object>()
                     });
@@ -586,20 +590,22 @@ namespace InfiniteGPU.Desktop.Services
 
                 if (string.Equals(subtask.ExecutionSpec?.RunMode, "training-aggregate", StringComparison.OrdinalIgnoreCase))
                 {
-                    stopwatch = Stopwatch.StartNew();
                     var trainingModel = await DownloadModelAsync(subtask.ExecutionSpec!.OnnxModelUrl!, cancellationToken);
                     var optimizerModel = await DownloadModelAsync(subtask.ExecutionSpec.OptimizerModelUrl!, cancellationToken);
                     var aggregate = await _onnxRuntimeService.AggregateTrainingCheckpointsAsync(
                         trainingModel, optimizerModel, subtask.ExecutionSpec, DownloadModelAsync, cancellationToken, heartbeat.ReportAsync);
                     var artifact = await UploadCheckpointAsync(subtask, aggregate.Checkpoint, aggregate.Report,
                         authToken, "aggregate", cancellationToken);
-                    stopwatch.Stop();
                     await taskHub.SubmitResult(new SubmitResultDto
                     {
                         SubtaskId = subtask.Id,
                         LeaseId = payload.LeaseId,
                         CompletedAtUtc = DateTimeOffset.UtcNow,
-                        Metrics = new ExecutionMetricsDto { DurationSeconds = stopwatch.Elapsed.TotalSeconds, Device = "cpu" },
+                        Metrics = new ExecutionMetricsDto
+                        {
+                            DurationSeconds = aggregate.ComputeSeconds, ComputeSeconds = aggregate.ComputeSeconds,
+                            WorkingBytes = Math.Min(aggregate.WorkingBytes, subtask.ResourceRequirements?.RamBytes ?? 0), Device = "cpu"
+                        },
                         Outputs = new[] { artifact }
                     });
                     return;
@@ -623,7 +629,6 @@ namespace InfiniteGPU.Desktop.Services
                         ? Array.Empty<byte>()
                         : await DownloadModelAsync(subtask.ExecutionSpec.EvalModelUrl, cancellationToken);
 
-                    stopwatch = Stopwatch.StartNew();
                     var inputs =
                         await _inputParsingService.BuildNamedInputsAsync(subtask.ParametersJson, cancellationToken, authToken);
                     var outputs =
@@ -656,7 +661,6 @@ namespace InfiniteGPU.Desktop.Services
                     var modelBytes = verified.Bytes;
                     var verifiedHash = verified.Hash;
 
-                    stopwatch = Stopwatch.StartNew();
                     var inputs = await _inputParsingService.BuildNamedInputsAsync(
                         subtask.ParametersJson, cancellationToken, authToken, modelBytes);
 
@@ -703,7 +707,7 @@ namespace InfiniteGPU.Desktop.Services
                         cancellationToken);
                 }
 
-                stopwatch.Stop();
+                long working = Math.Min(inferenceResult.WorkingBytes, subtask.ResourceRequirements?.RamBytes ?? 0);
 
                 var submitResult = new SubmitResultDto
                 {
@@ -712,9 +716,12 @@ namespace InfiniteGPU.Desktop.Services
                     CompletedAtUtc = DateTimeOffset.UtcNow,
                     Metrics = new ExecutionMetricsDto
                     {
-                        DurationSeconds = stopwatch.Elapsed.TotalSeconds,
+                        DurationSeconds = inferenceResult.ComputeSeconds,
+                        ComputeSeconds = inferenceResult.ComputeSeconds,
+                        WorkingBytes = working,
+                        AcceleratorBytes = Math.Min(inferenceResult.AcceleratorBytes, subtask.ResourceRequirements?.VideoMemoryBytes ?? 0),
                         Device = isTraining ? "cpu" : inferenceResult.Device,
-                        MemoryGBytes = _hardwareMetricsService.GetMemoryInfo().TotalGb ?? 0
+                        MemoryGBytes = working / 1073741824d
                     },
                     Outputs = processedOutputs
                 };
@@ -789,7 +796,7 @@ namespace InfiniteGPU.Desktop.Services
             throw new OperationCanceledException();
         }
 
-        private async Task CompileAndSubmitPlanAsync(SubtaskDto subtask, Guid leaseId, string authToken, CancellationToken cancellationToken)
+        private async Task<(double Seconds, long Bytes)> CompileAndSubmitPlanAsync(SubtaskDto subtask, Guid leaseId, string authToken, CancellationToken cancellationToken)
         {
             var modelUrl = subtask.OnnxModel?.ReadUri ?? subtask.ExecutionSpec?.OnnxModelUrl
                 ?? throw new InvalidOperationException("The compiler subtask has no model URL.");
@@ -799,7 +806,9 @@ namespace InfiniteGPU.Desktop.Services
             var target = subtask.ExecutionSpec?.Partitioning?.TargetStageMemoryBytes ?? 0;
             int requested = subtask.ExecutionSpec?.Partitioning?.RequestedStageCount ?? 0;
             int microBatches = subtask.ExecutionSpec?.Partitioning?.MicroBatchCount ?? 1;
+            long start = Stopwatch.GetTimestamp();
             var stages = _onnxModelCompilerService.CompileStages(modelBytes, inputs, target, requested, cancellationToken, microBatches);
+            var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
             var uploaded = new List<ExecutionStageSubmissionDto>();
             var levelByIndex = new Dictionary<int, int>();
             foreach (var stage in stages)
@@ -849,6 +858,7 @@ namespace InfiniteGPU.Desktop.Services
             request.Content = JsonContent.Create(submission, options: SerializerOptions);
             using var planResponse = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             planResponse.EnsureSuccessStatusCode();
+            return (seconds, modelBytes.LongLength);
         }
 
         private async Task<UploadUrlResponse> RequestUploadUrlAsync(Guid taskId, Guid subtaskId, string name,

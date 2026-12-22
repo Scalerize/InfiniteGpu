@@ -41,7 +41,8 @@ internal sealed class GetFinanceSummaryQueryHandler(
         return new FinanceSummaryDto(totals.Balance, totals.Earned + totals.PaidIn, totals.Spent + totals.Committed,
             totals.EarnedToday + totals.PaidInToday, totals.SpentToday + totals.CommittedToday, totals.Pending,
             Map(next), Map(previous), now, entries, new UserInfoDto(totals.Country, totals.Connected),
-            FinancePolicy.Withdrawable(totals.Balance, totals.Earned, totals.Committed), options.Value.MinimumSettlementUsd);
+            FinancePolicy.Withdrawable(totals.Balance - totals.Reserved, totals.Earned, totals.Committed),
+            options.Value.MinimumSettlementUsd, totals.Reserved, totals.Balance - totals.Reserved);
     }
 
     private static string DescribeCharge(LedgerLine row) =>

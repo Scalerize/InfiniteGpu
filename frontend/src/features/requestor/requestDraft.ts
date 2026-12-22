@@ -1,5 +1,6 @@
 import type { AdapterSource, DistributedTraining, LanguageTaskRequest, RequestorInferencePayloadType } from "./types.ts";
 import { RequestorTaskType } from "./types.ts";
+import type { ModelField, ModelSignature as InspectedModel, TemplateDefinition } from "../access/contracts.ts";
 
 export type Mode = "training" | "inference";
 export type Source = "onnx" | "language";
@@ -9,6 +10,9 @@ export type TensorSource = {
   payloadType: RequestorInferencePayloadType;
   payload: string;
   file: File | null;
+  fixed?: boolean;
+  dataType?: string;
+  shape?: number[];
 };
 
 export type TensorOutput = {
@@ -16,6 +20,8 @@ export type TensorOutput = {
   tensorName: string;
   payloadType: RequestorInferencePayloadType;
   fileFormat: string;
+  dataType?: string;
+  shape?: number[];
 };
 
 export interface LanguageDraft {
@@ -25,6 +31,7 @@ export interface LanguageDraft {
   file?: File;
   jsonLines: boolean;
   sequencesPerStep: string;
+  maxTrainingSteps: string;
   workerCount: string;
   maxNewTokens: string;
   contextTokens: string;
@@ -52,6 +59,7 @@ export interface OnnxDraft {
   workerCount: string;
   epochs: string;
   batchSize: string;
+  sampleCount: string;
   accumulation: string;
   learningRate: string;
   localEpochs: string;
@@ -64,7 +72,19 @@ export interface RequestDraft {
   source: Source;
   language: LanguageDraft;
   onnx: OnnxDraft;
+  inference: {
+    pipeline: string;
+    signature?: InspectedModel;
+    values: Record<string, FieldValue>;
+    storedModel?: string;
+    savedDefinition?: TemplateDefinition;
+    maxItems: string;
+    ceiling: string;
+    keyId: string;
+  };
 }
+
+export interface FieldValue { text: string; file?: File | null; fixed?: boolean }
 
 export const newTensor = (name = "", binary = false): TensorSource => ({
   id: crypto.randomUUID(),
@@ -83,12 +103,14 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
     name: "",
     mode,
     source: adapter ? "language" : "onnx",
+    inference: { pipeline: "", values: {}, maxItems: "1", ceiling: "", keyId: "" },
     language: {
       model: adapter?.model ?? "HuggingFaceTB/SmolLM2-135M",
       revision: adapter?.revision ?? "",
       prompt: "",
       jsonLines: false,
       sequencesPerStep: "1",
+      maxTrainingSteps: "100",
       workerCount: "",
       maxNewTokens: "1",
       contextTokens: "",
@@ -110,6 +132,7 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
       workerCount: "1",
       epochs: "1",
       batchSize: "",
+      sampleCount: "",
       accumulation: "1",
       learningRate: "",
       localEpochs: "1",
@@ -118,19 +141,19 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
   };
 }
 
-interface ModelSignature {
-  inputs: Array<{ name: string }>;
-  outputs: Array<{ name: string }>;
-}
+type TensorInfo = Pick<ModelField, "name" | "dataType" | "shape">;
+interface ModelSignature { inputs: TensorInfo[]; outputs: TensorInfo[] }
 
 /** Training labels are inputs to TrainStep. Its first output is the loss. */
 export function inferTensors(mode: Mode, graph?: ModelSignature) {
   const inputs = graph?.inputs.map(input => input.name) ?? [];
   if (mode === "inference") {
     return {
-      inputs: (inputs.length ? inputs : [""]).map(name => newTensor(name)),
+      inputs: (inputs.length ? inputs : [""]).map((name, i) => ({ ...newTensor(name),
+        dataType: graph?.inputs[i]?.dataType, shape: graph?.inputs[i]?.shape })),
       targets: [],
-      outputs: graph?.outputs.length ? graph.outputs.map(output => newOutput(output.name)) : [newOutput()],
+      outputs: graph?.outputs.length ? graph.outputs.map(output => ({ ...newOutput(output.name),
+        dataType: output.dataType, shape: output.shape })) : [newOutput()],
     };
   }
   const labels = inputs.filter(name => /(^|[/._-])(labels?|targets?|y_true|ground_truth|y)$/i.test(name));
@@ -182,7 +205,7 @@ export function distributed(onnx: OnnxDraft): DistributedTraining | undefined {
 }
 
 export function partitioning(onnx: OnnxDraft) {
-  if (!onnx.partition || onnx.fillBindingsViaApi) return;
+  if (!onnx.partition) return;
   return {
     enabled: true as const,
     targetStageMemoryBytes: Number(onnx.stageMiB) * 1024 * 1024,

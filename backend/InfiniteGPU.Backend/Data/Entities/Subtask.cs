@@ -87,7 +87,14 @@ public class Subtask
 
     public double? DurationSeconds { get; set; }
 
-    [Column(TypeName = "decimal(18,6)")]
+    public string? MeterJson { get; set; }
+    public string? ReceiptJson { get; set; }
+    public int PriorAttempts { get; set; }
+    public Guid? PreviousDeviceId { get; set; }
+    public bool Pipeline { get; set; }
+    public Guid? ReplacedById { get; set; }
+
+    [Column(TypeName = "decimal(28,12)")]
     public decimal? CostUsd { get; set; }
 
     public DateTime? LastHeartbeatAtUtc { get; set; }

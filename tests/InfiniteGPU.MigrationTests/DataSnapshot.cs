@@ -91,7 +91,10 @@ internal sealed class DataSnapshot
             var next = after._tables[prior.Name];
             if (exact) Require(prior.Columns.Count == next.Columns.Count);
             Require(prior.Rows.Count == next.Rows.Count);
-            var positions = prior.Columns.Select(c => next.Columns.IndexOf(c)).ToArray();
+            // Permit only a widening decimal conversion. Every historical amount is still compared below.
+            var positions = prior.Columns.Select(c => next.Columns.FindIndex(n => n == c || !exact &&
+                c.SqlType == "decimal" && c.Precision == 18 && c.Scale is 2 or 6 && n.Precision == 28 && n.Scale == 12 &&
+                n == c with { Precision = 28, Scale = 12, Bytes = n.Bytes })).ToArray();
             Require(positions.All(p => p >= 0));
             for (var row = 0; row < prior.Rows.Count; row++)
             for (var field = 0; field < positions.Length; field++)

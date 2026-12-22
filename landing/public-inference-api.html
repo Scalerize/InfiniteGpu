@@ -4,58 +4,319 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Use the OpenAI SDK with InfiniteGPU for chat and text completion. Run ONNX inference with named tensors, file uploads and batches.">
-  <title>InfiniteGPU API | Text, chat and ONNX inference</title>
+  <title>InfiniteGPU API | Hugging Face, ONNX and request templates</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="stylesheet" href="/site.css">
+  <meta name="description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <link rel="canonical" href="https://www.infinite-gpu.scalerize.fr/public-inference-api.html">
+  <meta property="og:url" content="https://www.infinite-gpu.scalerize.fr/public-inference-api.html">
+  <meta property="og:site_name" content="InfiniteGPU">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="InfiniteGPU API | Hugging Face, ONNX and request templates">
+  <meta property="og:description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <meta property="og:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="InfiniteGPU API | Hugging Face, ONNX and request templates">
+  <meta name="twitter:description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <meta name="twitter:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
+  <meta name="twitter:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://www.scalerize.fr/#organization",
+          "name": "Scalerize",
+          "url": "https://www.scalerize.fr/",
+          "email": "hello@scalerize.fr",
+          "logo": "https://www.scalerize.fr/assets/portfolio/logo.svg"
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://www.infinite-gpu.scalerize.fr/#website",
+          "url": "https://www.infinite-gpu.scalerize.fr/",
+          "name": "InfiniteGPU",
+          "inLanguage": "en",
+          "publisher": {
+            "@id": "https://www.scalerize.fr/#organization"
+          }
+        },
+        {
+          "@type": "WebAPI",
+          "@id": "https://www.infinite-gpu.scalerize.fr/#inference-api",
+          "name": "InfiniteGPU public inference API",
+          "documentation": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html",
+          "url": "https://api.infinite-gpu.scalerize.fr/v1",
+          "provider": {
+            "@id": "https://www.scalerize.fr/#organization"
+          }
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html#page",
+          "url": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html",
+          "name": "InfiniteGPU API | Hugging Face, ONNX and request templates",
+          "inLanguage": "en",
+          "description": "Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.",
+          "isPartOf": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#website"
+          },
+          "publisher": {
+            "@id": "https://www.scalerize.fr/#organization"
+          },
+          "mainEntity": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html#reference"
+          },
+          "about": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#inference-api"
+          }
+        }
+      ]
+    }
+  </script>
+  <meta name="theme-color" content="#020617">
+  <script type="module" src="/playground.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 antialiased">
-  <header class="border-b border-slate-800">
-    <nav class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-5 sm:px-8" aria-label="Main navigation">
-      <a href="/" class="flex items-center gap-3">
-        <img src="/logo-blue.png" width="44" height="44" class="size-11 rounded-xl bg-white" alt="">
-        <span class="text-sm font-semibold tracking-widest text-brand-100">InfiniteGPU</span>
-      </a>
-      <a href="/#download" class="rounded-full border border-slate-600 px-4 py-2 text-sm font-medium whitespace-nowrap hover:border-brand-500" aria-label="Download the Windows app">Download</a>
-    </nav>
+  <header class="public docs-header">
+<nav class="w-head" aria-label="InfiniteGPU website">
+  <a class="button w-brand" href="/" aria-label="InfiniteGPU home">
+    <img src="/logo-blue.svg" width="42" height="23" alt="">
+    InfiniteGPU
+  </a>
+  <div class="w-links">
+    <a class="button" href="/#advantages">How it works</a>
+    <a class="button" href="/#providers">Providers</a>
+    <a class="button" href="/#pricing">Pricing</a>
+    <a class="button" href="/public-inference-api.html" aria-current="page">API docs</a>
+  </div>
+</nav>
   </header>
-
-  <main class="mx-auto max-w-6xl px-5 pb-12 sm:px-8">
-    <div class="mb-3 max-w-3xl pt-12 pb-6 sm:pt-16">
-      <p class="text-xs font-semibold tracking-[0.25em] text-brand-200 uppercase">Developer guide</p>
-      <h1 class="mt-4 text-4xl font-semibold tracking-tight text-white sm:text-5xl">InfiniteGPU inference API</h1>
-      <p class="mt-5 text-lg leading-8 text-slate-300">
-        Generate text with the OpenAI SDK or run an ONNX model with your own inputs.
-        InfiniteGPU assigns the work to available devices and records the result in your Requests history.
+  <main id="reference" itemscope itemtype="https://schema.org/APIReference" itemid="https://www.infinite-gpu.scalerize.fr/public-inference-api.html#reference">
+    <meta itemprop="inLanguage" content="en">
+    <link itemprop="about" href="https://www.infinite-gpu.scalerize.fr/#inference-api">
+    <link itemprop="publisher" href="https://www.scalerize.fr/#organization">
+    <link itemprop="mainEntityOfPage" href="https://www.infinite-gpu.scalerize.fr/public-inference-api.html">
+    <div class="docs-column pb-10 pt-8">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol itemscope itemtype="https://schema.org/BreadcrumbList">
+          <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+            <a href="/" itemprop="item"><span itemprop="name">InfiniteGPU</span></a>
+            <meta itemprop="position" content="1">
+          </li>
+          <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+            <span itemprop="name" aria-current="page">API guide</span>
+            <link itemprop="item" href="/public-inference-api.html">
+            <meta itemprop="position" content="2">
+          </li>
+        </ol>
+      </nav>
+      <h1 itemprop="headline" class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">InfiniteGPU API guide</h1>
+      <p itemprop="description" class="mt-4 max-w-3xl text-lg leading-8 text-slate-300">
+        Send one request per task. Run a model directly or call a published template with new inputs.
+        You can try the examples locally or <a class="text-brand-200 underline" href="#authentication">create an API key</a> for a real request.
       </p>
     </div>
-
+    <div class="public">
+<section class="w-api" id="api" aria-labelledby="w-apihead">
+  <div class="w-pair">
+    <h2 id="w-apihead">Public inference API</h2>
+    <div class="w-flex w-call"><em id="w-verb">POST</em><code id="w-route">/v1/completions</code></div>
+  </div>
+  <div id="playground">
+    <p>Use cURL, Python or .NET to run Hugging Face and ONNX models. Enable JavaScript for the interactive examples.</p>
+  </div>
+  <div class="w-pair w-small">
+    <span>Only send inputs you can share with other PCs. <a href="#privacy">Data and privacy</a></span>
+    <a href="#authentication">API keys and documentation →</a>
+  </div>
+</section>
+    </div>
+    <div class="docs-column pb-12">
     <div class="grid min-w-0 gap-4 border-t border-slate-800 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10">
       <nav class="flex flex-wrap content-start gap-x-4 gap-y-3 pt-8 text-sm font-medium text-slate-300 lg:sticky lg:top-4 lg:flex-col lg:self-start" aria-label="API sections">
-        <a class="hover:text-brand-200" href="#authentication">API key</a>
+        <a class="hover:text-brand-200" href="#api">Try a request</a>
+        <a class="hover:text-brand-200" href="#authentication">API keys</a>
+        <a class="hover:text-brand-200" href="#templates">Request templates</a>
+        <a class="hover:text-brand-200" href="#submit-inference">Direct inference</a>
+        <a class="hover:text-brand-200" href="#batches">Batches</a>
+        <a class="hover:text-brand-200" href="#files">File inputs</a>
+        <a class="hover:text-brand-200" href="#poll-result">Results and billing</a>
         <a class="hover:text-brand-200" href="#completions">Text completion</a>
         <a class="hover:text-brand-200" href="#chat">Streaming chat</a>
-        <a class="hover:text-brand-200" href="#models">Models &amp; limits</a>
+        <a class="hover:text-brand-200" href="#models">Models and limits</a>
         <a class="hover:text-brand-200" href="#jobs">Long requests</a>
-        <a class="hover:text-brand-200" href="#submit-inference">ONNX inference</a>
-        <a class="hover:text-brand-200" href="#files">File inputs</a>
-        <a class="hover:text-brand-200" href="#poll-result">Results</a>
-        <a class="hover:text-brand-200" href="#errors">Errors &amp; retries</a>
+        <a class="hover:text-brand-200" href="#errors">Errors and retries</a>
+        <a class="hover:text-brand-200" href="#privacy">Data and privacy</a>
       </nav>
       <div class="reference min-w-0">
         <section id="authentication">
-          <h2>Get your API key</h2>
+          <h2>Create a key for each integration</h2>
           <ol>
-            <li>Sign in to the <a href="/#download">Windows app</a>. Open the account menu and choose <strong>Update profile</strong>.</li>
-            <li>Select <strong>Copy API key</strong> under API access. Store it as <code>INFINITEGPU_API_KEY</code> in your server environment.</li>
-            <li>Use <code>Authorization: Bearer …</code> for text and chat, or <code>X-Api-Key</code> for ONNX. Use your InfiniteGPU key for both.</li>
+            <li>Sign in to the <a href="/#download">Windows app</a> and open <strong>API access</strong>. Create an API key and save its secret when shown.</li>
+            <li>Link a request template to its key. A template-only key can call linked templates. For direct inference, model inspection and OpenAI-compatible endpoints use a general key.</li>
+            <li>Set <code>INFINITEGPU_API_KEY</code> in your server environment. All <code>/v1</code> requests use <code>Authorization: Bearer …</code>. Verify the key with <code>GET /v1/key</code>.</li>
           </ol>
-          <p>Keep this key out of browsers, source control and logs. Anyone with the key can use your balance. A positive balance is required for new work.</p>
-          <p class="rounded-xl border border-amber-400/25 bg-amber-950/25 p-4 text-sm text-amber-100">
-            Use data you can share with other computers. The first device reads your text, other devices receive intermediate values, and InfiniteGPU stores the request and result. ONNX providers also receive the files needed for their work.
-          </p>
+          <p>Use <code>https://api.infinite-gpu.scalerize.fr/v1</code> as the base URL. A positive balance is needed for paid work. The cURL tab can send the equivalent HTTPS request. The key stays out of the displayed and copied code. Clear it when you finish.</p>
+          <p>Try the examples without a key for a simulated response. For live requests, check the operation, input, destination and maximum cost before clicking Run. <a href="#privacy">Read the privacy notes</a> before sending files.</p>
         </section>
+        <section id="templates">
+          <h2>Call a published request template</h2>
+          <p class="request-route"><span class="read">GET</span><code>/v1/templates/{id}</code></p>
+          <p>Publish an ONNX or Hugging Face configuration once in the app. Copy its ID to <code>INFINITEGPU_TEMPLATE_ID</code>. Read the active version and required fields first. The signature omits fixed inputs.</p>
+          <p class="request-route"><span>POST</span><code>/v1/templates/{id}/quotes</code></p>
+          <p class="request-route"><span>POST</span><code>/v1/templates/{id}/runs</code></p>
+          <p>Install <code>httpx</code>. This template expects a text field named <code>prompt</code>. For an ONNX tensor named <code>x</code>, use <code>{"x": [[1.0, 2.0]]}</code> instead. The cost limit is in USD and covers the entire request.</p>
+          <div class="sample" id="sample-template">
+            <header><span>Python · Quote and run</span><button type="button" aria-label="Copy Python · Quote and run" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Quote and run"><code>import os
+from decimal import Decimal
+from uuid import uuid4
+import httpx
 
+base = "https://api.infinite-gpu.scalerize.fr/v1/"
+headers = {"Authorization": "Bearer " + os.environ["INFINITEGPU_API_KEY"]}
+template = "templates/" + os.environ["INFINITEGPU_TEMPLATE_ID"]
+operation = str(uuid4())
+
+with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
+    signature = api.get(template).raise_for_status().json()
+    run = {
+        "version": signature["version"],
+        "inputs": {"prompt": "The capital of Spain is"},
+        "max_cost_usd": 0.01,
+    }
+    quote = api.post(template + "/quotes", json=run).raise_for_status().json()
+    if Decimal(quote["maximumUsd"]) &gt; Decimal("0.01"):
+        raise ValueError("Over budget")
+    run["quoteId"] = quote["quoteId"]
+    response = api.post(template + "/runs", json=run,
+                        headers={"Idempotency-Key": operation})
+    task_id = response.raise_for_status().json()["taskId"]</code></pre>
+          </div>
+          <p>A successful call returns <code>202</code> and a new <code>taskId</code>. Reuse the same idempotency key and payload for retries. Each new operation creates one task. For a batch, replace <code>inputs</code> with <code>items</code>, an ordered list of input objects within <code>maxItems</code>.</p>
+          <p>Check <code>expiresAtUtc</code>. If the template changes, read the new signature and request a new quote. <a href="#api" data-example="template">Try a template →</a></p>
+        </section>
+        <section id="submit-inference">
+          <h2>Run a model directly</h2>
+          <p class="request-route"><span>POST</span><code>/v1/models/inspect</code></p>
+          <p>Use a general key. A Hugging Face repository can be inspected with <code>{"model":"HuggingFaceTB/SmolLM2-135M"}</code>. Pin the returned revision and use the exact field names and types. Available pipelines depend on the architecture and model files. Inspect unfamiliar models before submitting.</p>
+          <p>For ONNX, <a href="#files">upload your graph</a> first. Set <code>source</code> to <code>onnx</code>, <code>model</code> to the returned model <code>uploadId</code> and supply the input and output definitions from your graph. Include the <code>uploadGroup</code> for associated files.</p>
+          <p class="request-route"><span>POST</span><code>/v1/quotes</code></p>
+          <p class="request-route"><span>POST</span><code>/v1/runs</code></p>
+          <p>Send <code>definition</code> and <code>run</code> together to both endpoints. Put <code>inputs</code>, <code>max_cost_usd</code> and the optional <code>quoteId</code> inside <code>run</code>. Use the model signature for <code>definition</code>. A quote is free. The run can spend up to the accepted maximum.</p>
+          <p>Ask a visual question with <code>image</code> and <code>question</code>. For document questions, include OCR words and their positions in reading order, for example <code>"word_boxes":[["Total",[30,90,120,110]]]</code>. Use up to 512 words and scale each coordinate to 0–1000. LayoutLM can work from these words alone. LayoutLMv3 also needs the page image. For CLAP, send a WAV file in <code>audio</code> and a list of candidate <code>labels</code>.</p>
+          <p><a href="#api" data-example="hub">Hugging Face example</a> · <a href="#api" data-example="onnx">ONNX example</a> · <a href="#api" data-example="inspect">Inspect a model</a></p>
+        </section>
+        <section id="batches">
+          <h2>Run a batch in one task</h2>
+          <p>For ONNX or Hugging Face, replace <code>inputs</code> with <code>items</code> in both the quote and the run. Each element holds all the named inputs for one example. This ONNX template takes two separate examples with a tensor named <code>x</code>.</p>
+          <pre tabindex="0" aria-label="JSON · Two examples"><code>{
+  "items": [
+    {"x": [[1.0, 2.0]]},
+    {"x": [[3.0, 4.0]]}
+  ],
+  "max_cost_usd": 0.01
+}</code></pre>
+          <p>Check <code>maxItems</code> on the template, or set it on the definition for direct inference. The ceiling is 1,024 examples for ONNX and 128 for Hugging Face. A partitioned ONNX graph takes a single input object, which can itself contain a batch tensor. The cost limit applies to the whole task.</p>
+          <p>In the <a href="#api">cURL playground</a>, paste an array of input objects in the inputs field to try a batch. All items share a task ID. Read each page in order and match outputs to inputs by their zero-based <code>index</code>.</p>
+        </section>
+        <section id="files">
+          <h2>Upload model and input files</h2>
+          <p class="request-route"><span>POST</span><code>/v1/uploads</code></p>
+          <p>For direct inference, request slots together in one <code>files</code> array. A graph uses <code>{"field":"model","extension":"onnx","model":true}</code>. Images, audio or tensors use their field name and extension, for example <code>{"field":"image","extension":"png"}</code>.</p>
+          <p class="request-route"><span>POST</span><code>/v1/templates/{id}/inputs</code></p>
+          <p>For a template, send one <code>field</code>, <code>extension</code> and optionally the published <code>version</code>. Use the key linked to this template.</p>
+          <ol>
+            <li>Check <code>maxBytes</code> and <code>expiresUtc</code> for each slot.</li>
+            <li>Send the raw file to the signed <code>uploadUrl</code> with <code>PUT</code> and <code>x-ms-blob-type: BlockBlob</code>. Keep your API key off storage requests.</li>
+            <li>Pass the issued ID in the inputs, for example <code>{"image":{"uploadId":"…"}}</code>. Use slots from the same key and group. Request fresh slots for a new run.</li>
+          </ol>
+          <p>This example uses an ONNX template with a binary <code>x</code> input that accepts NumPy files. Set <code>INFINITEGPU_TEMPLATE_ID</code> to that template’s ID. Save the input tensor in <code>input.npy</code> and install <code>httpx</code>.</p>
+          <div class="sample" id="sample-binary">
+            <header><span>Python · Send a NumPy tensor</span><button type="button" aria-label="Copy Python · Send a NumPy tensor" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Send a NumPy tensor"><code>import os
+from pathlib import Path
+from uuid import uuid4
+import httpx
+
+base = "https://api.infinite-gpu.scalerize.fr/v1/"
+headers = {"Authorization": "Bearer " + os.environ["INFINITEGPU_API_KEY"]}
+template = "templates/" + os.environ["INFINITEGPU_TEMPLATE_ID"]
+path = Path("input.npy")
+size = path.stat().st_size
+operation = str(uuid4())
+
+with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
+    slot = api.post(template + "/inputs", json={
+        "field": "x", "extension": "npy"
+    }).raise_for_status().json()
+    if not 0 &lt; size &lt;= slot["maxBytes"]:
+        raise ValueError("Check input.npy size")
+
+    # Use a separate client for storage. Never forward the API key.
+    with path.open("rb") as stream:
+        try:
+            upload = httpx.put(slot["uploadUrl"], content=stream,
+                headers={"x-ms-blob-type": "BlockBlob", "Content-Length": str(size)},
+                timeout=120)
+            upload.raise_for_status()
+        except httpx.HTTPError:
+            raise RuntimeError("Upload failed. Request a fresh upload slot.") from None
+
+    run = {
+        "version": slot["version"],
+        "inputs": {"x": {"uploadId": slot["uploadId"]}},
+        "max_cost_usd": 0.01,
+    }
+    response = api.post(template + "/runs", json=run,
+                        headers={"Idempotency-Key": operation})
+    task_id = response.raise_for_status().json()["taskId"]</code></pre>
+          </div>
+          <p><a href="#api" data-example="upload">Upload an ONNX graph or file</a> · <a href="#api" data-example="templateFile">Upload a template input</a></p>
+        </section>
+        <section id="poll-result">
+          <h2>Read results, progress and charges</h2>
+          <p class="request-route"><span class="read">GET</span><code>/v1/runs/{taskId}</code></p>
+          <p>The response contains <code>status</code>, <code>terminal</code> and ordered <code>items</code>. Respect <code>Retry-After</code> while execution continues. Use <code>?offset=</code> with the returned <code>next</code> value to read more results. A binary output contains a short-lived URL.</p>
+          <p>Continue either Python example above using its <code>task_id</code>, <code>base</code> and <code>headers</code>. The API returns up to 32 results per page. Fetch the page again to refresh an expired download link.</p>
+          <div class="sample" id="sample-run">
+            <header><span>Python · Read a run</span><button type="button" aria-label="Copy Python · Read a run" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="Python · Read a run"><code>from time import sleep
+
+with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
+    path = "runs/" + task_id
+    for _ in range(60):
+        response = api.get(path).raise_for_status()
+        state = response.json()
+        if state["terminal"]:
+            break
+        sleep(int(response.headers.get("Retry-After", "3")))
+    else:
+        raise TimeoutError("Still running. Resume polling task " + task_id)
+
+    print(state["status"], state["chargedUsd"])
+    if state["status"] != "Completed":
+        raise RuntimeError("Check the run topology for a failed step")
+
+    outputs = []
+    while True:
+        outputs.extend(item["outputs"] for item in state["items"])
+        offset = state.get("next")
+        if offset is None:
+            break
+        state = api.get(path, params={"offset": offset}).raise_for_status().json()</code></pre>
+          </div>
+          <p class="request-route"><span class="read">GET</span><code>/v1/runs/{taskId}/topology</code></p>
+          <p class="request-route"><span class="read">GET</span><code>/v1/runs/{taskId}/receipt</code></p>
+          <p>Read the participating PCs and the billing breakdown. The maximum is a limit. The final charge is reported separately. Uploads and result retrieval are free.</p>
+          <p class="request-route"><span>POST</span><code>/v1/runs/{taskId}/cancel</code></p>
+          <p>Cancel a running task explicitly. Stopping the status checks leaves a background request running.</p>
+        </section>
         <section id="completions">
           <h2>Predict the next token</h2>
           <p class="request-route"><span>POST</span><code>/v1/completions</code></p>
@@ -80,7 +341,7 @@ result = client.completions.create(
     prompt="Water freezes at zero degrees",
     max_tokens=1,
     temperature=0,
-    extra_body={"worker_count": 2},
+    extra_body={"worker_count": 2, "max_cost_usd": 0.01},
     extra_headers={"Idempotency-Key": operation},
 )
 print(result.choices[0].text)
@@ -101,6 +362,8 @@ print(result.id, result.choices[0].finish_reason, result.usage)</code></pre>
     messages=[
         {"role": "user", "content": "What is the capital of France? Reply with the city name."}
     ],
+    max_tokens=16,
+    extra_body={"max_cost_usd": 0.01},
     stream=True,
     stream_options={"include_usage": True},
     extra_headers={"Idempotency-Key": str(uuid4())},
@@ -140,7 +403,7 @@ for event in events:
             <dt><code>worker_count</code></dt>
             <dd>The default 0 lets InfiniteGPU choose. Request 1 to 24 devices, up to the model’s layer count, using <code>extra_body</code>. More devices can make a large model fit. Network transfers may slow down short prompts.</dd>
           </dl>
-          <p>Requests allow up to 4 MiB of JSON. Formatted text is limited to 128 KiB and generated results to 64 KiB in UTF-8. Charges reflect completed device contributions and their execution time. Token counts are provided for tracking.</p>
+          <p>Requests allow up to 4 MiB of JSON. Formatted text is limited to 128 KiB and generated results to 64 KiB in UTF-8. Input and generated tokens determine the workload. Use <code>max_cost_usd</code> in <code>extra_body</code> to cap the total charge. The <a href="/#pricing">public rates</a> show reference amounts.</p>
         </section>
 
         <section id="jobs">
@@ -163,6 +426,7 @@ with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
             "model": "Qwen/Qwen2.5-0.5B",
             "prompt": ["Paris is in", "Lisbon is in"],
             "max_tokens": 4,
+            "max_cost_usd": 0.01,
         },
     )
     start.raise_for_status()
@@ -180,142 +444,37 @@ with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
           <p>To wait synchronously for a shorter period, send <code>Prefer: wait=30</code> instead. The maximum wait is 180 seconds. Before any text is delivered the last synchronous reader leaving can cancel the calculation.</p>
         </section>
 
-        <section id="submit-inference">
-          <h2>Run a saved ONNX task</h2>
-          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}</code></p>
-          <p>In Requests, create an ONNX inference task. Select <strong>Supply inputs through the API</strong> and define your input names and types. Copy the task ID to <code>INFINITEGPU_TASK_ID</code>. These routes use <code>X-Api-Key</code> and the task’s saved model.</p>
-          <p>Provide every input exactly once. This example expects a JSON tensor named <code>x</code> with shape [1, 2]. The <code>payload</code> field is a string containing JSON. For a <code>Text</code> input, pass the text itself.</p>
-          <div class="sample" id="sample-onnx">
-            <header><span>Python · ONNX tensor</span><button type="button" aria-label="Copy Python · ONNX tensor" data-copy>Copy</button></header>
-            <pre tabindex="0" aria-label="Python · ONNX tensor"><code>import json
-import os
-from uuid import uuid4
-import httpx
-
-base = "https://api.infinite-gpu.scalerize.fr/api/inference/"
-headers = {"X-Api-Key": os.environ["INFINITEGPU_API_KEY"]}
-task = "tasks/" + os.environ["INFINITEGPU_TASK_ID"]
-operation = str(uuid4())
-
-with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
-    response = api.post(task, headers={"Prefer": "respond-async"}, json={
-        "requestId": operation,
-        "bindings": [{
-            "tensorName": "x",
-            "payloadType": "Json",
-            "payload": json.dumps([[1.0, 2.0]]),
-        }],
-    })
-    response.raise_for_status()
-    item = response.json()
-    print(item["id"], item["state"])</code></pre>
-          </div>
-          <h3>Submit a batch</h3>
-          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}/batch</code></p>
-          <p>Put 1 to 1,024 objects with their own <code>bindings</code> in an <code>items</code> array. Use a single top-level <code>requestId</code>. The response contains a <code>batchId</code> and ordered <code>items</code>, each with an ID and a state. Keep the request under 4 MiB with at most 64 distinct binary files.</p>
-        </section>
-
-        <section id="files">
-          <h2>Upload a binary input</h2>
-          <p class="request-route"><span>POST</span><code>/api/inference/tasks/{taskId}/input-url</code></p>
-          <p>For a task with a <code>Binary</code> input named <code>x</code>, use the ONNX variables above. Send the bytes to the temporary <code>uploadUri</code> before <code>expiresAtUtc</code>. Put the returned <code>blobUri</code> in <code>fileUrl</code>. Only file references issued for this task and input are accepted.</p>
-          <div class="sample" id="sample-binary">
-            <header><span>Python · NumPy upload</span><button type="button" aria-label="Copy Python · NumPy upload" data-copy>Copy</button></header>
-            <pre tabindex="0" aria-label="Python · NumPy upload"><code>with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
-    slot = api.post(task + "/input-url", json={
-        "tensorName": "x",
-        "fileExtension": "npy",
-    })
-    slot.raise_for_status()
-    upload = slot.json()
-
-    # Use a separate client for storage. Never forward the API key.
-    with open("input.npy", "rb") as source:
-        sent = httpx.put(
-            upload["uploadUri"],
-            content=source,
-            headers={
-                "x-ms-blob-type": "BlockBlob",
-                "Content-Type": "application/octet-stream",
-                "Content-Length": str(os.fstat(source.fileno()).st_size),
-            },
-            timeout=120,
-        )
-        if not sent.is_success:
-            raise RuntimeError(f"Upload failed with HTTP {sent.status_code}")
-
-    response = api.post(task, headers={"Prefer": "respond-async"}, json={
-        "requestId": str(uuid4()),
-        "bindings": [{
-            "tensorName": "x",
-            "payloadType": "Binary",
-            "fileUrl": upload["blobUri"],
-        }],
-    })
-    response.raise_for_status()
-    item = response.json()</code></pre>
-          </div>
-          <p>Keep temporary upload and download URLs private. Send credentials only to the API. Request a fresh upload slot when a previous upload has expired.</p>
-        </section>
-
-        <section id="poll-result">
-          <h2>Read ONNX results</h2>
-          <p class="request-route"><span class="read">GET</span><code>/api/inference/subtasks/{id}</code></p>
-          <p>The ONNX routes return HTTP <code>200</code> with a state, including when you request asynchronous execution. Use the subtask ID from the previous response. Check each batch item separately.</p>
-          <div class="sample" id="sample-poll">
-            <header><span>Python · ONNX result</span><button type="button" aria-label="Copy Python · ONNX result" data-copy>Copy</button></header>
-            <pre tabindex="0" aria-label="Python · ONNX result"><code>with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
-    response = api.get("subtasks/" + item["id"])
-    response.raise_for_status()
-    state = response.json()
-    if state["state"] == "success":
-        result = state.get("data")
-    elif state["state"] == "failed":
-        print(state.get("error"))
-    else:
-        print("Still running. Check again in a few seconds.")</code></pre>
-          </div>
-          <p>A completed result can contain inline outputs and short-lived links. Query the subtask again to refresh expired output links.</p>
-        </section>
-
         <section id="errors">
           <h2>Retry safely</h2>
-          <p>Save a fresh operation ID before submitting. If the connection drops, retry that operation with identical parameters and the same ID. Use the <code>Idempotency-Key</code> header for text and chat, or the <code>requestId</code> body field for ONNX. A new ID starts new work. Replayed text streams can include an already delivered prefix.</p>
+          <p>Save a fresh operation ID before submitting. If the connection drops, retry that operation with identical parameters and the same ID. Use the <code>Idempotency-Key</code> header for all <code>/v1</code> submissions. A new ID starts new work. Replayed text streams can include an already delivered prefix.</p>
           <dl>
             <dt>400 or 413 · Invalid input</dt><dd>Check the model, tensor names and sizes, message order, token limits and content type.</dd>
-            <dt>401 · Authentication failed</dt><dd>Use the correct header for the endpoint and a current InfiniteGPU API key.</dd>
+            <dt>401 · Authentication failed</dt><dd>Send the active InfiniteGPU key as a Bearer token.</dd>
+            <dt>402 · Budget</dt><dd>Review your balance and the requested spending limit before retrying.</dd>
+            <dt>403 · Key scope</dt><dd>Check template access. A template-only key cannot start a direct run.</dd>
             <dt>404 · Resource unavailable</dt><dd>Check the model ID or use an identifier that belongs to your account.</dd>
             <dt>409 · Conflict</dt><dd>A retry changed the original operation, or the task finished before cancellation.</dd>
+            <dt>422 · Model or inputs</dt><dd>Inspect the model and compare the required fields, upload IDs and data types.</dd>
             <dt>429 · Busy</dt><dd>Wait before retrying. Respect the response’s <code>Retry-After</code> header when available.</dd>
           </dl>
           <p>For a stream interrupted after output begins, read the saved operation before retrying. The final result is committed once all devices have reported their contributions.</p>
         </section>
+        <section id="privacy">
+          <h2>Data and privacy</h2>
+          <p><strong>Advanced privacy controls.</strong> InfiniteGPU checks a provider’s active assignment before issuing a temporary link to a model or input file. Participating PCs receive the inputs or intermediate values needed for their part of the calculation. InfiniteGPU stores the request and its result.</p>
+          <p>The Windows client runs ONNX and Hugging Face pipeline workers in isolated <a href="https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation" rel="noopener noreferrer">Windows AppContainers</a>. These workers have restricted file access and no direct network permissions. The desktop client handles transfers separately. Your InfiniteGPU API key stays out of the compute worker.</p>
+          <p>Keep secrets out of prompts and files. Use models and inputs you have permission to process on participating computers.</p>
+          <p>Anyone with a valid key can use its permissions and your balance. Keep secrets out of application bundles, source control and logs. Treat temporary storage URLs as private. Revoke a key if it becomes exposed.</p>
+          <p>The interactive example keeps your key in this tab while you use it. It sends credentials only to the InfiniteGPU API. Storage receives the selected file and a signed upload URL. Clear the key before leaving a shared device.</p>
+        </section>
       </div>
+    </div>
     </div>
   </main>
 
-  <footer class="mx-auto flex max-w-6xl justify-between px-5 py-8 text-sm text-slate-400 sm:px-8">
+  <footer class="docs-column flex justify-between py-8 text-sm text-slate-400">
     <a class="hover:text-white" href="/">InfiniteGPU</a>
-    <a class="hover:text-white" href="#authentication">Back to API key ↑</a>
+    <a class="hover:text-white" href="#api">Try a request ↑</a>
   </footer>
-
-  <script>
-    document.querySelectorAll("[data-copy]").forEach(button => {
-      button.addEventListener("click", async () => {
-        const code = button.closest(".sample").querySelector("code");
-        try {
-          await navigator.clipboard.writeText(code.textContent);
-          button.textContent = "Copied";
-        } catch {
-          const range = document.createRange();
-          range.selectNodeContents(code);
-          getSelection().removeAllRanges();
-          getSelection().addRange(range);
-          button.textContent = "Selected";
-        }
-        setTimeout(() => { button.textContent = "Copy"; }, 2500);
-      });
-    });
-  </script>
 </body>
 </html>

@@ -33,7 +33,7 @@ export const PageHeader = ({
   );
 
   const descriptionClassNames = mergeClasses(
-    "mt-2 text-slate-500 dark:text-slate-400",
+    "mt-2 text-slate-600 dark:text-slate-300",
     descriptionClassName
   );
 

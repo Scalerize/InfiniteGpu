@@ -1,3 +1,5 @@
+using InfiniteGPU.Backend.Features.Artifacts.Application;
+using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Shared.Hubs;
@@ -23,6 +25,7 @@ public static class DispatchExtensions
 
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<DispatchWakeup>();
+        services.TryAddSingleton<IProviderArtifactVerifier, ProviderArtifactVerifier>();
         services.TryAddScoped<DispatchStore>();
         services.TryAddScoped<WorkerRegistry>();
         services.TryAddScoped<TaskAssignmentService>();

@@ -11,6 +11,7 @@ await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
 if (args is ["--availability"]) { await AvailabilityScenarios.RunAsync(database); return; }
 if (args is ["--broker"]) { await new BrokerScenarios(database).RunAsync(); return; }
+if (args is ["--training-quotes"]) { await new BrokerScenarios(database).TrainingQuotesAsync(); return; }
 if (args is ["--admission"]) { await new BrokerScenarios(database).AdmissionLoadAsync(); return; }
 if (args is ["--completions"]) { await new BrokerScenarios(database).RunCompletionsAsync(); return; }
 if (args is ["--inference"]) { await InferenceScenarios.RunAsync(database); return; }

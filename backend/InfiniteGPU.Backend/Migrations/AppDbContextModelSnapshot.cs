@@ -35,6 +35,9 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
 
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
@@ -46,10 +49,22 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<DateTime?>("LastUsedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<decimal?>("MonthlyLimitUsd")
+                        .HasColumnType("decimal(28,12)");
+
                     b.Property<string>("Prefix")
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("RotatedFromId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Synthetic")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("TemplatesOnly")
+                        .HasColumnType("bit");
 
                     b.Property<string>("UserId")
                         .IsRequired()
@@ -61,8 +76,14 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("Key")
                         .IsUnique();
 
+                    b.HasIndex("RotatedFromId")
+                        .HasFilter("[RotatedFromId] IS NOT NULL AND [IsActive] = 1");
+
                     b.HasIndex("UserId", "Prefix")
                         .IsUnique();
+
+                    b.HasIndex("UserId", "CreatedAtUtc", "Id")
+                        .IsDescending(false, true, false);
 
                     b.ToTable("ApiKeys");
                 });
@@ -77,7 +98,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.Property<decimal>("Balance")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("decimal(18,6)")
+                        .HasColumnType("decimal(28,12)")
                         .HasDefaultValue(0m);
 
                     b.Property<string>("ConcurrencyStamp")
@@ -244,11 +265,18 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<double?>("MemoryBandwidthGBps")
                         .HasColumnType("float");
 
+                    b.Property<decimal>("MinimumGrossHourly")
+                        .HasColumnType("decimal(18,6)");
+
                     b.Property<double?>("NetworkLatencyMs")
                         .HasColumnType("float");
 
                     b.Property<double?>("NetworkMbps")
                         .HasColumnType("float");
+
+                    b.Property<string>("PipelineRuntime")
+                        .HasMaxLength(48)
+                        .HasColumnType("nvarchar(48)");
 
                     b.Property<int>("ProtocolVersion")
                         .HasColumnType("int");
@@ -259,6 +287,9 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnName("ProviderUserId");
 
                     b.Property<bool>("SupportsLanguage")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("SupportsPipelines")
                         .HasColumnType("bit");
 
                     b.Property<long>("TotalRamBytes")
@@ -314,7 +345,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<decimal>("Amount")
-                        .HasColumnType("decimal(18,6)");
+                        .HasColumnType("decimal(28,12)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .ValueGeneratedOnAdd()
@@ -391,6 +422,12 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasFilter("[ReleasedAtUtc] IS NULL");
 
                     b.HasIndex("DeviceId", "ExpiresAtUtc");
+
+                    b.HasIndex("SubtaskId", "AcquiredAtUtc", "ReleasedAtUtc", "Id")
+                        .IsDescending(false, true, true, true)
+                        .HasFilter("[ReleasedAtUtc] IS NOT NULL");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("SubtaskId", "AcquiredAtUtc", "ReleasedAtUtc", "Id"), new[] { "DeviceId", "ProviderUserId" });
 
                     b.ToTable("ExecutionLeases");
                 });
@@ -489,6 +526,46 @@ namespace InfiniteGPU.Backend.Migrations
                     b.ToTable("ExecutionStages");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.NewsletterRegistration", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("ConsentUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("InitialContactId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("NextAttemptUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("SucceededUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("InitialContactId")
+                        .IsUnique()
+                        .HasFilter("[InitialContactId] IS NOT NULL");
+
+                    b.HasIndex("NextAttemptUtc", "UserId")
+                        .HasFilter("[NextAttemptUtc] IS NOT NULL");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("NextAttemptUtc", "UserId"), new[] { "Attempts", "ConsentUtc", "InitialContactId" });
+
+                    b.ToTable("NewsletterRegistrations");
+                });
+
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Payment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -539,6 +616,49 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("Payments");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.RequestTemplate", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("ApiKeyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("LegacyTaskId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<int?>("PublishedVersion")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("int");
+
+                    b.Property<int>("State")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApiKeyId", "State");
+
+                    b.HasIndex("UserId", "UpdatedAtUtc", "Id");
+
+                    b.ToTable("RequestTemplates");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Settlement", b =>
@@ -643,7 +763,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnType("bit");
 
                     b.Property<decimal?>("CostUsd")
-                        .HasColumnType("decimal(18,6)");
+                        .HasColumnType("decimal(28,12)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
@@ -677,6 +797,9 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<DateTime?>("LastHeartbeatAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("MeterJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime?>("NextHeartbeatDueAtUtc")
                         .HasColumnType("datetime2");
 
@@ -688,14 +811,29 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<bool>("Pipeline")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("PreferredDeviceId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("PreviousDeviceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("PriorAttempts")
+                        .HasColumnType("int");
 
                     b.Property<int>("Progress")
                         .HasColumnType("int");
 
                     b.Property<DateTime?>("ReassignmentRequestedAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("ReceiptJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("ReplacedById")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<double>("RequiredComputeTops")
                         .HasColumnType("float");
@@ -773,14 +911,14 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("TaskId", "ClientRequestId")
                         .IsUnique()
-                        .HasFilter("[ClientRequestId] IS NOT NULL");
+                        .HasFilter("[ClientRequestId] IS NOT NULL AND [ReplacedById] IS NULL");
 
                     b.HasIndex("BatchGroupId", "ShardIndex", "Status")
                         .HasFilter("[BatchGroupId] IS NOT NULL");
 
                     b.HasIndex("ExecutionStageId", "BatchGroupId", "ShardIndex")
                         .IsUnique()
-                        .HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL");
+                        .HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL AND [ReplacedById] IS NULL");
 
                     b.HasIndex("TaskId", "CreatedAt", "Id");
 
@@ -835,6 +973,12 @@ namespace InfiniteGPU.Backend.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("BillingKeyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal?>("ChargedUsd")
+                        .HasColumnType("decimal(28,12)");
+
                     b.Property<string>("CheckpointBlobUri")
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
@@ -851,7 +995,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<decimal>("EstimatedCost")
-                        .HasColumnType("decimal(18,2)");
+                        .HasColumnType("decimal(28,12)");
 
                     b.Property<string>("EvalModelBlobUri")
                         .HasMaxLength(2048)
@@ -877,6 +1021,20 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<string>("OptimizerModelBlobUri")
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
+
+                    b.Property<string>("PricingJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal>("ReferenceHourly")
+                        .HasColumnType("decimal(28,12)");
+
+                    b.Property<string>("ReplayKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<double>("RequiredComputeTops")
                         .HasColumnType("float");
@@ -917,6 +1075,15 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<bool>("Synthetic")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid?>("TemplateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("TemplateVersion")
+                        .HasColumnType("int");
+
                     b.Property<int>("Type")
                         .HasColumnType("int");
 
@@ -935,13 +1102,130 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("OnnxModelBlobUri");
 
+                    b.HasIndex("ReplayKey")
+                        .IsUnique()
+                        .HasFilter("[ReplayKey] IS NOT NULL");
+
                     b.HasIndex("Status");
 
                     b.HasIndex("UserId");
 
+                    b.HasIndex("BillingKeyId", "CreatedAt")
+                        .HasFilter("[BillingKeyId] IS NOT NULL");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("BillingKeyId", "CreatedAt"), new[] { "Status", "EstimatedCost", "ChargedUsd", "TemplateId" });
+
+                    b.HasIndex("UserId", "Status");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("UserId", "Status"), new[] { "EstimatedCost" });
+
                     b.HasIndex("UserId", "CreatedAt", "Id");
 
+                    b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id")
+                        .HasFilter("[TemplateId] IS NOT NULL");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id"), new[] { "Status", "BillingKeyId" });
+
                     b.ToTable("Tasks");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TaskItem", b =>
+                {
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<string>("InputHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid?>("LegacyTemplateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("PublicId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RequestId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<Guid?>("ResultSubtaskId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("TaskId", "Position");
+
+                    b.HasIndex("PublicId")
+                        .IsUnique()
+                        .HasFilter("[PublicId] IS NOT NULL");
+
+                    b.HasIndex("ResultSubtaskId")
+                        .HasFilter("[ResultSubtaskId] IS NOT NULL");
+
+                    b.HasIndex("LegacyTemplateId", "RequestId")
+                        .IsUnique()
+                        .HasFilter("[LegacyTemplateId] IS NOT NULL AND [RequestId] IS NOT NULL");
+
+                    b.ToTable("TaskItems");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TemplateUpload", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ApiKeyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Artifact")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("nvarchar(2048)");
+
+                    b.Property<DateTime>("ExpiresUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Field")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<Guid?>("TaskId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TemplateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TaskId", "ExpiresUtc");
+
+                    b.ToTable("TemplateUploads");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TemplateVersion", b =>
+                {
+                    b.Property<Guid>("TemplateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("DefinitionJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("TemplateId", "Version");
+
+                    b.ToTable("TemplateVersions");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Withdrawal", b =>
@@ -951,7 +1235,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<decimal>("Amount")
-                        .HasColumnType("decimal(18,6)");
+                        .HasColumnType("decimal(28,12)");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .ValueGeneratedOnAdd()
@@ -988,6 +1272,10 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("SubtaskId");
 
                     b.HasIndex("TaskId");
+
+                    b.HasIndex("RequestorUserId", "Status", "SettledAtUtc");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("RequestorUserId", "Status", "SettledAtUtc"), new[] { "Amount" });
 
                     b.ToTable("Withdrawals");
                 });
@@ -1268,6 +1556,17 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("ExecutionPlan");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.NewsletterRegistration", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", "User")
+                        .WithOne("NewsletterRegistration")
+                        .HasForeignKey("InfiniteGPU.Backend.Data.Entities.NewsletterRegistration", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Payment", b =>
                 {
                     b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", "User")
@@ -1277,6 +1576,20 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.RequestTemplate", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.ApiKey", null)
+                        .WithMany()
+                        .HasForeignKey("ApiKeyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Settlement", b =>
@@ -1417,6 +1730,24 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TaskItem", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.Task", null)
+                        .WithMany("Items")
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TemplateVersion", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.RequestTemplate", null)
+                        .WithMany("Versions")
+                        .HasForeignKey("TemplateId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Withdrawal", b =>
                 {
                     b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", "Requestor")
@@ -1498,6 +1829,8 @@ namespace InfiniteGPU.Backend.Migrations
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.ApplicationUser", b =>
                 {
                     b.Navigation("ApiKeys");
+
+                    b.Navigation("NewsletterRegistration");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Device", b =>
@@ -1517,6 +1850,11 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("Attempts");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.RequestTemplate", b =>
+                {
+                    b.Navigation("Versions");
+                });
+
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Subtask", b =>
                 {
                     b.Navigation("Earnings");
@@ -1531,6 +1869,8 @@ namespace InfiniteGPU.Backend.Migrations
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Task", b =>
                 {
                     b.Navigation("ExecutionPlans");
+
+                    b.Navigation("Items");
 
                     b.Navigation("Subtasks");
 

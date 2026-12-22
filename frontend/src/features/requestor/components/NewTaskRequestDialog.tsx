@@ -2,20 +2,33 @@ import { Message } from "../../../shared/components/Message";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Check, Loader2, NotebookPen } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { executeModel, inspectModel, quoteModel, saveTemplate } from "../../access/api";
+import { accessKey } from "../../access/queries";
+import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { DesktopBridge } from "../../../shared/services/DesktopBridge";
-import { planLanguage, type CreateTaskRequestBody } from "../api";
+import { planLanguage, quoteTraining, type CreateTaskRequestBody } from "../api";
 import { checkDataset } from "../checkDataset";
+import type { DatasetDigest } from "../dataset";
+import { ApiRequestError } from "../../../shared/utils/apiClient";
 import { displayMessage } from "../../../shared/utils/displayMessage";
-import { dispatchRequest } from "../dispatchRequest";
+import { dispatchRequest, putFile, submit } from "../dispatchRequest";
+import { isTemplate, maximumItems, prepareModel, templateDraft, universal, validateModelStep } from "../modelRequest";
 import { invalidateMyTasksQueryKey } from "../queries/useMyTasksQuery";
 import { initialDraft, inferTensors, languageRequest, type Mode, type RequestDraft } from "../requestDraft";
-import { validateStep } from "../requestValidation";
+import { extension } from "../requestValidation";
+import { ExpiredTrainingQuote, trainingBudget, trainingSize, type TrainingReview } from "../trainingQuote";
+import { useTrainingSamples } from "../useTrainingSamples";
 import type { AdapterSource } from "../types";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { LanguageStep } from "./request/LanguageStep";
 import { LanguagePreview } from "./request/LanguagePreview";
 import { ModelStep } from "./request/ModelStep";
+import { ModelFields } from "./request/ModelFields";
+import { ModelReview } from "./request/ModelReview";
+import { TrainingCharge } from "./request/MaximumCharge";
+import { ExecutionSettings } from "./request/ExecutionSettings";
 import { TensorStep } from "./request/TensorStep";
 import { hintStyle, primaryButton, secondaryButton } from "./request/formStyles";
 
@@ -24,6 +37,8 @@ interface NewTaskRequestDialogProps {
   onDismiss: () => void;
   adapter?: AdapterSource;
   mode?: Mode;
+  template?: boolean;
+  editing?: TemplateDetails;
 }
 
 export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogProps) {
@@ -32,44 +47,118 @@ export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogPro
   return <RequestWizard key={account} {...props} />;
 }
 
-function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogProps, "open">) {
+function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, editing }: Omit<NewTaskRequestDialogProps, "open">) {
+  const navigate = useNavigate();
+  const account = useAuthStore(state => state.user?.id);
   const [taskId] = useState(() => crypto.randomUUID());
-  const [draft, setDraft] = useState(() => initialDraft(adapter, mode));
+  const [draft, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [expiredQuote, setExpiredQuote] = useState<TrainingReview>();
   function edit(next: RequestDraft) {
     setError("");
+    if (next.onnx.sampleCount && next.onnx.inputs[0]?.file !== draft.onnx.inputs[0]?.file)
+      next = { ...next, onnx: { ...next.onnx, sampleCount: "" } };
     setDraft(next);
   }
   const [manualNames, setManualNames] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const checkedFiles = useRef(new WeakMap<File, { jsonLines: boolean; digest: DatasetDigest }>());
   const uploadedDatasets = useRef(new Map<string, string>());
   const preparedGraphs = useRef(new WeakMap<RequestDraft, CreateTaskRequestBody>());
+  const staged = useRef(new WeakMap<File, Map<string, string>>());
   const heading = useRef<HTMLDivElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const queries = useQueryClient();
   const language = draft.source === "language";
   const training = draft.mode === "training";
-  const steps = ["Model", language ? (training ? "Corpus" : "Prompt") : "Inputs", language ? "Preview" : training ? "Targets" : "Outputs"];
+  const renewing = step === 3 && training && !!expiredQuote;
+  const shared = universal(draft);
+  const template = isTemplate(draft);
+  const action = step !== 3 ? "Next" : renewing ? "Refresh quote" :
+    !template ? "Request execution" : editing ? "Save version" : "Save draft";
+  const samples = useTrainingSamples(draft);
+  const steps = shared ? ["Model", "Inputs & outputs", template ? "Template" : "Review"] :
+    training ? ["Model", language ? "Corpus" : "Data", "Review"] : ["Model", "Prompt", "Preview"];
+  const review = useMutation({
+    mutationFn: async (signal: AbortSignal) => {
+      const prepared = await prepareModel(draft, taskId, async (file, inputName, model) => {
+        const key = (model ? "model/" : "input/") + inputName;
+        const cached = staged.current.get(file) ?? new Map<string, string>();
+        if (cached.has(key)) return cached.get(key)!;
+        setBusy(model ? "Uploading ONNX graph…" : `Uploading ${inputName}…`);
+        const ref = await putFile(file, { taskId, subtaskId: crypto.randomUUID(), fileType: model ? 0 : 1,
+          inputName, fileExtension: extension(file) }, signal);
+        cached.set(key, ref);
+        staged.current.set(file, cached);
+        return ref;
+      });
+      signal.throwIfAborted();
+      if (!prepared.request) return { prepared };
+      setBusy("Calculating maximum charge…");
+      const quote = await quoteModel(prepared.request, signal);
+      return { prepared, quote };
+    },
+    retry: false, networkMode: "always", gcTime: 0,
+  });
 
   const preview = useMutation({
     mutationFn: async (signal: AbortSignal) => {
-      const file = draft.mode === "training" && draft.language.file;
-      const digest = file ? await checkDataset(file, draft.language.jsonLines, signal, setBusy) : undefined;
+      const { file, jsonLines } = draft.language;
+      let digest: DatasetDigest | undefined;
+      if (training && file) {
+        // A cap edit or renewed quote must not force another pass over a large local corpus.
+        const checked = checkedFiles.current.get(file);
+        if (checked?.jsonLines === jsonLines) digest = checked.digest;
+        else {
+          digest = await checkDataset(file, jsonLines, signal, setBusy);
+          checkedFiles.current.set(file, { jsonLines, digest });
+        }
+      }
+      const size = training ? trainingSize(draft, undefined, digest?.sequences) : undefined;
       setBusy("Checking compatible devices…");
-      const plan = await planLanguage(languageRequest(draft, taskId), signal);
-      return { digest, plan };
+      const plan = await planLanguage(languageRequest(draft, taskId, shared ? draft.inference.signature?.revision : undefined), signal);
+      return { digest, plan, size };
     },
     retry: false,
     networkMode: "always",
     gcTime: 0,
   });
+  const trainingReview = useMutation({
+    mutationFn: async ({ signal, size }: { signal: AbortSignal; size: ReturnType<typeof trainingSize> }) => {
+      const { maxTrainingSteps, sampleCount } = size;
+      const quote = await quoteTraining({ taskId, source: draft.source, maxTrainingSteps }, signal);
+      const result: TrainingReview = { draft, taskId, sampleCount, quote };
+      trainingBudget(draft, taskId, result);
+      return result;
+    },
+    retry: false, networkMode: "always", gcTime: 0,
+  });
+  const shownQuote = expiredQuote ?? trainingReview.data;
   const create = useMutation({
-    mutationFn: (signal: AbortSignal) => dispatchRequest({
-      draft, taskId, preview: preview.data?.plan, digest: preview.data?.digest,
-      uploadedDatasets: uploadedDatasets.current, preparedGraphs: preparedGraphs.current, signal, onProgress: setBusy,
-    }),
+    mutationFn: async (signal: AbortSignal) => {
+      if (!shared) {
+        await dispatchRequest({ draft, taskId, preview: preview.data?.plan, digest: preview.data?.digest,
+          trainingReview: trainingReview.data,
+          uploadedDatasets: uploadedDatasets.current, preparedGraphs: preparedGraphs.current, signal, onProgress: setBusy });
+        return;
+      }
+      if (!review.data) throw new Error("Go back to review the request again.");
+      const { prepared, quote } = review.data;
+      if (template) {
+        const settings = draft.inference;
+        await saveTemplate(draft.name.trim(), { ...prepared.definition, maxItems: +settings.maxItems,
+          maxCostUsd: settings.ceiling ? +settings.ceiling : undefined }, editing ? undefined : settings.keyId || undefined,
+          editing?.template, signal);
+        return;
+      }
+      if (!prepared.request || !quote?.quoteId || !Number.isFinite(+quote.maximumUsd) || +quote.maximumUsd <= 0 ||
+          !quote.expiresAtUtc || new Date(quote.expiresAtUtc).getTime() <= Date.now())
+        throw new Error("Go back and refresh the quote before submitting.");
+      const body = { ...prepared.request, run: { ...prepared.request.run, quoteId: quote.quoteId, max_cost_usd: +quote.maximumUsd } };
+      await submit(() => executeModel(body, signal), signal);
+    },
     retry: false,
     networkMode: "always",
     gcTime: 0,
@@ -95,8 +184,8 @@ function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogPr
 
   const advance = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending.current) return;
-    const message = validateStep(draft, step);
+    if (pending.current || samples.loading) return;
+    const message = validateModelStep(draft, step);
     if (message) {
       setError(message);
       feedback.current?.focus();
@@ -108,22 +197,54 @@ function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogPr
     try {
       if (step === 1) {
         if (!language) await prepareTensors(controller.signal);
-        setStep(2);
-      } else if (step === 2) {
-        if (language) {
-          setBusy("Checking compatible devices…");
-          await preview.mutateAsync(controller.signal);
+        if (language && shared) {
+          setBusy("Inspecting model inputs and outputs…");
+          const settings = draft.language;
+          const previous = draft.inference.savedDefinition;
+          const signature = await inspectModel(settings.model.trim(), settings.revision.trim().toLowerCase() || undefined,
+            draft.inference.pipeline.trim() || undefined, controller.signal,
+            previous?.model === settings.model && previous.source !== "onnx" ? previous.source : undefined);
+          controller.signal.throwIfAborted();
+          setDraft({ ...draft, inference: { ...draft.inference, signature },
+            language: { ...settings, maxNewTokens: signature.source === "pipeline" && !draft.inference.signature &&
+              !editing && settings.maxNewTokens === "1" ? "128" : settings.maxNewTokens } });
         }
+        setStep(2);
+      } else if (step === 2 || renewing) {
+        let size: ReturnType<typeof trainingSize> | undefined;
+        if (renewing) size = preview.data?.size;
+        else if (language && (!shared || (!template && draft.inference.signature?.source === "language"))) {
+          setBusy("Checking compatible devices…");
+          size = (await preview.mutateAsync(controller.signal)).size;
+        } else preview.reset();
+        if (training) {
+          setBusy("Calculating maximum training charge…");
+          await trainingReview.mutateAsync({ signal: controller.signal, size: size ?? trainingSize(draft, samples.count) });
+          setExpiredQuote(undefined);
+          if (renewing) heading.current?.focus();
+        } else if (shared) {
+          setBusy("Checking model inputs…");
+          await review.mutateAsync(controller.signal);
+          if (template && maximumItems(draft) === 1) setDraft({ ...draft, inference: { ...draft.inference, maxItems: "1" } });
+        }
+        controller.signal.throwIfAborted();
         setStep(3);
       } else {
-        setBusy("Preparing request…");
+        setBusy(template ? "Saving template…" : "Preparing request…");
         await create.mutateAsync(controller.signal);
-        void queries.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
+        if (controller.signal.aborted) return;
+        if (account) void queries.invalidateQueries({ queryKey: accessKey(account) });
+        if (!template && account) void queries.invalidateQueries({ queryKey: ["financeSummary", account] });
+        if (!template) void queries.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
         onDismiss();
+        if (template) navigate("/api-access?tab=templates");
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
-        setError(displayMessage(reason, step === 3
+        if (step === 3 && training && !renewing && (reason instanceof ExpiredTrainingQuote ||
+            (reason instanceof ApiRequestError && reason.status === 409 && /quote/i.test(reason.message))))
+          setExpiredQuote(trainingReview.data);
+        setError(displayMessage(reason, step === 3 && !renewing
           ? "Couldn’t create the request. Check your connection and account balance, then retry."
           : "Couldn’t prepare this model. Check the model, settings and connection, then retry."));
       }
@@ -136,9 +257,11 @@ function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogPr
   return (
     <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={create.isPending}
       closeLabel="Close new task request dialog"
-      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel="New task request"
-      title={language ? (training ? "Train a LoRA adapter" : "Generate text") : training ? "Train an ONNX model" : "Run an ONNX model"}
-      containerClassName="[&>div]:scroll-pb-24"
+      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={template ? "API access" : "New task request"}
+      title={template ? editing ? "Edit request template" : "New request template" : language
+        ? (training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model")
+        : training ? "Train an ONNX model" : "Run an ONNX model"}
+      containerClassName="md:max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
       contentWrapperClassName="pb-0 max-sm:space-y-5 max-sm:px-4 max-sm:pt-4">
       <form noValidate onSubmit={advance} className="space-y-5" aria-busy={!!busy}>
         <div ref={heading} tabIndex={-1} aria-label={`Step ${step} of 3, ${steps[step - 1]}`}
@@ -146,20 +269,29 @@ function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogPr
           <StepIndicator step={step} labels={steps} />
         </div>
         <fieldset disabled={!!busy} className="min-w-0 space-y-4">
-          {step === 1 && <ModelStep draft={draft} onChange={edit} />}
-          {step > 1 && !language && <>
-            {step === 2 && manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
-            <TensorStep step={step === 2 ? 2 : 3} mode={draft.mode} value={draft.onnx}
-              onChange={onnx => edit({ ...draft, onnx })} />
+          {step === 1 && <ModelStep draft={draft} editing={!!editing} onChange={edit} />}
+          {step === 2 && !language && <>
+            {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
+            <TensorStep step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
+            <TensorStep step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
+            {training && <ExecutionSettings mode={draft.mode} value={draft.onnx} samples={samples}
+              onChange={onnx => edit({ ...draft, onnx })} />}
           </>}
-          {step === 2 && language && <LanguageStep mode={draft.mode} value={draft.language}
+          {step === 2 && language && shared && <ModelFields draft={draft} onChange={edit} />}
+          {step === 2 && language && !shared && <LanguageStep mode={draft.mode} value={draft.language}
             onChange={language => edit({ ...draft, language })} />}
-          {step === 3 && language && preview.data && (
+          {step === 3 && training && shownQuote && <TrainingCharge review={shownQuote} expired={renewing} />}
+          {step === 3 && language && preview.data && !template && (
             <LanguagePreview plan={preview.data.plan} draft={draft.language} mode={draft.mode}
               sequences={preview.data.digest?.sequences} />
           )}
+          {step === 3 && shared && review.data && <ModelReview draft={draft} onChange={edit}
+            editing={!!editing} prepared={review.data.prepared} quote={review.data.quote} />}
         </fieldset>
-        {step === 3 && <p className={hintStyle}>Participating devices process your inputs. Only send data you can share with providers.</p>}
+        {step === 2 && shared && (!language || draft.inference.signature?.inputs.some(f => f.kind === "image" || f.kind === "audio")) &&
+          <p className={hintStyle}>Next uploads the selected files for validation. Transfers are free.</p>}
+        {step === 2 && training && <p className={hintStyle}>Next shows the maximum charge before you upload any files.</p>}
+        {step === 3 && !template && <p className={hintStyle}>Participating devices process your inputs. Only send data you can share with providers.</p>}
         {error && <Message variant="danger" ref={feedback}>{error}</Message>}
         <footer className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-2 border-t border-slate-100 bg-white py-4 dark:border-slate-700 dark:bg-slate-900 max-sm:gap-1 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
           {busy && <p role="status" className="flex basis-full items-center gap-2 text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-300">
@@ -173,8 +305,8 @@ function RequestWizard({ adapter, mode, onDismiss }: Omit<NewTaskRequestDialogPr
                 Previous
               </button>
             )}
-            <button type="submit" className={primaryButton} disabled={!!busy}>
-              {step === 3 ? "Request execution" : "Next"}
+            <button type="submit" className={primaryButton} disabled={!!busy || samples.loading}>
+              {action}
             </button>
           </div>
         </footer>

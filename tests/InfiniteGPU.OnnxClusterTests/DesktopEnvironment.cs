@@ -39,6 +39,7 @@ namespace InfiniteGPU.Desktop.Services
         public sealed record Snapshot(Cpu Cpu, Gpu Gpu, Npu? Npu, Memory Memory, Disk Storage, Network Network);
 
         public Memory GetMemoryInfo() => new(16, 12);
+        internal static Disk GetStorageInfo() => new(64, 32);
         public Task<Snapshot> CollectAsync(CancellationToken ct) =>
             Task.FromResult(new Snapshot(new(4, 200), new(), null, GetMemoryInfo(), new(64, 32), new(100, 50, 5)));
     }

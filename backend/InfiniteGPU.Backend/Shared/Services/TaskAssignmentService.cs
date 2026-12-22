@@ -1,10 +1,10 @@
 using System.Diagnostics;
+using InfiniteGPU.Backend.Features.Artifacts.Application;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Web;
-using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Shared.Hubs;
@@ -21,8 +21,8 @@ public sealed partial class TaskAssignmentService(
     IDistributedTrainingService training,
     IOptions<DispatchOptions> options,
     ILogger<TaskAssignmentService> logger,
+    IProviderArtifactVerifier artifacts,
     IHubContext<TaskHub, ITaskHubClient>? hub = null,
-    InferenceSignals? notifications = null,
     CompletionFeed? completions = null,
     ExecutionBroker? broker = null)
 {
@@ -67,7 +67,7 @@ public sealed partial class TaskAssignmentService(
     {
         var started = Stopwatch.GetTimestamp();
         Started(logger, "Complete", lease.SubtaskId);
-        if (!CompletionPolicy.TrySerialize(submission, lease, _limits.MaxResultBytes, out var json))
+        if (!CompletionPolicy.TrySerialize(submission, lease, _limits.MaxResultBytes, out var json, out var files))
         {
             Ended(logger, "Complete", lease.SubtaskId, "Rejected", 0, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return null;
@@ -76,6 +76,16 @@ public sealed partial class TaskAssignmentService(
         Completion? completion;
         try
         {
+            if (files.Length != 0)
+            {
+                // Do no storage I/O under SQL locks. Validate ownership before probing blobs and
+                // recheck the lease inside the transaction in case a retry or cancellation won.
+                var work = await store.GetLeaseAsync(lease, ct);
+                if (work is null || work.Cooperative) return null;
+                if (work.Status != SubtaskStatus.Completed &&
+                    (CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now) is null ||
+                     !await artifacts.VerifyAsync(work.RequestorId, lease.LeaseId, files, ct))) return null;
+            }
             completion = await store.AtomicAsync(async token =>
             {
                 var work = await store.GetLeaseAsync(lease, token);
@@ -95,6 +105,15 @@ public sealed partial class TaskAssignmentService(
                 return await store.FinishCompletionAsync(lease.SubtaskId, work.TaskId, token);
             }, ct, retryConflict: true);
         }
+        catch (GroupSettlementRefusedException)
+        {
+            // A refund can invalidate a previously funded reservation. The transaction rolled
+            // back every credit. Retire this lease without executing the task a second time.
+            Ended(logger, "Complete", lease.SubtaskId, "Refused", 0, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await FailAsync(lease, true, timeout.Token);
+            return null;
+        }
         catch (Exception ex)
         {
             Ended(logger, "Complete", lease.SubtaskId,
@@ -105,7 +124,6 @@ public sealed partial class TaskAssignmentService(
         if (completion is not null)
         {
             wakeup.Signal();
-            notifications?.Terminal(completion.Subtask.TaskId, completion.Subtask.Id);
         }
         Ended(logger, "Complete", lease.SubtaskId,
             completion is null ? "Rejected" : completion.Replay ? "Replayed" : "Committed",
@@ -130,7 +148,7 @@ public sealed partial class TaskAssignmentService(
             foreach (var (lease, result) in participants)
             {
                 if (string.IsNullOrWhiteSpace(lease.ConnectionId) || !devices.Add(lease.DeviceId) ||
-                    !CompletionPolicy.TrySerialize(result, lease, _limits.MaxResultBytes, out var json) ||
+                    !CompletionPolicy.TrySerialize(result, lease, _limits.MaxResultBytes, out var json, out _) ||
                     !submissions.TryAdd(lease.LeaseId, new GroupSubmission(lease, result, json))) return false;
             }
 
@@ -195,7 +213,6 @@ public sealed partial class TaskAssignmentService(
                 completions?.EndAttempt(failure.Subtask.TaskId, failure.TaskFailed, failed: true);
             wakeup.Signal();
         }
-        if (failure is { WasReassigned: false }) notifications?.Terminal(failure.Subtask.TaskId, failure.Subtask.Id);
         Ended(logger, "Fail", lease.SubtaskId, failure is null ? "Rejected" : "Committed",
             failure is null ? 0 : 1, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return failure;
@@ -221,7 +238,6 @@ public sealed partial class TaskAssignmentService(
         {
             completions?.EndAttempt(taskId, terminal: true, failed: true);
             wakeup.Signal();
-            notifications?.Terminal(taskId);
             if (broker != null) await broker.AbortTaskAsync(taskId, requestorUserId);
         }
         Ended(logger, "Cancel", taskId, cancelled is null ? "Rejected" : "Committed",
@@ -240,9 +256,6 @@ public sealed partial class TaskAssignmentService(
             if (completions != null)
                 foreach (var item in result.Where(x => x.Subtask.Cooperative).DistinctBy(x => x.Subtask.TaskId))
                     completions.EndAttempt(item.Subtask.TaskId, item.TaskFailed, failed: true);
-            if (notifications != null)
-                foreach (var item in result)
-                    if (!item.WasReassigned) notifications.Terminal(item.Subtask.TaskId, item.Subtask.Id);
             wakeup.Signal();
         }
         return result ?? [];

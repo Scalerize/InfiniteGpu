@@ -1,8 +1,21 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.SignalR;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
+using InfiniteGPU.Backend.Features.Auth;
+using InfiniteGPU.Backend.Features.Auth.Endpoints;
+using InfiniteGPU.Backend.Features.Finance;
+using InfiniteGPU.Backend.Features.Finance.Endpoints;
+using InfiniteGPU.Backend.Features.Inference.Endpoints;
+using InfiniteGPU.Backend.Features.Language.Web;
+using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
+using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Features.Tasks.Endpoints;
+using InfiniteGPU.Backend.Features.Templates.Web;
+using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.DispatchTests;
 using InfiniteGPU.OnnxClusterTests;
@@ -17,12 +30,17 @@ using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var ct = limit.Token;
 if (args is ["--provider"]) return await ProviderProcess.RunAsync(ct);
 if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
-    args.Skip(4).Any(flag => flag is not ("--tiny" or "--check-ui")))
-    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui].");
+    args.Skip(4).Any(flag => flag is not ("--tiny" or "--check-ui" or "--template-api")))
+    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui] [--template-api].");
 
 var model = args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
+// Reuse the shipped rate card and inference limits only. Never import deployment credentials or URLs.
+var backend = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").Build();
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+    .AddInMemoryCollection(new[] { "Pricing", "Inference", "Language" }
+        .SelectMany(section => backend.GetRequiredSection(section).AsEnumerable()))
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
+var rates = settings.GetRequiredSection("Pricing").Get<RateCard>() ?? throw new InvalidDataException("Pricing");
 var connection = new SqlConnectionStringBuilder
 {
     DataSource = @"(localdb)\MSSQLLocalDB", InitialCatalog = $"InfiniteGPU_OnnxTests_{Guid.NewGuid():N}",
@@ -39,23 +57,43 @@ try
     var users = Enumerable.Range(1, 3).Select(i => $"onnx-provider-{i}").ToArray();
     db.Users.AddRange(users.Append(requester).Select(id => new User
     {
-        Id = id, UserName = id, IsActive = true, Balance = 100
+        Id = id, UserName = id, IsActive = true, Balance = Requester.OpeningBalance
     }));
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
 
     await using var storage = await LocalStorage.StartAsync(script, ct);
     var identity = new LoopbackIdentity();
+    var download = new FirstDownload();
+    var timings = new LeaseTimings();
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
     {
         identity.Configure(services);
+        services.AddSignalR(options => options.AddFilter(timings));
         services.AddIdentityCore<User>().AddEntityFrameworkStores<AppDbContext>();
+        services.AddOptions<FrontendOptions>().BindConfiguration("Frontend");
+        services.AddAuthHandlers();
+        services.Configure<ServiceKeyOptions>(keys => keys.MasterSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
         services.AddTaskHandlers();
         services.AddSingleton(_ => storage.CreateClient());
         services.AddScoped<ITaskUploadUrlService, TaskUploadUrlService>();
         services.AddSingleton<TaskArtifactStorage>();
         services.AddScoped<ITaskResourceEstimator, TaskResourceEstimator>();
-    }, app => app.MapTaskEndpoints());
+        services.AddOptions<RateCard>().BindConfiguration("Pricing").Validate(card => card.Valid()).ValidateOnStart();
+        services.AddLanguage(settings);
+        services.AddInference(settings);
+        services.AddProgrammaticAccess(settings);
+        services.AddOpenAiCompatibility(settings);
+        services.AddFinance(settings);
+    }, app =>
+    {
+        app.UseCors();
+        app.Use(download.HoldAsync);
+        app.MapAuthEndpoints();
+        app.MapTaskEndpoints();
+        app.MapProgrammaticAccess();
+        app.MapFinanceEndpoints();
+    });
 
     var providers = new List<ProviderProcess>();
     try
@@ -75,7 +113,7 @@ try
         Console.WriteLine($"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
         using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester));
         await owner.VerifyAnonymousDeniedAsync(ct);
-        var frontend = await owner.RunAsync(model, db, workerTokens, ct);
+        var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"), ct);
         using var current = Process.GetCurrentProcess();
         var bytes = current.WorkingSet64 + providers.Sum(p => p.WorkingSet) + storage.WorkingSet;
         var summaries = await Task.WhenAll(providers.Select(p => p.FinishAsync(ct)));
@@ -97,7 +135,12 @@ try
         if (args.Contains("--check-ui")) await frontend.VerifyAsync(host.BaseAddress, storage.Port, identity.Issue(requester), ct);
         Console.WriteLine("PASS ONNX desktop cluster, authenticated HTTP + SignalR + LocalDB + Azurite.");
     }
-    finally { await Task.WhenAll(providers.Select(p => p.DisposeAsync().AsTask())); }
+    finally
+    {
+        download.Resume();
+        timings.Report();
+        await Task.WhenAll(providers.Select(p => p.DisposeAsync().AsTask()));
+    }
 }
 finally
 {

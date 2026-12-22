@@ -26,7 +26,7 @@ internal sealed class TrainingProcess : IDisposable
     public bool SessionReused { get; private set; }
     public string? CachedBaseSha256 { get; private set; }
 
-    internal TrainingProcess(TimeSpan? transferTimeout = null)
+    internal TrainingProcess(TimeSpan? transferTimeout = null, long memoryLimit = long.MaxValue)
     {
         _transferTimeout = transferTimeout ?? TimeSpan.FromMinutes(1);
         if (_transferTimeout <= TimeSpan.Zero || _transferTimeout > TimeSpan.FromDays(1))
@@ -57,7 +57,7 @@ internal sealed class TrainingProcess : IDisposable
 
         if (OperatingSystem.IsWindows())
         {
-            _sandbox = AppContainerWorker.Start(startInfo, WindowsWorkerJob.HostCeiling());
+            _sandbox = AppContainerWorker.Start(startInfo, Math.Min(memoryLimit, WindowsWorkerJob.HostCeiling()));
             _process = _sandbox.Process;
             _input = _sandbox.Input;
             _output = _sandbox.Output;
@@ -113,6 +113,7 @@ internal sealed class TrainingProcess : IDisposable
                 .ConfigureAwait(false);
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
 
+            long start = Stopwatch.GetTimestamp();
             var lastProgress = 0;
             while (true)
             {
@@ -129,6 +130,7 @@ internal sealed class TrainingProcess : IDisposable
                     response.Progress is not null || response.MaximumMinutes is not null ||
                     response.CachedBaseSha256 is { } digest && !TrainingShardPlanner.IsDigest(digest))
                     throw new InvalidDataException("Invalid training worker response.");
+                double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 lifetime.CancelAfter(_transferTimeout);
                 var result = await payload.ReceiveAsync(_output, request.Job, report, token).ConfigureAwait(false);
                 if (await ReadEventAsync(token).ConfigureAwait(false) != new TrainingEvent(Progress: 100))
@@ -144,7 +146,8 @@ internal sealed class TrainingProcess : IDisposable
                 SessionReused = response.SessionReused;
                 CachedBaseSha256 = response.CachedBaseSha256;
                 completed = true;
-                return result;
+                var peak = OperatingSystem.IsWindows() ? _sandbox?.PeakBytes ?? 0 : 0;
+                return result with { ComputeSeconds = seconds, WorkingBytes = peak };
             }
         }
         catch (Exception error) when (lifetime.IsCancellationRequested &&

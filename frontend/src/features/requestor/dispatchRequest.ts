@@ -7,8 +7,9 @@ import type { RequestDraft } from "./requestDraft";
 import { validateDraft } from "./requestValidation";
 import type { LanguagePlan } from "./types";
 import type { DatasetDigest } from "./dataset";
+import { trainingBudget, type TrainingReview } from "./trainingQuote";
 
-async function putFile(file: File, expected: GenerateTaskUploadUrlRequest, signal: AbortSignal) {
+export async function putFile(file: File, expected: GenerateTaskUploadUrlRequest, signal: AbortSignal) {
   const { uploadUri, blobUri } = await generateTaskUploadUrl(expected, signal);
   const target = storageUrl(uploadUri, import.meta.env.DEV);
   const address = readArtifact(blobUri);
@@ -36,6 +37,7 @@ export interface DispatchOptions {
   draft: RequestDraft;
   preview?: LanguagePlan;
   digest?: DatasetDigest;
+  trainingReview?: TrainingReview;
   uploadedDatasets: Map<string, string>;
   preparedGraphs: WeakMap<RequestDraft, CreateTaskRequestBody>;
   signal: AbortSignal;
@@ -43,7 +45,7 @@ export interface DispatchOptions {
 }
 
 /** Only retry a lost transport response. A validation or conflict response must reach the user. */
-async function submit<T>(send: () => Promise<T>, signal: AbortSignal) {
+export async function submit<T>(send: () => Promise<T>, signal: AbortSignal) {
   try {
     return await send();
   } catch (reason) {
@@ -54,10 +56,13 @@ async function submit<T>(send: () => Promise<T>, signal: AbortSignal) {
 }
 
 export async function dispatchRequest({
-  taskId, draft, preview, digest, uploadedDatasets, preparedGraphs, signal, onProgress,
+  taskId, draft, preview, digest, trainingReview, uploadedDatasets, preparedGraphs, signal, onProgress,
 }: DispatchOptions) {
   const error = validateDraft(draft);
   if (error) throw new Error(error);
+  const training = draft.mode === "training";
+  // Check again after large uploads. Refreshing a quote must reuse staged files.
+  if (training) trainingBudget(draft, taskId, trainingReview);
   if (draft.source === "language") {
     if (!preview || preview.model !== draft.language.model.trim() ||
         !/^[a-f0-9]{40}$/i.test(preview.revision))
@@ -65,7 +70,7 @@ export async function dispatchRequest({
     const request = languageRequest(draft, taskId, preview.revision);
     if (preview.precision) request.precision = preview.precision;
     const file = draft.language.file;
-    if (draft.mode === "training" && file) {
+    if (training && file) {
       if (!digest?.sha256) throw new Error("Go back and check the dataset.");
       const fileExtension = request.jsonLines ? "jsonl" : "txt";
       const key = digest.sha256 + "." + fileExtension;
@@ -79,6 +84,7 @@ export async function dispatchRequest({
         uploadedDatasets.set(key, request.datasetUrl);
       }
     }
+    if (training) Object.assign(request, trainingBudget(draft, taskId, trainingReview));
     onProgress("Creating request…");
     return submit(() => createLanguage(request, signal), signal);
   }
@@ -93,6 +99,11 @@ export async function dispatchRequest({
       return putFile(file, address, signal);
     });
     preparedGraphs.set(draft, request);
+  }
+  if (training) {
+    if (!request.training) throw new Error("Missing ONNX training settings.");
+    request = { ...request, training: { ...request.training, ...trainingBudget(draft, taskId, trainingReview),
+      sampleCount: trainingReview?.sampleCount } };
   }
   onProgress("Creating request…");
   return submit(() => createTask(request, signal), signal);

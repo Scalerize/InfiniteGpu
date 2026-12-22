@@ -3,6 +3,7 @@ using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.EntityFrameworkCore;
@@ -11,19 +12,31 @@ using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Infrastructure;
 
-internal sealed class CompletionAdmission(LanguageTaskHandler languages, AppDbContext db, IOptions<InferenceOptions> limits)
+internal sealed class CompletionAdmission(LanguageTaskHandler languages, AppDbContext db, IOptions<InferenceOptions> limits,
+    RunContext run, CompletionStore store)
 {
     // Bounded check for asynchronous submissions. Existing IDs must remain retrievable when full.
     internal static readonly Func<AppDbContext, string, Guid, int, CancellationToken, Task<bool>> AtCapacity =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid job, int skip, CancellationToken ct) =>
             d.Tasks.AsNoTracking().Where(t => t.UserId == owner && t.SubmissionSha256 != null &&
-                    (t.Status == TaskState.Pending || t.Status == TaskState.InProgress) && t.Type == TaskType.Inference &&
+                    (t.Status == TaskState.Pending || t.Status == TaskState.Assigned || t.Status == TaskState.InProgress) &&
+                    t.Type == TaskType.Inference &&
                     t.Subtasks.Any(s => s.Cooperative && s.ShardIndex == 0) &&
                     !d.Tasks.Any(other => other.Id == job && other.UserId == owner))
                 .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id).Skip(skip).Any());
 
-    public async Task<CompletionTicket> SubmitAsync(CompletionInput input, string owner, CancellationToken ct)
+    public async Task<CompletionTicket> SubmitAsync(CompletionInput input, CancellationToken ct)
     {
+        // A pending ticket may have finished between the initial lookup and installing the
+        // feed. Recheck it without reloading the prompt or opening another reservation.
+        if (input.Replay is { } replay)
+        {
+            var current = replay.Terminal ? replay : await store.TicketAsync(input.Id, input.Access, input.Chat, ct);
+            return current with { PreviouslyDetached = input.Detached };
+        }
+        var owner = input.Access.Owner;
+        run.KeyId = input.Access.KeyId;
+        run.Ceiling = input.MaxCostUsd;
         if (input.Detached && await AtCapacity(db, owner, input.Id, limits.Value.MaxWaiters - 1, ct))
             throw CompletionError.Busy();
         var (job, replayed) = await languages.AdmitAsync(input.Command, owner, input.Digest, ct);
@@ -39,14 +52,33 @@ internal sealed record StoredCompletion(CompletionTicket Ticket, CompletionResul
 internal sealed class CompletionStore(AppDbContext db)
 {
     private sealed record Row(string Name, DateTime CreatedAt, TaskState Status, string? Output);
+    private sealed record ReplayRow(Guid Id, string Name, string Digest, DateTime CreatedAt, TaskState Status);
+
+    // Probe at most two primary keys. An existing scoped ID takes precedence. Jobs created
+    // before per-key billing are only visible to credentials that existed at that point.
+    private static readonly Func<AppDbContext, Guid, Guid, string, Guid, CancellationToken, Task<ReplayRow?>> Replay =
+        EF.CompileAsyncQuery((AppDbContext d, Guid job, Guid historical, string owner, Guid keyId, CancellationToken ct) =>
+            d.Tasks.AsNoTracking().Where(t => (t.Id == job || t.Id == historical) && t.UserId == owner && t.User.IsActive &&
+                    t.SubmissionSha256 != null && t.Name != null && t.TemplateId == null && t.Type == TaskType.Inference &&
+                    (t.Id == job && t.BillingKeyId == keyId ||
+                        t.Id == historical && t.BillingKeyId == null && t.PricingJson == null && d.ApiKeys.Any(k =>
+                            k.Id == keyId && k.UserId == owner && k.IsActive && !k.TemplatesOnly &&
+                            k.CreatedAtUtc <= t.CreatedAt)))
+                .OrderByDescending(t => t.Id == job)
+                .Select(t => new ReplayRow(t.Id, t.Name!, t.SubmissionSha256!, t.CreatedAt, t.Status))
+                .FirstOrDefault());
 
     // Every API job has one leader. Do not select provider identifiers, prompt, credentials, or
     // per-stage receipts, regardless of how many workers generated the answer.
-    private static readonly Func<AppDbContext, Guid, string, bool, CancellationToken, Task<Row?>> Load =
-        EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, bool includeOutput, CancellationToken ct) =>
+    private static readonly Func<AppDbContext, Guid, string, Guid, bool, CancellationToken, Task<Row?>> Load =
+        EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, Guid keyId, bool includeOutput, CancellationToken ct) =>
             d.Subtasks.AsNoTracking().Where(s => s.TaskId == job && s.Cooperative && s.ShardIndex == 0 &&
+                    (s.Task.BillingKeyId == keyId ||
+                        s.Task.BillingKeyId == null && s.Task.PricingJson == null && d.ApiKeys.Any(k =>
+                            k.Id == keyId && k.UserId == owner && k.IsActive && !k.TemplatesOnly &&
+                            k.CreatedAtUtc <= s.Task.CreatedAt)) &&
                     s.Task.SubmissionSha256 != null && s.Task.UserId == owner && s.Task.User.IsActive &&
-                    s.Task.Type == TaskType.Inference && s.Task.Name != null)
+                    s.Task.Type == TaskType.Inference && s.Task.TemplateId == null && s.Task.Name != null)
                 .Select(s => new Row(s.Task.Name!, s.Task.CreatedAt, s.Task.Status,
                     includeOutput && s.Task.Status == TaskState.Completed ? s.ResultsJson : null))
                 .SingleOrDefault());
@@ -58,12 +90,23 @@ internal sealed class CompletionStore(AppDbContext db)
         return new CompletionTicket(job, chat, row.Name[prefix.Length..], row.CreatedAt, row.Status);
     }
 
-    internal async Task<CompletionTicket> TicketAsync(Guid job, string owner, bool chat, CancellationToken ct) =>
-        Ticket(job, chat, await Load(db, job, owner, false, ct));
-
-    internal async Task<StoredCompletion> ReadAsync(Guid job, string owner, bool chat, CancellationToken ct)
+    internal async Task<CompletionInput> ResolveReplayAsync(CompletionInput input, CancellationToken ct)
     {
-        var row = await Load(db, job, owner, true, ct) ?? throw CompletionError.Missing();
+        if (input.HistoricalId is not Guid oldId) return input;
+        var row = await Replay(db, input.Id, oldId, input.Access.Owner, input.Access.KeyId, ct);
+        if (row == null) return input;
+        var prefix = input.Chat ? CompletionInput.ChatPrefix : CompletionInput.TextPrefix;
+        if (row.Id == oldId && !row.Name.StartsWith(prefix, StringComparison.Ordinal)) return input;
+        if (row.Digest != input.Digest || row.Name != input.Command.Name) throw CompletionError.Conflict();
+        return input with { Replay = new(row.Id, input.Chat, input.Command.Model, row.CreatedAt, row.Status) };
+    }
+
+    internal async Task<CompletionTicket> TicketAsync(Guid job, CompletionAccess access, bool chat, CancellationToken ct) =>
+        Ticket(job, chat, await Load(db, job, access.Owner, access.KeyId, false, ct));
+
+    internal async Task<StoredCompletion> ReadAsync(Guid job, CompletionAccess access, bool chat, CancellationToken ct)
+    {
+        var row = await Load(db, job, access.Owner, access.KeyId, true, ct) ?? throw CompletionError.Missing();
         var ticket = Ticket(job, chat, row);
         return new(ticket, row.Status switch
         {

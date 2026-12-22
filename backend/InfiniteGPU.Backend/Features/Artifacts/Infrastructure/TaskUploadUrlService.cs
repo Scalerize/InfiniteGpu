@@ -47,8 +47,23 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
              .Select(t => new Scope(t.UserId, d.ExecutionLeases
                 .Where(l => l.SubtaskId == sub && l.Subtask.TaskId == t.Id && l.Subtask.Status == SubtaskStatus.Completed &&
                     l.ReleasedAtUtc != null && l.Subtask.DeviceId == l.DeviceId && l.Subtask.AssignedProviderId == l.ProviderUserId)
-                .OrderByDescending(l => l.AcquiredAtUtc).ThenByDescending(l => l.ReleasedAtUtc)
+                 .OrderByDescending(l => l.AcquiredAtUtc).ThenByDescending(l => l.ReleasedAtUtc).ThenByDescending(l => l.Id)
                 .Select(l => (Guid?)l.Id).FirstOrDefault())).SingleOrDefault());
+
+    // Template source blobs can outlive a run. Authorize the exact source again for this active
+    // worker. A user-supplied string anywhere in an unrelated JSON field never grants this right.
+    private static readonly Func<AppDbContext, Guid, string, string, string, DateTime, CancellationToken, Task<Scope?>> SourceConsumer =
+        EF.CompileAsyncQuery((AppDbContext d, Guid sourceId, string user, string uri, string quoted,
+                DateTime now, CancellationToken ct) =>
+            d.ExecutionLeases.Where(l => l.ProviderUserId == user && l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
+                    l.Device.IsConnected && l.Device.Provider.IsActive && l.Subtask.AssignedProviderId == user &&
+                    l.Subtask.DeviceId == l.DeviceId && l.Subtask.Task.User.IsActive &&
+                    (l.Subtask.Status == SubtaskStatus.Assigned || l.Subtask.Status == SubtaskStatus.Executing) &&
+                    (l.Subtask.OnnxModelBlobUri == uri ||
+                     l.Subtask.Params.Contains(quoted) &&
+                        d.TemplateUploads.Any(u => u.TaskId == l.Subtask.TaskId && u.TemplateId == sourceId &&
+                            u.ApiKeyId == l.Subtask.Task.BillingKeyId && u.Artifact == uri)))
+                .Select(l => new Scope(l.Subtask.Task.UserId, null)).FirstOrDefault());
 
     private static ArtifactAddress Validate(Guid task, Guid subtask, TaskUploadFileType type, string name, string extension)
     {
@@ -83,7 +98,11 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
         var key = Validate(taskId, subtaskId, fileType, inputName, fileExtension);
         string uri = key.ToString();
         var scope = await Consumer(db, taskId, subtaskId, userId, uri, JsonSerializer.Serialize(uri),
-            _clock.GetUtcNow().UtcDateTime, cancellationToken) ?? throw new UnauthorizedAccessException();
+            _clock.GetUtcNow().UtcDateTime, cancellationToken);
+        if (scope == null && TaskArtifactStorage.IsSource(fileType))
+            scope = await SourceConsumer(db, taskId, userId, uri, JsonSerializer.Serialize(uri),
+                _clock.GetUtcNow().UtcDateTime, cancellationToken);
+        if (scope == null) throw new UnauthorizedAccessException();
         return storage.Read(key, scope.Owner, scope.Lease);
     }
 }

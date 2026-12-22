@@ -1,3 +1,7 @@
+using InfiniteGPU.Backend.Features.Templates.Web;
+using InfiniteGPU.Backend.Features.Newsletter.Web;
+using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Auth.Infrastructure;
 using InfiniteGPU.Backend.Features.Availability;
 using Microsoft.AspNetCore.SignalR;
@@ -34,6 +38,7 @@ public static class InfiniteGpuHost
         builder.Services.Configure<FrontendOptions>(builder.Configuration.GetSection("Frontend"));
 
         builder.Services.AddNetworkStatistics(builder.Configuration);
+        builder.Services.AddNewsletter(builder.Configuration);
         builder.Services.AddAvailability();
         IncomingRequests.Register(builder.Services, builder.Configuration);
 
@@ -103,6 +108,9 @@ public static class InfiniteGpuHost
         builder.Services.AddSessionAuthentication();
         builder.Services.AddAuthorization();
 
+        builder.Services.AddScoped<RunContext>();
+        builder.Services.AddOptions<RateCard>().BindConfiguration("Pricing")
+            .Validate(card => card.Valid(), "Invalid pricing settings.").ValidateOnStart();
         builder.Services.AddAuthHandlers();
         builder.Services.AddSubtaskHandlers();
         builder.Services.AddTaskHandlers();
@@ -136,6 +144,7 @@ public static class InfiniteGpuHost
         builder.Services.AddFinance(builder.Configuration);
         builder.Services.AddLanguage(builder.Configuration);
         builder.Services.AddInference(builder.Configuration);
+        builder.Services.AddProgrammaticAccess(builder.Configuration);
         builder.Services.AddOpenAiCompatibility(builder.Configuration);
         builder.Services.AddHttpClient<IEmailSender, MailgunEmailSender>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -165,13 +174,14 @@ public static class InfiniteGpuHost
         app.MapAuthEndpoints();
         app.MapTaskEndpoints();
         app.MapNetworkStatistics();
+        app.MapNewsletter();
         app.MapAvailability();
         app.MapLanguageEndpoints();
         app.MapProviderSubtaskEndpoints();
         app.MapFinanceEndpoints();
         app.MapStripeWebhookEndpoints();
-        app.MapInferenceEndpoints();
         app.MapOpenAiCompatibility();
+        app.MapProgrammaticAccess();
 
         app.MapHub<TaskHub>("/taskhub", options => options.CloseOnAuthenticationExpiration = true);
     }

@@ -13,16 +13,21 @@ internal static class InferenceDevices
     private const string DirectMl = "DmlExecutionProvider";
 
     internal static InferenceSession CreateCpu(byte[] model)
+        => CreateCpu(model, 2);
+
+    internal static InferenceSession CreateCpu(byte[] model, int threads)
     {
-        using var options = new SessionOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+        using var options = new SessionOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
+            IntraOpNumThreads = threads, InterOpNumThreads = 1 };
         return new InferenceSession(model, options);
     }
 
-    internal static InferenceSession CreateGpu(byte[] model, int adapter)
+    internal static InferenceSession CreateGpu(byte[] model, int adapter, int threads = 2)
     {
         using var options = new SessionOptions
         {
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
+            IntraOpNumThreads = threads, InterOpNumThreads = 1,
             EnableMemoryPattern = false,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL

@@ -108,8 +108,8 @@ internal sealed partial class DispatchScenarios
             Require(models.IsSuccessStatusCode);
             await using var scope = app.Services.CreateAsyncScope();
             var keys = scope.ServiceProvider.GetRequiredService<ApiKeyAuthenticationService>();
-            Require(await keys.AuthenticateAsync(new HeaderDictionary { ["X-Api-Key"] = value }, _ct) == user.Id);
-            Require(await keys.AuthenticateAsync(new HeaderDictionary { ["X-Api-Key"] = value.ToUpperInvariant() }, _ct) is null);
+            Require(await keys.AuthenticateAsync(value, _ct) == user.Id);
+            Require(await keys.AuthenticateAsync(value.ToUpperInvariant(), _ct) is null);
             Require(await HistoricalAccountById(db, user.Id, _ct) == before);
             Console.WriteLine("PASS former JWT accepted only with opt-in, 401 after cutover, historical password and API key " +
                 "still work, same owner, Identity hash, stamps, account links and 6-decimal balance.");

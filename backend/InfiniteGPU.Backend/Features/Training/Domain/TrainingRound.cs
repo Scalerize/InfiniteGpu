@@ -54,6 +54,33 @@ internal sealed record TrainingExecutionSpec
     [JsonIgnore] public int BatchSize => TrainConfig.BatchSize ?? 0;
     [JsonIgnore] public int Accumulation => TrainConfig.GradientAccumulationSteps ?? 1;
 
+    internal static decimal? WorkerEffort(JsonElement definition, JsonElement outputs, int index, int count)
+    {
+        if (definition.Deserialize<TrainingExecutionSpec>(JsonOptions) is not
+                { RunMode: "training", TrainConfig: not null, TrainingRound: { } round } spec ||
+            outputs.GetArrayLength() != 1 || outputs[0].Deserialize<CheckpointArtifact>(JsonOptions) is not
+                { TensorName: "updated_weights", Format: "ckpt", Training: { } report })
+            return null;
+        try
+        {
+            // Validate the assigned range, epochs, batch and optimizer counts before metering.
+            // The barrier verifies the same dataset size and digest across workers before settlement.
+            TrainingBarrier.ValidateWorker(round, index, count, spec.BatchSize, spec.Accumulation, report);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or OverflowException)
+        {
+            return null;
+        }
+
+        // Keep one full round worth one unit to stay compatible with previously accepted 1 / count
+        // meters. A short last round, partial global batch or uneven split earns its actual fraction.
+        int samples = round.GlobalBatchSize is > 0
+            ? Math.Min(round.GlobalBatchSize.Value, report.TotalSampleCount)
+            : report.TotalSampleCount;
+        int epochs = Math.Min(round.LocalEpochs, round.TotalEpochs);
+        return (decimal)report.SampleCount * round.EpochCount / ((decimal)samples * epochs);
+    }
+
     public static TrainingExecutionSpec Parse(TrainingCompletion current)
     {
         var spec = Parse<TrainingExecutionSpec>(current.ExecutionSpecJson);

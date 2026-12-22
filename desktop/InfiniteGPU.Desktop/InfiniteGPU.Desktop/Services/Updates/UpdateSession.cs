@@ -95,7 +95,7 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
     private UpdateState Ready(ValidatedPackage ready, string? error = null) =>
         new(_state.Sequence + 1, "ready", ready.File.Size, ready.File.Size, ready.Manifest.Version, error);
 
-    internal async Task<UpdateState> OpenAsync(nint owner, Func<string, Task<bool>> confirm, Func<Task<bool>> pause,
+    internal async Task<UpdateState> OpenAsync(nint owner, Func<Task<bool>> pause,
         CancellationToken ct)
     {
         ValidatedPackage package;
@@ -111,12 +111,9 @@ internal sealed class UpdateSession(UpdateClient client, Action<UpdateState> pub
         bool opened = false;
         try
         {
-            if (await confirm(package.Manifest.Version))
-            {
-                ct.ThrowIfCancellationRequested();
-                opened = await client.OpenAsync(package, owner, pause, ct);
-                if (!opened) error = "busy";
-            }
+            ct.ThrowIfCancellationRequested();
+            opened = await client.OpenAsync(package, owner, pause, ct);
+            if (!opened) error = "busy";
         }
         catch (Exception ex) { error = Classify(ex); }
 

@@ -1,24 +1,28 @@
+using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Cluster;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Domain;
 
+// Ordinary HTTP errors and events emitted after SSE starts use the same wire contract.
+internal sealed record CompletionProblem([property: JsonPropertyName("error")] CompletionFailure Error);
+internal sealed record CompletionFailure(
+    [property: JsonPropertyName("message")] string Message,
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("param")] string? Parameter,
+    [property: JsonPropertyName("code")] string Code);
+
 internal sealed class CompletionError(int status, string code, string message, string? param = null) : Exception(message)
 {
     internal int Status { get; } = status;
-    internal object Body => new
+    internal CompletionProblem Body => new(new CompletionFailure(Message, Status switch
     {
-        error = new
-        {
-            message = Message, type = Status switch
-            {
-                401 => "authentication_error", 402 => "insufficient_quota", 409 => "conflict_error",
-                429 => "rate_limit_error", >= 500 => "server_error", _ => "invalid_request_error"
-            }, param, code
-        }
-    };
+        401 => "authentication_error", 402 => "insufficient_quota", 409 => "conflict_error",
+        429 => "rate_limit_error", >= 500 => "server_error", _ => "invalid_request_error"
+    }, param, code));
     internal static CompletionError Invalid(string? param, string message) => new(400, "invalid_request", message, param);
     internal static CompletionError Unauthorized() => new(401, "invalid_api_key", "An active InfiniteGPU API key is required.");
+    internal static CompletionError Restricted() => new(403, "permission_denied", "This key requires a template.");
     internal static CompletionError Missing() => new(404, "completion_not_found", "The requested completion was not found.");
     internal static CompletionError Conflict() => new(409, "idempotency_conflict",
         "This key already belongs to a different request or a cancellation in progress.", "Idempotency-Key");
@@ -34,11 +38,6 @@ internal sealed record CompletionTicket(Guid Job, bool Chat, string Model, DateT
     internal string Location => (Chat ? "/v1/chat/completions/" : "/v1/completions/") + Id;
     internal long Created => new DateTimeOffset(DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc)).ToUnixTimeSeconds();
     internal bool Terminal => Status is TaskState.Completed or TaskState.Failed;
-    internal object Pending => new
-    {
-        id = Id, @object = "infinitegpu.job", created = Created, model = Model,
-        status = Status == TaskState.InProgress ? "running" : "queued"
-    };
 
     internal static Guid ParseId(string id, bool chat)
     {
@@ -48,25 +47,4 @@ internal sealed record CompletionTicket(Guid Job, bool Chat, string Model, DateT
     }
 }
 
-internal sealed record CompletionResult(CompletionTicket Ticket, string[] Text, GenerationUsage Tokens)
-{
-    internal object Usage => new
-    {
-        prompt_tokens = Tokens.PromptTokens, completion_tokens = Tokens.GeneratedTokens.Sum(),
-        total_tokens = checked(Tokens.PromptTokens + Tokens.GeneratedTokens.Sum())
-    };
-
-    internal object Response => new
-    {
-        id = Ticket.Id, @object = Ticket.Chat ? "chat.completion" : "text_completion", created = Ticket.Created,
-        model = Ticket.Model, choices = Text.Select(Choice).ToArray(), usage = Usage
-    };
-
-    private object Choice(string text, int index)
-    {
-        var reason = Tokens.FinishReasons[index];
-        return Ticket.Chat
-            ? new { index, message = new { role = "assistant", content = text }, logprobs = (object?)null, finish_reason = reason }
-            : new { index, text, logprobs = (object?)null, finish_reason = reason };
-    }
-}
+internal sealed record CompletionResult(CompletionTicket Ticket, string[] Text, GenerationUsage Tokens);

@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FluentValidation;
+using InfiniteGPU.Backend.Features.Artifacts.Application;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Subtasks.Commands;
@@ -70,8 +71,15 @@ public static class ProviderSubtaskEndpoints
         var validation = await validator.ValidateAsync(command, ct);
         if (!validation.IsValid) return Results.ValidationProblem(validation.ToDictionary());
 
-        var result = await handler.Handle(command, request.DeviceId, ct);
-        return result is null ? Results.Conflict("The result could not be accepted.") : Results.Ok(result);
+        try
+        {
+            var result = await handler.Handle(command, request.DeviceId, ct);
+            return result is null ? Results.Conflict("The result could not be accepted.") : Results.Ok(result);
+        }
+        catch (ArtifactStorageUnavailableException ex)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: ex.Message);
+        }
     }
 
     private static async Task<IResult> UpdateExecutionEnvironmentAsync(

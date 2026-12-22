@@ -1,0 +1,52 @@
+import { KeyPicker } from "../../../access/components/KeyPicker";
+import { SignatureFields } from "../../../access/components/SignatureFields";
+import type { Quote } from "../../../access/contracts";
+import { maximumItems, type Prepared } from "../../modelRequest";
+import type { RequestDraft } from "../../requestDraft";
+import { Field } from "./Fields";
+import { MaximumCharge } from "./MaximumCharge";
+import { hintStyle, labelStyle, splitGrid } from "./formStyles";
+
+export function ModelReview({ draft, prepared, quote, editing, onChange }: {
+  draft: RequestDraft; prepared: Prepared; quote?: Quote; editing?: boolean; onChange: (draft: RequestDraft) => void;
+}) {
+  const { definition: model } = prepared;
+  const { inference } = draft;
+  const template = !prepared.request;
+  const maxItems = maximumItems(draft);
+  const change = (patch: Partial<RequestDraft["inference"]>) =>
+    onChange({ ...draft, inference: { ...inference, ...patch } });
+  return <div className="space-y-5">
+    {(template || model.source !== "language") && <>
+      <div className="space-y-1 [overflow-wrap:anywhere]">
+        <h3 className={labelStyle}>{model.source === "onnx" ? draft.onnx.model?.name ?? "Saved ONNX graph" : model.model}</h3>
+        <p className={hintStyle}>{model.pipeline ?? "ONNX inference"}
+          {model.revision && " · " + model.revision.slice(0, 10)}
+          {model.partitioning && ` · ${model.partitioning.requestedStageCount || "Automatic"} stages · ${model.partitioning.microBatchCount} microbatches`}
+          {model.source === "onnx" && (model.resources?.requiresGpu ? " · GPU" : model.resources?.requiresNpu ? " · NPU" : " · CPU")}
+        </p>
+      </div>
+      <div className={splitGrid}>
+        <SignatureFields title="Inputs" fields={model.inputs} />
+        <SignatureFields title="Outputs" fields={model.outputs} />
+      </div>
+    </>}
+    {template ? <>
+      <div className={splitGrid}>
+        <Field label="Max items per call" min={1} max={maxItems} disabled={maxItems === 1}
+          value={inference.maxItems} onChange={maxItems => change({ maxItems })}
+          hint={maxItems === 1 ? "One input batch per call." : `Up to ${maxItems} items in one task.`} />
+        <Field label="Max cost per call (USD)" min={1e-12} max={100000} step="any" placeholder="Use the quoted maximum"
+          value={inference.ceiling} onChange={ceiling => change({ ceiling })} />
+      </div>
+      {!editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
+      <p className={hintStyle}>{editing ? "The published version and its key stay active until you publish this revision." :
+        "Save a draft, then publish it with an active key from API access."} Saving does not launch a task or reserve funds.</p>
+    </> : quote && <MaximumCharge quote={quote}>
+      {quote.unit === "token" ?
+        `Up to ${quote.units.toLocaleString()} input and ${quote.outputUnits.toLocaleString()} output tokens.` :
+        `${quote.units.toLocaleString()} ${quote.unit}${quote.units === 1 ? "" : "s"} · ${quote.profile.toUpperCase()}.`}
+      {" "}Uploads and downloads are free. Only useful computation is charged.
+    </MaximumCharge>}
+  </div>;
+}

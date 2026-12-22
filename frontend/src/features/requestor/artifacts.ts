@@ -8,7 +8,7 @@ export interface ArtifactReference {
 
 const artifactPath = "/api/tasks/artifact?";
 const id = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
-const repository = /^https:\/\/huggingface\.co\/([\w.-]+\/[\w.-]+)\/tree\/([\da-f]{40})$/i;
+const repository = /^https:\/\/huggingface\.co\/([\w.-]+\/[\w.-]+)\/tree\/([\da-f]{40})(?:#pipeline)?$/i;
 
 function isId(value: string) {
   return id.test(value) && value !== "00000000-0000-0000-0000-000000000000";

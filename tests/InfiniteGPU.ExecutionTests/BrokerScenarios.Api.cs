@@ -30,6 +30,7 @@ internal sealed partial class BrokerScenarios
     private readonly string _empty = "empty-" + Guid.NewGuid().ToString("N");
     private readonly string _other = "other-" + Guid.NewGuid().ToString("N");
     private readonly string _streamKey = "stream-" + Guid.NewGuid().ToString("N");
+    private readonly CompletionAccess _primary = new(ApiOwner, Guid.NewGuid());
     private Guid[] _devices = [Guid.NewGuid(), Guid.NewGuid()];
 
     // Pinned metadata exercises the real model parser and planner. Never issue an external request.
@@ -91,6 +92,7 @@ internal sealed partial class BrokerScenarios
                 sp.GetRequiredService<DispatchWakeup>(), new ExecutionPlanService(db, database.Clock),
                 new DistributedTrainingService(db), database.Options,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<TaskAssignmentService>.Instance,
+                new ProviderArtifactVerifier(sp.GetRequiredService<TaskArtifactStorage>(), sp.GetRequiredService<IOptions<AzureStorageOptions>>()),
                 completions: sp.GetRequiredService<CompletionFeed>(), broker: sp.GetRequiredService<ExecutionBroker>());
         });
         services.AddInference(builder.Configuration);
@@ -126,6 +128,7 @@ internal sealed partial class BrokerScenarios
         try
         {
             await GuardCasesAsync(app, http);
+            await CompletionPricingAsync(app, http);
             await DetachedLimitAsync(app, http);
             await LiveTextAsync(app, http);
             await AdmissionRefusalsAsync(app, http);
@@ -137,6 +140,7 @@ internal sealed partial class BrokerScenarios
             await FirstTextRevocationAsync(app, http);
             await DuringOutputRevocationAsync(app, http);
             await RevokedKeyAsync(app, http);
+            await CheckPaymentsAsync();
         }
         finally { await app.StopAsync(CancellationToken.None); }
     }
@@ -147,7 +151,11 @@ internal sealed partial class BrokerScenarios
         void AddUser(string name, string key, decimal balance)
         {
             db.Users.Add(new Entity.ApplicationUser { Id = name, UserName = name, Balance = balance });
-            db.ApiKeys.Add(new Entity.ApiKey { UserId = name, Key = key, Prefix = key[..16] });
+            db.ApiKeys.Add(new Entity.ApiKey
+            {
+                Id = name == ApiOwner ? _primary.KeyId : Guid.NewGuid(), UserId = name, Key = key, Prefix = key[..16],
+                CreatedAtUtc = database.Clock.GetUtcNow().UtcDateTime.AddMinutes(-1)
+            });
         }
         AddUser(ApiOwner, _key, 10m);
         AddUser("other-owner", _other, 20m);
@@ -198,6 +206,7 @@ internal sealed partial class BrokerScenarios
     {
         using var response = await ApiAsync(http, path, body, key, replay, preference, legacy: legacy);
         var error = (await JsonAsync(response, status)).GetProperty("error");
+        CompletionFields(error, "message", "type", "param", "code");
         Require(error.GetProperty("code").ValueKind == JsonValueKind.String &&
             !error.GetRawText().Contains("private synthetic text") && !error.GetRawText().Contains(_key));
     }
