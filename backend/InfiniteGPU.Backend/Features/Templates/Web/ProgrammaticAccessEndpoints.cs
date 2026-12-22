@@ -26,6 +26,10 @@ public static partial class ProgrammaticAccess
 
     public static void AddProgrammaticAccess(this IServiceCollection services, IConfiguration config)
     {
+        services.AddOptions<PipelineLimits>().Bind(config.GetSection("TaskLimits:Pipelines"))
+            .ValidateDataAnnotations()
+            .Validate(p => p.MinSampleRateHz <= p.MaxSampleRateHz, "Invalid pipeline sample rate range.")
+            .ValidateOnStart();
         services.AddScoped<TaskEvidence>();
         services.AddOptions<QuoteSettings>().BindConfiguration("Pricing:Quotes")
             .Validate(q => q.Capacity is >= 1 and <= 100000 && q.LifetimeMinutes is >= 1 and <= 60,
@@ -78,6 +82,23 @@ public static partial class ProgrammaticAccess
         manage.MapPost("/{id:guid}/publish", PublishAsync).WithMetadata(new Mutation("PublishTemplate"));
         manage.MapPost("/{id:guid}/pause", PauseAsync).WithMetadata(new Mutation("PauseTemplate"));
         manage.MapPost("/{id:guid}/archive", ArchiveAsync).WithMetadata(new Mutation("ArchiveTemplate"));
+        // Only expose request settings. Never return the entire host configuration.
+        app.MapGet("/task-limits", (IOptions<PipelineLimits> pipelines,
+            IOptions<Language.Domain.LanguageOptions> language) =>
+        {
+            var p = pipelines.Value;
+            var l = language.Value;
+            return new
+            {
+                pipelines = new { p.MaxLabels, p.MaxLabelCharacters, p.MaxWordBoxes, p.MaxWordBytes,
+                    p.MaxItems, p.MaxNewTokens },
+                language = new { l.MaxWorkers, l.MaxPromptBytes, l.MaxContext, l.MaxNewTokens,
+                    l.MaxInferenceSequences, l.MaxDatasetMiB, l.MaxTrainingSteps, l.MaxSequencesPerStep, l.MaxAdapterRank },
+                onnx = new { config.MaxModelMiB, config.MaxInputMiB, config.MaxStages, config.MaxMicroBatches,
+                    config.MaxStageRuns, config.MaxItems, config.MaxTrainingWorkers },
+                inference = new { config.MaxBodyMiB, config.MaxBinaryFiles }
+            };
+        });
         app.MapGet("/api-activity", ActivityAsync);
         app.MapPost("/models/inspect", InspectAsync);
         app.MapPost("/quotes", Preview);

@@ -1,5 +1,6 @@
 """Single-request offline Transformers worker. The desktop stages only the pinned model and input files."""
 import ctypes
+from dataclasses import dataclass
 import io
 import json
 import os
@@ -44,27 +45,46 @@ def prepare(root, threads):
     torch.manual_seed(0)
     torch.set_grad_enabled(False)
 
-def load_image(root):
+@dataclass(frozen=True)
+class Limits:
+    # Compatibility defaults for jobs queued before the API supplied a limits snapshot.
+    maxAudioMiB: int = 32
+    maxWordBoxesBytes: int = 65536
+    maxAudioInputSeconds: int = 120
+    maxAudioOutputSeconds: int = 180
+    minSampleRateHz: int = 8000
+    maxSampleRateHz: int = 96000
+    maxImagePixels: int = 16000000
+    maxImageSide: int = 1536
+    maxEmbeddingTokens: int = 512
+    maxQuestionTokens: int = 512
+    maxDocumentTokens: int = 512
+    maxDocumentWindows: int = 16
+    maxWordBoxes: int = 512
+    maxWordBytes: int = 128
+    maxOutputMiB: int = 32
+
+def load_image(root, limits=Limits()):
     import warnings
     from PIL import Image, ImageOps
-    Image.MAX_IMAGE_PIXELS = 16_000_000
+    Image.MAX_IMAGE_PIXELS = limits.maxImagePixels
     with warnings.catch_warnings(), Image.open(root / "input.image", formats=["JPEG", "PNG", "WEBP"]) as image:
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         if image.width * image.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError("resolution")
-        image.thumbnail((1536, 1536))
+        image.thumbnail((limits.maxImageSide, limits.maxImageSide))
         return ImageOps.exif_transpose(image).convert("RGB")
 
-def load_audio(root, sample_rate):
+def load_audio(root, sample_rate, limits=Limits()):
     import numpy as np
     from scipy.io import wavfile
     from scipy.signal import resample_poly
     from math import gcd
     path = root / "input.audio"
-    if not 0 < path.stat().st_size <= 32 << 20:
+    if not 0 < path.stat().st_size <= limits.maxAudioMiB << 20:
         raise ValueError("audio size")
     rate, raw = wavfile.read(path)
-    if not 8000 <= rate <= 96000 or not 0 < raw.shape[0] <= 120 * rate or \
+    if not limits.minSampleRateHz <= rate <= limits.maxSampleRateHz or not 0 < raw.shape[0] <= limits.maxAudioInputSeconds * rate or \
             raw.ndim not in (1, 2) or raw.ndim == 2 and raw.shape[1] not in (1, 2):
         raise ValueError("audio")
     samples = raw.astype(np.float32, copy=False)
@@ -75,33 +95,33 @@ def load_audio(root, sample_rate):
         samples /= float(1 << (raw.dtype.itemsize * 8 - 1))
     if samples.ndim == 2:
         samples = samples.mean(axis=1)
-    if not np.isfinite(samples).all() or not 8000 <= sample_rate <= 96000:
+    if not np.isfinite(samples).all() or not limits.minSampleRateHz <= sample_rate <= limits.maxSampleRateHz:
         raise ValueError("samples")
     factor = gcd(sample_rate, rate)
     return resample_poly(samples, sample_rate // factor, rate // factor)
 
-def as_file(data, extension):
+def as_file(data, extension, limits=Limits()):
     import base64
-    if not 0 < len(data) <= (32 << 20):
+    if not 0 < len(data) <= (limits.maxOutputMiB << 20):
         raise ValueError("binary budget")
     return {"format": extension, "binary": base64.b64encode(data).decode("ascii")}
 
-def png(image):
+def png(image, limits=Limits()):
     output = io.BytesIO()
     image.save(output, "PNG")
-    return as_file(output.getvalue(), "png")
+    return as_file(output.getvalue(), "png", limits)
 
-def wav(samples, rate):
+def wav(samples, rate, limits=Limits()):
     import numpy as np
     import wave
     values = np.asarray(samples, dtype="float32").squeeze()
-    if values.ndim != 1 or not 8000 <= rate <= 96000 or len(values) > 180 * rate or not np.isfinite(values).all():
+    if values.ndim != 1 or not limits.minSampleRateHz <= rate <= limits.maxSampleRateHz or len(values) > limits.maxAudioOutputSeconds * rate or not np.isfinite(values).all():
         raise ValueError("invalid wave")
     output = io.BytesIO()
     with wave.open(output, "wb") as stream:
         stream.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         stream.writeframes(np.rint(np.clip(values, -1, 1) * 32768).clip(-32768, 32767).astype("<i2").tobytes())
-    return as_file(output.getvalue(), "wav")
+    return as_file(output.getvalue(), "wav", limits)
 
 def compatible_model(folder):
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
@@ -122,12 +142,12 @@ def serialize(value):
         return value.tolist()
     raise TypeError("unsupported result")
 
-def visual_answer(model, processor, image, question, limit):
+def visual_answer(model, processor, image, question, limit, limits=Limits()):
     arch = model.config.model_type
     text_config = getattr(model.config, "text_config", model.config)
     context = getattr(text_config, "max_position_embeddings", 512)
     decoder_only = arch == "blip-2" and not model.config.is_encoder_decoder
-    max_length = min(context - min(limit, context // 2) if decoder_only else context, 512)
+    max_length = min(context - min(limit, context // 2) if decoder_only else context, limits.maxQuestionTokens)
     if arch == "blip-2":
         if model.config.image_token_id is None or processor.num_query_tokens != model.config.num_query_tokens:
             raise ValueError("BLIP-2 image tokens")
@@ -159,16 +179,16 @@ def visual_answer(model, processor, image, question, limit):
     return {"json": {"answer": answer}, "seconds": seconds, "inputUnits": count,
             "outputUnits": min(budget, generated.shape[-1] - max(1, prefix))}
 
-def document_words(items):
-    if not isinstance(items, list) or not 1 <= len(items) <= 512 or \
-            len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode()) > 65536:
+def document_words(items, limits=Limits()):
+    if not isinstance(items, list) or not 1 <= len(items) <= limits.maxWordBoxes or \
+            len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode()) > limits.maxWordBoxesBytes:
         raise ValueError("word_boxes")
     words, boxes = [], []
     for item in items:
         if not isinstance(item, list) or len(item) != 2:
             raise ValueError("word and box")
         word, box = item
-        if not isinstance(word, str) or not word.strip() or len(word.encode()) > 128:
+        if not isinstance(word, str) or not word.strip() or len(word.encode()) > limits.maxWordBytes:
             raise ValueError("word")
         if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int or not 0 <= n <= 1000 for n in box) \
                 or box[0] > box[2] or box[1] > box[3]:
@@ -177,7 +197,7 @@ def document_words(items):
         boxes.append(box)
     return words, boxes
 
-def document_answer(root, folder, model, question, document, local):
+def document_answer(root, folder, model, question, document, local, limits=Limits()):
     import torch
     import transformers as hf
     words, boxes = document
@@ -186,7 +206,7 @@ def document_answer(root, folder, model, question, document, local):
         # No OCR process is available in the sandbox. Never run the processor's
         # default Tesseract path, even when the checkpoint enables it.
         processor = hf.AutoProcessor.from_pretrained(folder, **local, apply_ocr=False)
-        pixels = processor.image_processor(images=load_image(root), apply_ocr=False, return_tensors="pt")
+        pixels = processor.image_processor(images=load_image(root, limits), apply_ocr=False, return_tensors="pt")
         pixels = pixels["pixel_values"].to(dtype=model.dtype)
         tokenizer = processor.tokenizer
         fields = dict(text=question, text_pair=words, boxes=boxes)
@@ -195,7 +215,7 @@ def document_answer(root, folder, model, question, document, local):
         fields = dict(text=question.split(), text_pair=words, is_split_into_words=True)
     # Reserve room for separators and overlap. Rust tokenizers require stride
     # to be strictly shorter than the available document window.
-    context = min(512, tokenizer.model_max_length, model.config.max_position_embeddings)
+    context = min(limits.maxDocumentTokens, tokenizer.model_max_length, model.config.max_position_embeddings)
     if pixels is not None:
         context = min(context, model.config.max_position_embeddings - model.config.pad_token_id - 1)
     stride = min(64, context // 4)
@@ -205,7 +225,7 @@ def document_answer(root, folder, model, question, document, local):
         raise ValueError("question exceeds document context")
     tokens = tokenizer(**fields, truncation="only_second", max_length=context, stride=stride,
                        return_overflowing_tokens=True)
-    if len(tokens.input_ids) > 16:
+    if len(tokens.input_ids) > limits.maxDocumentWindows:
         raise ValueError("too many document windows")
     best, seconds = None, 0.0
     for i, ids in enumerate(tokens.input_ids):
@@ -237,6 +257,7 @@ def document_answer(root, folder, model, question, document, local):
     return {"seconds": seconds, "json": {"answer": " ".join(words[begin:end + 1]), "start": begin, "end": end}}
 
 def run(root, model_path, request):
+    limits = Limits(**(request.get("limits") or {}))
     import torch
     import transformers as hf
     task, values = request["pipeline"], request["inputs"]
@@ -258,7 +279,7 @@ def run(root, model_path, request):
         architectures = config.get("architectures")
         if not head or architectures and (not isinstance(architectures, list) or head not in architectures):
             raise ValueError("incompatible question-answering checkpoint")
-        document = None if visual else document_words(values.get("word_boxes"))
+        document = None if visual else document_words(values.get("word_boxes"), limits)
         loader = hf.AutoModelForVisualQuestionAnswering if visual else hf.AutoModelForDocumentQuestionAnswering
         model, report = loader.from_pretrained(model_path, **weights, output_loading_info=True)
         if report["missing_keys"] or report["mismatched_keys"] or report["error_msgs"]:
@@ -266,9 +287,9 @@ def run(root, model_path, request):
         model.eval()
         if visual:
             processor = hf.AutoProcessor.from_pretrained(model_path, **local)
-            result = visual_answer(model, processor, load_image(root), values["question"], limit)
+            result = visual_answer(model, processor, load_image(root, limits), values["question"], limit, limits)
         else:
-            result = document_answer(root, model_path, model, values["question"], document, local)
+            result = document_answer(root, model_path, model, values["question"], document, local, limits)
         return dict(ok=True, **result)
     if task in ("text-generation", "image-text-to-text", "text2text-generation"):
         vision = task == "image-text-to-text"
@@ -277,7 +298,7 @@ def run(root, model_path, request):
             if config.get("model_type") == "idefics3":
                 processor.image_processor.do_image_splitting = False
             model = hf.AutoModelForMultimodalLM.from_pretrained(model_path, **weights).eval()
-            image = load_image(root) if "image" in values else None
+            image = load_image(root, limits) if "image" in values else None
             if getattr(processor, "chat_template", None):
                 content = ([{"type": "image"}] if image else []) + [
                     {"type": "text", "text": prompt or "Describe this image."}]
@@ -313,11 +334,14 @@ def run(root, model_path, request):
         tokenizer = hf.AutoTokenizer.from_pretrained(model_path, **local)
         cls = hf.AutoModelForQuestionAnswering if task == "question-answering" else hf.AutoModel
         model = cls.from_pretrained(model_path, **weights).eval()
+        # Never pass a model more positions than its tokenizer and encoder can represent.
+        window = min(tokenizer.model_max_length, getattr(model.config, "max_position_embeddings", 512))
         if task == "question-answering":
-            tokens = tokenizer(values["question"], values["context"], return_tensors="pt", truncation=True, max_length=512)
+            tokens = tokenizer(values["question"], values["context"], return_tensors="pt", truncation=True,
+                               max_length=min(window, limits.maxQuestionTokens))
         else:
             tokens = tokenizer([text, values["other"]] if "other" in values else [text],
-                               padding=True, truncation=True, return_tensors="pt", max_length=512)
+                               padding=True, truncation=True, return_tensors="pt", max_length=min(window, limits.maxEmbeddingTokens))
         start = time.perf_counter()
         raw = model(**tokens)
         if task == "question-answering":
@@ -339,9 +363,9 @@ def run(root, model_path, request):
             text = pronounce(text)
             pipeline.tokenizer.phonemize = False
         if "image" in values:
-            data = load_image(root)
+            data = load_image(root, limits)
         elif "audio" in values:
-            data = load_audio(root, int(pipeline.feature_extractor.sampling_rate))
+            data = load_audio(root, int(pipeline.feature_extractor.sampling_rate), limits)
         else:
             data = text
         kwargs = {}
@@ -362,13 +386,13 @@ def run(root, model_path, request):
         if task == "automatic-speech-recognition":
             result["text"] = generated["text"]
         elif task == "text-to-audio":
-            result.update(wav(generated["audio"], int(generated["sampling_rate"])))
+            result.update(wav(generated["audio"], int(generated["sampling_rate"]), limits))
         elif task == "image-segmentation":
             if not generated:
                 raise ValueError("no mask")
-            result.update(png(generated[0]["mask"]))
+            result.update(png(generated[0]["mask"], limits))
         elif task == "depth-estimation":
-            result.update(png(generated["depth"]))
+            result.update(png(generated["depth"], limits))
         else:
             result["json"] = generated
     result.update(seconds=seconds, ok=True)
@@ -379,14 +403,15 @@ def main():
         raise PermissionError("pipe")
     require_sandbox()
     root = Path(os.environ["TEMP"])
-    raw = sys.stdin.buffer.readline((4 << 20) + 1)
-    if not raw or len(raw) > 4 << 20:
+    raw = sys.stdin.buffer.readline((64 << 20) + 1)
+    if not raw or len(raw) > 64 << 20:
         raise ValueError("request")
     request = json.loads(raw)
     prepare(root, max(1, min(int(request["threads"]), 64)))
     result = run(root, root / "model", request)
     response = json.dumps(result, allow_nan=False, separators=(",", ":"), default=serialize).encode("ascii")
-    if len(response) > (46 << 20):
+    output_bytes = Limits(**(request.get("limits") or {})).maxOutputMiB << 20
+    if len(response) > max(46 << 20, 4 * ((output_bytes + 2) // 3) + 4096):
         raise ValueError("response")
     sys.stdout.buffer.write(response + b"\n")
 

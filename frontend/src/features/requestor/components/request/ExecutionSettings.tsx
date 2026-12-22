@@ -1,3 +1,4 @@
+import type { TaskLimits } from "../../taskLimits";
 import { useId } from "react";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
 import type { Mode, OnnxDraft } from "../../requestDraft";
@@ -6,13 +7,14 @@ import { Advanced, Field } from "./Fields";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
 interface SettingsProps {
+  limits: TaskLimits["onnx"];
   mode: Mode;
   value: OnnxDraft;
   onChange: (value: OnnxDraft) => void;
   samples?: ReturnType<typeof useTrainingSamples>;
 }
 
-export function ExecutionSettings({ mode, value, onChange, samples }: SettingsProps) {
+export function ExecutionSettings({ limits, mode, value, onChange, samples }: SettingsProps) {
   const update = (patch: Partial<OnnxDraft>) => onChange({ ...value, ...patch });
   const strategyId = useId();
   const usingMany = Number(value.workerCount) > 1;
@@ -40,11 +42,11 @@ export function ExecutionSettings({ mode, value, onChange, samples }: SettingsPr
           </label>
           {value.partition && <>
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Stages" min={0} max={256} placeholder="Automatic"
+              <Field label="Stages" min={0} max={limits.maxStages} placeholder="Automatic"
                 value={value.stageCount} onChange={stageCount => update({ stageCount })} />
               <Field label="Memory per stage (MiB)" min={64}
                 value={value.stageMiB} onChange={stageMiB => update({ stageMiB })} />
-              <Field label="Microbatches" min={1} max={1024}
+              <Field label="Microbatches" min={1} max={limits.maxMicroBatches}
                 value={value.microBatches} onChange={microBatches => update({ microBatches })} />
             </div>
             <p className={hintStyle}>
@@ -61,7 +63,7 @@ export function ExecutionSettings({ mode, value, onChange, samples }: SettingsPr
       <div className={splitGrid}>
         <Field label="Epochs" min={1} max={10000} value={value.epochs}
           onChange={epochs => update({ epochs })} />
-        <Field label="CPU devices" min={1} max={256} value={value.workerCount}
+        <Field label="CPU devices" min={1} max={limits.maxTrainingWorkers} value={value.workerCount}
           onChange={workerCount => update({ workerCount })} />
       </div>
       {usingMany && <>

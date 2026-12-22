@@ -1,7 +1,7 @@
 import type { DatasetDigest } from "./dataset";
 
 export function checkDataset(
-  file: File, jsonLines: boolean, signal: AbortSignal, report: (message: string) => void
+  file: File, jsonLines: boolean, signal: AbortSignal, report: (message: string) => void, maxDatasetMiB: number
 ) {
   return new Promise<DatasetDigest>((resolve, reject) => {
     signal.throwIfAborted();
@@ -26,7 +26,7 @@ export function checkDataset(
       close();
       reject(new Error("Couldn’t check the dataset. Reselect the file and try again."));
     };
-    try { worker.postMessage({ file, jsonLines }); }
+    try { worker.postMessage({ file, jsonLines, maxDatasetMiB }); }
     catch (error) { close(); reject(error); }
   });
 }

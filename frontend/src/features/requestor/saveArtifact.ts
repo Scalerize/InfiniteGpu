@@ -1,5 +1,7 @@
 import { DesktopBridge } from "../../shared/services/DesktopBridge";
-import { readArtifact } from "./artifacts";
+import { getAuthToken } from "../auth/stores/authStore";
+import { readArtifact, type ArtifactReference } from "./artifacts";
+import { fileDestination } from "./fileDestination";
 import { resolveArtifact } from "./resolveArtifact";
 
 type DownloadEvent = {
@@ -57,11 +59,83 @@ async function saveNative(reference: string, update: (value: Transfer) => void):
   });
 }
 
+// The Windows App SDK 1.8 picker creates an empty file before the host's no-overwrite check.
+// Use the same WebView file handles as combined results for individual subtask outputs.
+async function saveOutput(reference: string, file: ArtifactReference, update: (value: Transfer) => void): Promise<Outcome> {
+  const owner = getAuthToken();
+  const name = file.inputName.slice(0, 72).replace(/[^a-z0-9_-]/gi, "_");
+  const allowed = /^(onnx|npy|npz|jsonl?|txt|csv|safetensors|bin|ckpt|igt|png|jpe?g|webp|mp4|wav)$/i;
+  const extension = allowed.test(file.fileExtension) ? file.fileExtension.toLowerCase() : "bin";
+  let target: FileSystemFileHandle | undefined;
+  try {
+    target = await fileDestination(`tensor-${name}.${extension}`);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") return "canceled";
+    throw error;
+  }
+  if (!owner || owner !== getAuthToken()) throw new Error(saveError);
+  if (!target) return saveInBrowser(reference);
+  if (!target.name.toLowerCase().endsWith("." + extension)) throw new Error(failures.invalid);
+  const initial = await target.getFile();
+  if (initial.size) throw new Error(failures.exists);
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = () => controller.abort();
+  try {
+    update({ cancel });
+    const url = await resolveArtifact(reference, signal);
+    const response = await fetch(url, {
+      signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+    });
+    const length = response.headers.get("content-length");
+    const total = length === null ? undefined : Number(length);
+    const limit = 2147483647;
+    if (response.status !== 200 || !response.body || (total !== undefined && (!total || total > limit)))
+      throw new Error(saveError);
+    let received = 0;
+    let percent = -1;
+    const progress = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, stream) {
+        received += chunk.byteLength;
+        if (received > (total ?? limit)) throw new Error(saveError);
+        const next = total && Math.floor(100 * received / total);
+        if (next !== undefined && next !== percent) {
+          percent = next;
+          update({ percent, cancel });
+        }
+        stream.enqueue(chunk);
+      },
+      async flush() {
+        if (!received || (total !== undefined && received !== total) || owner !== getAuthToken())
+          throw new Error(saveError);
+        const current = await target.getFile();
+        if (current.size || current.lastModified !== initial.lastModified) throw new Error(failures.exists);
+      },
+    });
+    // pipeTo aborts the staged write on cancellation or failure and commits only after flush.
+    const writer = await target.createWritable();
+    await response.body.pipeThrough(progress).pipeTo(writer, { signal });
+    return "saved";
+  } catch (error) {
+    if (signal.aborted) return "canceled";
+    controller.abort();
+    throw error;
+  }
+}
+
 export async function saveArtifact(reference: string, update: (value: Transfer) => void): Promise<Outcome> {
-  if (readArtifact(reference) && DesktopBridge.isAvailable()) {
+  const file = readArtifact(reference);
+  if (file && DesktopBridge.isAvailable()) {
+    // Output, plan stage and checkpoint shard. Models and input files keep their existing flow.
+    if (file.fileType >= 2) return saveOutput(reference, file, update);
     const info = await DesktopBridge.invoke<{ nativeFileSave?: boolean }>("app:getVersion").catch(() => null);
     if (info?.nativeFileSave) return saveNative(reference, update);
   }
+  return saveInBrowser(reference);
+}
+
+async function saveInBrowser(reference: string): Promise<Outcome> {
   const url = await resolveArtifact(reference);
   const anchor = document.createElement("a");
   anchor.href = url.href;

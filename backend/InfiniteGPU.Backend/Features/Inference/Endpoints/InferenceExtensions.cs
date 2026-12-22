@@ -12,7 +12,10 @@ public static class InferenceExtensions
     public static IServiceCollection AddInference(this IServiceCollection services, IConfiguration configuration)
     {
         var section = configuration.GetRequiredSection("Inference");
-        services.AddOptions<InferenceOptions>().Bind(section).ValidateDataAnnotations().ValidateOnStart();
+        services.AddOptions<InferenceOptions>().Bind(section)
+            .Bind(configuration.GetSection("TaskLimits:Inference"))
+            .Bind(configuration.GetSection("TaskLimits:Onnx"))
+            .ValidateDataAnnotations().ValidateOnStart();
         services.TryAddScoped<RunContext>();
         services.TryAddScoped<OnnxRuns>();
         services.TryAddScoped<TemplateStore>();

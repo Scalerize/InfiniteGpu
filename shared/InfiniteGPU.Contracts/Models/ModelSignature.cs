@@ -20,6 +20,6 @@ public sealed record ModelRun(Dictionary<string, JsonElement>? Inputs = null,
     [property: System.Text.Json.Serialization.JsonPropertyName("max_cost_usd")] decimal? MaxCostUsd = null, string? QuoteId = null);
 
 public sealed record PipelineJob(string Model, string Revision, string Pipeline, long ModelBytes,
-    ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime);
+    ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime, PipelineRuntimeLimits? Limits = null);
 
 public sealed record PipelineParameters(PipelineJob Pipeline, Dictionary<string, JsonElement> Inputs);

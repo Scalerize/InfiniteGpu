@@ -14,7 +14,8 @@ public static class LanguageEndpoints
     public static IServiceCollection AddLanguage(this IServiceCollection services, IConfiguration config)
     {
         var batch = config.GetValue<int>("Dispatch:BatchSize");
-        services.AddOptions<LanguageOptions>().Bind(config.GetRequiredSection("Language")).ValidateDataAnnotations()
+        services.AddOptions<LanguageOptions>().Bind(config.GetRequiredSection("Language"))
+            .Bind(config.GetSection("TaskLimits:Language")).ValidateDataAnnotations()
             .Validate(v => v.MaxWorkers <= batch && v.OfferLimit >= v.MaxWorkers && v.StartupSeconds >= v.ConnectSeconds,
                 "Invalid language worker or startup limits.").ValidateOnStart();
         services.AddSingleton<HubClient>();

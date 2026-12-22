@@ -8,23 +8,25 @@ import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { generative, isTemplate, singlePcCapacity } from "../../modelRequest";
 import type { RequestDraft, FieldValue } from "../../requestDraft";
 import { Field, FileField } from "./Fields";
+import { generationLimit, type TaskLimits } from "../../taskLimits";
 import { LanguageStep } from "./LanguageStep";
 import { hintStyle, inputStyle, labelStyle, splitGrid } from "./formStyles";
 
-function inputHint(field: ModelField) {
+function inputHint(field: ModelField, limits: TaskLimits["pipelines"]) {
   if (field.kind !== "json") return;
-  if (field.name === "labels") return "List 1 to 64 labels as JSON strings, up to 100 characters each.";
-  if (field.name === "word_boxes") return "List 1 to 512 words in reading order. Pair each word (up to 128 UTF-8 bytes) with [left, top, right, bottom] using whole numbers from 0 to 1,000.";
+  if (field.name === "labels") return `List 1 to ${limits.maxLabels} labels as JSON strings, up to ${limits.maxLabelCharacters} characters each.`;
+  if (field.name === "word_boxes") return `List 1 to ${limits.maxWordBoxes} words in reading order. Pair each word (up to ${limits.maxWordBytes} UTF-8 bytes) with [left, top, right, bottom] using whole numbers from 0 to 1,000.`;
 }
 
-function ValueField({ field, value, template, onChange }: {
+function ValueField({ field, value, template, onChange, limits }: {
+  limits: TaskLimits["pipelines"];
   field: ModelField; value?: FieldValue; template: boolean; onChange: (entry: FieldValue) => void;
 }) {
   const id = useId();
   const inline = field.kind === "json" || field.kind === "text";
   const label = field.name[0].toUpperCase() + field.name.slice(1).replaceAll("_", " ");
   const name = label + (field.optional ? " (optional)" : "");
-  const hint = inputHint(field);
+  const hint = inputHint(field, limits);
   const change = (patch: Partial<FieldValue>) => onChange({ text: "", ...value, ...patch });
   return <div className="min-w-0 space-y-2 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -71,17 +73,17 @@ export function ModelFields({ draft, onChange }: { draft: RequestDraft; onChange
           </p>}
       </div>
     </div>
-    {native && !template ? <LanguageStep mode="inference" value={language} onChange={setSettings} /> : <>
+    {native && !template ? <LanguageStep limits={draft.limits.language} mode="inference" value={language} onChange={setSettings} /> : <>
       {template && <p className={hintStyle}>The caller supplies each input unless you explicitly set a fixed value.</p>}
       {acceptsImageOrPrompt(signature) && <p className={hintStyle}>Each run needs a prompt, an image or both.</p>}
-      {signature.inputs.map(field => <ValueField key={field.name} field={field} template={template}
+      {signature.inputs.map(field => <ValueField limits={draft.limits.pipelines} key={field.name} field={field} template={template}
         value={inference.values[field.name]} onChange={value => onChange({ ...draft, inference: { ...inference,
           values: { ...inference.values, [field.name]: value } } })} />)}
       {generative(signature) && <div className={splitGrid}>
-        <Field label="New tokens" min={1} max={4096} value={language.maxNewTokens} onChange={maxNewTokens => setSettings({ maxNewTokens })}/>
+        <Field label="New tokens" min={1} max={generationLimit(draft.limits, native)} value={language.maxNewTokens} onChange={maxNewTokens => setSettings({ maxNewTokens })}/>
         {native && <>
-          <Field label="Devices" min={0} max={24} placeholder="Automatic" value={language.workerCount} onChange={workerCount => setSettings({ workerCount })}/>
-          <Field label="Context tokens" min={0} max={32768} placeholder="Automatic" value={language.contextTokens} onChange={contextTokens => setSettings({ contextTokens })}/>
+          <Field label="Devices" min={0} max={draft.limits.language.maxWorkers} placeholder="Automatic" value={language.workerCount} onChange={workerCount => setSettings({ workerCount })}/>
+          <Field label="Context tokens" min={0} max={draft.limits.language.maxContext} placeholder="Automatic" value={language.contextTokens} onChange={contextTokens => setSettings({ contextTokens })}/>
         </>}
       </div>}
     </>}

@@ -1,3 +1,4 @@
+import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { useId } from "react";
 import { FileDropzone } from "../../../../shared/components/FileDropzone";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
@@ -118,7 +119,8 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
               name="modelFile"
               accept=".onnx"
               emptyState={<>Drop your .onnx file here or <span className="text-indigo-600 dark:text-indigo-400">browse</span></>}
-              helperText="Use a self-contained ONNX graph. Standard devices accept up to 1.5 GiB per model."
+              helperText={training ? "Use a self-contained ONNX graph." :
+                `Use a self-contained ONNX graph up to ${formatBytes(draft.limits.onnx.maxModelMiB * 1048576)}.`}
               selectedFileName={onnx.model?.name ?? (template && inference.storedModel ? "Saved ONNX graph" : null)}
               onFileSelect={model => onChange({ ...draft, onnx: { ...onnx, model, inputs: [], targets: [], outputs: [] } })}
             />

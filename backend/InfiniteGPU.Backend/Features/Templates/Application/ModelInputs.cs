@@ -31,7 +31,7 @@ internal interface IModelUploads
 }
 
 internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, IModelUploads storage,
-    IOptions<InferenceOptions> limits)
+    IOptions<InferenceOptions> limits, IOptions<PipelineLimits> pipelines)
 {
     private static readonly UploadHeadersDto Headers = new("BlockBlob");
 
@@ -68,7 +68,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
             if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid file name.");
             var upload = await storage.StageAsync(owner, key, address, 0, ct);
             files.Add(new FileUploadDto(slot.Field, slot.Model, id, upload.Url, upload.Expires,
-                slot.Model ? 1536L << 20 : 256L << 20, "PUT", Headers));
+                (long)(slot.Model ? limits.Value.MaxModelMiB : limits.Value.MaxInputMiB) << 20, "PUT", Headers));
         }
         await storage.SaveAsync(ct);
         return new GroupUploadDto(group, files);
@@ -81,6 +81,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
             throw new AdmissionException(409, "The published version changed.");
         var field = active.Definition.Inputs.SingleOrDefault(i => i.Name == request.Field && Binary(i))
             ?? throw new AdmissionException(422, "Unknown binary input.");
+        if (active.Definition.Source == "pipeline") field = pipelines.Value.Apply(active.Definition.Pipeline, field);
         var extension = request.Extension?.ToLowerInvariant();
         if (extension is not { Length: > 0 and <= 16 } || !extension.All(char.IsAsciiLetterOrDigit) ||
             !Allowed(field, extension)) throw new AdmissionException(422, "Unsupported input file type.");
@@ -89,7 +90,13 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
         if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid input name.");
         var upload = await storage.StageAsync(owner, scope.KeyId!.Value, address, active.Version, ct);
         await storage.SaveAsync(ct);
-        return new InputUploadDto(id, upload.Url, upload.Expires, field.MaxBytes ?? 256L << 20, active.Version, "PUT", Headers);
+        return new InputUploadDto(id, upload.Url, upload.Expires, FileLimit(field, active.Definition.Source), active.Version, "PUT", Headers);
+    }
+
+    private long FileLimit(ModelField field, string source)
+    {
+        long max = (long)limits.Value.MaxInputMiB << 20;
+        return source == "onnx" ? Math.Min(field.MaxBytes ?? max, max) : field.MaxBytes ?? max;
     }
 
     private static bool Binary(ModelField field) => field.Kind is "binary" or "image" or "audio";
@@ -115,22 +122,22 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                 (field.MaxBytes ?? limits.Value.MaxBodyMiB * 1048576L))
             throw new AdmissionException(422, $"Invalid value or size for {field.Name}.");
         if (field.Name == "labels" && pipeline &&
-            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 64 ||
+            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 || value.GetArrayLength() > pipelines.Value.MaxLabels ||
              value.EnumerateArray().Any(label => label.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(label.GetString()) || label.GetString()?.Length > 100)))
-            throw new AdmissionException(422, "Use a list of up to 64 labels.");
+                string.IsNullOrWhiteSpace(label.GetString()) || label.GetString()?.Length > pipelines.Value.MaxLabelCharacters)))
+            throw new AdmissionException(422, $"Use up to {pipelines.Value.MaxLabels} labels of {pipelines.Value.MaxLabelCharacters} characters each.");
         if (field.Name == "word_boxes" && pipeline &&
-            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 512 ||
+            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 || value.GetArrayLength() > pipelines.Value.MaxWordBoxes ||
              value.EnumerateArray().Any(item => !ValidWordBox(item))))
             throw new AdmissionException(422,
-                "Provide 1 to 512 [word, [left, top, right, bottom]] pairs with integer coordinates from 0 to 1000.");
+                $"Provide 1 to {pipelines.Value.MaxWordBoxes} [word, [left, top, right, bottom]] pairs with integer coordinates from 0 to 1000.");
     }
 
-    private static bool ValidWordBox(JsonElement item)
+    private bool ValidWordBox(JsonElement item)
     {
         if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() != 2 ||
             item[0].ValueKind != JsonValueKind.String || item[0].GetString() is not { } word ||
-            string.IsNullOrWhiteSpace(word) || Encoding.UTF8.GetByteCount(word) > 128 ||
+            string.IsNullOrWhiteSpace(word) || Encoding.UTF8.GetByteCount(word) > pipelines.Value.MaxWordBytes ||
             item[1].ValueKind != JsonValueKind.Array || item[1].GetArrayLength() != 4) return false;
         Span<int> bounds = stackalloc int[4];
         int i = 0;
@@ -210,8 +217,8 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                 if (files.Count >= limits.Value.MaxBinaryFiles) throw new AdmissionException(413, "Too many files.");
                 position = files.Count;
                 lookup.Add(reference, position);
-                var maxBytes = slot.Field.MaxBytes ?? 256L << 20;
-                if (scope.UploadGroup.HasValue) maxBytes = Math.Min(maxBytes, 256L << 20);
+                var maxBytes = FileLimit(slot.Field, definition.Source);
+                if (scope.UploadGroup.HasValue) maxBytes = Math.Min(maxBytes, (long)limits.Value.MaxInputMiB << 20);
                 files.Add((file, JsonSerializer.SerializeToElement(reference), maxBytes));
             }
             if (files[position].Address.InputName != slot.Field.Name)

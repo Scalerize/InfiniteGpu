@@ -1,3 +1,5 @@
+using InfiniteGPU.Backend.Features.Inference.Application;
+using Microsoft.Extensions.Options;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
@@ -17,13 +19,14 @@ public interface IExecutionPlanService
 }
 
 /// <summary>Dispatch locks the parent and commits the stage result and its successors together.</summary>
-public sealed class ExecutionPlanService(AppDbContext db, TimeProvider? time = null) : IExecutionPlanService
+public sealed class ExecutionPlanService(AppDbContext db, TimeProvider? time = null,
+    IOptions<InferenceOptions>? limits = null) : IExecutionPlanService
 {
     private readonly PlanStore _store = new(db, time ?? TimeProvider.System);
 
     public Task<PlanReceipt> SubmitAsync(string providerUserId, ExecutionPlanSubmissionDto submission, CancellationToken ct)
     {
-        ExecutionPlanValidator.Validate(submission);
+        ExecutionPlanValidator.Validate(submission, limits?.Value);
         return _store.SubmitAsync(providerUserId, submission, ct);
     }
 

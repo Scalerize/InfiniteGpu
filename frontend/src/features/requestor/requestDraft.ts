@@ -1,3 +1,4 @@
+import { defaultTaskLimits, type TaskLimits } from "./taskLimits.ts";
 import type { AdapterSource, DistributedTraining, LanguageTaskRequest, RequestorInferencePayloadType } from "./types.ts";
 import { RequestorTaskType } from "./types.ts";
 import type { ModelField, ModelSignature as InspectedModel, TemplateDefinition } from "../access/contracts.ts";
@@ -67,6 +68,7 @@ export interface OnnxDraft {
 }
 
 export interface RequestDraft {
+  limits: TaskLimits;
   name: string;
   mode: Mode;
   source: Source;
@@ -101,6 +103,7 @@ export const newOutput = (name = ""): TensorOutput => ({
 export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"): RequestDraft {
   return {
     name: "",
+    limits: defaultTaskLimits,
     mode,
     source: adapter ? "language" : "onnx",
     inference: { pipeline: "", values: {}, maxItems: "1", ceiling: "", keyId: "" },

@@ -264,6 +264,21 @@ try {
     assert.equal(await page.getByRole("checkbox").count(), 0);
     assert.ok(await button(page, "Top Up").isEnabled());
     assert.equal(state.allRequests.some(request => /topup|settlement/i.test(request)), false);
+    state.financeSummary = { ledgerEntries: Array.from({ length: 30 }, (_, index) => ({
+      entryId: crypto.randomUUID(), source: "escrow", kind: "Debit", title: "Compute charge",
+      detail: "Task " + index, amount: 0.0007, occurredAtUtc: new Date().toISOString(),
+    })) };
+    await page.reload();
+    const lastEntry = page.getByText("Task 29", { exact: true });
+    await lastEntry.waitFor();
+    for (const size of [sizes[1], sizes[2]]) {
+      await resize(page, size);
+      await lastEntry.scrollIntoViewIfNeeded();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight), 0,
+        "Only the finance panel should scroll with a long ledger");
+      assert.ok(await lastEntry.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
+    }
+    await resize(page, sizes[0]);
     state.financeSummary = { availableBalance: 0, reservedUsd: 137.25, withdrawableBalance: 0,
       ledgerEntries: [], nextPayout: { amount: 4.50 } };
     await page.reload();

@@ -24,7 +24,13 @@ internal sealed partial class DispatchScenarios
         Require(await db.Users.ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, InitialStamp), _ct) == 5);
         await using var storage = await LocalStorage.StartAsync(script, _ct);
         var journal = new ApiJournal();
-        await using var app = await StartHostAsync(new FakeGateway(), true, replace: services =>
+        await using var app = await StartHostAsync(new FakeGateway(), true, configure: cfg =>
+        {
+            cfg["TaskLimits:Pipelines:MaxTextToAudioBytes"] = "3000";
+            cfg["TaskLimits:Pipelines:MaxAudioOutputSeconds"] = "240";
+            cfg["TaskLimits:Onnx:MaxStages"] = "129";
+            cfg["TaskLimits:Language:MaxContext"] = "16384";
+        }, replace: services =>
         {
             services.RemoveAll<BlobServiceClient>();
             services.AddSingleton(storage.CreateClient());

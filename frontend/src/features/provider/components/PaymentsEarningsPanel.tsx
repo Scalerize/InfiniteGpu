@@ -70,7 +70,7 @@ function AccountPanel({ userId }: { userId: string }) {
           Balance may be out of date. <button type="button" className="font-semibold underline" onClick={refresh}>Refresh</button>
         </Message>}
 
-        <section aria-labelledby="ledger-heading" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+        <section aria-labelledby="ledger-heading" className="relative rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-slate-700 dark:bg-slate-900">
           <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-700">
             <h3 id="ledger-heading" className="text-lg font-semibold text-slate-900 dark:text-slate-100">Credits & debits</h3>
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm tabular-nums">

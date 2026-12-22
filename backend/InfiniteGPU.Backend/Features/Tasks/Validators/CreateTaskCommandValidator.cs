@@ -1,3 +1,5 @@
+using InfiniteGPU.Backend.Features.Inference.Application;
+using Microsoft.Extensions.Options;
 using FluentValidation;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Contracts.Models;
@@ -6,8 +8,9 @@ namespace InfiniteGPU.Backend.Features.Tasks.Validators;
 
 public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
 {
-    public CreateTaskCommandValidator()
+    public CreateTaskCommandValidator(IOptions<InferenceOptions>? options = null)
     {
+        var limits = options?.Value ?? new InferenceOptions();
 
         RuleFor(x => x.UserId)
             .NotEmpty().WithMessage("UserId is required.");
@@ -59,7 +62,7 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
             RuleFor(command => command.Training!.Outputs)
                 .NotEmpty().WithMessage("At least one training target is required.");
             RuleFor(command => command.Training!.Distributed!.WorkerCount)
-                .InclusiveBetween(2, 256)
+                .InclusiveBetween(2, limits.MaxTrainingWorkers)
                 .When(command => command.Training?.Distributed?.Enabled == true);
             RuleFor(command => command.Training!.Distributed!.LocalEpochs)
                 .InclusiveBetween(1, 10_000)
@@ -132,12 +135,12 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .GreaterThanOrEqualTo(64L * 1024 * 1024)
                 .WithMessage("A partition target must be at least 64 MiB.");
             RuleFor(command => command.Partitioning!.MicroBatchCount)
-                .InclusiveBetween(1, 1024);
+                .InclusiveBetween(1, limits.MaxMicroBatches);
             RuleFor(command => command.Partitioning!.RequestedStageCount)
-                .InclusiveBetween(0, 256);
+                .InclusiveBetween(0, limits.MaxStages);
             RuleFor(command => command.Partitioning!)
-                .Must(p => (long)p.RequestedStageCount * p.MicroBatchCount <= 4096)
-                .WithMessage("The partition plan exceeds 4096 stage runs.");
+                .Must(p => (long)p.RequestedStageCount * p.MicroBatchCount <= limits.MaxStageRuns)
+                .WithMessage($"The partition plan exceeds {limits.MaxStageRuns} stage runs.");
         });
 
         RuleFor(x => x.Inference!.Bindings)

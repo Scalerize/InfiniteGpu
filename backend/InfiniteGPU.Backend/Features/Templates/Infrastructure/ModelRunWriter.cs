@@ -16,7 +16,7 @@ using TaskItem = InfiniteGPU.Backend.Data.Entities.TaskItem;
 namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 
 internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunContext scope,
-    OnnxRuns onnx, LanguageTaskHandler languages) : IModelRunWriter
+    OnnxRuns onnx, LanguageTaskHandler languages, Microsoft.Extensions.Options.IOptions<PipelineLimits> pipelines) : IModelRunWriter
 {
     private sealed record PipelineSpec(string RunMode, PipelineJob Pipeline);
 
@@ -53,7 +53,7 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
             RequiredRamBytes = ram, RequiredDiskBytes = signature.ModelBytes + data.MaxBinaryBytes + (256L << 20)
         };
         var spec = new PipelineJob(def.Model, signature.Revision!, signature.Pipeline!, signature.ModelBytes,
-            signature.Inputs, signature.Outputs, def.MaxNewTokens, PipelineBundle.Runtime);
+            signature.Inputs, signature.Outputs, def.MaxNewTokens, PipelineBundle.Runtime, pipelines.Value);
         var serialized = JsonSerializer.Serialize(new PipelineSpec("pipeline", spec), JsonSerializerOptions.Web);
         for (int index = 0; index < data.Items.Length; index++)
         {

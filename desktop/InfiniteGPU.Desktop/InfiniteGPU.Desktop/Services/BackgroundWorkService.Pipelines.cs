@@ -24,6 +24,10 @@ public sealed partial class BackgroundWorkService
         var job = JsonSerializer.Deserialize<PipelineParameters>(subtask.ParametersJson, SerializerOptions)
             ?? throw new InvalidDataException("A model signature is required.");
         var spec = job.Pipeline;
+        var limits = spec.Limits ?? new PipelineRuntimeLimits();
+        System.ComponentModel.DataAnnotations.Validator.ValidateObject(limits,
+            new System.ComponentModel.DataAnnotations.ValidationContext(limits), validateAllProperties: true);
+        int maxOutputBytes = limits.MaxOutputMiB << 20;
         using var hub = new HubClient();
         var bundle = await hub.InspectAsync(spec.Model, spec.Revision, ct).ConfigureAwait(false);
         var ram = subtask.ResourceRequirements?.RamBytes ?? 0;
@@ -60,14 +64,14 @@ public sealed partial class BackgroundWorkService
         await heartbeat.ReportAsync(50, ct);
         var request = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            threads = _language.Threads, spec.Pipeline, job.Inputs, spec.MaxNewTokens
+            threads = _language.Threads, spec.Pipeline, job.Inputs, spec.MaxNewTokens, limits
         }, SerializerOptions);
-        if (request.Length >= 4 << 20) throw new InvalidDataException("Model inputs are too large.");
+        if (request.Length >= 64 << 20) throw new InvalidDataException("Model inputs are too large.");
         start = Stopwatch.GetTimestamp();
         await worker.Input.WriteAsync(request, ct);
         await worker.Input.WriteAsync("\n"u8.ToArray(), ct);
         await worker.Input.FlushAsync(ct);
-        using var response = await ReadPipelineResponseAsync(worker.Output, ct);
+        using var response = await ReadPipelineResponseAsync(worker.Output, maxOutputBytes, ct);
         await worker.Process.WaitForExitAsync(ct);
         await discard;
         var elapsed = Stopwatch.GetElapsedTime(start).TotalSeconds;
@@ -79,7 +83,7 @@ public sealed partial class BackgroundWorkService
             throw new InvalidDataException("Invalid inference duration.");
         var working = Math.Min(ram, worker.PeakBytes);
         await heartbeat.ReportAsync(90, ct);
-        var output = await PipelineOutputAsync(subtask, spec.Outputs[0], result, auth, ct).ConfigureAwait(false);
+        var output = await PipelineOutputAsync(subtask, spec.Outputs[0], result, maxOutputBytes, auth, ct).ConfigureAwait(false);
         return new SubmitResultDto
         {
             SubtaskId = subtask.Id, LeaseId = leaseId, CompletedAtUtc = DateTimeOffset.UtcNow, Outputs = new[] { output },
@@ -93,15 +97,17 @@ public sealed partial class BackgroundWorkService
         };
     }
 
-    private static async Task<JsonDocument> ReadPipelineResponseAsync(Stream stream, CancellationToken ct)
+    private static async Task<JsonDocument> ReadPipelineResponseAsync(Stream stream, int maxOutputBytes, CancellationToken ct)
     {
+        // The worker wraps binary results as base64 in a JSON envelope.
+        long maxResponseBytes = Math.Max(46L << 20, 4L * ((maxOutputBytes + 2) / 3) + 4096);
         using var output = new MemoryStream();
         var block = new byte[65536];
         while (true)
         {
             int length = await stream.ReadAsync(block, ct);
             if (length == 0) break;
-            if (output.Length + length > (46 << 20) + 2)
+            if (output.Length + length > maxResponseBytes + 2)
                 throw new InvalidDataException("Pipeline response exceeds output limit.");
             output.Write(block, 0, length);
         }
@@ -112,7 +118,7 @@ public sealed partial class BackgroundWorkService
         string? Payload = null, string? FileUrl = null, string? Format = null);
 
     private async Task<PipelineOutput> PipelineOutputAsync(SubtaskDto subtask, ModelField target, JsonElement result,
-        string auth, CancellationToken ct)
+        int maxOutputBytes, string auth, CancellationToken ct)
     {
         var tensorName = target.Name;
         if (target.Kind == "text")
@@ -135,7 +141,7 @@ public sealed partial class BackgroundWorkService
                 throw new InvalidDataException("Unexpected output format.");
             bytes = result.GetProperty("binary").GetBytesFromBase64();
         }
-        if (bytes.Length is 0 or > (32 << 20)) throw new InvalidDataException("Unexpected output size.");
+        if (bytes.Length == 0 || bytes.Length > maxOutputBytes) throw new InvalidDataException("Unexpected output size.");
         var upload = await RequestUploadUrlAsync(subtask.TaskId, subtask.Id, target.Name, format,
             TaskUploadFileType.Output, auth, ct).ConfigureAwait(false);
         using var content = new ByteArrayContent(bytes);

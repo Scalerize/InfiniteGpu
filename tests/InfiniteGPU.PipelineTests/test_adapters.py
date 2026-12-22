@@ -164,6 +164,18 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([(1, 3, 32, 32)] * 2, calls)
         self.assertEqual({'answer': '42', 'start': 7, 'end': 7}, response['json'])
 
+    def test_configured_limits(self):
+        import numpy as np
+        limits = adapter.Limits(maxWordBoxes=1, maxImageSide=48, maxAudioOutputSeconds=1, maxOutputMiB=1)
+        self.assertEqual(adapter.load_image(self.root, limits).size, (48, 48))
+        with self.assertRaisesRegex(ValueError, "word_boxes"):
+            adapter.document_words(invoice(), limits)
+        with self.assertRaisesRegex(ValueError, "invalid wave"):
+            adapter.wav(np.zeros(8001), 8000, limits)
+        self.assertEqual(adapter.wav(np.zeros(8000), 8000, limits)["format"], "wav")
+        with self.assertRaisesRegex(ValueError, "binary budget"):
+            adapter.as_file(bytes(1048577), "png", limits)
+
     def test_invalid_document_boxes(self):
         self.assertEqual((['a'], [[0, 0, 1000, 1000]]), adapter.document_words([['a', [0, 0, 1000, 1000]]]))
         for data in [None, [], {}, ["word"], [['a']], [[' ', [0] * 4]], [['ü' * 65, [0] * 4]],

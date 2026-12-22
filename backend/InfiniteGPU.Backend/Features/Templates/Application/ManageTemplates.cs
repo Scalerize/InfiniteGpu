@@ -3,6 +3,7 @@ using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Shared.Services;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
+using InfiniteGPU.Backend.Features.Inference.Application;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
@@ -40,7 +41,8 @@ internal sealed class OnnxWorkloadCache(IOptions<QuoteSettings> settings) : IDis
 }
 
 internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspector inspector, ModelInputs inputs,
-    ITaskResourceEstimator resources, OnnxWorkloadCache workloads)
+    ITaskResourceEstimator resources, OnnxWorkloadCache workloads,
+    IOptions<InferenceOptions> inference, IOptions<PipelineLimits> pipelines)
 {
     internal async ValueTask<long> OnnxWorkloadAsync(string owner, TemplateDefinition definition, CancellationToken ct)
     {
@@ -55,7 +57,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
 
     internal async Task<TemplateDefinition> ValidateAsync(string owner, TemplateDefinition definition, CancellationToken ct)
     {
-        if (definition == null || definition.MaxItems is < 1 or > 1024 || definition.MaxCostUsd is <= 0 or > 100000 ||
+        if (definition == null || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
             definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
             definition.MaxNewTokens is < 1 or > 8192 || definition.WorkerCount is < 0 or > 256 ||
             definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))
@@ -63,11 +65,13 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         ModelInspector.ValidateFields(definition.Inputs, definition.Outputs);
         if (definition.Source == "onnx")
         {
-            if (!ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
+            var policy = inference.Value;
+            if (definition.MaxItems > policy.MaxItems || !ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
                 file.InputName != "model" || !file.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) ||
                 definition.Inputs.Any(i => i.Optional && !i.Fixed.HasValue) || definition.Partitioning is { Enabled: true } p &&
-                    (p.TargetStageMemoryBytes < 64L << 20 || p.RequestedStageCount is < 0 or > 256 ||
-                     p.MicroBatchCount is < 1 or > 1024 || p.RequestedStageCount * p.MicroBatchCount > 4096 ||
+                    (p.TargetStageMemoryBytes < 64L << 20 || p.RequestedStageCount < 0 || p.RequestedStageCount > policy.MaxStages ||
+                     p.MicroBatchCount < 1 || p.MicroBatchCount > policy.MaxMicroBatches ||
+                     (long)p.RequestedStageCount * p.MicroBatchCount > policy.MaxStageRuns ||
                      p.WarmReplicaCount is < 0 or > 16 || definition.MaxItems != 1) ||
                 definition.Resources is { } r && (r.RequiresGpu && r.RequiresNpu || r.RamBytes is < 0 or > (1L << 42)
                     || r.VideoMemoryBytes is < 0 or > (1L << 40) || r.DiskBytes is < 0 or > (1L << 43) ||
@@ -84,7 +88,8 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
                 !definition.Outputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
-            definition.MaxItems > 128 || !signature.Distributed && definition.WorkerCount > 1)
+            definition.MaxItems > (signature.Distributed ? 128 : pipelines.Value.MaxItems) ||
+            !signature.Distributed && (definition.WorkerCount > 1 || definition.MaxNewTokens > pipelines.Value.MaxNewTokens))
             throw new AdmissionException(422, "These inputs or placement settings do not match the inspected model.");
         return inputs.ValidatePresets(definition with
         {

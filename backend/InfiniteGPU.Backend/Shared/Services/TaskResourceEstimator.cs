@@ -1,3 +1,5 @@
+using InfiniteGPU.Backend.Features.Inference.Application;
+using Microsoft.Extensions.Options;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Contracts.Models;
 
@@ -13,7 +15,7 @@ public interface ITaskResourceEstimator
         CancellationToken cancellationToken);
 }
 
-public sealed class TaskResourceEstimator(TaskArtifactStorage storage) : ITaskResourceEstimator
+public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<InferenceOptions>? options = null) : ITaskResourceEstimator
 {
     private const long Mebibyte = 1024L * 1024L;
     private const long Gibibyte = 1024L * Mebibyte;
@@ -36,6 +38,12 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage) : ITaskRe
             new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 4 },
             async (index, token) => sizes[index] = await storage.SizeAsync(keys[index], ownerId, token));
 
+        if (taskType == TaskType.Inference && options != null)
+        {
+            for (int i = 0; i < keys.Length; i++)
+                if (keys[i].FileType == TaskUploadFileType.Model && sizes[i] > (long)options.Value.MaxModelMiB << 20)
+                    throw new ArgumentException("The ONNX model exceeds the configured size limit.");
+        }
         var resolvedBytes = SaturatingSum(sizes);
         long modelBytes = sizes[0];
         var inputBytes = SaturatingSum(sizes.Where((_, i) => keys[i].FileType == TaskUploadFileType.Input));

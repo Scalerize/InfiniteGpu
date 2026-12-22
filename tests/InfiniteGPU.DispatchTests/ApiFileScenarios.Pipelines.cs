@@ -107,17 +107,26 @@ internal sealed partial class DispatchScenarios
                 }
             }
             var audio = await InspectAsync("vits", "text-to-speech");
-            Require(audio.Pipeline == "text-to-audio");
+            Require(audio.Pipeline == "text-to-audio" && audio.Inputs.Single().MaxBytes == 3000);
+            var limits = await GetAsync(_owner, "/api/task-limits");
+            Require(limits.GetProperty("onnx").GetProperty("maxStages").GetInt32() == 129 &&
+                limits.GetProperty("language").GetProperty("maxContext").GetInt32() == 16384);
+            var tooLong = new { inputs = new { text = new string('é', 1500) + "!" } };
+            await PostAsync(_general, "/v1/quotes", 422, new { definition = audio, run = tooLong });
             var speech = await PublishAsync("Speech", audio);
             foreach (bool direct in new[] { true, false })
             {
                 var key = direct ? _general : _restricted;
-                var run = new { inputs = new { text = "Hello" } };
+                if (!direct) await PostAsync(key, $"/v1/templates/{speech}/quotes", 422, tooLong);
+                var run = new { inputs = new { text = new string('é', 1500) } };
                 var result = direct
                     ? await PostAsync(key, "/v1/runs", 202, new { definition = audio, run })
                     : await PostAsync(key, $"/v1/templates/{speech}/runs", 202, run);
                 var taskId = result.GetProperty("taskId").GetGuid();
                 var work = await ReceiveAsync(taskId);
+                var job = Present(JsonSerializer.Deserialize<PipelineParameters>(
+                    work.Subtask.ParametersJson, JsonSerializerOptions.Web));
+                Require(job.Pipeline.Limits?.MaxAudioOutputSeconds == 240);
                 await BinaryResultAsync(work, "audio", "wav", Wave);
                 var outputs = await ResultsAsync(key, taskId, 1);
                 await DownloadAsync(outputs[0].GetProperty("outputs").GetProperty("audio").GetProperty("url").GetString(), Wave);

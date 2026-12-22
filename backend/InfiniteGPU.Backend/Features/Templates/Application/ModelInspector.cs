@@ -13,7 +13,8 @@ internal interface IModelCatalogReader
     Task<bool> SupportsNativeAsync(PipelineBundle bundle, CancellationToken ct);
 }
 
-internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceEstimator resources)
+internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceEstimator resources,
+    Microsoft.Extensions.Options.IOptions<PipelineLimits> options)
 {
     internal async Task<ModelSignature> InspectAsync(string owner, InspectModel request, CancellationToken ct)
     {
@@ -49,12 +50,12 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             request.Source != "pipeline" && await catalog.SupportsNativeAsync(bundle, ct);
         if (!distributed && !PipelineCatalog.Supports(task, bundle.Architecture))
             throw new NotSupportedException("The selected task and architecture have no compatible built-in adapter.");
-        ModelField text = new("text", "text", MaxBytes: 65536);
-        ModelField prompt = new("prompt", "text", MaxBytes: 65536);
-        ModelField image = new("image", "image", "png,jpg,jpeg,webp", MaxBytes: 16 << 20);
-        ModelField audio = new("audio", "audio", "wav", MaxBytes: 32 << 20);
-        ModelField labels = new("labels", "json", MaxBytes: 4096);
-        ModelField question = new("question", "text", MaxBytes: 2048);
+        ModelField text = new("text", "text");
+        ModelField prompt = new("prompt", "text");
+        ModelField image = new("image", "image", "png,jpg,jpeg,webp");
+        ModelField audio = new("audio", "audio", "wav");
+        ModelField labels = new("labels", "json");
+        ModelField question = new("question", "text");
         ModelField json = new("result", "json");
         (ModelField[] inputs, ModelField output) mapping = task switch
         {
@@ -63,7 +64,7 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             "automatic-speech-recognition" => ([audio], text),
             "audio-classification" => ([audio], json),
             "zero-shot-audio-classification" => ([audio, labels], json),
-            "text-to-audio" => ([text with { MaxBytes = 2000 }], new ModelField("audio", "audio", "wav")),
+            "text-to-audio" => ([text], new ModelField("audio", "audio", "wav")),
             "image-text-to-text" => ([image with { Optional = bundle.Architecture.StartsWith("qwen", StringComparison.Ordinal) },
                 prompt with { Optional = true }], text),
             "image-classification" or "image-feature-extraction" or "object-detection" => ([image], json),
@@ -71,13 +72,14 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             "question-answering" => ([question, text with { Name = "context" }], json),
             "visual-question-answering" => ([image, question], json),
             "document-question-answering" => ([image with { Optional = bundle.Architecture == "layoutlm" },
-                question, new ModelField("word_boxes", "json", MaxBytes: 65536)], json),
+                question, new ModelField("word_boxes", "json")], json),
             "zero-shot-image-classification" or "zero-shot-object-detection" => ([image, labels], json),
             "zero-shot-classification" => ([text, labels], json),
             "sentence-similarity" => ([text, text with { Name = "other" }], json),
             _ => ([text], json)
         };
-        return new ModelSignature(distributed ? "language" : "pipeline", bundle.Repository, mapping.inputs, [mapping.output],
+        return new ModelSignature(distributed ? "language" : "pipeline", bundle.Repository,
+            mapping.inputs.Select(field => options.Value.Apply(task, field)).ToArray(), [mapping.output],
             bundle.Revision, task, bundle.Bytes, bundle.License, bundle.Architecture,
             distributed ? "native" : PipelineBundle.Runtime, distributed);
     }

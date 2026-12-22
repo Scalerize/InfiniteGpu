@@ -1,3 +1,4 @@
+import { formatBytes } from "../../shared/utils/formatBytes.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { datasetLimit, inlineLimit, jsonLineText, type DatasetDigest } from "./dataset.ts";
@@ -6,9 +7,9 @@ import { datasetLimit, inlineLimit, jsonLineText, type DatasetDigest } from "./d
 export async function inspectDataset(
   file: Blob,
   jsonLines: boolean,
-  report?: (percent: number) => void
+  report?: (percent: number) => void, maxBytes = datasetLimit
 ): Promise<DatasetDigest> {
-  if (!file.size || file.size > datasetLimit) throw new Error("Choose a non-empty text file up to 1 GiB.");
+  if (!file.size || file.size > maxBytes) throw new Error(`Choose a non-empty text file up to ${formatBytes(maxBytes)}.`);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const sha = sha256.create();
   const line = new Uint8Array(inlineLimit + 1);

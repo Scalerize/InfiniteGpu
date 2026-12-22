@@ -1,3 +1,4 @@
+import type { TaskLimits } from "../../taskLimits";
 import { useId } from "react";
 import { CirclePlus, Trash2 } from "lucide-react";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
@@ -9,6 +10,7 @@ import { ExecutionSettings } from "./ExecutionSettings";
 
 interface TensorStepProps {
   step: 2 | 3;
+  limits: TaskLimits["onnx"];
   mode: Mode;
   value: OnnxDraft;
   onChange: (value: OnnxDraft) => void;
@@ -17,7 +19,7 @@ interface TensorStepProps {
 const outputFormats = ["npy", "npz", "png", "jpg", "webp", "bmp", "tiff"];
 const accept = (values: string[]) => values.map(value => "." + value).join(",");
 
-export function TensorStep({ step, mode, value, onChange }: TensorStepProps) {
+export function TensorStep({ limits, step, mode, value, onChange }: TensorStepProps) {
   const training = mode === "training";
   const inputs = step === 2;
   const viaApi = !training && value.fillBindingsViaApi;
@@ -52,7 +54,7 @@ export function TensorStep({ step, mode, value, onChange }: TensorStepProps) {
           <CirclePlus className="h-4 w-4" /> Add {title.toLowerCase()}
         </button>
       )}
-      {inputs && !training && <ExecutionSettings mode={mode} value={value} onChange={onChange} />}
+      {inputs && !training && <ExecutionSettings limits={limits} mode={mode} value={value} onChange={onChange} />}
     </section>
   );
 }

@@ -37,7 +37,7 @@ internal sealed class RunDecision
 }
 
 internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates editor, ModelInputs inputs,
-    ModelInspector inspector, IModelRunWriter writer, LanguageTaskHandler languages, IOptions<RateCard> rates,
+    ModelInspector inspector, IOptions<PipelineLimits> pipelines, IModelRunWriter writer, LanguageTaskHandler languages, IOptions<RateCard> rates,
     IOptions<InferenceOptions> limits, RunContext scope, Quotes quotes, DispatchWakeup wakeup)
 {
     internal Task<QuoteDto> QuoteTemplateAsync(string owner, Guid id, ModelRun run, CancellationToken ct) =>
@@ -82,7 +82,21 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         if (!quote && await templates.ReplayAsync(owner, ct) is { } ticket) return new RunDecision(new StartedRun(ticket.TaskId, ticket, true));
         if (run.Version.HasValue && run.Version != template.Version)
             throw new AdmissionException(409, "Requested template version is not active.");
-        return await SubmitAsync(owner, Guid.NewGuid(), template.Name, template.Definition, run, quote, ct);
+        var definition = template.Definition;
+        if (definition.Source == "pipeline")
+        {
+            var policy = pipelines.Value;
+            definition = definition with
+            {
+                Inputs = definition.Inputs.Select(field => policy.Apply(definition.Pipeline, field)).ToArray(),
+                MaxItems = Math.Min(definition.MaxItems, policy.MaxItems)
+            };
+            if (definition.MaxNewTokens > policy.MaxNewTokens)
+                throw new AdmissionException(422, "This template exceeds the current generation limit.");
+        }
+        else if (definition.Source == "onnx")
+            definition = definition with { MaxItems = Math.Min(definition.MaxItems, limits.Value.MaxItems) };
+        return await SubmitAsync(owner, Guid.NewGuid(), template.Name, definition, run, quote, ct);
     }
 
     private async Task<RunDecision> DirectAsync(string owner, string? replayKey, ManualModelRun request, bool quote, CancellationToken ct)

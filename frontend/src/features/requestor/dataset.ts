@@ -1,5 +1,8 @@
+import { defaultTaskLimits } from "./taskLimits.ts";
+
+// Individual training records must fit the native TrainingText.RecordBytes protocol.
 export const inlineLimit = 128 * 1024;
-export const datasetLimit = 1024 * 1024 * 1024;
+export const datasetLimit = defaultTaskLimits.language.maxDatasetMiB * 1048576;
 
 /** Validate a single independent JSONL sequence without exposing the text in errors. */
 export function jsonLineText(line: string, number: number): string {

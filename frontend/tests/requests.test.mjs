@@ -46,6 +46,30 @@ test("Windows 1.2.2 sharing replies omit ready, including after saving limits", 
     assert.throws(() => read(invalid), /sharing settings/);
 });
 
+test("configured task limits control input validation and template sizes", () => {
+  const draft = initialDraft();
+  const current = draft.limits;
+  draft.limits = { ...current, language: { ...current.language, maxPromptBytes: 4, maxWorkers: 2 },
+    onnx: { ...current.onnx, maxItems: 8, maxModelMiB: 1 },
+    pipelines: { ...current.pipelines, maxLabels: 2, maxLabelCharacters: 3 } };
+  draft.onnx.model = { name: "test.onnx", size: 1048577 };
+  assert.match(validateModelStep(draft, 1), /1 MiB/);
+  draft.source = "language";
+  draft.language.prompt = "éé";
+  assert.equal(validateDraft(draft), undefined);
+  draft.language.prompt += "!";
+  assert.match(validateDraft(draft), /4 B/);
+  draft.language.prompt = "ok";
+  draft.language.workerCount = "3";
+  assert.match(validateDraft(draft), /2 devices/);
+  const classification = modelDraft("zero-shot-classification", [{ name: "labels", kind: "json" }]);
+  classification.limits = draft.limits;
+  classification.inference.values.labels = { text: '["one","two","end"]' };
+  assert.match(validateModelStep(classification, 2), /1 to 2 labels/);
+  classification.inference.values.labels.text = '["one","two"]';
+  assert.equal(validateModelStep(classification, 2), undefined);
+});
+
 function modelDraft(pipeline, inputs) {
   const draft = initialDraft();
   draft.source = "language";

@@ -2,6 +2,7 @@ import type { ModelField, ModelRequest, ModelSignature, RunInputs, TemplateDefin
 import { acceptsImageOrPrompt } from "../access/inputExamples.ts";
 import { initialDraft, newOutput, newTensor, partitioning, type FieldValue, type RequestDraft, type TensorOutput,
   type TensorSource } from "./requestDraft.ts";
+import { generationLimit, type TaskLimits } from "./taskLimits.ts";
 import { jsonLineText } from "./dataset.ts";
 import { extension, validateStep } from "./requestValidation.ts";
 
@@ -65,10 +66,10 @@ export function templateDraft(editing?: TemplateDetails) {
 }
 
 export function maximumItems(draft: RequestDraft) {
-  if (draft.source === "onnx") return draft.onnx.partition ? 1 : 1024;
+  if (draft.source === "onnx") return draft.onnx.partition ? 1 : draft.limits.onnx.maxItems;
   if (draft.inference.signature?.source === "language")
-    return Math.max(1, Math.min(128, Math.floor(4096 / Number(draft.language.maxNewTokens || 1))));
-  return 128;
+    return Math.max(1, Math.min(draft.limits.language.maxInferenceSequences, Math.floor(draft.limits.language.maxNewTokens / Number(draft.language.maxNewTokens || 1))));
+  return draft.limits.pipelines.maxItems;
 }
 
 export function validateTemplateLimits(draft: RequestDraft) {
@@ -82,16 +83,16 @@ export function validateTemplateLimits(draft: RequestDraft) {
 
 const utf8 = new TextEncoder();
 
-function validateWordBoxes(value: unknown) {
-  if (!Array.isArray(value) || !value.length || value.length > 512)
-    return "Enter 1 to 512 word boxes in reading order.";
+function validateWordBoxes(value: unknown, limits: TaskLimits["pipelines"]) {
+  if (!Array.isArray(value) || !value.length || value.length > limits.maxWordBoxes)
+    return `Enter 1 to ${limits.maxWordBoxes} word boxes in reading order.`;
   for (const [index, pair] of value.entries()) {
     const label = `Word box ${index + 1}`;
     if (!Array.isArray(pair) || pair.length !== 2)
       return `${label} needs a word and a box.`;
     const [word, box] = pair;
-    if (typeof word !== "string" || !word.trim() || utf8.encode(word).length > 128)
-      return `${label} needs a non-empty word of up to 128 UTF-8 bytes.`;
+    if (typeof word !== "string" || !word.trim() || utf8.encode(word).length > limits.maxWordBytes)
+      return `${label} needs a non-empty word of up to ${limits.maxWordBytes} UTF-8 bytes.`;
     if (!Array.isArray(box) || box.length !== 4 || box.some(n => !Number.isInteger(n) || n < 0 || n > 1000))
       return `${label} needs four whole numbers from 0 to 1,000.`;
     if (box[0] > box[2] || box[1] > box[3])
@@ -99,7 +100,7 @@ function validateWordBoxes(value: unknown) {
   }
 }
 
-function validateField(field: ModelField, entry: FieldValue | undefined, template: boolean) {
+function validateField(field: ModelField, entry: FieldValue | undefined, template: boolean, limits: TaskLimits["pipelines"]) {
   if (template && !entry?.fixed) return;
   if (field.kind === "image" || field.kind === "audio" || field.kind === "binary") {
     const file = entry?.file;
@@ -115,9 +116,9 @@ function validateField(field: ModelField, entry: FieldValue | undefined, templat
     let value: unknown;
     try { value = JSON.parse(text); } catch { return `Enter valid JSON for ${field.name}.`; }
     if (value == null) return `Enter a non-null value for ${field.name}.`;
-    if (field.name === "word_boxes") return validateWordBoxes(value);
-    if (field.name === "labels" && (!Array.isArray(value) || !value.length || value.length > 64 ||
-      value.some(v => typeof v !== "string" || !v.trim() || v.length > 100))) return "Enter 1 to 64 labels of up to 100 characters.";
+    if (field.name === "word_boxes") return validateWordBoxes(value, limits);
+    if (field.name === "labels" && (!Array.isArray(value) || !value.length || value.length > limits.maxLabels ||
+      value.some(v => typeof v !== "string" || !v.trim() || v.length > limits.maxLabelCharacters))) return `Enter 1 to ${limits.maxLabels} labels of up to ${limits.maxLabelCharacters} characters.`;
   }
 }
 
@@ -147,16 +148,18 @@ export function validateModelStep(draft: RequestDraft, step: number) {
     return;
   }
   for (const field of signature.inputs) {
-    const error = validateField(field, values[field.name], template);
+    const error = validateField(field, values[field.name], template, draft.limits.pipelines);
     if (error) return error;
   }
   if (!template && acceptsImageOrPrompt(signature) && !values.image?.file && !values.prompt?.text.trim())
     return "Enter a prompt or choose an image.";
   if (generative(signature)) {
     const { maxNewTokens, workerCount, contextTokens } = draft.language;
-    if (!Number.isInteger(+maxNewTokens) || +maxNewTokens < 1 || +maxNewTokens > 4096) return "Generate between 1 and 4,096 tokens.";
-    if (signature.distributed && (!Number.isInteger(+workerCount) || +workerCount < 0 || +workerCount > 24 ||
-        !Number.isInteger(+contextTokens) || +contextTokens < 0 || +contextTokens > 32768 ||
+    const max = generationLimit(draft.limits, signature.source === "language");
+    if (!Number.isInteger(+maxNewTokens) || +maxNewTokens < 1 || +maxNewTokens > max)
+      return `Generate between 1 and ${max.toLocaleString("en-US")} tokens.`;
+    if (signature.distributed && (!Number.isInteger(+workerCount) || +workerCount < 0 || +workerCount > draft.limits.language.maxWorkers ||
+        !Number.isInteger(+contextTokens) || +contextTokens < 0 || +contextTokens > draft.limits.language.maxContext ||
         (+contextTokens !== 0 && +contextTokens < +maxNewTokens))) return "Check the device count and context length.";
   }
 }
@@ -211,7 +214,7 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
     definition = { source, model, revision, pipeline, outputs, maxItems: 1,
       precision: model === inference.savedDefinition?.model ? inference.savedDefinition.precision : undefined,
       inputs: signature.inputs.map(f => ({ ...f, fixed: undefined })),
-      maxNewTokens: generative(signature) ? +language.maxNewTokens : 128,
+      maxNewTokens: generative(signature) ? +language.maxNewTokens : Math.min(128, draft.limits.pipelines.maxNewTokens),
       contextTokens: distributed ? +language.contextTokens : 0, workerCount: distributed ? +language.workerCount : 1 };
     if (source === "language" && !template) {
       const items = prompts(draft).map(prompt => ({ prompt }));

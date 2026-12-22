@@ -1,7 +1,7 @@
 import { Message } from "../../../shared/components/Message";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Check, Loader2, NotebookPen } from "lucide-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { executeModel, inspectModel, quoteModel, saveTemplate } from "../../access/api";
 import { accessKey } from "../../access/queries";
@@ -11,7 +11,8 @@ import { DesktopBridge } from "../../../shared/services/DesktopBridge";
 import { planLanguage, quoteTraining, type CreateTaskRequestBody } from "../api";
 import { checkDataset } from "../checkDataset";
 import type { DatasetDigest } from "../dataset";
-import { ApiRequestError } from "../../../shared/utils/apiClient";
+import { defaultTaskLimits, type TaskLimits } from "../taskLimits";
+import { apiRequest, ApiRequestError } from "../../../shared/utils/apiClient";
 import { displayMessage } from "../../../shared/utils/displayMessage";
 import { dispatchRequest, putFile, submit } from "../dispatchRequest";
 import { isTemplate, maximumItems, prepareModel, templateDraft, universal, validateModelStep } from "../modelRequest";
@@ -43,15 +44,22 @@ interface NewTaskRequestDialogProps {
 
 export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogProps) {
   const account = useAuthStore(state => state.user?.id);
+  const limits = useQuery({
+    queryKey: ["taskLimits"],
+    queryFn: ({ signal }) => apiRequest<TaskLimits>("/api/task-limits", { signal }),
+    enabled: open && !!account, retry: false, staleTime: 0,
+  });
   if (!open || !account) return null;
-  return <RequestWizard key={account} {...props} />;
+  return <RequestWizard key={account} {...props} limits={limits.data ?? defaultTaskLimits} loading={limits.isFetching} />;
 }
 
-function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, editing }: Omit<NewTaskRequestDialogProps, "open">) {
+function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, editing, limits, loading }:
+  Omit<NewTaskRequestDialogProps, "open"> & { limits: TaskLimits; loading: boolean }) {
   const navigate = useNavigate();
   const account = useAuthStore(state => state.user?.id);
   const [taskId] = useState(() => crypto.randomUUID());
-  const [draft, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
+  const [fields, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
+  const draft = fields.limits === limits ? fields : { ...fields, limits };
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -112,7 +120,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         const checked = checkedFiles.current.get(file);
         if (checked?.jsonLines === jsonLines) digest = checked.digest;
         else {
-          digest = await checkDataset(file, jsonLines, signal, setBusy);
+          digest = await checkDataset(file, jsonLines, signal, setBusy, limits.language.maxDatasetMiB);
           checkedFiles.current.set(file, { jsonLines, digest });
         }
       }
@@ -184,7 +192,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
 
   const advance = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending.current || samples.loading) return;
+    if (pending.current || samples.loading || loading) return;
     const message = validateModelStep(draft, step);
     if (message) {
       setError(message);
@@ -272,13 +280,13 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           {step === 1 && <ModelStep draft={draft} editing={!!editing} onChange={edit} />}
           {step === 2 && !language && <>
             {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
-            <TensorStep step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
-            <TensorStep step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
-            {training && <ExecutionSettings mode={draft.mode} value={draft.onnx} samples={samples}
+            <TensorStep limits={limits.onnx} step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
+            <TensorStep limits={limits.onnx} step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
+            {training && <ExecutionSettings limits={limits.onnx} mode={draft.mode} value={draft.onnx} samples={samples}
               onChange={onnx => edit({ ...draft, onnx })} />}
           </>}
           {step === 2 && language && shared && <ModelFields draft={draft} onChange={edit} />}
-          {step === 2 && language && !shared && <LanguageStep mode={draft.mode} value={draft.language}
+          {step === 2 && language && !shared && <LanguageStep limits={limits.language} mode={draft.mode} value={draft.language}
             onChange={language => edit({ ...draft, language })} />}
           {step === 3 && training && shownQuote && <TrainingCharge review={shownQuote} expired={renewing} />}
           {step === 3 && language && preview.data && !template && (
@@ -291,7 +299,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         {step === 2 && shared && (!language || draft.inference.signature?.inputs.some(f => f.kind === "image" || f.kind === "audio")) &&
           <p className={hintStyle}>Next uploads the selected files for validation. Transfers are free.</p>}
         {step === 2 && training && <p className={hintStyle}>Next shows the maximum charge before you upload any files.</p>}
-        {step === 3 && !template && <p className={hintStyle}>Participating devices process your inputs. Only send data you can share with providers.</p>}
+        {step === 3 && !template && <p className={hintStyle}>Participating devices process your inputs.</p>}
         {error && <Message variant="danger" ref={feedback}>{error}</Message>}
         <footer className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-2 border-t border-slate-100 bg-white py-4 dark:border-slate-700 dark:bg-slate-900 max-sm:gap-1 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
           {busy && <p role="status" className="flex basis-full items-center gap-2 text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-300">
@@ -305,7 +313,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
                 Previous
               </button>
             )}
-            <button type="submit" className={primaryButton} disabled={!!busy || samples.loading}>
+            <button type="submit" className={primaryButton} disabled={!!busy || samples.loading || loading}>
               {action}
             </button>
           </div>

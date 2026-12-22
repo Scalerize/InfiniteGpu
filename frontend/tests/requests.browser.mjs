@@ -346,6 +346,7 @@ async function requester({ page, state }) {
   await next();
   await next();
   await dialog.getByRole("alert").getByText("Enter a prompt.").waitFor();
+  assert.equal(await dialog.getByLabel("Devices", { exact: true }).getAttribute("max"), "7");
   await shot(page, "prompt-error");
   assert.equal(state.plans.length, 0);
   await dialog.getByLabel("Prompt", { exact: true }).fill("Once upon a");
@@ -366,6 +367,7 @@ async function requester({ page, state }) {
   await next();
   await dialog.getByText("30 layers on 3 devices").waitFor();
   assert.match(await dialog.ariaSnapshot(), /wait in the queue/);
+  assert.doesNotMatch(await dialog.textContent(), /Only send data you can share/);
   await shot(page, "preview");
   await page.setViewportSize({ width: 390, height: 844 });
   await checkDialog(page);
@@ -423,41 +425,62 @@ async function requester({ page, state }) {
   dialog = await openResult("Robotics adapter");
   await button("Use adapter").waitFor();
   await shot(page, "adapter");
+  await page.evaluate(() => { window.showSaveFilePicker = undefined; });
   await button("Adapter 1 of 2").click();
   await eventually(() => state.downloads === 1, "Authenticated artifact download");
   assert.doesNotMatch(await page.content(), /sig=offline-only/);
-  await page.evaluate(() => { window.fixtureRuntime.nativeFileSave = true; });
-  const nativeReference = button("Adapter 2 of 2");
-  await page.evaluate(() => { window.fixtureRuntime.fileResult = "exists"; });
-  await nativeReference.click();
-  await dialog.getByText("This file already exists. Choose a new name.").waitFor();
-  await shot(page, "save-error");
-  await page.evaluate(() => { window.fixtureRuntime.fileResult = "started"; });
-  await nativeReference.click();
-  await dialog.getByText("Saving…").waitFor();
-  await checkIndeterminate(dialog, "Adapter 2 of 2");
   await page.evaluate(() => {
-    const bridge = window.fixtureRuntime;
-    bridge.fire("files:progress", { id: bridge.fileId, phase: "downloading", received: 5, total: 10 });
+    window.fixtureRuntime.nativeFileSave = true;
+    window.fixtureRuntime.fileResult = "exists";
+    window.showSaveFilePicker = async ({ suggestedName }) => {
+      window.suggestion = suggestedName;
+      return (await navigator.storage.getDirectory()).getFileHandle("renamed.safetensors", { create: true });
+    };
   });
-  await dialog.getByText("50%", { exact: true }).waitFor();
-  await checkMeter(dialog, "Adapter 2 of 2", 50);
-  await shot(page, "save-native");
-  await button("Cancel").click();
-  await nativeReference.click();
-  await dialog.getByText("Saving…").waitFor();
-  await page.evaluate(() => {
-    const bridge = window.fixtureRuntime;
-    bridge.fire("files:progress", { id: bridge.fileId, phase: "saved" });
-  });
+  const output = button("Adapter 2 of 2");
+  const gate = Promise.withResolvers();
+  const pendingOutput = page.waitForRequest("**/test-output?*");
+  await page.route("**/test-output?*", async route => {
+    await gate.promise;
+    await route.abort();
+  }, { times: 1 });
+  try {
+    await output.click();
+    await pendingOutput;
+    await button("Cancel").click();
+  } finally { gate.resolve(); }
+  await dialog.getByText("Saving…").waitFor({ state: "hidden" });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await page.route("**/test-output?*", route => route.fulfill({
+    status: 200, headers: { "Access-Control-Allow-Origin": "*" }, body: "",
+  }), { times: 1 });
+  await output.click();
+  await dialog.getByText("Couldn’t save the file. Try again.").waitFor();
+  await output.click();
   await dialog.getByText("Saved", { exact: true }).waitFor();
-  const calls = await page.evaluate(() => window.fixtureRuntime.transferCalls);
-  assert.deepEqual(calls.map(c => c.method), ["files:save", "files:save", "files:cancel", "files:save"]);
-  assert.ok(calls[0].payload.reference.startsWith("/api/tasks/artifact?"));
-  assert.doesNotMatch(JSON.stringify(calls), /https?:|sig=|offline-test-token/);
-  assert.equal(state.downloads, 1);
-  await page.evaluate(() => { window.fixtureRuntime.nativeFileSave = false; });
-  console.log("Native file progress, cancellation, retry and relative references passed.");
+  assert.equal(await page.evaluate(() => window.suggestion), "tensor-adapter.safetensors");
+  const savedContent = () => page.evaluate(async () => {
+    const handle = await (await navigator.storage.getDirectory()).getFileHandle("renamed.safetensors");
+    return (await handle.getFile()).text();
+  });
+  assert.equal(await savedContent(), "result");
+  assert.doesNotMatch(await dialog.textContent(), /already exists/);
+  assert.equal(await page.evaluate(() => window.fixtureRuntime.transferCalls.length), 0);
+  await output.click();
+  await dialog.getByText("This file already exists. Choose a new name.").waitFor();
+  assert.equal(await savedContent(), "result");
+  await page.evaluate(() => {
+    window.showSaveFilePicker = async () => { throw new DOMException("Canceled", "AbortError"); };
+  });
+  await output.click();
+  await dialog.getByText(/already exists/).waitFor({ state: "hidden" });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  assert.equal(state.downloads, 2);
+  await page.evaluate(() => {
+    window.showSaveFilePicker = undefined;
+    window.fixtureRuntime.nativeFileSave = false;
+  });
+  console.log("Subtask output contents, chosen name, existing data and picker cancellation passed.");
   await button("Use adapter").click();
   await dialog.getByText("LoRA adapter from Robotics adapter").waitFor();
   await dialog.getByLabel("Name", { exact: true }).fill("Apply adapter");
@@ -494,7 +517,7 @@ async function requester({ page, state }) {
     await dialog.getByText(/at least one step per epoch/).waitFor();
   }
   await limit.fill("100");
-  const big = Buffer.from('{"text":"robot movement"}\n'.repeat(6500));
+  const big = Buffer.from('{"text":"robot movement through the warehouse"}\n'.repeat(6500));
   await dialog.getByLabel("Import text").setInputFiles(fixture("training.jsonl", big));
   await dialog.getByText("training.jsonl").waitFor();
   const plansBeforeLimit = state.plans.length;
@@ -578,6 +601,40 @@ async function requester({ page, state }) {
   assert.equal(await dialog.getByText(/128 samples/).count(), 3);
   assert.doesNotMatch(await dialog.textContent(), /trainable-f32|global-f32/);
   await shot(page, "training-results");
+  await dialog.getByText("Model and inputs").click();
+  await page.evaluate(() => { window.fixtureRuntime.nativeFileSave = true; });
+  const nativeReference = button("model.onnx");
+  await page.evaluate(() => { window.fixtureRuntime.fileResult = "exists"; });
+  await nativeReference.click();
+  await dialog.getByText("This file already exists. Choose a new name.").waitFor();
+  await shot(page, "save-error");
+  await page.evaluate(() => { window.fixtureRuntime.fileResult = "started"; });
+  await nativeReference.click();
+  await dialog.getByText("Saving…").waitFor();
+  await checkIndeterminate(dialog, "model.onnx");
+  await page.evaluate(() => {
+    const bridge = window.fixtureRuntime;
+    bridge.fire("files:progress", { id: bridge.fileId, phase: "downloading", received: 5, total: 10 });
+  });
+  await dialog.getByText("50%", { exact: true }).waitFor();
+  await checkMeter(dialog, "model.onnx", 50);
+  await shot(page, "save-native");
+  await button("Cancel").click();
+  await nativeReference.click();
+  await dialog.getByText("Saving…").waitFor();
+  await page.evaluate(() => {
+    const bridge = window.fixtureRuntime;
+    bridge.fire("files:progress", { id: bridge.fileId, phase: "saved" });
+  });
+  await dialog.getByText("Saved", { exact: true }).waitFor();
+  const calls = await page.evaluate(() => window.fixtureRuntime.transferCalls);
+  assert.deepEqual(calls.map(c => c.method), ["files:save", "files:save", "files:cancel", "files:save"]);
+  assert.ok(calls[0].payload.reference.startsWith("/api/tasks/artifact?"));
+  assert.doesNotMatch(JSON.stringify(calls), /https?:|sig=|offline-test-token/);
+  assert.equal(state.downloads, 2);
+  await page.evaluate(() => { window.fixtureRuntime.nativeFileSave = false; });
+  console.log("Native file progress, cancellation, retry and relative references passed.");
+
   await close();
 
   dialog = await open("Graph pipeline");

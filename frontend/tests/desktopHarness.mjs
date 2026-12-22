@@ -305,6 +305,13 @@ async function serveApi(route, url, state) {
     return route.fulfill({ status: 401, json: { error: "Please sign in again." } });
   const skip = Number(url.searchParams.get("skip"));
   const take = Number(url.searchParams.get("take"));
+  if (path === "/api/task-limits") {
+    const { TaskLimits } = JSON.parse(await readFile(new URL("../../backend/InfiniteGPU.Backend/appsettings.json", import.meta.url), "utf8"));
+    const limits = JSON.parse(JSON.stringify(TaskLimits).replace(/"([A-Z])(\w*)":/g,
+      (_, first, rest) => '"' + first.toLowerCase() + rest + '":'));
+    limits.language.maxWorkers = 7;
+    return route.fulfill({ json: limits });
+  }
   if (path === "/api/finance/summary") {
     assert.equal(request.method(), "GET");
     if (state.failSummary) return route.fulfill({ status: 503, json: { error: "Offline" } });

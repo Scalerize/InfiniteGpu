@@ -1,3 +1,4 @@
+using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Contracts.Models;
 
@@ -5,14 +6,16 @@ namespace InfiniteGPU.Backend.Shared.Services;
 
 public static class ExecutionPlanValidator
 {
-    public static void Validate(ExecutionPlanSubmissionDto submission)
+    public static void Validate(ExecutionPlanSubmissionDto submission, InferenceOptions? limits = null)
     {
         ArgumentNullException.ThrowIfNull(submission);
         if (submission.TaskId == Guid.Empty || submission.CompilerSubtaskId == Guid.Empty)
             throw new ArgumentException("Task and compiler IDs are required.");
         if (!PlanGraph.IsDigest(submission.SourceModelSha256)) throw new ArgumentException("Invalid source SHA-256.");
-        if (submission.Stages is not { Count: >= 1 and <= 256 } ||
-            submission.MicroBatchCount is < 1 or > 1024 || submission.Stages.Count * submission.MicroBatchCount > 4096)
+        limits ??= new InferenceOptions();
+        if (submission.Stages is not { Count: >= 1 } || submission.Stages.Count > limits.MaxStages ||
+            submission.MicroBatchCount < 1 || submission.MicroBatchCount > limits.MaxMicroBatches ||
+            (long)submission.Stages.Count * submission.MicroBatchCount > limits.MaxStageRuns)
             throw new ArgumentException("Partition count exceeds the execution limit.");
 
         Span<bool> present = stackalloc bool[submission.Stages.Count];

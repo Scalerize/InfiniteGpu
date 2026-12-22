@@ -1,10 +1,12 @@
 import type { LanguageDraft, Mode, OnnxDraft, RequestDraft, TensorSource } from "./requestDraft.ts";
 import { distributed, partitioning } from "./requestDraft.ts";
 
-import { checkJsonLines, datasetLimit, inlineLimit } from "./dataset.ts";
+import { formatBytes } from "../../shared/utils/formatBytes.ts";
+import type { TaskLimits } from "./taskLimits.ts";
+import { checkJsonLines } from "./dataset.ts";
 import { validJsonTensor } from "./jsonTensor.ts";
 
-export const promptByteLimit = inlineLimit;
+const number = (value: number) => value.toLocaleString("en-US");
 export const formats = {
   training: ["npy", "npz", "json"],
   image: ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif"],
@@ -37,42 +39,45 @@ function validateModel(text: LanguageDraft) {
     return "Enter a full 40-character commit hash, or leave the revision blank.";
 }
 
-function validateLanguage(text: LanguageDraft, mode: Mode) {
+function validateLanguage(text: LanguageDraft, mode: Mode, limits: TaskLimits["language"]) {
+  const datasetLimit = limits.maxDatasetMiB * 1048576;
   if (mode === "training" && text.file) {
-    if (!text.file.size || text.file.size > datasetLimit) return "Choose a non-empty dataset up to 1 GiB.";
+    if (!text.file.size || text.file.size > datasetLimit) return `Choose a non-empty dataset up to ${formatBytes(datasetLimit)}.`;
   } else {
     if (!text.prompt.trim()) return mode === "training" ? "Enter the training text." : "Enter a prompt.";
-    if (new TextEncoder().encode(text.prompt).byteLength > promptByteLimit)
-      return "Shorten the text to 128 KiB or less in UTF-8.";
+    if (new TextEncoder().encode(text.prompt).byteLength > limits.maxPromptBytes)
+      return `Shorten the text to ${formatBytes(limits.maxPromptBytes)} or less in UTF-8.`;
     if (text.jsonLines) {
       const error = checkJsonLines(text.prompt);
       if (error) return error;
       if (mode === "inference") {
         const prompts = text.prompt.split(/\r\n|\n|\r/).filter(line => line.trim()).length;
-        if (prompts > 128) return "Use up to 128 prompts in one batch.";
-        if (prompts * Number(text.maxNewTokens) > 4096)
-          return "Reduce new tokens per prompt to stay within the 4,096-token batch limit.";
+        if (prompts > limits.maxInferenceSequences) return `Use up to ${limits.maxInferenceSequences} prompts in one batch.`;
+        if (prompts * Number(text.maxNewTokens) > limits.maxNewTokens)
+          return `Reduce new tokens per prompt to stay within the ${number(limits.maxNewTokens)}-token batch limit.`;
       }
     }
   }
-  if (!integer(text.workerCount, 0, 24)) return "Choose up to 24 devices, or leave the field blank for automatic placement.";
-  if (!integer(text.contextTokens, 0, 32768)) return "The context can contain up to 32,768 tokens.";
+  if (!integer(text.workerCount, 0, limits.maxWorkers)) return `Choose up to ${limits.maxWorkers} devices, or leave the field blank for automatic placement.`;
+  if (!integer(text.contextTokens, 0, limits.maxContext)) return `The context can contain up to ${number(limits.maxContext)} tokens.`;
   if (mode === "inference") {
-    if (!integer(text.maxNewTokens, 1, 4096)) return "Generate between 1 and 4,096 tokens.";
+    if (!integer(text.maxNewTokens, 1, limits.maxNewTokens)) return `Generate between 1 and ${number(limits.maxNewTokens)} tokens.`;
     if (Number(text.contextTokens) && Number(text.contextTokens) < Number(text.maxNewTokens))
       return "The context must fit the prompt and all new tokens.";
     return;
   }
-  if (!integer(text.epochs, 1, 10000)) return "Choose between 1 and 10,000 epochs.";
-  if (!integer(text.maxTrainingSteps, Number(text.epochs), 10000))
-    return "Set a training step limit of at least one step per epoch and no more than 10,000 steps.";
-  if (!integer(text.adapterRank, 1, 64)) return "Choose a LoRA rank between 1 and 64.";
-  if (!integer(text.sequencesPerStep, 1, 32)) return "Choose between 1 and 32 sequences per step.";
+  if (!integer(text.epochs, 1, limits.maxTrainingSteps)) return `Choose between 1 and ${number(limits.maxTrainingSteps)} epochs.`;
+  if (!integer(text.maxTrainingSteps, Number(text.epochs), limits.maxTrainingSteps))
+    return `Set a training step limit of at least one step per epoch and no more than ${number(limits.maxTrainingSteps)} steps.`;
+  if (!integer(text.adapterRank, 1, limits.maxAdapterRank)) return `Choose a LoRA rank between 1 and ${limits.maxAdapterRank}.`;
+  if (!integer(text.sequencesPerStep, 1, limits.maxSequencesPerStep)) return `Choose between 1 and ${limits.maxSequencesPerStep} sequences per step.`;
   if (!(Number(text.learningRate) > 0 && Number(text.learningRate) <= 1))
     return "Choose a positive learning rate up to 1.";
 }
 
-function validateOnnxModel(onnx: OnnxDraft, mode: Mode) {
+function validateOnnxModel(onnx: OnnxDraft, mode: Mode, limits: TaskLimits["onnx"]) {
+  if (mode === "inference" && onnx.model && onnx.model.size > limits.maxModelMiB * 1048576)
+    return `Choose an ONNX model up to ${formatBytes(limits.maxModelMiB * 1048576)}.`;
   const fileError = checkFile(onnx.model, "model", ["onnx"]);
   if (fileError) return fileError;
   if (mode === "training") {
@@ -82,10 +87,10 @@ function validateOnnxModel(onnx: OnnxDraft, mode: Mode) {
   }
 }
 
-function validateTraining(onnx: OnnxDraft) {
+function validateTraining(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
   if (!integer(onnx.epochs, 1, 10000)) return "Choose between 1 and 10,000 epochs.";
   if (!integer(onnx.batchSize, 0, 2147483647)) return "Choose a whole number for the batch size.";
-  if (!integer(onnx.workerCount, 1, 256)) return "Choose between 1 and 256 devices.";
+  if (!integer(onnx.workerCount, 1, limits.maxTrainingWorkers)) return `Choose between 1 and ${limits.maxTrainingWorkers} devices.`;
   const strategy = distributed(onnx)?.aggregationStrategy;
   if (strategy === "synchronous-sgd" && Number(onnx.batchSize) && Number(onnx.batchSize) < Number(onnx.workerCount))
     return "Use a global batch at least as large as the device count, or leave it blank for the whole dataset.";
@@ -98,14 +103,14 @@ function validateTraining(onnx: OnnxDraft) {
     return "Choose between 1 and 10,000 epochs per synchronization.";
 }
 
-function validatePartition(onnx: OnnxDraft) {
+function validatePartition(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
   if (!partitioning(onnx)) return;
   if (!integer(onnx.stageMiB, 64, Math.floor(Number.MAX_SAFE_INTEGER / 1048576)))
     return "Allow at least 64 MiB per stage.";
-  if (!integer(onnx.stageCount, 0, 256)) return "Choose up to 256 stages, or leave the field blank for automatic placement.";
-  if (!integer(onnx.microBatches, 1, 1024)) return "Choose between 1 and 1,024 microbatches.";
-  if (Number(onnx.stageCount) * Number(onnx.microBatches) > 4096)
-    return "Reduce the number of stages or microbatches to fit 4,096 stage runs.";
+  if (!integer(onnx.stageCount, 0, limits.maxStages)) return `Choose up to ${limits.maxStages} stages, or leave the field blank for automatic placement.`;
+  if (!integer(onnx.microBatches, 1, limits.maxMicroBatches)) return `Choose between 1 and ${number(limits.maxMicroBatches)} microbatches.`;
+  if (Number(onnx.stageCount) * Number(onnx.microBatches) > limits.maxStageRuns)
+    return `Reduce the number of stages or microbatches to fit ${number(limits.maxStageRuns)} stage runs.`;
 }
 
 function validateNames(rows: { tensorName: string }[], maximum: number) {
@@ -138,18 +143,30 @@ function validateSources(rows: TensorSource[], training: boolean, viaApi = false
 }
 
 export function validateStep(draft: RequestDraft, step: number): string | undefined {
-  const { mode, onnx, source, language } = draft;
+  const { mode, onnx, source, language, limits } = draft;
   const training = mode === "training";
   if (step === 1) {
     if (draft.name.length > 256) return "Shorten the name to 256 characters.";
     if (source === "onnx" && !training && !onnx.model && draft.inference.storedModel && onnx.fillBindingsViaApi) return;
-    return source === "language" ? validateModel(language) : validateOnnxModel(onnx, mode);
+    return source === "language" ? validateModel(language) : validateOnnxModel(onnx, mode, limits.onnx);
   }
-  if (source === "language") return validateLanguage(language, mode);
+  if (source === "language") return validateLanguage(language, mode, limits.language);
   if (step === 2) {
+    if (!training) {
+      const provided = onnx.inputs.filter(row => !onnx.fillBindingsViaApi || row.fixed);
+      const files = provided.filter(row => row.payloadType === "Binary");
+      if (files.length > limits.inference.maxBinaryFiles)
+        return `Choose up to ${limits.inference.maxBinaryFiles} files.`;
+      if (files.some(row => row.file && row.file.size > limits.onnx.maxInputMiB * 1048576))
+        return `Choose input files up to ${formatBytes(limits.onnx.maxInputMiB * 1048576)} each.`;
+      const bytes = provided.reduce((sum, row) => row.payloadType === "Binary" ? sum :
+        sum + new TextEncoder().encode(row.payload).byteLength, 0);
+      if (bytes > limits.inference.maxBodyMiB * 1048576)
+        return `Keep the request under ${limits.inference.maxBodyMiB} MiB or upload tensor files.`;
+    }
     return validateNames(onnx.inputs, training ? 128 : 252) ||
       validateSources(onnx.inputs, training, !training && onnx.fillBindingsViaApi) ||
-      (training ? validateTraining(onnx) : validatePartition(onnx));
+      (training ? validateTraining(onnx, limits.onnx) : validatePartition(onnx, limits.onnx));
   }
   if (!training) return validateNames(onnx.outputs, 1024);
   const inputNames = new Set(onnx.inputs.map(row => row.tensorName));
