@@ -20,7 +20,7 @@ internal sealed partial class BrokerScenarios
                 new { role = "system", content = "Be concise." },
                 new { role = "user", content = new[] { new { type = "text", text = "Hi" } } }
             },
-            max_completion_tokens = 3, stop = "\n", stream = true, worker_count = 1,
+            max_completion_tokens = 3, stop = "\n", stream = true, worker_count = 1, max_cost_usd = .01m,
             stream_options = new { include_usage = true }
         };
         using var response = await ApiAsync(http, ChatRoute, chat, replay: "chat", headers: true);
@@ -44,7 +44,43 @@ internal sealed partial class BrokerScenarios
         Require(data.Text.Single() == report.Text && data.Reasons.Single() == "stop");
         using var stored = await ApiAsync(http, Present(response.Headers.Location).OriginalString);
         var saved = await JsonAsync(stored);
+        CompletionFields(saved, "id", "object", "created", "model", "choices", "usage");
+        CompletionFields(saved.GetProperty("choices")[0], "index", "message", "logprobs", "finish_reason");
+        CompletionFields(saved.GetProperty("choices")[0].GetProperty("message"), "role", "content");
         Require(saved.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() == report.Text);
+        using var direct = await ApiAsync(http, ChatRoute, new
+        {
+            chat.model, chat.messages, chat.max_completion_tokens, chat.stop, chat.worker_count, max_cost_usd = .010m
+        }, replay: "chat");
+        Require(direct.Headers.Location == response.Headers.Location && JsonElement.DeepEquals(saved, await JsonAsync(direct)));
+        // Replay the same completed answer without usage. The opening, content and terminal chat deltas
+        // have different shapes and must not grow nullable fields when the response DTO changes.
+        using var replayed = await ApiAsync(http, ChatRoute, new
+        {
+            chat.model, chat.messages, chat.max_completion_tokens, chat.stop, chat.worker_count, chat.max_cost_usd, chat.stream
+        }, replay: "chat", headers: true);
+        Require(replayed.Headers.Location == response.Headers.Location &&
+            replayed.Content.Headers.ContentType?.MediaType == "text/event-stream");
+        using var replayReader = new StreamReader(await replayed.Content.ReadAsStreamAsync(_ct));
+        for (int i = 0; i < 3; i++)
+        {
+            var item = await EventAsync(replayReader) ?? throw new EndOfStreamException("Missing chat delta.");
+            CompletionFields(item, "id", "object", "created", "model", "choices");
+            var choice = item.GetProperty("choices")[0];
+            CompletionFields(choice, "index", "delta", "logprobs", "finish_reason");
+            Require(choice.GetProperty("logprobs").ValueKind == JsonValueKind.Null &&
+                choice.GetProperty("finish_reason").GetString() == (i == 2 ? "stop" : null));
+            var delta = choice.GetProperty("delta");
+            if (i == 2)
+            {
+                CompletionFields(delta);
+                continue;
+            }
+            if (i == 0) CompletionFields(delta, "role", "content");
+            else CompletionFields(delta, "content");
+            Require(delta.GetProperty("content").GetString() == (i == 0 ? "" : report.Text));
+        }
+        Require(await EventAsync(replayReader) == null);
         await ErrorAsync(http, TextRoute + "/cmpl-" + group.Job.TaskId.ToString("N"), HttpStatusCode.NotFound);
 
         foreach (bool live in new[] { false, true })
@@ -52,6 +88,7 @@ internal sealed partial class BrokerScenarios
             var batch = new
             {
                 model = Model, prompt = new[] { "a", "b", "c" }, max_tokens = 1, worker_count = 1, stream = live,
+                max_cost_usd = .01m,
                 stop = new[] { "AB", "\n", "🛑" },
                 stream_options = live ? new { include_usage = true } : null
             };
@@ -60,6 +97,9 @@ internal sealed partial class BrokerScenarios
             if (!live)
             {
                 var job = await JsonAsync(batchResponse, HttpStatusCode.Accepted);
+                CompletionFields(job, "id", "object", "created", "model", "status");
+                Require(batchResponse.Headers.RetryAfter?.Delta == TimeSpan.FromSeconds(3) &&
+                    batchResponse.Headers.GetValues("Location").Count() == 1);
                 Require(job.GetProperty("object").GetString() == "infinitegpu.job");
             }
             else Require(batchResponse.IsSuccessStatusCode);
@@ -163,6 +203,7 @@ internal sealed partial class BrokerScenarios
         database.Clock.Advance(database.Options.Value.SweepSeconds + 1);
         var second = await AssignAsync(app, 1);
         Require(second.Job.TaskId == first.Job.TaskId && first.Leases[0].LeaseId != second.Leases[0].LeaseId);
+        _previousAttempts.Add(first.Job.TaskId, first.Leases);
         await using var ready = await TicketsAsync(app, second);
         await StartAsync(ready, second);
         feed.Report(first.Job.TaskId, ApiOwner, first.Leases[0].LeaseId, "stale in new room");

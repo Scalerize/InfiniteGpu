@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 namespace InfiniteGPU.Contracts.Models;
 
 /// <summary>Public repositories are pinned to an immutable commit before the first assignment.</summary>
@@ -15,6 +16,12 @@ public sealed record LanguageTaskRequest
     public IReadOnlyList<string>? Stop { get; init; }
     public int ContextTokens { get; init; }
     public int Epochs { get; init; } = 1;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxTrainingSteps { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QuoteId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? MaxCostUsd { get; init; }
     public int SequencesPerStep { get; init; } = 1;
     public bool JsonLines { get; init; }
     public string? DatasetUrl { get; init; }

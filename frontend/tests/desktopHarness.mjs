@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 import { build } from "vite";
+import { accessData, accessResponse } from "./access.fixture.mjs";
 
 export const origin = "http://127.0.0.1:43873";
 // Exercise the exact production bundle without sending fixture credentials to an external API.
@@ -74,7 +75,9 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
   const bridge = window.fixtureRuntime = {
     authenticated: [], changes: [], consent: "cancel",
     transferCalls: [], nativeFileSave: false,
-    status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0 },
+    status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0,
+      capacity: { ready: true, ramGiB: 8, cacheGiB: 84, threads: 7 }, generation: 1, configured: true,
+      ramGiB: 4, cacheGiB: 32, threads: 2, accelerators: true, minimumGrossHourly: 0 },
   };
   const handlers = new Map();
   let updateSequence = release?.updateStatus?.sequence ?? 0;
@@ -135,11 +138,11 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
       if (method === "provider:getSharing") return legacy ? {} : { ...bridge.status };
       if (method === "provider:setSharing") {
         bridge.changes.push(payload);
-        if (!bridge.status.signedIn || bridge.consent === "fail") throw new Error("No native consent");
-        if (!payload.enabled || bridge.consent !== "cancel") {
-          bridge.status.enabled = bridge.status.connected = payload.enabled;
-          bridge.status.direct = payload.enabled && bridge.consent === "allow-direct";
-        }
+        if (!bridge.status.signedIn || bridge.consent === "fail" || payload.generation !== bridge.status.generation)
+          throw new Error("Sharing failed");
+        Object.assign(bridge.status, payload.preferences);
+        bridge.status.generation++;
+        bridge.status.enabled = bridge.status.connected = payload.enabled;
         return { ...bridge.status };
       }
       return {};
@@ -247,14 +250,35 @@ function createState() {
   };
   return {
     live, adapter, training, tasks, rows, provider, connected: false,
+    ...accessData(),
+    token: testToken, newsletterChoices: [], rejectRegistration: false,
     allRequests: [], plans: [], creates: [], uploads: [], downloads: 0, nextUpload: 0, resultFiles: new Map(),
-    fileHashes: [], failNextPreview: false, failNextCreate: false, dropResponse: false, queued: false,
+    trainingQuotes: [], nextTrainingQuote: "ok", trainingRate: .00012,
+    fileHashes: [], failNextPreviewAfter: null, failNextCreate: false, dropResponse: false, queued: false,
     unexpected: [], browserErrors: [], invocations: [],
   };
 }
 
 async function serveApi(route, url, state) {
   const request = route.request();
+  if (url.pathname === "/api/auth/register") {
+    assert.equal(request.headers().authorization, undefined);
+    assert.equal(request.method(), "POST");
+    assert.equal(url.search, "");
+    const body = request.postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ["email", "password", "subscribeToNewsletter", "userName"]);
+    assert.equal(body.userName, "Casey");
+    assert.equal(body.email, "casey@example.test");
+    assert.equal(body.password.length, 20);
+    assert.equal(typeof body.subscribeToNewsletter, "boolean");
+    state.allRequests.push(url.pathname);
+    state.newsletterChoices.push(body.subscribeToNewsletter);
+    if (state.rejectRegistration) {
+      state.rejectRegistration = false;
+      return route.fulfill({ status: 503, json: { error: "Please try again." } });
+    }
+    return route.fulfill({ json: { token: state.token } });
+  }
   if (url.pathname === "/api/auth/reset-password") {
     assert.equal(request.headers().authorization, undefined);
     assert.equal(request.headers().referer, undefined);
@@ -266,13 +290,16 @@ async function serveApi(route, url, state) {
     state.allRequests.push(url.pathname);
     return route.fulfill({ status: 204 });
   }
-  assert.equal(request.headers().authorization, "Bearer " + testToken);
+  assert.equal(request.headers().authorization, "Bearer " + state.token);
   const post = () => {
     assert.equal(request.method(), "POST");
     return request.postDataJSON();
   };
   const path = url.pathname;
   state.allRequests.push(path);
+  if (state.holdResponse?.endpoint === path && request.method() === "GET") await state.holdResponse.promise;
+  const access = accessResponse(state, url, request, model, revision);
+  if (access) return route.fulfill(access);
   if (state.expired && path === "/api/tasks/my-tasks")
     return route.fulfill({ status: 401, json: { error: "Please sign in again." } });
   const skip = Number(url.searchParams.get("skip"));
@@ -282,15 +309,18 @@ async function serveApi(route, url, state) {
     if (state.failSummary) return route.fulfill({ status: 503, json: { error: "Offline" } });
     const now = Date.now();
     return route.fulfill({ json: {
-      balance: 137.25, withdrawableBalance: 61.25, minimumSettlementUsd: 30,
-      creditsLast24Hours: 9.5, debitsLast24Hours: 2, nextPayout: null,
+      balance: 137.25, availableBalance: 125.25, reservedUsd: 12, withdrawableBalance: 61.25, minimumSettlementUsd: 30,
+      creditsLast24Hours: 9.5, debitsLast24Hours: 2.000000000001, nextPayout: null,
       userInfo: { country: null, hasConnectedAccount: false },
       ledgerEntries: [
-        { entryId: crypto.randomUUID(), source: "escrow", kind: "Credit", amount: 9.5,
+        { entryId: crypto.randomUUID(), source: "escrow", kind: "Credit", amount: 9.5, balanceAfter: 137.25,
           title: "Compute earnings", detail: "Task 7e42e472e09840609e1f6cfca02f563d", occurredAtUtc: new Date(now - 3_600_000).toISOString() },
-        { entryId: crypto.randomUUID(), source: "escrow", kind: "Debit", amount: 2,
+        { entryId: crypto.randomUUID(), source: "escrow", kind: "Debit", amount: 2, balanceAfter: 127.75,
           title: "Inference", detail: "Task 9d3489fc4b0d48da96ac6617cbf3ab49", occurredAtUtc: new Date(now - 8_640_000).toISOString() },
+        { entryId: crypto.randomUUID(), source: "escrow", kind: "Debit", amount: 0.000000000001, balanceAfter: 129.75,
+          title: "Compute charge", detail: "Task 28a8e2283d2c4dc19d414b71659dd3cd", occurredAtUtc: new Date(now - 9_000_000).toISOString() },
       ],
+      ...state.financeSummary,
     } });
   }
   if (path === "/api/finance/connect") {
@@ -298,15 +328,14 @@ async function serveApi(route, url, state) {
     if (state.failConnect) return route.fulfill({ status: 503, json: { error: "Offline" } });
     return route.fulfill({ json: { ready: true } });
   }
-  if (path === "/api/auth/api-key") {
-    assert.equal(request.method(), "GET");
-    return route.fulfill({ json: { apiKey: "offline-synthetic-copy-only" } });
-  }
   if (path === "/taskhub/negotiate") {
     return route.fulfill({ json: {
       connectionId: crypto.randomUUID(), connectionToken: crypto.randomUUID(), negotiateVersion: 1,
       availableTransports: [{ transport: "WebSockets", transferFormats: ["Text", "Binary"] }],
     } });
+  }
+  if (path === "/api/tasks/my-tasks/summary") {
+    return route.fulfill({ json: { active: 1, requested24h: 134, completed24h: 132, chargedUsd: 0.96823 } });
   }
   if (path === "/api/tasks/my-tasks") {
     assert.equal(take, 100);
@@ -330,11 +359,32 @@ async function serveApi(route, url, state) {
     }
     return route.fulfill({ json: { id: "legacy", ...body } });
   }
+  if (path === "/api/tasks/training/quote") {
+    const body = post();
+    assert.deepEqual(Object.keys(body).sort(), ["maxTrainingSteps", "source", "taskId"]);
+    assert.ok(["language", "onnx"].includes(body.source));
+    assert.ok(Number.isInteger(body.maxTrainingSteps) && body.maxTrainingSteps > 0);
+    assert.ok(body.maxTrainingSteps <= (body.source === "onnx" ? 10000000 : 10000));
+    const status = state.nextTrainingQuote;
+    state.nextTrainingQuote = "ok";
+    const quoteId = crypto.randomUUID();
+    const maximumUsd = String(Number((state.trainingRate * body.maxTrainingSteps).toFixed(6)));
+    state.trainingQuotes.push({ ...body, quoteId, maximumUsd, uploads: state.uploads.length });
+    if (status === "unavailable")
+      return route.fulfill({ status: 503, json: { error: "Training quote unavailable." } });
+    return route.fulfill({ json: {
+      quoteId, maximumUsd, unit: "step", units: body.maxTrainingSteps + (status === "mismatch" ? 1 : 0),
+      profile: "cpu", rateVersion: "2026-12", outputUnits: 0,
+      expiresAtUtc: new Date(Date.now() + (status === "expired" ? -60000 : 300000)).toISOString(),
+    } });
+  }
   if (path === "/api/tasks/language/plan") {
     const body = post();
+    for (const key of ["maxTrainingSteps", "quoteId", "maxCostUsd"]) assert.equal(body[key], undefined);
     state.plans.push(body);
-    if (state.failNextPreview) {
-      state.failNextPreview = false;
+    if (state.failNextPreviewAfter) {
+      await state.failNextPreviewAfter;
+      state.failNextPreviewAfter = null;
       return route.fulfill({ status: 422, json: { error: "Choose a public model with a valid revision." } });
     }
     const count = body.workerCount || 2;
@@ -344,8 +394,45 @@ async function serveApi(route, url, state) {
       chunkTokens: 64, stages: Array.from({ length: count }, (_, i) => stage(i, count, body.type === 0 ? 4 : 0)),
     } });
   }
+  if (path === "/api/model-runs") {
+    const body = post();
+    assert.equal(body.taskId, request.headers()["idempotency-key"]);
+    assert.equal(body.run.quoteId, "test-quote");
+    assert.equal(body.run.max_cost_usd, 0.00072);
+    state.creates.push(body);
+    const existing = state.tasks.find(item => item.id === body.taskId);
+    if (existing) assert.deepEqual(body, state.creates.at(-2));
+    else {
+      const { definition: model } = body;
+      const language = model.source === "language";
+      const result = task(body.name || model.model, "Inference", language ? "Completed" : "Pending",
+        language ? model.workerCount || 2 : 1, body.taskId);
+      if (!language) Object.assign(result, { modelUrl: model.source === "onnx" ? model.model :
+        `https://huggingface.co/${model.model}/tree/${model.revision}#pipeline`, fillBindingsViaApi: false });
+      state.tasks.unshift(result);
+      state.rows.set(result.id, language ? languageRows(result) : []);
+    }
+    if (state.dropResponse) {
+      state.dropResponse = false;
+      return route.abort("connectionreset");
+    }
+    return route.fulfill({ status: 202, json: { taskId: body.taskId } });
+  }
   if (path === "/api/tasks/create" || path === "/api/tasks/language") {
     const body = post();
+    if (body.type === 0) {
+      const source = path.endsWith("language") ? "language" : "onnx";
+      const budget = source === "language" ? body : body.training;
+      const quote = state.trainingQuotes.at(-1);
+      assert.equal(quote.source, source);
+      assert.equal(quote.taskId, body.taskId);
+      assert.equal(budget.quoteId, quote.quoteId);
+      assert.equal(budget.maxCostUsd, Number(quote.maximumUsd));
+      assert.equal(budget.maxTrainingSteps, quote.maxTrainingSteps);
+      assert.equal(body.sampleCount, undefined);
+      if (source === "onnx")
+        for (const key of ["maxTrainingSteps", "quoteId", "maxCostUsd"]) assert.equal(body[key], undefined);
+    }
     state.creates.push(body);
     if (state.failNextCreate) {
       state.failNextCreate = false;
@@ -387,6 +474,42 @@ async function serveApi(route, url, state) {
   const taskId = path.split("/")[3];
   const match = state.tasks.find(item => item.id === taskId);
   if (match) {
+    if (path.endsWith("/topology")) {
+      const items = state.rows.get(taskId) ?? [];
+      const stages = items.map((item, index) => {
+        const language = item.executionSpec?.language;
+        const layer = item.partition?.topologyLevel;
+        const batch = item.executionSpec?.shard?.index;
+        const previous = items.find(row => row.replacedBy === item.id) ?? items.filter(row => !row.replacedBy).find(row =>
+          language ? row.executionSpec?.language?.index === language.index - 1 :
+          layer === 0 ? row.executionSpec?.runMode === "compile" :
+          layer > 0 && row.partition?.topologyLevel === layer - 1 && row.executionSpec?.shard?.index === batch);
+        const level = language?.index ?? (layer == null ? 0 : layer + 1);
+        return { subtaskId: item.id, pc: "PC " + (items.length - index).toString().padStart(2, "0"),
+          firstLayer: language ? language.firstLayer + 1 : undefined, lastLayer: language ? language.firstLayer + language.layerCount : undefined,
+          phase: item.executionSpec?.runMode, level, predecessors: previous ? [previous.id] : [],
+          status: item.status, incident: item.incident, replacedBy: item.replacedBy, attempt: previous?.replacedBy === item.id ? 2 : 1,
+          itemIndex: index, itemCount: items.length, chargedUsd: String(item.costUsd ?? 0) };
+      });
+      return route.fulfill({ json: { taskId, devices: stages.length, nodes: stages.sort((a,b) => a.level - b.level) } });
+    }
+    if (path.endsWith("/receipt")) {
+      const request = state.creates.find(item => item.taskId === taskId && item.type === 0);
+      const { maxTrainingSteps, maxCostUsd } = request?.training ?? request ?? {};
+      const billedTrainingSteps = !request || match.status !== "Completed" ? null :
+        request.training ? maxTrainingSteps : Math.ceil(maxTrainingSteps * .9);
+      const usd = n => String(Number(n.toFixed(12)));
+      const charge = request ? (billedTrainingSteps ?? 0) * maxCostUsd / maxTrainingSteps : .00072;
+      const rows = state.rows.get(taskId) ?? [];
+      const each = charge / Math.max(1, rows.length);
+      return route.fulfill({ json: { taskId, maximumUsd: usd(maxCostUsd ?? .00092),
+        reservedUsd: request && match.status === "Pending" ? usd(maxCostUsd) : "0", chargedUsd: usd(charge),
+        providerUsd: usd(charge * .85), feeUsd: usd(charge * .15), rateVersion: "2026-12", unit: request ? "step" : "token",
+        maxTrainingSteps, billedTrainingSteps,
+        lines: rows.map((row, i) => ({ subtaskId: row.id, engine: "cpu", phase: request ? "training" : "inference",
+          inputUnits: !request?.training && i === 0 ? billedTrainingSteps : null, ramBytes: 536870912,
+          normalizedSeconds: 1, activeSeconds: 1, chargedUsd: usd(each), providerUsd: usd(each * .85) })) } });
+    }
     if (path.endsWith("/cancel")) {
       match.status = "Failed";
       return route.fulfill({ json: { cancelled: true } });
@@ -397,7 +520,8 @@ async function serveApi(route, url, state) {
       assert.ok(row);
       return route.fulfill({ json: {
         ...row,
-        timeline: [{ id: crypto.randomUUID(), createdAtUtc: now, eventType: "accepted", message: "Worker accepted this stage.",
+        timeline: [{ id: crypto.randomUUID(), createdAtUtc: now, eventType: row.replacedBy ? "replaced" : "accepted",
+          message: row.failureReason ?? "Worker accepted this stage.",
           metadataJson: JSON.stringify({ count: 2, accessToken: "hidden access token" }) }],
       } });
     }
@@ -419,6 +543,11 @@ async function serveStorage(route, state) {
   if (request.method() === "PUT") {
     assert.equal(request.headers()["x-ms-blob-type"], "BlockBlob");
     state.fileHashes.push(request.postDataBuffer()?.length ?? 0);
+    if (state.onNextUpload) {
+      const callback = state.onNextUpload;
+      state.onNextUpload = null;
+      await callback();
+    }
     return route.fulfill({ status: 201, headers });
   }
   state.downloads++;
@@ -434,8 +563,12 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
   const state = createState();
   state.legacy = legacy;
   state.expired = release?.expired;
+  if (startPath === "/auth/register") {
+    const claims = { sub: "new-user", unique_name: "Casey", email: "casey@example.test", role: "Requestor" };
+    state.token = testToken + "." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture";
+  }
   if (role !== "WebBrowser")
-    await context.addInitScript(installBridge, { role, token: testToken, legacy, release, retryAuth: startPath === "/" && !legacy });
+    await context.addInitScript(installBridge, { role, token: state.token, legacy, release, retryAuth: startPath === "/" && !legacy });
   await context.routeWebSocket(/.*/, ws => {
     const socket = new URL(ws.url());
     if (socket.origin !== hubOrigin || socket.pathname !== "/taskhub") {
@@ -479,7 +612,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
         return await route.abort();
       }
       const asset = /^\/assets\/[\w.-]+$/.test(url.pathname);
-      if (!asset && !["/", "/requests", "/tasks", "/finance", "/reset-password",
+      if (!asset && !["/", "/requests", "/tasks", "/api-access", "/settings", "/finance", "/reset-password",
         "/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password"].includes(url.pathname))
         return route.fulfill({ status: 204 });
       const name = asset ? url.pathname.slice(1) : "index.html";
@@ -493,7 +626,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
   page.setDefaultTimeout(7500);
   page.on("pageerror", error => state.browserErrors.push(error.message));
   page.on("console", event => {
-    if (/offline-only|offline-test-token|hidden access token/.test(event.text())) state.browserErrors.push("Sensitive console message");
+    if (/offline-only|offline-test-token|hidden access token|offline-synthetic-copy-only/.test(event.text())) state.browserErrors.push("Sensitive console message");
   });
   await page.goto(origin + startPath);
   return { context, page, state };

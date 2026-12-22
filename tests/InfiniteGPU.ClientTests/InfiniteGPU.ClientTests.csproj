@@ -5,6 +5,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
   </PropertyGroup>
   <ItemGroup>
@@ -20,7 +21,9 @@
   <ItemGroup>
     <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
     <Compile Include="$(Desktop)/Services/ModelCacheService.cs" Link="Services/ModelCacheService.cs" />
+    <Compile Include="$(Desktop)/Services/Sharing*.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/Services/Updates/*.cs" Link="Services/Updates/%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/../InfiniteGPU.Updater/InstallerWindow.cs;$(Desktop)/../InfiniteGPU.Updater/Installation.cs" Link="Updater/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/Services/BridgeOrigin.cs;$(Desktop)/Services/WebViewCommunicationService.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/MainWindow.Files.cs" Link="MainWindow.Files.cs" />
     <EmbeddedResource Include="../../desktop/InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />

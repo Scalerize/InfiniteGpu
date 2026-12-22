@@ -3,6 +3,12 @@ namespace InfiniteGPU.Contracts.Models;
 
 public sealed class ExecutionMetricsDto
 {
+    public double ComputeSeconds { get; init; }
+    public long WorkingBytes { get; init; }
+    public long AcceleratorBytes { get; init; }
+    public bool SharedMemory { get; init; }
+    public int InputUnits { get; init; }
+    public int OutputUnits { get; init; }
     public double DurationSeconds { get; init; }
     public string? Device { get; init; }
     public double MemoryGBytes { get; init; }

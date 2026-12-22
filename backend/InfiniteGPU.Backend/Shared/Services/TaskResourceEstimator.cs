@@ -64,6 +64,7 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage) : ITaskRe
 
         return new TaskResourceRequirementsDto
         {
+            WorkloadRamBytes = estimatedRam,
             RamBytes = Math.Max(estimatedRam, requested?.RamBytes ?? 0),
             VideoMemoryBytes = requiresGpu
                 ? Math.Max(estimatedRam, requested?.VideoMemoryBytes ?? 0)

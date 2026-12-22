@@ -11,6 +11,11 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     {
     }
 
+    public DbSet<NewsletterRegistration> NewsletterRegistrations => Set<NewsletterRegistration>();
+    public DbSet<RequestTemplate> RequestTemplates => Set<RequestTemplate>();
+    public DbSet<TemplateVersion> TemplateVersions => Set<TemplateVersion>();
+    public DbSet<TemplateUpload> TemplateUploads => Set<TemplateUpload>();
+    public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<TaskEntity> Tasks { get; set; } = null!;
     public DbSet<Subtask> Subtasks { get; set; } = null!;
     public DbSet<Payment> Payments { get; set; } = null!;
@@ -29,8 +34,46 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     {
         base.OnModelCreating(builder);
 
+        builder.Entity<NewsletterRegistration>(entity =>
+        {
+            entity.HasKey(r => r.UserId);
+            entity.HasOne(r => r.User).WithOne(u => u.NewsletterRegistration)
+                .HasForeignKey<NewsletterRegistration>(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(r => new { r.NextAttemptUtc, r.UserId })
+                .HasFilter("[NextAttemptUtc] IS NOT NULL")
+                .IncludeProperties(r => new { r.Attempts, r.ConsentUtc, r.InitialContactId });
+            entity.HasIndex(r => r.InitialContactId).IsUnique().HasFilter("[InitialContactId] IS NOT NULL");
+        });
+
+        builder.Entity<RequestTemplate>(entity =>
+        {
+            entity.HasIndex(t => new { t.UserId, t.UpdatedAtUtc, t.Id });
+            entity.HasIndex(t => new { t.ApiKeyId, t.State });
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApiKey>().WithMany().HasForeignKey(t => t.ApiKeyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(t => t.Versions).WithOne().HasForeignKey(v => v.TemplateId);
+        });
+        builder.Entity<TemplateVersion>().HasKey(t => new { t.TemplateId, t.Version });
+        builder.Entity<TemplateUpload>().HasIndex(t => new { t.TaskId, t.ExpiresUtc });
+        builder.Entity<TaskItem>(entity =>
+        {
+            entity.HasKey(i => new { i.TaskId, i.Position });
+            entity.HasIndex(i => new { i.LegacyTemplateId, i.RequestId }).IsUnique()
+                .HasFilter("[LegacyTemplateId] IS NOT NULL AND [RequestId] IS NOT NULL");
+            entity.HasIndex(i => i.PublicId).IsUnique().HasFilter("[PublicId] IS NOT NULL");
+            entity.HasIndex(i => i.ResultSubtaskId).HasFilter("[ResultSubtaskId] IS NOT NULL");
+        });
         builder.Entity<TaskEntity>(entity =>
         {
+            entity.HasMany(t => t.Items).WithOne().HasForeignKey(i => i.TaskId);
+            entity.HasIndex(t => t.ReplayKey).IsUnique().HasFilter("[ReplayKey] IS NOT NULL");
+            entity.HasIndex(t => new { t.TemplateId, t.UserId, t.CreatedAt, t.Id })
+                .HasFilter("[TemplateId] IS NOT NULL")
+                .IncludeProperties(t => new { t.Status, t.BillingKeyId });
+            entity.HasIndex(t => new { t.UserId, t.Status }).IncludeProperties(t => t.EstimatedCost);
+            entity.HasIndex(t => new { t.BillingKeyId, t.CreatedAt })
+                .IncludeProperties(t => new { t.Status, t.EstimatedCost, t.ChargedUsd, t.TemplateId })
+                .HasFilter("[BillingKeyId] IS NOT NULL");
             entity.HasIndex(e => new { e.UserId, e.CreatedAt, e.Id });
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.UserId);
@@ -88,6 +131,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => new { e.UserId, e.Prefix }).IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.CreatedAtUtc, e.Id }).IsDescending(false, true, false);
+            entity.HasIndex(e => e.RotatedFromId).HasFilter("[RotatedFromId] IS NOT NULL AND [IsActive] = 1");
             entity.HasIndex(e => e.Key).IsUnique();
             entity.Property(e => e.UserId).HasMaxLength(450);
             entity.Property(e => e.Prefix).HasMaxLength(16);
@@ -154,6 +199,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<Subtask>(entity =>
         {
+            // A superseded assignment remains queryable for the timeline, outside the active plan.
+            entity.HasQueryFilter(s => s.ReplacedById == null);
             entity.HasIndex(e => new { e.TaskId, e.CreatedAt, e.Id })
                 .IncludeProperties(e => new { e.DurationSeconds, e.Status });
             entity.HasIndex(e => new { e.Status, e.CompletedAt }).IncludeProperties(e => e.CostUsd);
@@ -170,10 +217,10 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasIndex(e => new { e.Status, e.RequiresReassignment, e.CreatedAt, e.Id })
                 .IsDescending(false, true, false, false);
             entity.HasIndex(e => new { e.ExecutionStageId, e.BatchGroupId, e.ShardIndex })
-                .IsUnique().HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL");
+                .IsUnique().HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL AND [ReplacedById] IS NULL");
             entity.HasIndex(e => new { e.TaskId, e.ClientRequestId })
                 .IsUnique()
-                .HasFilter("[ClientRequestId] IS NOT NULL");
+                .HasFilter("[ClientRequestId] IS NOT NULL AND [ReplacedById] IS NULL");
             entity.Property(e => e.OnnxModelBlobUri)
                 .HasMaxLength(2048);
             entity.Property(e => e.FailureReason)
@@ -218,6 +265,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         builder.Entity<ExecutionLease>(entity =>
         {
             entity.HasIndex(e => e.SubtaskId).IsUnique().HasFilter("[ReleasedAtUtc] IS NULL");
+            entity.HasIndex(e => new { e.SubtaskId, e.AcquiredAtUtc, e.ReleasedAtUtc, e.Id })
+                .IsDescending(false, true, true, true).HasFilter("[ReleasedAtUtc] IS NOT NULL")
+                .IncludeProperties(e => new { e.DeviceId, e.ProviderUserId });
             entity.HasIndex(e => e.ExpiresAtUtc).HasFilter("[ReleasedAtUtc] IS NULL");
             entity.HasIndex(e => new { e.DeviceId, e.ExpiresAtUtc });
             entity.HasOne(e => e.Subtask).WithMany(e => e.ExecutionLeases)
@@ -276,7 +326,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Amount)
-                .HasColumnType("decimal(18,6)");
+                .HasColumnType("decimal(28,12)");
             entity.Property(e => e.CreatedAtUtc)
                 .HasColumnType("datetime2")
                 .HasDefaultValueSql("SYSUTCDATETIME()");
@@ -307,7 +357,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Amount)
-                .HasColumnType("decimal(18,6)");
+                .HasColumnType("decimal(28,12)");
             entity.Property(e => e.CreatedAtUtc)
                 .HasColumnType("datetime2")
                 .HasDefaultValueSql("SYSUTCDATETIME()");
@@ -318,6 +368,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasIndex(e => e.CreatedAtUtc);
             entity.HasIndex(e => e.Status);
             entity.HasIndex(e => e.RequestorUserId);
+            entity.HasIndex(e => new { e.RequestorUserId, e.Status, e.SettledAtUtc }).IncludeProperties(e => e.Amount);
             entity.HasIndex(e => e.TaskId);
             entity.HasIndex(e => e.SubtaskId);
             entity.HasOne(e => e.Requestor)
@@ -338,7 +389,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.HasIndex(e => e.IsActive);
             entity.Property(e => e.Balance)
-                .HasColumnType("decimal(18,6)")
+                .HasColumnType("decimal(28,12)")
                 .HasDefaultValue(0m);
             
             // Configure UserAddress as an owned entity (stored in same table with prefixed columns)

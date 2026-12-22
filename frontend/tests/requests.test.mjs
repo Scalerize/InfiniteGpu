@@ -2,8 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { initialDraft, inferTensors, languageRequest, newTensor } from "../src/features/requestor/requestDraft.ts";
+import { prepareModel, singlePcCapacity, templateDraft, validateModelStep } from "../src/features/requestor/modelRequest.ts";
+import { exampleInputs } from "../src/features/access/inputExamples.ts";
 import { validateDraft, validateStep } from "../src/features/requestor/requestValidation.ts";
 import { buildOnnxRequest } from "../src/features/requestor/onnxSubmission.ts";
+import { firstTrainingArray, readSampleCount, trainingBudget, trainingSize } from "../src/features/requestor/trainingQuote.ts";
+import { trainingArray } from "./training.fixture.mjs";
 import { readArtifact, storageUrl, artifactName, languageModel } from "../src/features/requestor/artifacts.ts";
 import { displayMessage } from "../src/shared/utils/displayMessage.ts";
 import { readSubtask, readTask } from "../src/features/requestor/taskStatus.ts";
@@ -18,6 +22,124 @@ const taskId = crypto.randomUUID();
 const subtaskId = crypto.randomUUID();
 const model = "HuggingFaceTB/SmolLM2-135M";
 const revision = "a".repeat(40);
+
+function modelDraft(pipeline, inputs) {
+  const draft = initialDraft();
+  draft.source = "language";
+  draft.inference.signature = { source: "pipeline", model: "test/model", pipeline, inputs,
+    outputs: [{ name: "result", kind: "json" }], distributed: false };
+  return draft;
+}
+
+test("Qwen accepts a prompt or an image and a template can defer both to its caller", async () => {
+  const draft = modelDraft("image-text-to-text", [
+    { name: "image", kind: "image", format: "png,jpg", optional: true },
+    { name: "prompt", kind: "text", optional: true },
+  ]);
+  const { values, signature } = draft.inference;
+  assert.match(validateModelStep(draft, 2), /prompt or choose an image/);
+  values.prompt = { text: "  " };
+  assert.match(validateModelStep(draft, 2), /prompt or choose an image/);
+  values.image = { file: new File(["pic"], "pic.png"), text: "" };
+  assert.equal(validateModelStep(draft, 2), undefined);
+  const prepared = await prepareModel(draft, taskId, () => "image-id");
+  assert.deepEqual({ ...prepared.request.run.inputs }, { image: "image-id" });
+  draft.onnx.fillBindingsViaApi = true;
+  draft.inference.values = {};
+  assert.equal(validateModelStep(draft, 2), undefined);
+  assert.ok(exampleInputs(signature).prompt.trim());
+  draft.inference.values.prompt = { fixed: true, text: "Private preset" };
+  const saved = (await prepareModel(draft, taskId, assert.fail)).definition;
+  assert.deepEqual(exampleInputs(saved), {});
+});
+
+test("PC capacity includes upload bytes, working space and the scheduler's 80% limit", () => {
+  const model = { source: "pipeline", modelBytes: 113670775217, inputs: [{ name: "image" }] };
+  assert.deepEqual(singlePcCapacity(model, {}), { ramGiB: 201, diskGiB: 133 });
+  for (const patch of [{ distributed: true }, { source: "onnx" }, { source: "language" }, { modelBytes: 0 }])
+    assert.equal(singlePcCapacity({ ...model, ...patch }, {}), undefined);
+  const smaller = { ...model, modelBytes: 1158 * 2 ** 20 };
+  assert.equal(singlePcCapacity(smaller, {}).ramGiB, 4);
+  assert.equal(singlePcCapacity(smaller, { image: { file: { size: 10 * 2 ** 20 } } }).ramGiB, 5);
+});
+
+test("document word boxes preserve order, enforce byte and geometry limits and support template presets", async () => {
+  const draft = modelDraft("document-question-answering", [
+    { name: "image", kind: "image", optional: true },
+    { name: "question", kind: "text" },
+    { name: "word_boxes", kind: "json", maxBytes: 65536 },
+  ]);
+  const { values, signature } = draft.inference;
+  const sample = exampleInputs(signature);
+  assert.equal(sample.image, undefined);
+  values.question = { text: sample.question };
+  function check(boxes) {
+    values.word_boxes = { text: JSON.stringify(boxes) };
+    return validateModelStep(draft, 2);
+  }
+  const pair = ["Total", [0, 0, 1000, 1000]];
+  assert.equal(check(sample.word_boxes), undefined);
+  assert.equal(check(Array(512).fill(pair)), undefined);
+  assert.equal(check([["é".repeat(64), [5, 5, 5, 5]]]), undefined);
+  for (const invalid of [[], [null], {}, [[1, pair[1]]], [[" ", pair[1]]], [["é".repeat(65), pair[1]]],
+    [pair.slice(1)], [pair.concat(1)], Array(513).fill(pair), Array(512).fill(["a".repeat(128), pair[1]])])
+    assert.ok(check(invalid));
+  for (const box of [[-1, 0, 1, 1], [1, 2, 1, 1], [2, 1, 1, 1], [0, 0, 1001, 1],
+    [0, 0, 1.5, 1], [0, 0, 1], [0, 0, "1", 1], null])
+    assert.match(check([pair, ["Item", box]]), /Word box 2/);
+  draft.onnx.fillBindingsViaApi = true;
+  assert.equal(validateModelStep(draft, 2), undefined);
+  values.word_boxes.fixed = true;
+  assert.match(validateModelStep(draft, 2), /Word box 2/);
+  values.word_boxes.text = JSON.stringify(sample.word_boxes);
+  assert.equal(validateModelStep(draft, 2), undefined);
+  const saved = (await prepareModel(draft, taskId, assert.fail)).definition;
+  assert.deepEqual(saved.inputs.at(-1).fixed, sample.word_boxes);
+  assert.deepEqual(exampleInputs(saved), { question: sample.question });
+  signature.inputs[0].optional = false;
+  draft.onnx.fillBindingsViaApi = false;
+  assert.match(validateModelStep(draft, 2), /file for image/);
+});
+
+test("pipeline labels use strings without changing ONNX tensors named labels or word_boxes", async () => {
+  const draft = modelDraft("zero-shot-classification", [{ name: "labels", kind: "json", maxBytes: 4096 }]);
+  const { signature, values } = draft.inference;
+  values.labels = { text: JSON.stringify(exampleInputs(signature).labels) };
+  assert.equal(validateModelStep(draft, 2), undefined);
+  for (const labels of [[], [1], ["  "], ["a".repeat(101)], Array(65).fill("a")]) {
+    values.labels.text = JSON.stringify(labels);
+    assert.match(validateModelStep(draft, 2), /1 to 64 labels/);
+  }
+  const definition = { source: "onnx", model: "stored", maxItems: 1, inputs: [
+    { name: "labels", kind: "json" }, { name: "word_boxes", kind: "json", fixed: [[4, 5]] },
+  ], outputs: [{ name: "y", kind: "json" }] };
+  const onnx = templateDraft({ template: { name: "Tensors" }, definition });
+  assert.equal(validateModelStep(onnx, 2), undefined);
+  const saved = (await prepareModel(onnx, taskId, assert.fail)).definition;
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.inputs)), definition.inputs);
+  assert.deepEqual(exampleInputs(saved), { labels: [[1, 2]] });
+});
+
+test("editing a template preserves placement, tensor limits and precision without uploading a second model", async () => {
+  const resources = { requiresGpu: true, ramBytes: 512 * 1048576, diskBytes: 2 * 1073741824, minimumComputeTops: 5 };
+  const saved = { source: "onnx", model: "saved-graph", maxItems: 1, resources,
+    partitioning: { enabled: true, targetStageMemoryBytes: 209715200, requestedStageCount: 2,
+      microBatchCount: 3, warmReplicaCount: 2 },
+    inputs: [{ name: "input", kind: "json", dataType: "float32", shape: [-1, 2], maxBytes: 680, fixed: [[4, 5]] }],
+    outputs: [{ name: "scores", kind: "binary", format: "npy", shape: [-1, 1] }] };
+  const template = { name: "Saved model", keyId: "k" };
+  const draft = templateDraft({ definition: saved, template });
+  const prepared = await prepareModel(draft, taskId, assert.fail);
+  assert.equal(prepared.request, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(prepared.definition)), saved);
+  draft.onnx.requiresGpu = false;
+  assert.equal((await prepareModel(draft, taskId, assert.fail)).definition.resources, undefined);
+  const text = { source: "language", model: "test/qwen", pipeline: "text-generation", maxItems: 1,
+    precision: "bfloat16", inputs: [{ name: "prompt", kind: "text" }], outputs: [{ name: "text", kind: "text" }] };
+  const another = templateDraft({ definition: text, template });
+  another.inference.signature = { ...text, distributed: true };
+  assert.equal((await prepareModel(another, taskId, assert.fail)).definition.precision, "bfloat16");
+});
 const modelUrl = `https://huggingface.co/${model}/tree/${revision}`;
 const reference = (type, name, ext) =>
   `/api/tasks/artifact?taskId=${taskId}&subtaskId=${subtaskId}&fileType=${type}&inputName=${encodeURIComponent(name)}&fileExtension=${ext}`;
@@ -39,6 +161,90 @@ function onnx(mode = "inference") {
   for (const row of draft.onnx.targets) row.file = file("labels.npy");
   return draft;
 }
+
+test("training reads only the first few KiB of a NumPy v1–3 header and falls back on unknown data", async () => {
+  const { onnx: data } = onnx("training");
+  data.inputs[0].file = file("features.npz");
+  assert.equal(firstTrainingArray(data), data.targets[0].file);
+  for (const version of [1, 2, 3]) {
+    const array = new File([trainingArray(3000, version)], "examples.NPY");
+    data.inputs[0].file = array;
+    assert.equal(firstTrainingArray(data), array);
+    const slice = array.slice.bind(array);
+    array.arrayBuffer = () => assert.fail("Reading the whole training array");
+    array.slice = (start, end) => {
+      assert.equal(start, 0);
+      assert.ok(end <= 8192);
+      return slice(start, end);
+    };
+    assert.equal(await readSampleCount(array), 3000);
+  }
+  const huge = trainingArray(4, 2);
+  huge.writeUInt32LE(99999, 8);
+  for (const malformed of [huge, trainingArray(0), trainingArray(42, 4), trainingArray(2).subarray(0, 120), "unknown"])
+    assert.equal(await readSampleCount(new File([malformed], "bad.npy")), undefined);
+  assert.equal(await readSampleCount({ slice() { throw new Error("File removed"); } }), undefined);
+  data.inputs[0].file = file("input.json");
+  data.targets[0].file = file("labels.npz");
+  assert.equal(firstTrainingArray(data), undefined);
+});
+
+test("ONNX steps round each epoch on the full dataset, independently of local device count", () => {
+  const draft = onnx("training");
+  Object.assign(draft.onnx, { epochs: "3", batchSize: "16", accumulation: "2" });
+  assert.throws(() => trainingSize(draft), /number of examples/);
+  assert.deepEqual(trainingSize(draft, 98), { maxTrainingSteps: 12, sampleCount: 98 });
+  Object.assign(draft.onnx, { workerCount: "3", sampleCount: "98" });
+  assert.deepEqual(trainingSize(draft), { maxTrainingSteps: 12, sampleCount: 98 });
+  assert.equal(trainingSize(draft, 64).maxTrainingSteps, 6);
+  assert.throws(() => trainingSize(draft, 2), /CPU devices/);
+  draft.onnx.strategy = "synchronous-sgd";
+  assert.equal(trainingSize(draft).maxTrainingSteps, 21);
+  draft.onnx.batchSize = "0";
+  assert.deepEqual(trainingSize(draft), { maxTrainingSteps: 3, sampleCount: undefined });
+  assert.deepEqual(trainingSize(draft, 98), { maxTrainingSteps: 3, sampleCount: 98 });
+  Object.assign(draft.onnx, { workerCount: "1", batchSize: "1", epochs: "10000", accumulation: "1" });
+  assert.equal(trainingSize(draft, 1000).maxTrainingSteps, 10000000);
+  assert.throws(() => trainingSize(draft, 1001), /10,000,000/);
+  for (const count of [-1, 0, 1.5, 2147483648]) assert.throws(() => trainingSize(draft, count), /number of examples/);
+});
+
+test("LoRA limits cover all epochs and at least one window per example with a hard ceiling of 10,000", () => {
+  const draft = initialDraft(undefined, "training");
+  draft.source = "language";
+  Object.assign(draft.language, { epochs: "2", sequencesPerStep: "4", prompt: "learn" });
+  assert.equal(trainingSize(draft).maxTrainingSteps, 100);
+  for (const limit of ["0", "1", "3.5", "10001"]) {
+    draft.language.maxTrainingSteps = limit;
+    assert.match(validateDraft(draft), /training step limit/);
+  }
+  draft.language.maxTrainingSteps = "3249";
+  assert.throws(() => trainingSize(draft, undefined, 6500), /training step limit/);
+  draft.language.maxTrainingSteps = "3250";
+  assert.equal(trainingSize(draft, undefined, 6500).maxTrainingSteps, 3250);
+  draft.language.maxTrainingSteps = "10000";
+  assert.equal(trainingSize(draft, undefined, 20000).maxTrainingSteps, 10000);
+  assert.throws(() => trainingSize(draft, undefined, 20001), /more than 10,000/);
+  Object.assign(draft.language, { maxTrainingSteps: "2", jsonLines: true, prompt: '"ok"\r\n'.repeat(5) });
+  assert.throws(() => trainingSize(draft), /training step limit/);
+});
+
+test("only a valid unexpired quote bound to the reviewed training draft authorizes a maximum charge", () => {
+  const draft = onnx("training");
+  const quote = { unit: "step", units: 1, rateVersion: "rate", quoteId: "approved", maximumUsd: "0.000123",
+    expiresAtUtc: new Date(Date.now() + 60000).toISOString() };
+  const review = { draft, taskId, quote };
+  assert.deepEqual(trainingBudget(draft, taskId, review), { maxTrainingSteps: 1, maxCostUsd: 0.000123, quoteId: "approved" });
+  assert.throws(() => trainingBudget(draft, taskId), /review/);
+  assert.throws(() => trainingBudget(draft, subtaskId, review), /review/);
+  assert.throws(() => trainingBudget({ ...draft }, taskId, review), /review/);
+  for (const invalid of [{ unit: "epoch" }, { units: 0 }, { units: 2 }, { quoteId: " " }, { rateVersion: "" },
+    { maximumUsd: "0" }, { maximumUsd: "-1" }, { maximumUsd: "NaN" }, { maximumUsd: "0x20" }, { maximumUsd: [1] }])
+    assert.throws(() => trainingBudget(draft, taskId, { ...review, quote: { ...quote, ...invalid } }), /maximum training charge/);
+  for (const expiresAtUtc of ["unknown", "", new Date(0).toISOString()])
+    assert.throws(() => trainingBudget(draft, taskId, { ...review, quote: { ...quote, expiresAtUtc } }), /expired/);
+  assert.throws(() => trainingSize(initialDraft()), /Choose training/);
+});
 
 test("automatic language execution pins the preview commit and preserves prompt whitespace", () => {
   const draft = initialDraft();

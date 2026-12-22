@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System;
 using InfiniteGPU.Contracts.Models;
 
@@ -41,6 +42,15 @@ public record CreateTaskCommand(
     public record TrainingParameters
     {
         public int Epochs { get; init; } = 1;
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? SampleCount { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? MaxTrainingSteps { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? QuoteId { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public decimal? MaxCostUsd { get; init; }
 
         /// <summary>Zero means that the entire supplied tensor batch is used.</summary>
         public int BatchSize { get; init; }

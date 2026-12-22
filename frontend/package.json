@@ -1,8 +1,8 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "1.1.2",
-  "requiredDesktopVersion": "1.1.2.0",
+  "version": "1.2.2",
+  "requiredDesktopVersion": "1.2.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test:requests": "node --experimental-strip-types --test tests/requests.test.mjs tests/npy.test.mjs",
     "test:browser": "node tests/requests.browser.mjs",
+    "test:access": "node tests/access.browser.mjs",
     "test:screens": "node tests/screens.browser.mjs",
     "build:landing": "node scripts/landing.mjs",
     "test:landing": "node scripts/landing.mjs && node tests/landing.browser.mjs",

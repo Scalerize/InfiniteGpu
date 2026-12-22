@@ -7,10 +7,22 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../InfiniteGPU.OnnxClusterTests/LocalStorage.cs" Link="TestHost/LocalStorage.cs" />
     <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/BridgeOrigin.cs" Link="BridgeOrigin.cs" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
     <None Update="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestHost/host.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Opt in on Windows when running the real offline Python pipelines through the desktop sandbox. -->
+  <PropertyGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
+    <DefineConstants>$(DefineConstants);DISPATCH_REAL_PIPELINES</DefineConstants>
+    <DesktopServices>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</DesktopServices>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
+    <Compile Include="$(DesktopServices)/Sandbox/*.cs;$(DesktopServices)/WorkerEnvironment.cs;$(DesktopServices)/Inference/Safety/WindowsWorkerJob.cs"
+             Link="Isolation/%(Filename)%(Extension)" />
+    <Content Include="../../artifacts/hf/InfiniteGPU.Pipelines.zip;../../artifacts/hf/InfiniteGPU.Pipelines.zip.sha256;../../desktop/InfiniteGPU.Pipelines/worker.py"
+             Link="Pipelines/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
 </Project>

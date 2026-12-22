@@ -6,6 +6,9 @@ namespace InfiniteGPU.Contracts.Models;
 /// </summary>
 public sealed class TaskResourceRequirementsDto
 {
+    // Populated only by the server's artifact inspection, never by request fields.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long WorkloadRamBytes { get; init; }
     public long RamBytes { get; init; }
     public long VideoMemoryBytes { get; init; }
     public long DiskBytes { get; init; }

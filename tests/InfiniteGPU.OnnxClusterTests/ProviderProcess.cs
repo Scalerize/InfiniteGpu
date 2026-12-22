@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
+using Microsoft.Extensions.Configuration;
 
 namespace InfiniteGPU.OnnxClusterTests;
 
@@ -91,11 +92,18 @@ internal sealed class ProviderProcess : IAsyncDisposable
     {
         var boot = JsonSerializer.Deserialize<Boot>(await Console.In.ReadLineAsync(ct) ?? string.Empty)!;
         Constants.BackendBaseUri = boot.Api;
+        // The heartbeat interval is also the deadline for a SignalR acknowledgement. A shorter
+        // test-only interval can cancel valid work during a cold LocalDB or native worker start.
+        var desktop = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("TestHost/desktop.json").Build();
+        int heartbeat = desktop.GetValue<int>("Execution:HeartbeatSeconds");
+        if (heartbeat is < 2 or > 60) throw new InvalidDataException("Execution:HeartbeatSeconds");
         var settings = new ExecutionSettings
         {
             LocalStoragePort = boot.StoragePort, StorageHost = "unused.invalid", TransferSeconds = 30,
-            RetrySeconds = 2, HeartbeatSeconds = 3, MaxArtifactMiB = 48, MaxInputMiB = 16,
-            MaxCacheMiB = 64, MaxSessionModelMiB = 24, SessionIdleSeconds = 15
+            RetrySeconds = 2, HeartbeatSeconds = heartbeat, MaxArtifactMiB = 48, MaxInputMiB = 16,
+            MaxCacheMiB = 64, MaxSessionModelMiB = 24, SessionIdleSeconds = 15,
+            Language = new() { MemoryMiB = 4096, CacheMiB = 8192, Threads = 2 }
         };
         var cacheFolder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"worker-{Guid.NewGuid():N}"));
         try
@@ -115,14 +123,14 @@ internal sealed class ProviderProcess : IAsyncDisposable
                 parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(),
                 transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService());
             await worker.UpdateAuthTokenAsync(boot.Token);
-            await worker.StartSharingAsync(worker.SharingStatus.Generation, direct: false);
+            await worker.ApplySharingAsync(worker.SharingStatus.Generation, new SharingPreferences(Enabled: true));
             while (!worker.IsConnected) await Task.Delay(50, ct);
             Console.WriteLine("READY");
             await Console.In.ReadLineAsync(ct);
             var isolation = runtime.InferenceStatistics;
             var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
                 isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes);
-            await worker.StopAsync();
+            await worker.ApplySharingAsync(worker.SharingStatus.Generation, worker.Preferences with { Enabled = false });
             Console.WriteLine(JsonSerializer.Serialize(summary));
             return 0;
         }

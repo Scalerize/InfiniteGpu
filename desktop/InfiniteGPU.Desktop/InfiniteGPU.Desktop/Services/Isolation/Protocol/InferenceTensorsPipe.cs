@@ -62,6 +62,8 @@ internal static class InferenceTensorsPipe
         {
             "cpu" => DeviceKind.Cpu, "gpu" => DeviceKind.Gpu, "npu" => DeviceKind.Npu, _ => throw Invalid()
         }));
+        writer.Write(result.ComputeSeconds);
+        writer.Write(result.AcceleratorBytes);
         writer.Write(Count(result.Outputs.Count));
         foreach (var output in result.Outputs)
         {
@@ -76,6 +78,9 @@ internal static class InferenceTensorsPipe
         Expect(reader, WorkerStatus.Result);
         var actual = (DeviceKind)reader.ReadByte();
         if (actual != request.Kind && (request.Required || actual != DeviceKind.Cpu)) throw Invalid();
+        double seconds = reader.ReadDouble();
+        long acceleratorBytes = reader.ReadInt64();
+        if (!double.IsFinite(seconds) || seconds < 0 || acceleratorBytes < 0) throw Invalid();
         var outputs = new OnnxInferenceOutput[Count(reader.ReadInt32())];
         if (outputs.Length == 0) throw Invalid();
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -83,6 +88,7 @@ internal static class InferenceTensorsPipe
             outputs[i] = (OnnxInferenceOutput)Read(reader, false, names, ref budget);
         return new(outputs)
         {
+            ComputeSeconds = seconds, AcceleratorBytes = acceleratorBytes,
             Device = actual switch
             {
                 DeviceKind.Cpu => "cpu", DeviceKind.Gpu => "gpu", DeviceKind.Npu => "npu", _ => throw Invalid()

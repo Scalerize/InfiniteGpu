@@ -1,0 +1,79 @@
+.execution-node-wrap {
+  padding: 0 1.3rem;
+  display: grid;
+  align-content: center;
+}
+.execution-node {
+  display: grid;
+  gap: .12rem;
+  width: min(100%, 9.5rem);
+  justify-self: center;
+  text-align: center;
+  border: 1px solid var(--color-indigo-200);
+  background: var(--color-indigo-50);
+  border-radius: .75rem;
+  padding: .5rem .3rem;
+  overflow-wrap: anywhere;
+  transition: background-color .15s, border-color .15s;
+}
+.execution-node[data-lane="left"] { justify-self: start; }
+.execution-node[data-lane="right"] { justify-self: end; }
+.execution-node[data-replaced="true"] { border-style: dashed; }
+.execution-node:hover, .execution-node:focus-visible {
+  border-color: var(--color-indigo-500);
+  background: var(--color-indigo-100);
+}
+.dark .execution-node { border-color: var(--color-indigo-800); background: #1b2546; }
+.dark .execution-node:is(:hover, :focus-visible) { border-color: var(--color-indigo-400); background: #262f59; }
+.execution-node[data-incident="Error"] {
+  border-color: var(--color-rose-400);
+  background: var(--color-rose-50);
+}
+.execution-node[data-incident="Error"]:is(:hover, :focus-visible) {
+  border-color: var(--color-rose-600);
+  background: var(--color-rose-100);
+}
+.dark .execution-node[data-incident="Error"] { border-color: var(--color-rose-500); background: #441c32; }
+.dark .execution-node[data-incident="Error"]:is(:hover, :focus-visible) { background: #571d31; }
+.execution-node:is([data-incident="Interrupted"], [data-incident="Cancelled"], [data-incident="Stopped"]) {
+  border-color: var(--color-slate-400);
+  background: var(--color-slate-50);
+}
+.dark .execution-node:is([data-incident="Interrupted"], [data-incident="Cancelled"], [data-incident="Stopped"]) {
+  border-color: var(--color-slate-500);
+  background: var(--color-slate-800);
+}
+@container requests (min-width: 59.01rem) {
+  .request-subtasks .request-title:has(.execution-node) { width: 15.75rem; min-width: 14rem; padding-inline: 0; }
+}
+@container requests (max-width: 59rem) {
+  .request-subtasks .graph-stage tbody tr:has(.execution-node) {
+    grid-template-columns: minmax(11rem, 42%) 1fr max-content;
+    grid-template-areas: "title state actions" "title model cost" "title model duration";
+    gap: .55rem .75rem;
+    padding: 1rem 1rem 1rem 0;
+  }
+  .request-subtasks .graph-stage .request-title { align-self: stretch; display: grid; }
+  .graph-stage .request-duration { text-align: right; }
+}
+@container requests (max-width: 36rem) {
+  .request-subtasks .graph-stage tbody tr:has(.execution-node) {
+    grid-template-columns: minmax(7.5rem, 47%) minmax(0, 1fr);
+    grid-template-areas: "title state" "title model" "title duration" "title cost" "title actions";
+    justify-items: start;
+    gap: .5rem .25rem;
+    padding: .875rem .5rem .875rem 0;
+  }
+  .request-subtasks .graph-stage .request-title { width: 100%; }
+  .request-subtasks .graph-stage .request-state { justify-self: start; max-width: 100%; }
+  .graph-stage :is(.request-duration, .request-cost) { text-align: left; font-size: .75rem; overflow-wrap: anywhere; }
+  .graph-stage .request-model > div { min-width: 0; }
+  .graph-stage .request-model { width: 100%; }
+  .graph-stage .execution-node-wrap { padding-inline: 1.05rem; }
+  .graph-stage .execution-node { padding: .4rem .1rem; }
+}
+@container requests (max-width: 20rem) {
+  .graph-stage .execution-node svg { display: none; }
+  .graph-stage .execution-node > span { font-size: .67rem; }
+  .graph-stage .request-state span { white-space: normal; }
+}

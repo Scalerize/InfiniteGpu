@@ -19,8 +19,9 @@ internal static class VisualCppPackage
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitOperatingSystem)
             throw new PlatformNotSupportedException("The Visual C++ package requires Windows x64.");
         string root = Path.GetFullPath(publish);
-        CheckFolders(root);
-        var copies = VisualCppRuntime.Copies().ToArray();
+        bool pipelines = Directory.Exists(Path.Combine(root, "Pipelines"));
+        CheckFolders(root, pipelines);
+        var copies = VisualCppRuntime.Copies(pipelines).ToArray();
         foreach (string relative in copies.Select(c => c.Path).Append(VisualCppRuntime.Notice))
         {
             string target = Path.Combine(root, relative);
@@ -53,18 +54,19 @@ internal static class VisualCppPackage
 
         // All signatures are valid before the first copy. File.Copy and CreateNew never overwrite
         // a bundler-provided runtime, a previous notice or an unexpected file.
-        CheckFolders(root);
+        CheckFolders(root, pipelines);
         foreach (var copy in copies)
             File.Copy(Path.Combine(scratch.Root, copy.File.Name), Path.Combine(root, copy.Path));
         using var notice = new FileStream(Path.Combine(root, VisualCppRuntime.Notice), FileMode.CreateNew, FileAccess.Write);
         notice.Write(VisualCppRuntime.NoticeBytes());
     }
 
-    private static void CheckFolders(string root)
+    private static void CheckFolders(string root, bool pipelines)
     {
         if (root.StartsWith(@"\\", StringComparison.Ordinal))
             throw new InvalidDataException("Use a local publication folder.");
-        foreach (string child in new[] { "", "Training", "Language", "ThirdPartyNotices" })
+        string[] folders = ["", "Training", "Language", "ThirdPartyNotices"];
+        foreach (string child in pipelines ? folders.Append("Pipelines") : folders)
         {
             var directory = new DirectoryInfo(Path.Combine(root, child));
             for (var current = directory; current != null; current = current.Parent)

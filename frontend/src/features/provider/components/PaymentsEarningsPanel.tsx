@@ -1,16 +1,16 @@
-import { SummaryCard } from "../../../shared/components/SummaryCard";
 import { Message } from "../../../shared/components/Message";
+import { LoadingText } from "../../../shared/components/LoadingText";
 import type { FinanceNotice } from "./FinanceDialog";
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowUpRight, PiggyBank, Wallet, Plus } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { formatUtcToLocal } from '../../../shared/utils/dateTime';
+import { taskCost } from '../../../shared/utils/taskDisplay';
 import { useAuthStore } from '../../auth/stores/authStore';
 import { getFinanceSummary } from '../api/financeApi';
 import { TopUpDialog } from './TopUpDialog';
 import { SettlementDialog } from './SettlementDialog';
-
-const dollar = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+import { WalletSummary } from './WalletSummary';
 
 export const PaymentsEarningsPanel = () => {
   const userId = useAuthStore((state) => state.user?.id);
@@ -39,7 +39,7 @@ function AccountPanel({ userId }: { userId: string }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <div className="text-slate-500 dark:text-slate-400">Loading financial data...</div>
+        <LoadingText>Loading financial data…</LoadingText>
       </div>
     );
   }
@@ -56,57 +56,12 @@ function AccountPanel({ userId }: { userId: string }) {
     return null;
   }
 
-  const { minimumSettlementUsd: minimum, withdrawableBalance: available, nextPayout, ledgerEntries } = financeSummary;
-  const ready = Number.isFinite(available) && Number.isFinite(minimum);
+  const { creditsLast24Hours, debitsLast24Hours, nextPayout, ledgerEntries } = financeSummary;
   return (
     <>
-      <div className="space-y-8" data-clarity-mask="true">
-        <section className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
-          <SummaryCard
-            icon={<Wallet className="h-5 w-5 text-indigo-500" />}
-            title="Available balance"
-            value={dollar.format(financeSummary.balance)}
-            helper="Current account balance"
-            action={
-              <button
-                onClick={() => setDialog('topup')}
-                disabled={!ready || !!error}
-                className="mt-2 flex items-center gap-1 text-xs font-medium text-indigo-600 transition hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-indigo-400 dark:hover:text-indigo-300"
-              >
-                <Plus className="h-3 w-3" />
-                Top Up
-              </button>
-            }
-          />
-          <SummaryCard
-            icon={<ArrowUpRight className="h-5 w-5 text-emerald-500" />}
-            title="Credits"
-            value={dollar.format(financeSummary.creditsLast24Hours)}
-            helper="Last 24 hours"
-          />
-          <SummaryCard
-            icon={<ArrowDownLeft className="h-5 w-5 text-rose-500" />}
-            title="Debits"
-            value={dollar.format(financeSummary.debitsLast24Hours)}
-            helper="Last 24 hours"
-          />
-          <SummaryCard
-            icon={<PiggyBank className="h-5 w-5 text-amber-500" />}
-            title="Next payout"
-            value={nextPayout ? `$${nextPayout.amount.toFixed(2)}` : '$0.00'}
-            helper={ready ? `$${available.toFixed(2)} available · $${minimum} minimum` : 'Payouts unavailable'}
-            action={
-              <button
-                onClick={() => setDialog('settlement')}
-                disabled={!ready || !!error || available < minimum}
-                className="mt-2 flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed dark:text-emerald-400 dark:hover:text-emerald-300"
-              >
-                <Plus className="h-3 w-3" />
-                New Settlement
-              </button>
-            }
-          />
-        </section>
+      <div className="space-y-5 sm:space-y-6" data-clarity-mask="true">
+        <WalletSummary summary={financeSummary} stale={!!error}
+          onTopUp={() => setDialog('topup')} onWithdraw={() => setDialog('settlement')} />
         {notice && <Message variant={notice.variant}>{notice.message}</Message>}
         {nextPayout?.needsReview && <Message variant="warning">
           Your pending payout needs review. Contact support before requesting another payout.
@@ -115,60 +70,60 @@ function AccountPanel({ userId }: { userId: string }) {
           Balance may be out of date. <button type="button" className="font-semibold underline" onClick={refresh}>Refresh</button>
         </Message>}
 
-      <div className="grid gap-6">
-        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-          <header className="flex flex-col gap-1">
-            <span className="text-sm font-semibold uppercase tracking-wide text-indigo-500 dark:text-indigo-400">Ledger</span>
-            <div className="flex items-baseline justify-between gap-3">
-              <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Credits & debits</h3>
+        <section aria-labelledby="ledger-heading" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+          <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-700">
+            <h3 id="ledger-heading" className="text-lg font-semibold text-slate-900 dark:text-slate-100">Credits & debits</h3>
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm tabular-nums">
+              <span className="text-slate-600 dark:text-slate-400">Last 24 hours</span>
+              <span className="select-text font-semibold text-emerald-700 dark:text-emerald-400">
+                <span className="sr-only">Credits </span>+{taskCost(creditsLast24Hours)}
+              </span>
+              <span className="select-text font-semibold text-rose-700 dark:text-rose-400">
+                <span className="sr-only">Debits </span>-{taskCost(debitsLast24Hours)}
+              </span>
             </div>
           </header>
 
           <ul className="divide-y divide-slate-100 dark:divide-slate-700">
             {ledgerEntries.map((entry) => {
-              const isCredit = entry.kind === 'Credit';
+              const credit = entry.kind === 'Credit';
+              const Direction = credit ? ArrowDownLeft : ArrowUpRight;
               return (
-                <li key={`${entry.source}-${entry.entryId}`} className="flex flex-wrap items-center gap-4 py-4">
-                  <div
-                    className={`flex h-11 w-11 items-center justify-center rounded-full ${
-                      isCredit ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400'
-                    }`}
-                  >
-                    {isCredit ? <ArrowDownLeft className="h-5 w-5" /> : <ArrowUpRight className="h-5 w-5" />}
+                <li key={`${entry.source}-${entry.entryId}`} className="flex items-start gap-4 py-4 last:pb-0">
+                  <div className={`hidden size-10 shrink-0 items-center justify-center rounded-full sm:flex ${
+                    credit ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400'
+                      : 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-400'
+                  }`}>
+                    <Direction aria-hidden className="size-5" />
                   </div>
-
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">{entry.title}</span>
+                  <div className="min-w-0 flex-1 space-y-1.5 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm font-semibold">
+                      <span className="text-slate-800 dark:text-slate-100">{entry.title}</span>
+                      <span className={`select-text tabular-nums ${credit ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                        <span className="sr-only">{entry.kind} </span>{credit ? '+' : '-'}{taskCost(entry.amount)}
+                      </span>
                     </div>
-                    <p className="break-all text-sm text-slate-500 dark:text-slate-400">{entry.detail}</p>
-                    <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="break-all rounded-xl border border-slate-200 px-3 py-1 dark:border-slate-700">Entry ID {entry.entryId}</span>
+                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+                      <time dateTime={entry.occurredAtUtc}>
+                        {formatUtcToLocal(entry.occurredAtUtc, {
+                          hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short',
+                        })}
+                      </time>
+                      {Number.isFinite(entry.balanceAfter) && (
+                        <span className="select-text tabular-nums">Balance after {taskCost(entry.balanceAfter)}</span>
+                      )}
                     </div>
-                  </div>
-
-                  <div className="flex flex-col items-end gap-0.5">
-                    <span
-                      className={`text-sm font-semibold ${isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}
-                    >
-                      {isCredit ? '+' : '-'}{dollar.format(entry.amount)}
-                    </span>
-                    <span className="text-xs text-slate-400 dark:text-slate-500">
-                      {formatUtcToLocal(entry.occurredAtUtc, {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        day: '2-digit',
-                        month: 'short'
-                      })}
-                    </span>
+                    <div className="flex select-text flex-wrap gap-x-6 gap-y-1">
+                      {entry.detail && <p>{entry.detail}</p>}
+                      <p>Entry ID {entry.entryId}</p>
+                    </div>
                   </div>
                 </li>
               );
             })}
           </ul>
-          {!ledgerEntries.length && <p className="text-sm text-slate-500 dark:text-slate-400">No transactions yet.</p>}
+          {!ledgerEntries.length && <p className="pt-4 text-sm text-slate-600 dark:text-slate-400">No transactions yet.</p>}
         </section>
-      </div>
       </div>
 
       {dialog === 'topup' && <TopUpDialog userId={userId} onClose={close} />}

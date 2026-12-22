@@ -188,6 +188,7 @@ internal sealed partial class BrokerScenarios
     private async Task TransportAsync()
     {
         Route[][] scenarios = [[], [Route.Relay], [Route.Direct], [Route.Relay, Route.Direct, Route.Fallback]];
+        Guid slow = Guid.Empty;
         foreach (var paths in scenarios)
         {
             var group = await SeedAsync(paths.Length + 1, tied: paths.Length != 1);
@@ -207,7 +208,16 @@ internal sealed partial class BrokerScenarios
             var elapsed = Task.Delay(250, _ct);
             var links = await Task.WhenAll(paths.Select((route, i) => ExchangeAsync(session, i + 1, route, race: i == 0)));
             Require(database.Sql.Statements.Length == 0);
-            await CompleteAsync(session, group, Results(group, links), elapsed);
+            var reports = Results(group, links);
+            // Same two-stage model and token counts. A faster worker can keep a larger share
+            // without charging the requester more for network latency or elapsed time.
+            if (paths is [Route.Relay]) slow = group.Job.TaskId;
+            if (paths is [Route.Direct])
+            {
+                _speedComparison = (slow, group.Job.TaskId);
+                reports = reports.Select(r => r with { DurationTicks = TimeSpan.FromMilliseconds(20).Ticks }).ToArray();
+            }
+            await CompleteAsync(session, group, reports, elapsed);
             await app.StopAsync(_ct);
             Console.WriteLine($"PASS {group.Leases.Length} controls incl Begin = {opens.Length} SQL, {paths.Length} links = 0 SQL, races, bytes, settlement.");
         }
@@ -227,6 +237,7 @@ internal sealed partial class BrokerScenarios
         foreach (var channel in session.Controls) (await channel.ReceiveAsync(0, _ct)).Ensure(MessageKind.Accepted);
         var result = await StateAsync(group);
         Require(result == new State(TaskState.Completed, reports.Length, 0, 0, reports.Length, reports.Length));
+        _paidGroups.Enqueue(new PaidGroup(group, reports));
         Require(await session.TryConnectAsync(0, null, _ct) == null);
     }
 }

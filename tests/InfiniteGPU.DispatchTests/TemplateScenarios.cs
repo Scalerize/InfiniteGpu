@@ -1,0 +1,142 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using InfiniteGPU.Backend.Features.Templates.Application;
+using InfiniteGPU.Backend.Features.Templates.Infrastructure;
+
+namespace InfiniteGPU.DispatchTests;
+
+internal sealed partial class DispatchScenarios
+{
+    internal async Task TemplatesAsync(bool liveMetadata)
+    {
+        await SeedAsync();
+        await using var db = database.Open();
+        await db.Users.ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, InitialStamp), _ct);
+        var templateId = Guid.NewGuid();
+        var legacy = new Entity.Task
+        {
+            Id = templateId, Type = TaskType.Inference, UserId = Requester, Name = "Private ONNX",
+            OnnxModelBlobUri = ArtifactReference.Create(templateId, Guid.NewGuid(), TaskUploadFileType.Model, "model", "onnx"),
+            InferenceBindings = [new Entity.TaskInferenceBinding { TensorName = "samples", PayloadType = InferencePayloadType.Json }],
+            OutputBindings = [new Entity.TaskOutputBinding { TensorName = "predictions", PayloadType = InferencePayloadType.Json }],
+            FillBindingsViaApi = true, RequiredRamBytes = GiB, RequiredDiskBytes = GiB
+        };
+        db.RequestTemplates.Add(TemplateStore.ConvertLegacy(legacy, null));
+        await SaveAsync(db);
+        await using var app = await StartHostAsync(new FakeGateway(), true);
+        // This fixture has no blob service. The real cold lookup is exercised in --files.
+        app.Services.GetRequiredService<OnnxWorkloadCache>().Remember(Requester, Present(legacy.OnnxModelBlobUri), GiB);
+        using var http = HostClient(app);
+        string user = Jwt(app, Requester);
+        async Task<JsonElement> Send(string key, string uri, int status, object? body = null, string? replay = null)
+        {
+            using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, uri);
+            if (body != null) request.Content = JsonContent.Create(body);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            if (replay != null) request.Headers.Add("Idempotency-Key", replay);
+            using var response = await http.SendAsync(request, _ct);
+            if ((int)response.StatusCode != status)
+                throw new InvalidOperationException($"Unexpected HTTP {(int)response.StatusCode} for {uri} (expected {status}).");
+            var json = await response.Content.ReadAsStringAsync(_ct);
+            return string.IsNullOrEmpty(json) ? default : JsonSerializer.Deserialize<JsonElement>(json);
+        }
+        try
+        {
+            var a = await Send(user, "/api/keys", 201, new { name = "Image tests", synthetic = true, monthlyLimitUsd = .00055m });
+            var b = await Send(user, "/api/keys", 201, new { name = "Other" });
+            string secret = a.GetProperty("secret").GetString()!;
+            string other = b.GetProperty("secret").GetString()!;
+            var keyId = a.GetProperty("id").GetGuid();
+            var manage = $"/api/request-templates/{templateId}";
+            var api = $"/v1/templates/{templateId}";
+            var publish = new { keyId, version = 1, revision = 1 };
+            await Send(user, manage + "/publish", 200, publish);
+            await Send(user, manage + "/publish", 409, publish);
+            await Send(user, "/api/request-templates", 200);
+            await Send(user, manage, 200);
+            await Send(other, api, 404);
+            await Send(secret, api, 200);
+            var rights = await Send(secret, "/v1/key", 200);
+            Require(rights.GetProperty("templatesOnly").GetBoolean() && rights.GetProperty("synthetic").GetBoolean());
+            await Send(secret, "/v1/uploads", 403, new { files = new[] { new { field = "model", model = true, extension = "onnx" } } });
+            await Send(secret, "/v1/models/inspect", 403, new { source = "onnx", model = "missing" });
+            var direct = await Send(user, "/api/keys", 201, new { name = "Runs", templatesOnly = false, synthetic = true });
+            var general = direct.GetProperty("secret").GetString()!;
+            var directRights = await Send(general, "/v1/key", 200);
+            Require(!directRights.GetProperty("templatesOnly").GetBoolean() && directRights.GetProperty("synthetic").GetBoolean());
+            await Send(general, "/v1/models/inspect", 422, new { source = "onnx", model = Guid.NewGuid().ToString("D") });
+            await Send(general, "/v1/uploads", 422, new { files = new[] { new { field = "model", model = true, extension = "exe" } } });
+            await Send(secret, "/v1/completions", 403, new { prompt = "a" });
+            var payload = new { version = 1, inputs = new { samples = new[] { 1, 2, 3 } } };
+            var quote = await Send(secret, api + "/quotes", 200, payload);
+            Require(quote.GetProperty("maximumUsd").GetString() == "0.00008375");
+            var body = new { payload.inputs, payload.version, quoteId = quote.GetProperty("quoteId").GetString() };
+            var replay = await Task.WhenAll(Enumerable.Range(0, 4)
+                .Select(_ => Send(secret, api + "/runs", 202, body, "fixed")));
+            Require(replay.Select(r => r.GetProperty("taskId").GetGuid()).Distinct().Count() == 1);
+            var id = replay[0].GetProperty("taskId").GetGuid();
+            var path = $"/v1/runs/{id}";
+            Require(id != templateId && replay[0].GetProperty("synthetic").GetBoolean());
+            await Send(secret, api + "/runs", 409, new { inputs = new { samples = new[] { 2 } } }, "fixed");
+            await Send(secret, api + "/runs", 402, new { payload.inputs, max_cost_usd = .000001m });
+            var distinct = await Send(secret, api + "/runs", 202, body);
+            Require(distinct.GetProperty("taskId").GetGuid() != id);
+            await Send(other, path, 404);
+            await Send(other, path + "/cancel", 404, new { });
+            await Send(secret, path, 200);
+            var graph = await Send(secret, path + "/topology", 200);
+            Require(graph.GetProperty("nodes").GetArrayLength() == 1 &&
+                graph.GetProperty("nodes")[0].GetProperty("pc").ValueKind == JsonValueKind.Null);
+            await Send(secret, path + "/receipt", 200);
+            await Send(user, "/api/api-activity", 200);
+            await Send(user, "/api/keys", 200);
+            await Send(secret, path + "/cancel", 200, new { });
+            await Send(secret, path + "/cancel", 200, new { });
+            var receipt = await Send(user, $"/api/tasks/{id}/receipt", 200);
+            Require(receipt.GetProperty("reservedUsd").GetString() == "0" && receipt.GetProperty("chargedUsd").GetString() == "0");
+            var rotated = await Send(user, $"/api/keys/{keyId}/rotate", 201, new { });
+            var next = rotated.GetProperty("secret").GetString()!;
+            await Send(next, api, 404);
+            await Send(user, $"/api/keys/{keyId}/revoke?replacement={rotated.GetProperty("id").GetGuid()}", 200, new { });
+            await Send(secret, api, 401);
+            await Send(next, api, 200);
+            await Send(next, path, 404);
+            await Send(user, $"/api/keys/{rotated.GetProperty("id").GetGuid()}/revoke", 200, new { });
+            await Send(next, api, 401);
+            Require((await Send(user, manage, 200)).GetProperty("template").GetProperty("state").GetString() == "Paused");
+            Console.WriteLine("PASS one-time keys, scope, quotes, ONNX template, concurrent replay, receipts, graph, cancellation and rotation.");
+
+            if (!liveMetadata) return;
+            foreach (var model in new[] { "Qwen/Qwen2.5-0.5B-Instruct", "HuggingFaceTB/SmolVLM-256M-Instruct",
+                         "kakao-enterprise/vits-ljs", "Qwen/Qwen4-35B-A3B", "sentence-transformers/all-MiniLM-L6-v2" })
+            {
+                var metadata = await Send(user, "/api/models/inspect", 200, new { model });
+                var def = new
+                {
+                    model, source = metadata.GetProperty("source"), revision = metadata.GetProperty("revision"),
+                    inputs = metadata.GetProperty("inputs"), outputs = metadata.GetProperty("outputs"), maxItems = 2,
+                    pipeline = metadata.GetProperty("pipeline"), maxNewTokens = 16
+                };
+                var saved = await Send(user, "/api/request-templates", 201, new { name = model, definition = def });
+                var hfId = saved.GetProperty("id").GetGuid();
+                var route = $"/v1/templates/{hfId}";
+                await Send(user, $"/api/request-templates/{hfId}/publish", 200,
+                    new { keyId = b.GetProperty("id").GetGuid(), version = 1, revision = 1 });
+                await Send(other, route, 200);
+                if (model.StartsWith("HuggingFaceTB")) continue;
+                object values = model.StartsWith("Qwen") ? new { prompt = "Hello" } :
+                    model.StartsWith("kakao") ? new { text = "Hello" } : new { text = "Hello", other = "Hi" };
+                var samples = new { items = new[] { values, values } };
+                await Send(other, route + "/quotes", 200, samples);
+                database.Sql.Reset();
+                var queued = await Send(other, route + "/runs", 202, samples, "once");
+                Require(database.Sql.Statements.Count(sql => sql.Contains("Pricing.Pending")) == 1);
+                var job = queued.GetProperty("taskId").GetGuid();
+                await Send(other, $"/v1/runs/{job}/cancel", 200, new { });
+                Console.WriteLine($"PASS local HTTP template with public metadata for {model} ({def.source})");
+            }
+        }
+        finally { await app.StopAsync(CancellationToken.None); }
+    }
+}

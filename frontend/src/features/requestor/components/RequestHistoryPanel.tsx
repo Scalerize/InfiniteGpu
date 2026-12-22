@@ -18,7 +18,7 @@ import {
 import { NewTaskRequestDialog } from "./NewTaskRequestDialog";
 import { SubtasksDialog } from "./SubtasksDialog";
 import { DataTable } from "../../../shared/components/DataTable";
-import { useMyTasksQuery } from "../queries/useMyTasksQuery";
+import { useMyTasksQuery, useRequestTotals } from "../queries/useMyTasksQuery";
 import { cancelTask } from "../api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/authStore";
@@ -138,8 +138,12 @@ function StopTask({ task }: { task: RequestorTaskDto }) {
     <div className="space-y-1">
       <button type="button" disabled={cancel.isPending}
         onClick={() => confirm ? cancel.mutate() : setConfirm(true)}
-        className="inline-flex items-center gap-1.5 text-nowrap rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-800 dark:text-rose-400">
-        <Square className="h-3.5 w-3.5" />
+        className="inline-flex items-center gap-1.5 text-nowrap rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600
+          enabled:hover:border-rose-300 enabled:hover:bg-rose-50 enabled:hover:text-rose-700 disabled:cursor-wait
+          focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600
+          dark:border-rose-800 dark:bg-slate-800 dark:text-rose-400 dark:focus-visible:outline-rose-400
+          dark:enabled:hover:border-rose-600 dark:enabled:hover:bg-rose-950 dark:enabled:hover:text-rose-300">
+        <Square className="h-3.5 w-3.5" aria-hidden />
         {cancel.isPending ? "Stopping…" : confirm ? "Confirm stop" : "Stop task"}
       </button>
       {confirm && !cancel.isPending && <button type="button" onClick={() => setConfirm(false)}
@@ -197,20 +201,22 @@ export const RequestHistoryPanel = () => {
   const [newRequest, setNewRequest] = useState<AdapterRun | "new" | null>(null);
   const [selection, select] = useState<RequestorTaskDto | null>(null);
   const history = useMyTasksQuery();
+  const { data: totals } = useRequestTotals();
   const { data } = history;
   const selected = data?.find(row => row.id === selection?.id) ?? selection;
   const recent = useMemo(() => {
     const rows = data ?? [];
     const cutoff = Date.now() - 86_400_000;
     const day = rows.filter(task => Date.parse(task.createdAt) >= cutoff);
-    const completed = day.filter(task => task.status === "Completed").length;
+    const completed = totals?.completed24h ?? day.filter(task => task.status === "Completed").length;
+    const count = totals?.requested24h ?? day.length;
     return {
-      active: rows.filter(task => !hasFinished(task.status)).length,
-      completed, count: day.length,
-      rate: day.length ? `${Math.round(completed / day.length * 100)}%` : "—",
-      cost: rows.reduce((amount, task) => amount + (task.estimatedCost || 0), 0),
+      active: totals?.active ?? rows.filter(task => !hasFinished(task.status)).length,
+      completed, count,
+      rate: count ? `${Math.round(completed / count * 100)}%` : "—",
+      cost: totals?.chargedUsd ?? rows.reduce((amount, task) => hasFinished(task.status) ? amount + (task.estimatedCost || 0) : amount, 0),
     };
-  }, [data]);
+  }, [data, totals]);
 
   const tableColumns = useMemo(() => [
     {
@@ -224,6 +230,9 @@ export const RequestHistoryPanel = () => {
             {taskLabel(task)}
           </button>
           <CopyableId id={task.id} />
+          {task.viaApi && <span className="text-xs font-medium text-indigo-600 dark:text-indigo-300">
+            API{task.templateVersion ? ` · v${task.templateVersion}` : ""}{task.synthetic ? " · Synthetic" : ""}
+          </span>}
           <time className="text-xs text-slate-500 dark:text-slate-400" dateTime={task.createdAt}
             title={new Date(task.createdAt).toLocaleString()}>{getRelativeTime(task.createdAt)}</time>
         </div>
@@ -278,11 +287,12 @@ export const RequestHistoryPanel = () => {
     },
     {
       key: "cost",
-      header: "Charged",
+      header: "Cost",
       headerClassName: "whitespace-nowrap px-3 py-3",
       cellClassName: "request-cost px-3 py-4 align-top font-semibold text-slate-900 dark:text-slate-100",
       render: (task: RequestorTaskDto) => <>
-        <span className="request-mobile-label">Charged</span>{taskCost(task.estimatedCost)}
+        <span className="request-mobile-label">Cost</span>{taskCost(task.estimatedCost)}
+        {!hasFinished(task.status) && <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">Maximum</span>}
       </>,
     },
     {
@@ -302,19 +312,19 @@ export const RequestHistoryPanel = () => {
           icon={<Loader2 className="h-5 w-5 text-indigo-500" />}
           title="Active requests"
           value={String(recent.active)}
-          helper={history.hasNextPage ? "In loaded requests" : "Waiting or running"}
+          helper={!totals && history.hasNextPage ? "In loaded requests" : "Waiting or running"}
         />
         <SummaryCard
           icon={<CheckCircle2 className="h-5 w-5 text-emerald-500" />}
           title="24h completion rate"
           value={recent.rate}
-          helper={`${recent.completed}/${recent.count} loaded requests completed`}
+          helper={`${recent.completed}/${recent.count} ${totals ? "" : "loaded "}requests completed`}
         />
         <SummaryCard
           icon={<Receipt className="h-5 w-5 text-amber-500" />}
           title="Total charged"
           value={taskCost(recent.cost)}
-          helper={"Settled charges for loaded requests"}
+          helper={totals ? "All settled charges" : "Settled charges for loaded requests"}
         />
       </section>
 

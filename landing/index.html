@@ -1,626 +1,442 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" class="scroll-smooth">
-
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>InfiniteGPU | Distributed inference and training on Windows</title>
-  <meta name="description"
-    content="Run ONNX models, generate text or train an adapter across compatible devices. Share a Windows PC and track completed work." />
-  <meta name="keywords"
-    content="distributed AI inference, AI model training, ONNX inference, LoRA adapters, GPU sharing, CPU compute, Windows" />
-  <meta name="author" content="InfiniteGPU" />
-  <meta property="og:title" content="InfiniteGPU - Distributed inference and training" />
-  <meta property="og:description"
-    content="Run models across compatible devices or share a Windows PC and follow your completed work." />
-  <meta property="og:type" content="website" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="InfiniteGPU - Distributed inference and training" />
-  <meta name="twitter:description"
-    content="Run models across compatible devices or share a Windows PC and follow your completed work." />
-  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-  <link href="/site.css" rel="stylesheet" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>InfiniteGPU | Distributed AI inference for Hugging Face and ONNX</title>
+  <meta name="description" content="Run AI inference on a decentralized network of Windows PCs. Check task prices, try a Hugging Face or ONNX model, or share your CPU and GPU.">
+  <link rel="canonical" href="https://www.infinite-gpu.scalerize.fr/">
+  <meta property="og:url" content="https://www.infinite-gpu.scalerize.fr/">
+  <meta property="og:site_name" content="InfiniteGPU">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="InfiniteGPU | Run one model across many PCs">
+  <meta property="og:description" content="Run AI inference on a decentralized network of Windows PCs. Check task prices, try a Hugging Face or ONNX model, or share your CPU and GPU.">
+  <meta property="og:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="InfiniteGPU | Run one model across many PCs">
+  <meta name="twitter:description" content="Run AI inference on a decentralized network of Windows PCs. Check task prices, try a Hugging Face or ONNX model, or share your CPU and GPU.">
+  <meta name="twitter:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
+  <meta name="twitter:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://www.scalerize.fr/#organization",
+          "name": "Scalerize",
+          "url": "https://www.scalerize.fr/",
+          "email": "hello@scalerize.fr",
+          "logo": "https://www.scalerize.fr/assets/portfolio/logo.svg"
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://www.infinite-gpu.scalerize.fr/#website",
+          "url": "https://www.infinite-gpu.scalerize.fr/",
+          "name": "InfiniteGPU",
+          "inLanguage": "en",
+          "publisher": {
+            "@id": "https://www.scalerize.fr/#organization"
+          }
+        },
+        {
+          "@type": "WebAPI",
+          "@id": "https://www.infinite-gpu.scalerize.fr/#inference-api",
+          "name": "InfiniteGPU public inference API",
+          "documentation": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html",
+          "url": "https://api.infinite-gpu.scalerize.fr/v1",
+          "provider": {
+            "@id": "https://www.scalerize.fr/#organization"
+          }
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://www.infinite-gpu.scalerize.fr/#page",
+          "url": "https://www.infinite-gpu.scalerize.fr/",
+          "name": "InfiniteGPU | Run one model across many PCs",
+          "inLanguage": "en",
+          "description": "Run AI inference on a decentralized network of Windows PCs. Check task prices, try a Hugging Face or ONNX model, or share your CPU and GPU.",
+          "isPartOf": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#website"
+          },
+          "publisher": {
+            "@id": "https://www.scalerize.fr/#organization"
+          },
+          "mainEntity": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#app"
+          },
+          "about": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#inference-api"
+          },
+          "hasPart": {
+            "@id": "https://www.infinite-gpu.scalerize.fr/#billing"
+          }
+        }
+      ]
+    }
+  </script>
+  <meta name="theme-color" content="#020617">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/site.css">
+  <script type="module" src="/playground.js"></script>
 </head>
-
-<body class="bg-slate-950 text-slate-100 antialiased">
-  <div class="relative overflow-hidden">
-    <div class="pointer-events-none absolute inset-0 -z-10">
-      <div
-        class="absolute left-1/2 top-[-30%] h-[36rem] w-[36rem] -translate-x-1/2 rounded-full bg-gradient-to-br from-indigo-500/20 via-purple-500/10 to-transparent blur-[120px]">
-      </div>
-      <div
-        class="absolute left-1/4 bottom-[-20%] h-[30rem] w-[30rem] -translate-x-1/2 rounded-full bg-gradient-to-br from-sky-500/10 via-cyan-500/10 to-transparent blur-[120px]">
-      </div>
-    </div>
-
-    <header class="mx-auto max-w-[90rem] px-5 py-6 sm:px-12 lg:px-20">
-      <nav class="flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-white shadow-card">
-            <img src="/logo-blue.png" alt="InfiniteGPU logo" class="h-8 w-8" />
-          </div>
-          <div>
-            <p class="text-sm font-semibold uppercase tracking-[0.3em] text-brand-200">
-              InfiniteGPU
-            </p>
-            <p class="text-sm text-slate-300">
-              Distributed Compute
-            </p>
-          </div>
-        </div>
-        <div class="hidden items-center gap-4 text-sm font-medium text-slate-200 lg:flex xl:gap-6">
-          <a class="transition hover:text-white" href="#advantages">Advantages</a>
-          <a class="transition hover:text-white" href="#features">Features</a>
-          <a class="transition hover:text-white" href="#providers">Providers</a>
-          <a class="transition hover:text-white" href="#pricing">Pricing</a>
-          <a class="transition hover:text-white" href="/public-inference-api.html">API docs</a>
-        </div>
-        <a class="text-sm font-medium text-brand-100 hover:text-white lg:hidden" href="/public-inference-api.html">API docs</a>
-        <div class="hidden gap-3 md:flex">
-          <a href="#download"
-            class="rounded-full bg-gradient-to-r from-brand-600 via-indigo-600 to-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 transition hover:shadow-indigo-500/40">
-            Download App
-          </a>
-        </div>
-      </nav>
-    </header>
-
-    <section class="px-6 pb-24 sm:px-12 lg:px-20">
-      <div class="mx-auto grid max-w-6xl gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)] items-center">
-        <div class="flex flex-col justify-center gap-8">
-          <p
-            class="inline-flex w-fit max-w-full items-center rounded-full border border-white/10 bg-white/5 px-4 py-1 text-xs font-semibold uppercase tracking-[0.4em] text-brand-100 shadow-card">
-            Distributed AI computing
-          </p>
-          <h1 class="text-4xl font-semibold leading-tight text-white sm:text-5xl lg:text-[3.4rem]">
-            Run AI models across <span class="text-brand-200">multiple devices</span>.
-          </h1>
-          <p class="max-w-xl text-lg text-slate-300">
-            Run an ONNX graph, generate text with the OpenAI SDK or train a LoRA adapter. Follow each device’s work from the Windows app.
-          </p>
-          <div class="flex flex-col gap-4 text-center sm:flex-row">
-            <a href="#download"
-              class="rounded-full bg-white px-7 py-3 text-sm font-semibold text-slate-925 shadow-lg shadow-white/20 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-white/30">
-              Download Desktop App
-            </a>
-            <a href="/public-inference-api.html#completions"
-              class="rounded-full border border-white/15 px-7 py-3 text-sm font-semibold text-slate-100 transition hover:border-white/40 hover:text-white">
-              Explore the API
-            </a>
-          </div>
-
-          <dl class="grid gap-3 sm:grid-cols-3">
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
-              <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Billing
-              </dt>
-              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">Per task</dd>
-              <p class="mt-1 text-xs text-slate-300">Track charges in USD</p>
-            </div>
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
-              <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Models
-              </dt>
-              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">ONNX · LoRA</dd>
-              <p class="mt-1 text-xs text-slate-300">Train and run models</p>
-            </div>
-            <div class="rounded-2xl border border-white/10 bg-gradient-to-b from-white/10 to-white/5 p-4 xl:p-5 shadow-card">
-              <dt class="text-xs font-semibold uppercase tracking-wide text-brand-100">
-                Hardware
-              </dt>
-              <dd class="mt-3 text-lg xl:text-xl font-semibold text-white">CPU · GPU · NPU</dd>
-              <p class="mt-1 text-xs text-slate-300">Verified per device and model</p>
-            </div>
-          </dl>
-        </div>
-
-        <!-- Right side visual -->
-        <section class="grid gap-4 sm:grid-cols-2 lg:ml-6 lg:flex lg:flex-col lg:gap-6" aria-label="Network activity">
-          <!-- Current network snapshot -->
-          <div class="rounded-3xl border border-white/10 bg-gradient-to-br from-purple-900/40 via-slate-900 to-slate-950 p-6 shadow-card">
-            <div class="flex items-center gap-3 mb-4">
-              <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20">
-                <svg class="h-5 w-5 text-purple-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                </svg>
-              </div>
-              <div>
-                <p class="text-sm font-semibold text-white">Connected devices</p>
-                <p class="text-xs text-purple-200">Computers sharing resources</p>
-              </div>
-            </div>
-            <div class="grid grid-cols-1 gap-4">
-              <div class="rounded-xl bg-slate-800/50 p-3 text-center">
-                <p id="devices-count" class="text-2xl font-semibold text-white">Unavailable</p>
-                <p class="text-xs text-slate-400">At the last measurement</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Completed contributions -->
-          <div class="rounded-3xl border border-white/10 bg-gradient-to-br from-cyan-900/40 via-slate-900 to-slate-950 p-6 shadow-card">
-            <div class="flex items-center gap-3 mb-4">
-              <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20">
-                <svg class="h-5 w-5 text-cyan-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-              <div>
-                <p class="text-sm font-semibold text-white">Completed subtasks</p>
-                <p class="text-xs text-cyan-200">Across all devices</p>
-              </div>
-            </div>
-            <div class="grid grid-cols-1 gap-4">
-              <div class="rounded-xl bg-slate-800/50 p-3 text-center">
-                <p id="hour-count" class="text-2xl font-semibold text-white">Unavailable</p>
-                <p class="text-xs text-slate-400">In the last hour</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="rounded-2xl border border-white/10 bg-white/5 p-4 shadow-card sm:col-span-2">
-            <div class="flex items-center justify-between gap-4">
-              <div>
-                <p class="text-sm font-medium text-white">Completed in the last 24 hours</p>
-                <p class="text-xs text-slate-400">One request may run as several subtasks.</p>
-              </div>
-              <p id="day-count" class="text-lg font-semibold text-white">Unavailable</p>
-            </div>
-            <p id="network-measurement" role="status" class="mt-3 text-xs text-slate-300">Network measurements unavailable</p>
-          </div>
-        </section>
-      </div>
-    </section>
+<body class="public">
+<a class="skip" href="#advantages">Skip to content</a>
+<header>
+<nav class="w-head" aria-label="InfiniteGPU website">
+  <a class="button w-brand" href="/" aria-label="InfiniteGPU home">
+    <img src="/logo-blue.svg" width="42" height="23" alt="">
+    InfiniteGPU
+  </a>
+  <div class="w-links">
+    <a class="button" href="#advantages">How it works</a>
+    <a class="button" href="#providers">Providers</a>
+    <a class="button" href="#pricing">Pricing</a>
+    <a class="button" href="/public-inference-api.html">API docs</a>
   </div>
-
-  <main class="space-y-36">
-    <section id="advantages" class="px-6 sm:px-12 lg:px-20">
-      <div class="mx-auto mt-12 max-w-6xl text-center">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-100">
-          Why Choose InfiniteGPU
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white">
-          Choose how your model runs.
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-            Use the desktop app to select a model, define its inputs and choose how to split the work.
-        </p>
-      </div>
-      <div class="mx-auto mt-12 grid max-w-6xl gap-6 sm:grid-cols-1 lg:grid-cols-2">
-        <article
-          class="rounded-3xl border border-white/10 bg-gradient-to-br from-emerald-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-emerald-200">
-            Transparent Pricing
-          </p>
-          <h3 class="mt-4 text-2xl font-semibold text-white">
-            Pay only for what you use
-          </h3>
-          <p class="mt-4 text-sm text-emerald-100">
-              Review each completed contribution in your history. Text generation is charged by compute time across the devices involved.
-          </p>
-          <ul class="mt-6 space-y-3 text-sm text-emerald-100">
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              Charges per completed contribution
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              One task per text generation call
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-              Total charges in USD
-            </li>
-          </ul>
-        </article>
-        <article
-          class="rounded-3xl border border-white/10 bg-gradient-to-br from-purple-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-purple-200">
-            Model inputs
-          </p>
-          <h3 class="mt-4 text-2xl font-semibold text-white">
-            Match the model’s inputs
-          </h3>
-          <p class="mt-4 text-sm text-purple-100">
-            Use named tensor inputs with ONNX or submit a prompt for a supported language model.
-          </p>
-          <ul class="mt-6 space-y-3 text-sm text-purple-100">
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-purple-300"></span>
-              Tensor inputs for ML models
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-purple-300"></span>
-              Images and NumPy files
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-purple-300"></span>
-              Text-based inference
-            </li>
-          </ul>
-        </article>
-        <article
-          class="rounded-3xl border border-white/10 bg-gradient-to-br from-cyan-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-cyan-200">
-            Compute options
-          </p>
-          <h3 class="mt-4 text-2xl font-semibold text-white">
-            Match work to hardware
-          </h3>
-          <p class="mt-4 text-sm text-cyan-100">
-              Choose a CPU, a GPU using DirectML or an NPU with a compatible Windows ML provider for ONNX inference.
-          </p>
-          <ul class="mt-6 space-y-3 text-sm text-cyan-100">
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              GPU support includes compatible AMD cards
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              Measured device performance
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-cyan-300"></span>
-              NPU compatibility checked on the device
-            </li>
-          </ul>
-        </article>
-        <article
-          class="rounded-3xl border border-white/10 bg-gradient-to-br from-indigo-900/40 via-slate-900 to-slate-950 p-6 sm:p-8 shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-indigo-200">
-            Distributed execution
-          </p>
-          <h3 class="mt-4 text-2xl font-semibold text-white">
-            Divide larger workloads
-          </h3>
-          <p class="mt-4 text-sm text-indigo-100">
-              Split a graph into stages or distribute independent batches. Waiting time and speed depend on device availability and network transfers.
-          </p>
-          <ul class="mt-6 space-y-3 text-sm text-indigo-100">
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
-              Memory limits per stage
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
-              Automatic workload distribution
-            </li>
-            <li class="flex items-center gap-3">
-              <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
-              No infrastructure management
-            </li>
-          </ul>
-        </article>
-      </div>
-    </section>
-
-    <section id="features" class="px-6 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-6xl text-center">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-100">
-          What sets InfiniteGPU apart
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white">
-          Follow each request from start to finish.
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-            Inspect execution stages, see updates and retrieve the final output.
-        </p>
-      </div>
-      <div class="mx-auto mt-12 grid max-w-6xl gap-6 sm:grid-cols-2 lg:grid-cols-4">
-        <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-            Inference Workloads
-          </p>
-          <h3 class="mt-4 text-xl font-semibold text-white">
-            Choose the output format
-          </h3>
-          <p class="mt-3 text-sm text-slate-300">
-              Return JSON, download a tensor or use <a class="font-semibold text-brand-100 underline underline-offset-4" href="/public-inference-api.html">the OpenAI SDK with InfiniteGPU</a> for text and chat.
-          </p>
-        </article>
-        <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-              Activity
-          </p>
-          <h3 class="mt-4 text-xl font-semibold text-white">
-            Inspect the timeline
-          </h3>
-          <p class="mt-3 text-sm text-slate-300">
-              Review each subtask’s progress, duration and completion status.
-          </p>
-        </article>
-        <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-            Results
-          </p>
-          <h3 class="mt-4 text-xl font-semibold text-white">
-            Download final outputs
-          </h3>
-          <p class="mt-3 text-sm text-slate-300">
-              Find completed outputs and model checkpoints in your request history.
-          </p>
-        </article>
-        <article class="rounded-3xl border border-white/10 bg-white/5 p-8 text-left shadow-card">
-          <p class="text-xs uppercase tracking-[0.35em] text-slate-400">
-            Training Workloads
-          </p>
-          <h3 class="mt-4 text-xl font-semibold text-white">
-            Distributed model training
-          </h3>
-          <p class="mt-3 text-sm text-slate-300">
-            Train an ONNX model with synchronized updates or fine-tune a supported language model with LoRA.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <section id="providers" class="px-6 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-6xl text-center">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-100">
-          For Compute Providers
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white">
-          Share your PC when it suits you.
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Enable sharing in the Windows app to accept compatible work. Pause sharing from your dashboard.
-        </p>
-      </div>
-      <div
-        class="mx-auto mt-12 max-w-4xl rounded-3xl border border-white/10 bg-gradient-to-br from-indigo-900/60 via-slate-900 to-slate-950 p-6 sm:p-10 shadow-card">
-        <div class="grid gap-6 sm:gap-8 md:grid-cols-2">
-          <div>
-            <h3 class="text-xl font-semibold text-white">
-              Provider Benefits
-            </h3>
-            <ul class="mt-6 space-y-4 text-sm text-indigo-100">
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span>Review <strong class="text-white">earnings</strong> for completed work.</span>
-              </li>
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span>Receive tasks matched to your <strong class="text-white">available resources</strong>.</span>
-              </li>
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-emerald-300"></span>
-                <span>Check <strong class="text-white">performance measurements</strong> on the dashboard.</span>
-              </li>
-            </ul>
-          </div>
-          <div>
-            <h3 class="text-xl font-semibold text-white">
-              Getting Started
-            </h3>
-            <ul class="mt-6 space-y-4 text-sm text-indigo-100">
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span>Install <strong class="text-white">InfiniteGPU for Windows</strong> and sign in.</span>
-              </li>
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span>Choose <strong class="text-white">Share this PC</strong> and confirm in Windows.</span>
-              </li>
-              <li class="flex items-start gap-3">
-                <span class="mt-1 h-2 w-2 flex-shrink-0 rounded-full bg-cyan-300"></span>
-                <span>Follow assignments under <strong class="text-white">Provider Tasks</strong>.</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-        <div class="mt-8 flex justify-center">
-          <a href="#download"
-            class="rounded-full bg-white px-8 py-3 text-sm font-semibold text-slate-925 shadow-lg shadow-white/20 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-white/30">
-            Become a Provider
-          </a>
-        </div>
-      </div>
-    </section>
-
-    <section id="download" class="relative bg-gradient-to-br from-slate-900 via-brand-900 to-indigo-900 py-16 sm:py-20">
-      <!-- Decorative background elements -->
-      <div class="pointer-events-none absolute inset-0 overflow-hidden">
-        <div class="absolute left-1/4 top-0 h-64 w-64 rounded-full bg-brand-500/10 blur-[100px]"></div>
-        <div class="absolute right-1/4 bottom-0 h-64 w-64 rounded-full bg-indigo-500/10 blur-[100px]"></div>
-      </div>
-
-      <div class="relative mx-auto max-w-5xl px-6 sm:px-12 lg:px-20 text-center">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-200">
-          Get Started Now
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white sm:text-4xl">
-          Download InfiniteGPU Desktop App
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-indigo-100">
-          Manage your requests and sharing settings in the Windows app.
-        </p>
-        <div class="mt-10 flex justify-center">
-          <a href="/releases/stable/InfiniteGPU.Desktop-1.1.2.0-x64.msi" aria-describedby="windows-installer-note"
-            class="flex items-center gap-3 rounded-full bg-white px-8 py-4 text-sm font-semibold text-slate-925 shadow-xl shadow-white/30 transition hover:-translate-y-1 hover:shadow-2xl hover:shadow-white/40">
-            <svg class="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
-              <path
-                d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z" />
-            </svg>
-            Download for Windows
-          </a>
-        </div>
-        <p id="windows-installer-note" class="mx-auto mt-4 max-w-xl text-sm text-indigo-100">
-          This installer is unsigned. Windows may show an “Unknown publisher” warning.
-        </p>
-        <div class="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm text-indigo-100">
-          <span class="flex items-center gap-2">
-            <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-              <path fill-rule="evenodd"
-                d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                clip-rule="evenodd" />
-            </svg>
-            Windows 11 x64
-          </span>
-          <span>.NET and Visual C++ included</span>
-          <a class="underline underline-offset-4 hover:text-white" target="_blank" rel="noopener noreferrer"
-            href="https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download">WebView2 Runtime required</a>
-        </div>
-      </div>
-    </section>
-
-    <section id="pricing" class="px-6 sm:px-12 lg:px-20">
-      <div class="mx-auto max-w-6xl rounded-3xl border border-white/10 bg-white/5 p-6 sm:p-10 text-center shadow-card">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-brand-100">
-          Transparent Pricing
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white">
-          Understand the cost of each request.
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-slate-300">
-          Charges depend on the work completed, the resources used and execution time.
-        </p>
-        <div class="mt-12 grid gap-6 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-2 max-w-4xl mx-auto">
-          <div class="rounded-3xl border border-white/10 bg-slate-950/40 p-6 sm:p-8">
-            <p class="text-sm font-semibold uppercase tracking-[0.35em] text-slate-400">
-              Providers
-            </p>
-            <p class="mt-4 text-4xl font-semibold text-white">
-              Earn per task
-            </p>
-            <p class="mt-4 text-sm text-slate-300">
-              A provider earns money when a contribution completes. Availability and workload demand affect earnings.
-            </p>
-            <ul class="mt-6 space-y-2 text-left text-xs text-slate-400">
-              <li class="flex items-center gap-2">
-                <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
-                  <path fill-rule="evenodd"
-                    d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                    clip-rule="evenodd" />
-                </svg>
-                Control when your PC shares resources
-              </li>
-              <li class="flex items-center gap-2">
-                <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
-                  <path fill-rule="evenodd"
-                    d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                    clip-rule="evenodd" />
-                </svg>
-                Review earnings in USD
-              </li>
-            </ul>
-          </div>
-          <div
-            class="rounded-3xl border border-brand-500/40 bg-gradient-to-br from-brand-600 via-indigo-600 to-purple-600 p-[2px] shadow-card">
-            <div class="h-full w-full rounded-[calc(1.5rem-2px)] bg-slate-950/80 px-8 py-10">
-              <p class="text-sm font-semibold uppercase tracking-[0.35em] text-brand-100">
-                Pay-As-You-Go
-              </p>
-              <p class="mt-4 text-4xl font-semibold text-white">
-                Usage-based
-                <span class="block text-sm font-normal text-indigo-200">
-                  Charges by completed subtask
-                </span>
-              </p>
-              <p class="mt-6 text-sm text-indigo-100">
-                One request can use several devices. Review individual charges and the total in your request history.
-              </p>
-              <ul class="mt-6 space-y-2 text-left text-xs text-indigo-200">
-                <li class="flex items-center gap-2">
-                  <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
-                    <path fill-rule="evenodd"
-                      d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                      clip-rule="evenodd" />
-                  </svg>
-                  CPU and compatible GPU execution
-                </li>
-                <li class="flex items-center gap-2">
-                  <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
-                    <path fill-rule="evenodd"
-                      d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                      clip-rule="evenodd" />
-                  </svg>
-                  Per-subtask charges
-                </li>
-                <li class="flex items-center gap-2">
-                  <svg class="h-4 w-4 text-emerald-400" fill="currentColor" viewBox="0 0 20 20">
-                    <path fill-rule="evenodd"
-                      d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                      clip-rule="evenodd" />
-                  </svg>
-                  Payments and earnings history
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="contact" class="px-6 sm:px-12 lg:px-20">
-      <div
-        class="mx-auto max-w-5xl rounded-3xl border border-white/10 bg-gradient-to-br from-slate-900 via-indigo-900 to-indigo-700 p-6 sm:p-10 text-center shadow-card">
-        <p class="text-xs font-semibold uppercase tracking-[0.35em] text-indigo-200">
-          Ready to Scale Your AI?
-        </p>
-        <h2 class="mt-4 text-3xl font-semibold text-white">
-          Get InfiniteGPU updates.
-        </h2>
-        <p class="mx-auto mt-4 max-w-2xl text-base text-indigo-100">
-          Receive news about supported models, training and distributed inference.
-        </p>
-
-        <!-- Subscribe Form -->
-        <div class="mx-auto mt-10 max-w-md">
-          <form id="subscribeForm" class="space-y-4">
-            <div class="flex flex-col sm:flex-row gap-3">
-              <input
-                type="email"
-                id="emailInput"
-                name="email"
-                aria-label="Email for InfiniteGPU updates"
-                autocomplete="email"
-                required
-                placeholder="Enter your email"
-                class="flex-1 rounded-full bg-white/10 border border-white/20 px-6 py-3 text-sm text-white placeholder-indigo-300 focus:border-white/40 focus:outline-none focus:ring-2 focus:ring-white/20 transition"
-              />
-              <button
-                type="submit"
-                class="rounded-full bg-white px-8 py-3 text-sm font-semibold text-slate-925 shadow-lg shadow-white/40 transition hover:-translate-y-0.5 hover:shadow-xl whitespace-nowrap"
-              >
-                Subscribe
-              </button>
-            </div>
-            <div id="subscribeMessage" role="status" class="hidden rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-left text-sm text-emerald-100">
-              <span class="flex items-start gap-2.5">
-                <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                You’re subscribed to InfiniteGPU updates.
-              </span>
-            </div>
-            <div id="subscribeError" role="alert" class="hidden rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-left text-sm text-rose-100">
-              <span class="flex items-start gap-2.5">
-                <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.1" stroke-linecap="round"/></svg>
-                We couldn’t subscribe this email. Please try again.
-              </span>
-            </div>
-          </form>
-        </div>
-
-      </div>
-    </section>
-  </main>
-
-  <footer class="px-6 pb-12 pt-24 sm:px-12 lg:px-20">
-    <div
-      class="mx-auto flex max-w-6xl flex-col gap-8 border-t border-white/10 pt-10 text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between">
-      <p>&copy; <span id="year"></span> InfiniteGPU. All rights reserved.</p>
-      <div class="flex flex-wrap gap-6">
-        <a class="transition hover:text-white" href="#features">Platform</a>
-        <a class="transition hover:text-white" href="#pricing">Pricing</a>
-        <a class="transition hover:text-white" href="mailto:hello@scalerize.fr">Contact</a>
-        <a class="transition hover:text-white" href="/public-inference-api.html">API docs</a>
-      </div>
+</nav>
+</header>
+<main>
+<div class="w-hero" id="w-hero">
+  <div class="w-lead">
+    <h1 id="w-title">Run one model across many PCs.</h1>
+    <p id="w-pitch">Send a batch of images to InfiniteGPU. Each PC runs a group of layers, then passes its output to the next.</p>
+    <div class="w-flex w-actions">
+      <a class="button w-primary" href="#download">
+        <svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zM10 0h8v8h-8zM0 10h8v8H0zM10 10h8v8h-8z"/></svg>
+        <span id="w-appname">Get the Windows app</span>
+      </a>
+      <a class="button w-line" href="#api">Try the API</a>
     </div>
-  </footer>
+  </div>
+  <figure class="w-picture" aria-label="Model layers assigned to each PC">
+    <div class="w-canvas">
+      <svg viewBox="0 0 440 302" aria-hidden="true" fill="none">
+        <defs>
+          <linearGradient id="w-top" x1="0%" y1="0%" x2="95%" y2="100%"><stop stop-color="#293b88"/><stop offset=".46" stop-color="#132456"/><stop offset="1" stop-color="#213e85"/></linearGradient>
+          <linearGradient id="w-edge" x1="0%" y1="0%" x2="100%" y2="0%"><stop stop-color="#5156d2"/><stop offset=".52" stop-color="#274ec2"/><stop offset="1" stop-color="#206fbd"/></linearGradient>
+          <linearGradient id="w-hi" x1="0%" y1="0%" x2="100%" y2="0%"><stop stop-color="#b2a1ff"/><stop offset=".5" stop-color="#749dff"/><stop offset="1" stop-color="#7cf6ff"/></linearGradient>
+          <radialGradient id="w-aura"><stop stop-color="#548aff" stop-opacity=".8"/><stop offset="1" stop-color="#254afe" stop-opacity="0"/></radialGradient>
+          <pattern id="w-pixels" width="22" height="10" patternUnits="userSpaceOnUse"><path d="M0 0 22 10 M0 10 22 0" stroke="#93adff" stroke-opacity=".33" stroke-width=".58"/></pattern>
+          <pattern id="w-solder" width="21" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".75" fill="#7097ee" opacity=".58"/></pattern>
+          <g id="w-die">
+            <path d="M-101 0 0 46 101 0V6L0 52-101 6Z" fill="url(#w-edge)" stroke="url(#w-hi)" stroke-width=".9"/>
+            <path d="M-101 0 0-46 101 0 0 46Z" fill="url(#w-top)" stroke="url(#w-hi)" stroke-width="1.3"/>
+          </g>
+          <g id="w-slab">
+            <ellipse rx="158" ry="62" fill="url(#w-aura)"/>
+            <use href="#w-die" y="15"/><use href="#w-die" y="7.5"/><use href="#w-die"/>
+            <path d="M-99 0 0-45 99 0 0 45Z" fill="url(#w-pixels)"/>
+            <path d="M-57 0 0-26 57 0 0 26Z" fill="#0b194e" stroke="#788fe2" stroke-width="1.1"/>
+            <path d="M-44 0 0-20 44 0 0 20Z" fill="url(#w-edge)" stroke="url(#w-hi)"/>
+            <path d="M-28 0 0-13 28 0 0 13Z" stroke="#9ce1ff" stroke-width=".9"/>
+            <path d="M-17 0 0-8 17 0 0 8Z" fill="#aecbff"/>
+            <path d="M-48-15-62-8-44 0 M-42-18-53-13 M35 21 59 10 54 7M44 21 67 11 M-46 13-65 4 M44-22 75-8" stroke="#a9c5ff" stroke-width=".9"/>
+            <path d="M-95 11-71 22 M-86 23-61 34 M85 16 69 23 M78 27 57 36" stroke="#8afff4" stroke-width="1.6"/>
+          </g>
+        </defs>
+        <rect x="7" y="11" width="426" height="273" rx="22" fill="url(#w-solder)" opacity=".62"/>
+        <g class="w-boards">
+          <path d="M11 54H60L102 75H155M1 62H60L98 81H130 M23 82H45L89 103H170M350 7 284 37 M382 7 301 44M411 8 314 52M100 6 169 38M76 4 160 42"/>
+          <path d="M416 105H392L330 136H288 M438 112H392L334 141H269M260 156H343L390 133H422M265 174H362L410 152H428 M288 182H366L404 164H431"/>
+          <path d="M0 226H52L132 187H175 M8 234H60L136 196H170M18 248H72L135 217H155M60 284 150 243 M77 287 168 245"/>
+          <path d="M262 278 304 297M272 270 325 294 M274 257 361 296 M295 255 355 282H402M287 245 351 274H412"/>
+        </g>
+        <g fill="#88a8ef"><circle cx="11" cy="54" r="2"/><circle cx="23" cy="82" r="2"/><circle cx="416" cy="105" r="2"/><circle cx="422" cy="133" r="2"/><circle cx="8" cy="234" r="2"/><circle cx="18" cy="248" r="2"/><circle cx="402" cy="282" r="2"/></g>
+        <g stroke-dasharray="3 4" stroke="#80cfff" stroke-width="1.2" opacity=".7"><path d="M119 60V236M321 60V236M164 44V230 M276 44V230"/></g>
+        <g class="w-chip" data-slab="c" transform="translate(220 228)">
+          <use href="#w-slab"/>
+          <path class="w-ring" d="M-110 0 0-50 110 0 0 50Z" stroke="#76ecff" stroke-width="2"/>
+          <path d="M101 6H122" stroke="#75f1ff" stroke-width="1.5"/><circle cx="101" cy="6" r="3" fill="#aef6ff"/>
+        </g>
+        <g class="w-chip" data-slab="b" data-on="true" transform="translate(220 142)">
+          <use href="#w-slab"/>
+          <path class="w-ring" d="M-110 0 0-50 110 0 0 50Z" stroke="#76ecff" stroke-width="2"/>
+          <path d="M-101 6H-125" stroke="#75f1ff" stroke-width="1.5"/><circle cx="-101" cy="6" r="3" fill="#aef6ff"/>
+        </g>
+        <g class="w-chip" data-slab="a" transform="translate(220 56)">
+          <use href="#w-slab"/>
+          <path class="w-ring" d="M-110 0 0-50 110 0 0 50Z" stroke="#76ecff" stroke-width="2"/>
+          <path d="M101 4H122" stroke="#75f1ff" stroke-width="1.5"/><circle cx="101" cy="4" r="3" fill="#aef6ff"/>
+        </g>
+      </svg>
+      <button class="w-pick" data-pc="a" aria-pressed="false"><strong>PC A</strong><small>Layers 1–8</small></button>
+      <button class="w-pick" data-pc="b" aria-pressed="true"><strong>PC B</strong><small>Layers 9–20</small></button>
+      <button class="w-pick" data-pc="c" aria-pressed="false"><strong>PC C</strong><small>Layers 21–32</small></button>
+    </div>
+  </figure>
+</div>
 
-  <script>
+<section class="band pair" id="pricing" aria-labelledby="price-title">
+  <div>
+    <h2 id="price-title">Pay for inference by the task.</h2>
+    <p>A lower-end PC on the network can bring your price down when it uses less billable memory. Taking longer to finish the same work won’t increase your bill.</p>
+    <p>There’s no hourly cloud rental. Model uploads, queue time and result downloads are free.</p>
+    <a class="text-link" href="#billing">How billing works →</a>
+  </div>
+  <div>
+    <dl class="rates">
+      <div><dt>1M input tokens</dt><dd id="input-price">—</dd></div>
+      <div><dt>1M output tokens</dt><dd id="output-price">—</dd></div>
+      <div><dt>1,000 CPU items</dt><dd id="cpu-price">—</dd></div>
+      <div><dt>1,000 GPU items</dt><dd id="gpu-price">—</dd></div>
+    </dl>
+    <p class="w-small" id="rates-status" role="status">Rates unavailable. Check your quote before running a task.</p>
+  </div>
+</section>
+<section class="band" id="advantages" aria-labelledby="work-title">
+  <h2 id="work-title">How distributed AI inference works</h2>
+  <div class="steps" id="features">
+    <article>
+      <h3>Choose your model</h3>
+      <p>Upload an ONNX graph or choose a supported Hugging Face repository. Send tensors, text, images or audio according to the model’s inputs.</p>
+    </article>
+    <article>
+      <h3>Split the work</h3>
+      <p>Compatible PCs can process a batch in parallel or pass intermediate results between groups of layers. Each subtask runs on one PC.</p>
+    </article>
+    <article>
+      <h3>Collect the results</h3>
+      <p>Follow each PC in the Windows app. Retrieve the outputs in order, or publish a request template to repeat the workflow through the API.</p>
+    </article>
+  </div>
+</section>
+
+<section class="w-api" id="api" aria-labelledby="w-apihead">
+  <div class="w-pair">
+    <h2 id="w-apihead">Public inference API</h2>
+    <div class="w-flex w-call"><em id="w-verb">POST</em><code id="w-route">/v1/completions</code></div>
+  </div>
+  <div id="playground">
+    <p>Use cURL, Python or .NET to run Hugging Face and ONNX models. Enable JavaScript for the interactive examples.</p>
+  </div>
+  <div class="w-pair w-small">
+    <span>Only send inputs you can share with other PCs. <a href="/public-inference-api.html#privacy">Data and privacy</a></span>
+    <a href="/public-inference-api.html#authentication">API keys and documentation →</a>
+  </div>
+</section>
+
+<section class="band pair" id="providers" aria-labelledby="providers-title">
+  <div>
+    <h2 id="providers-title">Earn credits by sharing your PC.</h2>
+    <p>Choose your memory and disk limits. InfiniteGPU matches work to your available CPU, GPU or compatible NPU. Earnings depend on demand and the work your PC completes.</p>
+    <p id="payout-status">Check payout availability in the app before you share.</p>
+    <p>Sharing resumes when you reopen the app. Turn it off or adjust limits in Settings.</p>
+    <a class="text-link" href="#download">Start sharing on Windows →</a>
+  </div>
+  <section class="network" aria-label="Network activity">
+    <h3>Network activity</h3>
+    <dl>
+      <div><dt>Connected PCs</dt><dd id="devices-count">Unavailable</dd></div>
+      <div><dt>Completed subtasks · 1 hour</dt><dd id="hour-count">Unavailable</dd></div>
+      <div><dt>Completed subtasks · 24 hours</dt><dd id="day-count">Unavailable</dd></div>
+    </dl>
+    <p class="w-small" id="network-measurement" role="status">Network measurements unavailable</p>
+  </section>
+</section>
+<section class="band pair" id="download" aria-labelledby="download-title" itemscope itemtype="https://schema.org/SoftwareApplication" itemid="https://www.infinite-gpu.scalerize.fr/#app">
+  <link itemprop="url" href="https://www.infinite-gpu.scalerize.fr/">
+  <link itemprop="publisher" href="https://www.scalerize.fr/#organization">
+  <link itemprop="image" href="/infinitegpu.png">
+  <meta itemprop="applicationCategory" content="DeveloperApplication">
+  <div>
+    <h2 id="download-title"><span itemprop="name">InfiniteGPU</span> for Windows</h2>
+    <p itemprop="description">Run inference, train an ONNX model, fine-tune a supported language model with LoRA or manage your provider earnings.</p>
+    <p class="w-small"><span itemprop="operatingSystem">Windows 11 x64</span> · Version <span itemprop="softwareVersion">1.2.2.0</span><br>.NET and Visual C++ included</p>
+  </div>
+  <div>
+    <a class="button w-primary" itemprop="downloadUrl" href="/releases/stable/InfiniteGPU.Desktop-1.2.2.0-x64.msi" aria-describedby="windows-installer-note">
+      <svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zM10 0h8v8h-8zM0 10h8v8H0zM10 10h8v8h-8z"/></svg>
+      Download for Windows
+    </a>
+    <p class="w-small" id="windows-installer-note">The MSI is unsigned. Windows may show an “Unknown publisher” warning.<br>
+      <a href="/releases/stable/release.json">Release manifest</a> · <a href="/releases/stable/release.json.sig">Signature</a>
+    </p>
+  </div>
+</section>
+<section class="band pair" id="billing" aria-labelledby="billing-title" itemscope itemtype="https://schema.org/FAQPage" itemid="https://www.infinite-gpu.scalerize.fr/#billing">
+  <div>
+    <h2 id="billing-title" itemprop="name">Frequently asked questions</h2>
+    <p>Explore distributed inference, cloud GPU costs and sharing your PC.</p>
+    <a class="text-link" href="/public-inference-api.html">Read the API guide →</a>
+  </div>
+  <div class="faq">
+    <details open id="faq-price" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">What determines the price of an inference request?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>Text generation uses input and output tokens. For other tasks, an item can be an image, an audio clip or a set of tensors. Each quote accounts for the compute profile and memory. A slower PC cannot raise your bill simply by taking longer.</p>
+          <p>Set a cost limit before starting. Check the final amount in Requests or fetch the <a href="/public-inference-api.html#poll-result">run receipt</a>.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-decentralized-computing" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">How does decentralized computing work for AI inference?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>People share spare processing power from their PCs. InfiniteGPU matches your request with compatible machines, then collects their results. PCs can process different images in a batch or run successive groups of layers for a supported model. <a href="#advantages">See how work is distributed</a>.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-cloud-gpu" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">How does the cost compare with renting a cloud GPU?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>With an hourly cloud instance, you pay for the time you keep the machine running. InfiniteGPU quotes the task itself. Uploads, queue time and result downloads are free. To compare costs, use the same model, batch size and output length, then compare your <a href="#pricing">task price</a> with the cost of running that batch on the cloud GPU.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-first-run" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">How do I run a model without writing code?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>Open the <a href="#download">Windows app</a>, create an inference request and choose an ONNX file or a Hugging Face repository. Fill in the model’s inputs, review the estimated cost and start the run. You can follow each PC and retrieve the outputs in Requests.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-local-hardware" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">Do I need a dedicated GPU on my own PC?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>No. You can send work through the app or the API and let other PCs run it. The model still needs a compatible provider with enough shared memory. Some large models need all their weights to fit on one PC.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-compatible-models" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">Which Hugging Face models and ONNX files can I use?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>You can try text generation, image captioning, speech recognition and text-to-audio models. Use the <a href="/public-inference-api.html#submit-inference">model inspector</a> to check a public Hugging Face repository and its inputs. ONNX inference can use a CPU, a DirectML GPU or a supported Windows ML NPU.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-repeat-inference" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">Can I call the same model from Python, cURL or .NET?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>Yes. Publish a <a href="/public-inference-api.html#templates">request template</a> and link it to an API key. Send new inputs to create a fresh task each time. For a batch, send several examples together and read the results in input order. You can try the <a href="#api">interactive examples</a> without a key.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-sharing" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">How do I share my GPU or CPU when my PC is idle?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p>Choose your RAM and disk limits before you start sharing. You can pause sharing or change the limits in Settings. <a href="#providers">Provider earnings</a> depend on the work that your PC completes. A faster machine can earn more for the same work.</p>
+        </div>
+      </div>
+    </details>
+    <details id="faq-privacy" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
+      <summary itemprop="name">Who can see my model and inputs?</summary>
+      <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
+        <div itemprop="text">
+          <p><strong>Advanced privacy controls are built in.</strong> Only the PCs assigned to your task receive short-lived links to the files they need. Windows AppContainers isolate ONNX and Hugging Face pipeline workers and restrict their access to files.</p>
+          <p>Your API key stays outside the compute worker. <a href="/public-inference-api.html#privacy">See how we protect your inputs</a>.</p>
+        </div>
+      </div>
+    </details>
+  </div>
+</section>
+<section class="band pair" id="contact" aria-labelledby="contact-title">
+  <div>
+    <h2 id="contact-title">Get InfiniteGPU updates.</h2>
+    <p>Get news about new models, training and distributed inference.</p>
+  </div>
+  <form id="subscribeForm" method="post" class="space-y-4">
+    <div class="w-flex">
+      <input
+        type="email"
+        id="emailInput"
+        aria-label="Email for InfiniteGPU updates"
+        autocomplete="email"
+        maxlength="254"
+        disabled
+        required
+        placeholder="Enter your email"
+        class="email"
+      />
+      <button
+        type="submit"
+        class="w-primary"
+        disabled
+      >
+        Subscribe
+      </button>
+    </div>
+    <noscript><p>Enable JavaScript to sign up for InfiniteGPU updates.</p></noscript>
+    <div id="subscribeMessage" role="status" class="hidden rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-left text-sm text-emerald-100">
+      <span class="flex items-start gap-2.5">
+        <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Thanks for signing up for InfiniteGPU updates.
+      </span>
+    </div>
+    <div id="subscribeError" role="alert" class="hidden rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-left text-sm text-rose-100">
+      <span class="flex items-start gap-2.5">
+        <svg aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.1" stroke-linecap="round"/></svg>
+        <span id="subscribeErrorText"></span>
+      </span>
+    </div>
+  </form>
+</section>
+</main>
+<footer class="w-pair">
+  <span>© <span id="year"></span> InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
+  <nav class="w-flex" aria-label="Footer">
+    <a href="#features">Platform</a>
+    <a href="#pricing">Pricing</a>
+    <a href="#billing">FAQ</a>
+    <a href="/public-inference-api.html#privacy">Privacy</a>
+    <a href="mailto:hello@scalerize.fr">Contact</a>
+    <a href="/public-inference-api.html">API docs</a>
+  </nav>
+</footer>
+<script>
     document.getElementById("year").textContent = new Date().getFullYear();
 
-    // One cached public snapshot. The landing page never sends user credentials.
+    for (const pick of document.querySelectorAll("[data-pc]")) {
+      pick.addEventListener("click", () => {
+        for (const button of document.querySelectorAll("[data-pc]"))
+          button.setAttribute("aria-pressed", String(button === pick));
+        for (const chip of document.querySelectorAll("[data-slab]"))
+          chip.dataset.on = String(chip.dataset.slab === pick.dataset.pc);
+      });
+    }
+
+    async function readRates() {
+      try {
+        const response = await fetch("https://api.infinite-gpu.scalerize.fr/api/pricing", {
+          credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) return;
+        const rates = await response.json();
+        const prices = [
+          ["input-price", rates.inputPerMillion], ["output-price", rates.outputPerMillion],
+          ["cpu-price", rates.cpuPerThousand], ["gpu-price", rates.gpuPerThousand]
+        ];
+        if (typeof rates.version !== "string" ||
+          !prices.every(([, value]) => /^\d+(\.\d{1,12})?$/.test(value) && Number.isFinite(+value) && +value > 0)) return;
+        const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 12 });
+        for (const [id, value] of prices) document.getElementById(id).textContent = usd.format(+value);
+        document.getElementById("rates-status").textContent =
+          "USD · Reference workloads · Rate card " + rates.version + ". Check the quote for your model.";
+        if (rates.payoutMode === "test")
+          document.getElementById("payout-status").textContent = "Payments are in test mode. Test credits have no cash value.";
+        if (rates.payoutMode === "live") {
+          document.getElementById("providers-title").textContent = "Earn money by sharing your PC.";
+          document.getElementById("payout-status").textContent = "Withdraw eligible earnings from your wallet.";
+        }
+      } catch {
+        // Unavailable rates must never be shown as free or replaced with stale amounts.
+      }
+    }
+
+    void readRates();
+
+    // Public measurements never use credentials from the inference playground.
     async function readNetworkStats() {
       const status = document.getElementById("network-measurement");
       const controller = new AbortController();
@@ -653,56 +469,79 @@
 
     void readNetworkStats();
 
-    // Subscribe form handler
-    document.getElementById("subscribeForm").addEventListener("submit", async function(e) {
-      e.preventDefault();
+    const subscribeForm = document.getElementById("subscribeForm");
+    const emailInput = document.getElementById("emailInput");
+    const submitButton = subscribeForm.querySelector('button[type="submit"]');
+    const successMessage = document.getElementById("subscribeMessage");
+    const errorMessage = document.getElementById("subscribeError");
 
-      const emailInput = document.getElementById("emailInput");
-      const submitButton = this.querySelector('button[type="submit"]');
-      const successMessage = document.getElementById("subscribeMessage");
-      const errorMessage = document.getElementById("subscribeError");
-
-      if (submitButton.disabled) return;
+    function clearSubscriptionFeedback() {
       successMessage.classList.add("hidden");
       errorMessage.classList.add("hidden");
+      emailInput.removeAttribute("aria-invalid");
+    }
 
-      // Disable button during submission
+    function showSubscriptionError(status) {
+      let message = "We couldn’t complete your signup. Please try again later.";
+      if (status === 400) {
+        message = "Check your email address and try again.";
+        emailInput.setAttribute("aria-invalid", "true");
+      } else if (status === 429) {
+        message = "Too many attempts. Please wait a few minutes before trying again.";
+      } else if (status === 503) {
+        message = "Signups are temporarily unavailable. Please try again later.";
+      }
+      document.getElementById("subscribeErrorText").textContent = message;
+      errorMessage.classList.remove("hidden");
+    }
+
+    emailInput.addEventListener("input", clearSubscriptionFeedback);
+    subscribeForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submitButton.disabled) return;
+      clearSubscriptionFeedback();
+      const email = emailInput.value.trim();
+      if (!emailInput.checkValidity() || email.length > emailInput.maxLength) {
+        showSubscriptionError(400);
+        return;
+      }
+
+      subscribeForm.setAttribute("aria-busy", "true");
       submitButton.disabled = true;
       emailInput.readOnly = true;
-      submitButton.textContent = "Subscribing...";
+      submitButton.textContent = "Subscribing…";
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
 
       try {
-        const response = await fetch("https://www.scalerize.fr/webhook/4a16a7cc-7700-4c7b-9e06-d9dd566439c2", {
+        const response = await fetch("https://api.infinite-gpu.scalerize.fr/api/newsletter/subscribe", {
           method: "POST",
           credentials: "omit",
           referrerPolicy: "no-referrer",
           redirect: "error",
           signal: controller.signal,
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            email: emailInput.value
-          })
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email })
         });
 
-        if (response.ok) {
+        if (response.status === 204) {
           successMessage.classList.remove("hidden");
           emailInput.value = "";
         } else {
-          errorMessage.classList.remove("hidden");
+          showSubscriptionError(response.status);
         }
       } catch {
-        errorMessage.classList.remove("hidden");
+        showSubscriptionError();
       } finally {
         clearTimeout(timer);
         emailInput.readOnly = false;
         submitButton.disabled = false;
         submitButton.textContent = "Subscribe";
+        subscribeForm.removeAttribute("aria-busy");
       }
     });
+    emailInput.disabled = false;
+    submitButton.disabled = false;
   </script>
 
 </body>

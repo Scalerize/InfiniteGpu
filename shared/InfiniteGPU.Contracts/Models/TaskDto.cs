@@ -26,6 +26,11 @@ public class TaskDto
 
     public decimal EstimatedCost { get; set; }
 
+    public Guid? TemplateId { get; set; }
+    public int? TemplateVersion { get; set; }
+    public bool Synthetic { get; set; }
+    public bool ViaApi { get; set; }
+
     public decimal CompletionPercent { get; set; }
 
     public bool FillBindingsViaApi { get; set; }

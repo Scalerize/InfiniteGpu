@@ -4,17 +4,37 @@ using System.Text.Json;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
+using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 using InfiniteGPU.Backend.Features.OpenAI.Infrastructure;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Transport;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Routing;
 
 namespace InfiniteGPU.ExecutionTests;
 
 internal sealed partial class BrokerScenarios
 {
+    private static void CompletionFields(JsonElement item, params string[] expected)
+    {
+        Require(item.ValueKind == JsonValueKind.Object && item.EnumerateObject().Select(p => p.Name).SequenceEqual(expected),
+            $"Expected exactly these completion fields: {string.Join(", ", expected)}");
+    }
+
     private async Task GuardCasesAsync(WebApplication app, HttpClient http)
     {
+        var submissions = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText is TextRoute or ChatRoute).ToArray();
+        Require(submissions.Length == 2);
+        foreach (var endpoint in submissions)
+        {
+            var outputs = endpoint.Metadata.GetOrderedMetadata<IProducesResponseTypeMetadata>();
+            Require(outputs.Any(r => r.StatusCode == 200 && r.Type == typeof(CompletionResponseDto)) &&
+                outputs.Any(r => r.StatusCode == 200 && r.ContentTypes.Contains("text/event-stream")) &&
+                outputs.Any(r => r.StatusCode == 202 && r.Type == typeof(PendingCompletionDto)) &&
+                outputs.Any(r => r.StatusCode == 402 && r.Type == typeof(CompletionProblem)));
+        }
         const string models = "/v1/models";
         var token = app.Services.GetRequiredService<JwtService>().GenerateJwtToken(ApiOwner, ApiOwner, null, "synthetic");
         foreach (var key in new[] { "", _key.ToUpperInvariant(), token })
@@ -22,13 +42,21 @@ internal sealed partial class BrokerScenarios
         await ErrorAsync(http, models, HttpStatusCode.Unauthorized, key: "", legacy: true);
         await ErrorAsync(http, models, HttpStatusCode.Unauthorized, legacy: true);
         using var list = await ApiAsync(http, models);
-        var available = (await JsonAsync(list)).GetProperty("data");
+        var catalog = await JsonAsync(list);
+        CompletionFields(catalog, "object", "data");
+        Require(catalog.GetProperty("object").GetString() == "list");
+        var available = catalog.GetProperty("data");
         Require(available.GetArrayLength() == 7 && available.EnumerateArray().Count(m =>
             m.GetProperty("capabilities").GetProperty("chat_completions").GetBoolean()) == 4);
         foreach (var separator in new[] { "/", "%2F", "%2f" })
         {
             using var one = await ApiAsync(http, models + "/" + Model.Replace("/", separator, StringComparison.Ordinal));
-            Require((await JsonAsync(one)).GetProperty("id").GetString() == Model);
+            var descriptor = await JsonAsync(one);
+            CompletionFields(descriptor, "id", "object", "created", "owned_by", "capabilities");
+            CompletionFields(descriptor.GetProperty("capabilities"), "completions", "chat_completions");
+            Require(descriptor.GetProperty("id").GetString() == Model &&
+                descriptor.GetProperty("owned_by").GetString() == "HuggingFaceTB" &&
+                descriptor.GetProperty("object").GetString() == "model" && JsonElement.DeepEquals(descriptor, available[0]));
         }
         foreach (var invalid in new[]
         {
@@ -48,6 +76,11 @@ internal sealed partial class BrokerScenarios
             new { model = Model, prompt = "a", temperature = 0.1 },
             new { model = Model, prompt = "a", n = 2 },
             new { model = Model, prompt = "a", top_p = 0.9 },
+            new { model = Model, prompt = "a", max_cost_usd = 0 },
+            new { model = Model, prompt = "a", max_cost_usd = -1 },
+            new { model = Model, prompt = "a", max_cost_usd = 100000.01m },
+            new { model = Model, prompt = "a", max_cost_usd = "0.01" },
+            """{"model":"HuggingFaceTB/SmolLM2-135M","prompt":"a","max_cost_usd":0.1,"max_cost_usd":1}""",
             new { model = Model, prompt = "a", seed = 12 },
             new { model = Model, prompt = "a", max_tokens = 1, max_completion_tokens = 2 },
             new { model = Model, prompt = "a", stop = "" },
@@ -94,12 +127,14 @@ internal sealed partial class BrokerScenarios
         int usage = 0;
         while (await EventAsync(reader) is { } item)
         {
+            CompletionFields(item, "id", "object", "created", "model", "choices", "usage");
             Require(item.GetProperty("object").GetString() == (chat ? "chat.completion.chunk" : "text_completion"));
             var choices = item.GetProperty("choices");
             Require(usage == 0);
             if (choices.GetArrayLength() == 0)
             {
                 var stats = item.GetProperty("usage");
+                CompletionFields(stats, "prompt_tokens", "completion_tokens", "total_tokens");
                 Require(stats.GetProperty("prompt_tokens").GetInt32() == prompt &&
                     stats.GetProperty("completion_tokens").GetInt32() == generated &&
                     stats.GetProperty("total_tokens").GetInt32() == prompt + generated);
@@ -108,6 +143,8 @@ internal sealed partial class BrokerScenarios
             }
             Require(item.GetProperty("usage").ValueKind == JsonValueKind.Null && choices.GetArrayLength() == 1);
             var choice = choices[0];
+            CompletionFields(choice, "index", chat ? "delta" : "text", "logprobs", "finish_reason");
+            Require(choice.GetProperty("logprobs").ValueKind == JsonValueKind.Null);
             int i = choice.GetProperty("index").GetInt32();
             Require(reasons[i] == null);
             if (chat)
@@ -122,11 +159,12 @@ internal sealed partial class BrokerScenarios
         return (output.Select(b => b.ToString()).ToArray(), reasons);
     }
 
-    private static object ApiBody(bool stream = false, int workers = 2, string prompt = "private synthetic text") =>
+    private static object ApiBody(bool stream = false, int workers = 2, string prompt = "private synthetic text",
+        decimal? maxCost = null) =>
         new
         {
             model = Model, prompt, max_tokens = 1, temperature = 0, worker_count = workers, stop = new[] { "[END]", "\n" },
-            stream, stream_options = stream ? new { include_usage = true } : null
+            stream, stream_options = stream ? new { include_usage = true } : null, max_cost_usd = maxCost
         };
 
     private async Task DetachedLimitAsync(WebApplication app, HttpClient http)
@@ -146,10 +184,10 @@ internal sealed partial class BrokerScenarios
             // Drop this retry while the shared admission is still running. Once accepted
             // as detached, the original task must survive an abandoned client retry.
             var input = CompletionInput.Parse(Present(JsonSerializer.SerializeToElement(ApiBody(workers: 1))
-                .Deserialize<CompletionBody>(CompletionBody.Json)), ApiOwner, "limit-0", false, true,
+                .Deserialize<CompletionBody>(CompletionBody.Json)), _primary, "limit-0", false, true,
                 app.Services.GetRequiredService<IOptions<LanguageOptions>>().Value);
             var feed = app.Services.GetRequiredService<CompletionFeed>();
-            await feed.Listen(input, ApiOwner).DisposeAsync();
+            await feed.Listen(input).DisposeAsync();
             using var running = await ApiAsync(http, Present(replayed.Headers.Location).OriginalString);
             Require(running.StatusCode == HttpStatusCode.Accepted);
 
@@ -167,7 +205,7 @@ internal sealed partial class BrokerScenarios
             }
 
             var fresh = input with { Command = input.Command with { TaskId = Guid.NewGuid() } };
-            var abandoned = feed.Listen(fresh, ApiOwner);
+            var abandoned = feed.Listen(fresh);
             await abandoned.DisposeAsync();
             var admission = await abandoned.Admission;
             Require(!admission.PreviouslyDetached);
@@ -184,15 +222,16 @@ internal sealed partial class BrokerScenarios
         const string key = "simultaneous-text";
         database.Sql.Reset();
         var responses = await Task.WhenAll(Enumerable.Range(0, 4)
-            .Select(_ => ApiAsync(http, TextRoute, ApiBody(true), replay: key, headers: true)));
+            .Select(_ => ApiAsync(http, TextRoute, ApiBody(true, maxCost: .01m), replay: key, headers: true)));
         try
         {
             Require(responses.All(r => r.IsSuccessStatusCode && r.Content.Headers.ContentType?.MediaType == "text/event-stream"));
             var location = Present(responses[0].Headers.Location).OriginalString;
             Require(responses.All(r => r.Headers.Location?.OriginalString == location));
-            var normal = ApiAsync(http, TextRoute, ApiBody(), replay: key);
+            var normal = ApiAsync(http, TextRoute, ApiBody(maxCost: .010m), replay: key);
             await ErrorAsync(http, TextRoute, HttpStatusCode.Conflict,
-                ApiBody(prompt: "different"), replay: key);
+                ApiBody(prompt: "different", maxCost: .01m), replay: key);
+            await ErrorAsync(http, TextRoute, HttpStatusCode.Conflict, ApiBody(maxCost: .02m), replay: key);
             using var pending = await ApiAsync(http, location);
             Require((await JsonAsync(pending, HttpStatusCode.Accepted)).GetProperty("status").GetString() == "queued");
             await ErrorAsync(http, location, HttpStatusCode.NotFound, key: _other);
@@ -222,19 +261,29 @@ internal sealed partial class BrokerScenarios
 
             using var result = await normal;
             var expected = await JsonAsync(result);
+            CompletionFields(expected, "id", "object", "created", "model", "choices", "usage");
+            CompletionFields(expected.GetProperty("choices")[0], "index", "text", "logprobs", "finish_reason");
+            Require(expected.GetProperty("choices")[0].GetProperty("logprobs").ValueKind == JsonValueKind.Null);
             Require(expected.GetProperty("choices")[0].GetProperty("text").GetString() == "synthetic");
             Require(expected.GetProperty("usage").GetProperty("total_tokens").GetInt32() == 2);
-            using var replayed = await ApiAsync(http, TextRoute, ApiBody(), replay: key);
+            database.Sql.Reset();
+            using var replayed = await ApiAsync(http, TextRoute, ApiBody(maxCost: .01m), replay: key);
             Require(JsonElement.DeepEquals(expected, await JsonAsync(replayed)));
+            Require(database.Sql.Statements.Count(q => q.Contains("[Subtasks]")) == 1 &&
+                database.Sql.Statements.All(q => !q.Contains("[Params]") && !q.Contains("[ExecutionSpecJson]")));
             using var saved = await ApiAsync(http, location);
             Require(JsonElement.DeepEquals(expected, await JsonAsync(saved)));
-            await ErrorAsync(http, TextRoute, HttpStatusCode.Conflict, ApiBody(workers: 1), replay: key);
+            await ErrorAsync(http, TextRoute, HttpStatusCode.Conflict, ApiBody(workers: 1, maxCost: .01m), replay: key);
+            await ErrorAsync(http, TextRoute, HttpStatusCode.Conflict, ApiBody(), replay: key);
             Require(await StateAsync(group) is { Earnings: 2, Charges: 2, Open: 0 });
 
             await using var db = database.Open();
+            var receipt = await CompletionReceipt(db, group.Job.TaskId, _ct);
+            Require(receipt is { Charged: > 0, Reserved: > 0 and <= .01m } &&
+                receipt.Charged <= receipt.Reserved && receipt.KeyId == _primary.KeyId);
             database.Sql.Reset();
             database.Sql.CaptureNextSelect = true;
-            var stored = await new CompletionStore(db).ReadAsync(group.Job.TaskId, ApiOwner, false, _ct);
+            var stored = await new CompletionStore(db).ReadAsync(group.Job.TaskId, _primary, false, _ct);
             var sql = database.Sql.Statements.Single();
             Require(stored.Result != null && !sql.Contains("[Params]") && !sql.Contains("[ExecutionSpecJson]"));
             await database.Sql.InspectPlanAsync("completion result", db, _ct);

@@ -178,7 +178,9 @@ internal sealed class InferenceSessionCache : IDisposable
         using var options = new RunOptions();
         using var registration = ct.Register(static state => ((RunOptions)state!).Terminate = true, options);
         using var pinned = new PinnedInferenceInputs(inputs);
+        var start = Stopwatch.GetTimestamp();
         using var results = session.Run(pinned.Names, pinned.Values, session.OutputNames, options);
+        double active = Stopwatch.GetElapsedTime(start).TotalSeconds;
         var outputs = new List<OnnxInferenceOutput>(results.Count);
         foreach (var output in results)
         {
@@ -187,7 +189,7 @@ internal sealed class InferenceSessionCache : IDisposable
             remainingBytes -= TensorCodec.Raw(copied.Data!, out _).Length;
             outputs.Add(copied);
         }
-        return new(outputs);
+        return new(outputs) { ComputeSeconds = active };
     }
 
     private void Expire(object? state)

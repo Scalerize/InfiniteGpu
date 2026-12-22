@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
 import { checkBackgroundUpdates } from "./updates.browser.mjs";
+import { trainingArray } from "./training.fixture.mjs";
 
 const { requiredDesktopVersion } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const { browser, files } = await launch();
@@ -32,6 +33,34 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(previewPath, name + ".png"), animations: "disabled" });
 }
 
+async function checkControlContrast(locator, hover = false) {
+  const page = locator.page();
+  for (const theme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.locator("html." + theme).waitFor();
+    if (hover) await locator.hover();
+    else assert.ok(await locator.isDisabled(), String(locator));
+    const { foreground, background } = await locator.evaluate(control => {
+      for (const effect of control.getAnimations()) if (effect instanceof CSSTransition) effect.finish();
+      // Resolve Tailwind's OKLCH colors to sRGB before measuring relative luminance.
+      const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+      function luminance(color) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+        if (alpha !== 255) throw new Error("Expected an opaque control color");
+        const linear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        return 0.2126 * linear(r / 255) + 0.7152 * linear(g / 255) + 0.0722 * linear(b / 255);
+      }
+      const text = getComputedStyle(control, control.matches(":placeholder-shown") ? "::placeholder" : null);
+      return { foreground: luminance(text.color), background: luminance(getComputedStyle(control).backgroundColor) };
+    });
+    const [bright, dim] = theme === "dark" ? [foreground, background] : [background, foreground];
+    assert.ok((bright + 0.05) / (dim + 0.05) >= 4.5, `${locator} has low or inverted ${theme} contrast`);
+  }
+}
+
 async function checkMeter(scope, label, value) {
   const meter = scope.getByRole("progressbar", { name: label, exact: true }).first();
   await meter.waitFor();
@@ -40,18 +69,84 @@ async function checkMeter(scope, label, value) {
     await Promise.allSettled(node.getAnimations({ subtree: true })
       .filter(effect => effect instanceof CSSTransition).map(effect => effect.finished));
     const fill = node.firstElementChild;
+    const track = node.getBoundingClientRect();
+    const marker = fill.getBoundingClientRect();
+    const style = getComputedStyle(fill);
     return {
       radius: getComputedStyle(node).borderRadius,
-      fill: getComputedStyle(fill).backgroundColor,
-      width: node.getBoundingClientRect().width,
-      filled: fill.getBoundingClientRect().width,
+      fill: style.backgroundColor, animation: style.animationName, opacity: Number(style.opacity),
+      width: track.width, filled: marker.width, left: marker.left - track.left,
     };
   });
   assert.notEqual(measurement.radius, "0px");
   assert.notEqual(measurement.fill, "rgba(0, 0, 0, 0)");
   assert.ok(measurement.width > 0);
-  if (value != null) assert.ok(Math.abs(measurement.filled - measurement.width * value / 100) < 1, label);
+  if (value != null) {
+    assert.ok(Math.abs(measurement.filled - measurement.width * value / 100) < 1, label);
+    assert.ok(Math.abs(measurement.left) < .1, label + " must start at the left edge");
+    assert.equal(measurement.animation, "none", label);
+    assert.equal(measurement.opacity, 1, label);
+  }
   return measurement.fill;
+}
+
+// Exercise the compiled CSS animation in the application, sampling its own timeline
+// so the geometry assertions do not depend on frame rate or host load.
+async function checkIndeterminate(scope, label, widths) {
+  const meter = scope.getByRole("progressbar", { name: label, exact: true }).first();
+  const page = meter.page();
+  const viewport = page.viewportSize();
+  await checkMeter(scope, label);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const moving = await meter.evaluate(async track => {
+    const fill = track.firstElementChild;
+    const sweep = fill.getAnimations().find(effect => effect instanceof CSSAnimation);
+    if (!sweep) return false;
+    await sweep.ready;
+    const time = sweep.currentTime;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return sweep.playState === "running" && sweep.currentTime > time && sweep.effect.getTiming().iterations === Infinity;
+  });
+  assert.ok(moving, label + " must run continuously");
+  const measured = [];
+  for (const width of widths ?? [viewport.width]) {
+    if (widths) await page.setViewportSize({ width, height: viewport.height });
+    const { size, marks } = await meter.evaluate(async node => {
+      const fill = node.firstElementChild;
+      const sweep = fill.getAnimations().find(effect => effect instanceof CSSAnimation);
+      sweep.pause();
+      await sweep.ready;
+      const duration = sweep.effect.getComputedTiming().duration;
+      const track = node.getBoundingClientRect();
+      const marks = Array.from({ length: 17 }, (_, index) => {
+        sweep.currentTime = duration * index / 8;
+        const box = fill.getBoundingClientRect();
+        return { left: box.left - track.left, width: box.width, opacity: Number(getComputedStyle(fill).opacity) };
+      });
+      return { size: track.width, marks };
+    });
+    measured.push(size);
+    assert.ok(size > 0);
+    for (const [index, mark] of marks.entries()) {
+      assert.ok(mark.left >= -.1 && mark.left + mark.width <= size + .1, label + " left the track");
+      assert.ok(Math.abs(mark.width - size / 3) < .1, label + " changed size during the sweep");
+      assert.ok(mark.opacity >= .3 && mark.opacity <= 1, label + " disappeared");
+      if (index) assert.ok((mark.left - marks[index - 1].left) * (index <= 8 ? 1 : -1) > 0, label + " stopped moving");
+    }
+    assert.ok(marks[0].left < .1 && marks[16].left < .1 && size - marks[8].left - marks[8].width < .1);
+    assert.ok(marks[4].opacity - marks[0].opacity >= .4 && marks[12].opacity - marks[8].opacity >= .4,
+      label + " must pulse visibly in both directions");
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  if (widths) await page.setViewportSize(viewport);
+  assert.ok(await meter.evaluate(track => {
+    const fill = track.firstElementChild;
+    const box = fill.getBoundingClientRect();
+    const bounds = track.getBoundingClientRect();
+    return !track.hasAttribute("aria-valuenow") && !fill.getAnimations().length && getComputedStyle(fill).opacity === "1" &&
+      Math.abs(box.width - bounds.width / 3) < .1 && Math.abs(box.left - bounds.left - bounds.width / 3) < .1;
+  }), label + " must stay still and centered with reduced motion");
+  console.log(label + " swept, pulsed and respected reduced motion at " + measured.join(", ") + " px.");
 }
 
 async function checkDialog(page) {
@@ -61,12 +156,17 @@ async function checkDialog(page) {
   assert.match(snapshot, /dialog/);
   const clipped = await form.evaluate(element => element.scrollWidth > element.clientWidth + 1);
   assert.equal(clipped, false, "Modal overflows its viewport");
+  if (page.viewportSize().width < 768) {
+    const box = await form.boundingBox();
+    assert.ok([box.x, box.y, box.width - page.viewportSize().width, box.height - page.viewportSize().height]
+      .every(n => Math.abs(n) < 1), "Dialog does not fill the mobile viewport: " + JSON.stringify(box));
+  }
   return form;
 }
 
 async function combinedResult(page, state, taskId) {
   const job = state.tasks.find(item => item.id === taskId);
-  Object.assign(job, { status: "Completed", completionPercent: 100, subtasksCount: 9 });
+  Object.assign(job, { status: "Completed", completionPercent: 100, subtasksCount: 10 });
   const values = [5n, -1n, 83n, 9223372036854775807n];
   const rows = [];
   for (const [index, value] of values.entries()) {
@@ -90,6 +190,9 @@ async function combinedResult(page, state, taskId) {
       });
     }
   }
+  const retried = rows.at(-1);
+  rows.unshift({ ...retried, id: crypto.randomUUID(), replacedBy: retried.id, incident: "Error", status: 4,
+    outputArtifacts: [], failureReason: "The worker stopped reporting progress" });
   rows.push({ id: crypto.randomUUID(), taskId, status: 3, taskType: 1, createdAtUtc: job.createdAt,
     executionSpec: { runMode: "compile" }, outputArtifacts: [] });
   state.rows.set(taskId, rows);
@@ -104,6 +207,28 @@ async function combinedResult(page, state, taskId) {
   assert.equal(await dialog.getByText(/IGT transfer/).count(), 4);
   assert.doesNotMatch(await dialog.textContent(), /prediction\.igt/);
   await shot(page, "combined-results");
+  const failed = dialog.locator('[data-incident="Error"]');
+  await failed.waitFor();
+  assert.equal(await dialog.locator("[data-execution-node]").count(), 10);
+  assert.equal(await failed.count(), 1);
+  const reason = dialog.getByText("The worker stopped reporting progress", { exact: true });
+  assert.ok(await reason.evaluate(el => el.tagName === "P" && !el.closest('[role="alert"]')
+    && getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)"));
+  assert.match(await failed.textContent(), /PC 10/);
+  assert.match(await failed.textContent(), /Failed · Retried as S/);
+  await failed.scrollIntoViewIfNeeded();
+  await shot(page, "failed-node");
+  await byName(dialog, "List").click();
+  assert.match(await failed.textContent(), /PC 10/);
+  await failed.scrollIntoViewIfNeeded();
+  await shot(page, "failed-list");
+  await dialog.getByRole("button", { name: /View failed attempt .*PC 10/ }).click();
+  const failedTimeline = page.getByRole("dialog", { name: "Subtask timeline" });
+  await failedTimeline.getByText("The worker stopped reporting progress").waitFor();
+  assert.match(await failedTimeline.textContent(), /PC 10 · Error/);
+  await page.keyboard.press("Escape");
+  await failedTimeline.waitFor({ state: "hidden" });
+  await byName(dialog, "Graph").click();
 
   // Use Chromium's private test filesystem so the worker receives a real FileSystemFileHandle.
   await page.evaluate(() => {
@@ -139,6 +264,11 @@ async function combinedResult(page, state, taskId) {
   await page.setViewportSize({ width: 360, height: 800 });
   await checkDialog(page);
   await shot(page, "combined-mobile");
+  await failed.scrollIntoViewIfNeeded();
+  assert.equal(await dialog.locator("table").evaluate(t => t.parentElement.scrollWidth > t.parentElement.clientWidth + 1), false);
+  await shot(page, "failed-mobile");
+  await page.setViewportSize({ width: 736, height: 414 });
+  await checkDialog(page);
   await page.setViewportSize({ width: 1400, height: 900 });
   assert.doesNotMatch(await page.content(), /sig=offline-only/);
   await page.keyboard.press("Escape");
@@ -170,6 +300,8 @@ async function requester({ page, state }) {
   };
 
   await byName(page, "Story generator").waitFor();
+  await page.getByText("$0.96823", { exact: true }).waitFor();
+  await page.getByText("132/134 requests completed", { exact: true }).waitFor();
   assert.match(await page.locator("body").ariaSnapshot(), /Image classifier/);
   await eventually(() => state.connected, "SignalR handshake");
   await checkMeter(page, "Request progress", 0);
@@ -217,13 +349,19 @@ async function requester({ page, state }) {
   await shot(page, "prompt-error");
   assert.equal(state.plans.length, 0);
   await dialog.getByLabel("Prompt", { exact: true }).fill("Once upon a");
-  await dialog.getByLabel("Devices", { exact: true }).fill("3");
   await shot(page, "prompt");
-  state.failNextPreview = true;
-  await next();
+  const previewGate = Promise.withResolvers();
+  state.failNextPreviewAfter = previewGate.promise;
+  try {
+    await next();
+    await dialog.getByText("Checking compatible devices…").waitFor();
+    await checkControlContrast(dialog.getByLabel("Prompt", { exact: true }));
+    await checkControlContrast(dialog.getByLabel("Devices", { exact: true }));
+  } finally { previewGate.resolve(); }
   await dialog.getByText("Choose a public model with a valid revision.").waitFor();
   await shot(page, "model-error");
   assert.equal(await dialog.getByLabel("Prompt", { exact: true }).inputValue(), "Once upon a");
+  await dialog.getByLabel("Devices", { exact: true }).fill("3");
   state.queued = true;
   await next();
   await dialog.getByText("30 layers on 3 devices").waitFor();
@@ -241,16 +379,28 @@ async function requester({ page, state }) {
   await page.setViewportSize({ width: 1400, height: 900 });
   await submit();
   const created = state.creates.at(-1);
-  assert.equal(created.prompt, "Once upon a");
-  assert.equal(created.maxNewTokens, 1);
-  assert.equal(created.workerCount, 3);
-  assert.equal(created.model, model);
-  assert.equal(created.revision, revision);
-  assert.equal(state.plans.at(-1).revision, undefined);
+  assert.equal(created.run.inputs.prompt, "Once upon a");
+  assert.equal(created.definition.maxNewTokens, 1);
+  assert.equal(created.definition.workerCount, 3);
+  assert.equal(created.definition.model, model);
+  assert.equal(created.definition.revision, revision);
+  assert.equal(state.plans.at(-1).revision, revision);
+  assert.equal(created.run.max_cost_usd, 0.00072);
   assert.equal(state.plans.at(-1).taskId, created.taskId);
   assert.equal(state.uploads.length, 0);
   dialog = await openResult("Next token");
   await dialog.getByText("Generated text").waitFor();
+  await dialog.locator("[data-dependency]").first().waitFor({ state: "attached" });
+  assert.equal(await dialog.locator("[data-execution-node]").count(), 3);
+  assert.equal(await dialog.locator("[data-dependency]").count(), 2);
+  assert.equal(await dialog.locator("tr:has([data-execution-node] + [data-execution-node])").count(), 0);
+  await byName(dialog, "List").click();
+  await dialog.getByText("From S1", { exact: true }).waitFor();
+  await byName(dialog, "Graph").click();
+  await byName(dialog, "View receipt").click();
+  await page.getByText("Compute receipt").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("Compute receipt").waitFor({ state: "hidden" });
   assert.equal(await dialog.locator("pre").textContent(), " time");
   await shot(page, "inference");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -261,6 +411,8 @@ async function requester({ page, state }) {
   const timeline = page.getByRole("dialog", { name: "Subtask timeline" });
   await timeline.getByText("Worker accepted this stage.").waitFor();
   await timeline.getByText("View metadata").click();
+  await byName(timeline, "JSON").click();
+  assert.match(await timeline.locator("pre").textContent(), /"count": 2/);
   assert.doesNotMatch(await timeline.textContent(), /hidden access token/);
   await shot(page, "timeline");
   await page.keyboard.press("Escape");
@@ -283,6 +435,7 @@ async function requester({ page, state }) {
   await page.evaluate(() => { window.fixtureRuntime.fileResult = "started"; });
   await nativeReference.click();
   await dialog.getByText("Saving…").waitFor();
+  await checkIndeterminate(dialog, "Adapter 2 of 2");
   await page.evaluate(() => {
     const bridge = window.fixtureRuntime;
     bridge.fire("files:progress", { id: bridge.fileId, phase: "downloading", received: 5, total: 10 });
@@ -318,6 +471,7 @@ async function requester({ page, state }) {
   assert.equal(state.creates.at(-1).type, 1);
   assert.equal(state.creates.at(-1).revision, revision);
   assert.equal(state.creates.at(-1).workerCount, 3);
+  assert.equal(state.trainingQuotes.length, 0, "Inference must never request training prices");
   console.log("Ephemeral storage download and reuse of a two-device adapter on three devices passed.");
 
   dialog = await openResult("Robotics adapter");
@@ -327,24 +481,65 @@ async function requester({ page, state }) {
   await dialog.getByLabel("Import text").setInputFiles(fixture("small.jsonl", Buffer.from('{"text":"one"}\n"two"')));
   await dialog.getByText("Execution settings").click();
   await dialog.getByLabel("Read JSON Lines").waitFor({ state: "attached" });
+  await checkControlContrast(dialog.getByLabel("LoRA rank"));
   assert.equal(await dialog.getByLabel("Read JSON Lines").isChecked(), true);
   assert.equal(await dialog.getByLabel("Training text").inputValue(), '{"text":"one"}\n"two"');
   await dialog.getByLabel("Sequences per step").fill("4");
   await dialog.getByLabel("Epochs", { exact: true }).fill("2");
+  const limit = dialog.getByLabel("Maximum training steps");
+  assert.equal(await limit.inputValue(), "100");
+  for (const invalid of ["1", "10001"]) {
+    await limit.fill(invalid);
+    await next();
+    await dialog.getByText(/at least one step per epoch/).waitFor();
+  }
+  await limit.fill("100");
   const big = Buffer.from('{"text":"robot movement"}\n'.repeat(6500));
   await dialog.getByLabel("Import text").setInputFiles(fixture("training.jsonl", big));
   await dialog.getByText("training.jsonl").waitFor();
+  const plansBeforeLimit = state.plans.length;
+  await next();
+  await dialog.getByText(/between 3[.,\s]?250 and 10[.,\s]?000/).waitFor();
+  assert.equal(state.plans.length, plansBeforeLimit, "A known step shortfall needs no remote preview");
+  assert.equal(state.trainingQuotes.length, 0, "Reject underfunded training locally");
+  await limit.fill("4000");
   await shot(page, "lora-input");
   state.queued = false;
   await next();
   await dialog.getByText(/6[.,\s]?500 sequences/).waitFor();
+  const quote = dialog.getByRole("region", { name: "Quote" });
+  assert.match(await quote.textContent(), /\$0\.48.*Up to 4[.,\s]?000 training steps/);
+  const initialQuote = state.trainingQuotes.at(-1);
+  assert.equal(initialQuote.uploads, 0);
+  assert.equal(initialQuote.maxTrainingSteps, 4000);
   const preview = state.plans.at(-1);
   await shot(page, "lora-preview");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await checkDialog(page);
+  await shot(page, "lora-preview-mobile");
+  await page.setViewportSize({ width: 1400, height: 900 });
   assert.equal(preview.datasetBytes, big.length);
   assert.equal(preview.prompt, "");
   assert.equal(preview.datasetUrl, undefined);
   assert.equal(preview.datasetSha256, undefined);
   assert.equal(state.uploads.length, 0, "Training data uploaded during preview");
+  const createdBeforeUpload = state.creates.length;
+  state.onNextUpload = () => page.clock.setFixedTime(new Date(Date.now() + 360000));
+  await button("Request execution").click();
+  await dialog.getByText(/training quote expired/).waitFor();
+  await shot(page, "quote-expired");
+  assert.equal(state.creates.length, createdBeforeUpload, "An expired quote cannot authorize submission");
+  assert.equal(state.uploads.length, 1, "The file transfer started before the quote expired");
+  await page.clock.setFixedTime(new Date());
+  await quote.getByText("Expired quote").waitFor();
+  state.trainingRate = .000125;
+  const plansBeforeRenewal = state.plans.length;
+  await button("Refresh quote").click();
+  await quote.getByText("$0.5", { exact: true }).waitFor();
+  assert.equal(state.plans.length, plansBeforeRenewal, "Renewing a quote must reuse the model preview");
+  assert.equal(state.creates.length, createdBeforeUpload, "Changed prices require explicit confirmation");
+  assert.notEqual(state.trainingQuotes.at(-1).quoteId, initialQuote.quoteId);
+  state.trainingRate = .00012;
   state.failNextCreate = true;
   await button("Request execution").click();
   await dialog.getByText("Retry the same request.").waitFor();
@@ -354,15 +549,31 @@ async function requester({ page, state }) {
   assert.equal(continuation.resumeFromTaskId, state.adapter.id);
   assert.equal(continuation.adapterRank, 4);
   assert.equal(continuation.type, 0);
+  assert.equal(continuation.maxTrainingSteps, 4000);
+  assert.equal(continuation.maxCostUsd, 0.5);
+  assert.equal(continuation.quoteId, state.trainingQuotes.at(-1).quoteId);
   assert.equal(continuation.sequencesPerStep, 4);
   assert.equal(continuation.jsonLines, true);
   assert.equal(continuation.datasetSha256, createHash("sha256").update(big).digest("hex").toUpperCase());
   assert.match(continuation.datasetUrl, /fileType=1&inputName=dataset&fileExtension=jsonl$/);
   assert.equal(state.uploads.length, 1);
-  console.log("Inline import, streaming JSONL worker, LoRA continuation and upload reuse passed.");
+  dialog = await openResult("Continue robotics");
+  const stepsBilled = /Training steps billed · 3[.,\s]?600 of 4[.,\s]?000/;
+  await dialog.getByText(stepsBilled).waitFor();
+  await byName(dialog, "View receipt").click();
+  const receipt = page.getByRole("dialog", { name: "Compute receipt" });
+  await receipt.getByText(stepsBilled).waitFor();
+  assert.doesNotMatch(await receipt.textContent(), / in · .* out/);
+  await shot(page, "lora-receipt");
+  await page.keyboard.press("Escape");
+  await receipt.waitFor({ state: "hidden" });
+  await close();
+  console.log("LoRA import, step limits, quote renewal after upload, retries and billed steps passed.");
 
   dialog = await openResult("Image classifier");
   await button("Download checkpoint").waitFor();
+  await byName(dialog, "View receipt").waitFor();
+  assert.doesNotMatch(await dialog.textContent(), /Training steps billed|Training step limit/);
   assert.equal(await button("Download checkpoint").count(), 1);
   assert.equal(await dialog.getByText(/128 samples/).count(), 3);
   assert.doesNotMatch(await dialog.textContent(), /trainable-f32|global-f32/);
@@ -374,10 +585,15 @@ async function requester({ page, state }) {
   await next();
   assert.equal(await dialog.getByLabel("Input 1 name").inputValue(), "x");
   await dialog.getByLabel("JSON values").fill("[[1],[2],[3],[4]]");
-  await dialog.getByLabel("Supply inputs through the API").check();
-  await byName(dialog, "Copy API key").waitFor();
+  await button("Previous").click();
+  await dialog.getByText("API template", { exact: true }).click();
+  await next();
+  await dialog.getByLabel("Fix this value in the template").waitFor();
+  assert.doesNotMatch(await dialog.textContent(), /Copy API key|\[\[1\]/);
   await shot(page, "onnx-api");
-  await dialog.getByLabel("Supply inputs through the API").uncheck();
+  await button("Previous").click();
+  await dialog.getByText("Run now", { exact: true }).click();
+  await next();
   await dialog.getByText("Execution settings").click();
   await dialog.getByLabel("Inference hardware").click();
   await page.getByRole("option", { name: "NPU (Windows ML)" }).click();
@@ -411,26 +627,30 @@ async function requester({ page, state }) {
   await checkNavigation();
   await shot(page, "pipeline-mobile");
   await page.setViewportSize({ width: 1400, height: 900 });
-  await next();
   assert.equal(await dialog.getByLabel("Output 1 name").inputValue(), "prediction");
   await shot(page, "onnx-output");
-  await select(dialog, /Data type/, "File");
+  await select(dialog.getByRole("group", { name: "Output 1" }), /Data type/, "File");
   const before = state.uploads.length;
+  await next();
+  await dialog.getByText("$0.00072", { exact: true }).waitFor();
+  await shot(page, "onnx-quote");
   state.dropResponse = true;
   await submit();
   const inference = state.creates.at(-1);
   assert.deepEqual(inference, state.creates.at(-2));
   assert.equal(state.tasks.filter(item => item.id === inference.taskId).length, 1);
   assert.equal(state.uploads.length, before + 1);
-  assert.equal(inference.type, 1);
-  assert.deepEqual(inference.resources, { requiresGpu: true });
-  assert.deepEqual(inference.partitioning, {
+  assert.equal(inference.definition.source, "onnx");
+  assert.deepEqual(inference.run.inputs.x, [[1], [2], [3], [4]]);
+  assert.deepEqual(inference.definition.resources, { requiresGpu: true });
+  assert.deepEqual(inference.definition.partitioning, {
     enabled: true, requestedStageCount: 2, microBatchCount: 4, targetStageMemoryBytes: 256 * 1048576,
   });
-  assert.equal(inference.inference.outputs[0].fileFormat, "npy");
-  assert.match(inference.modelUrl, /^\/api\/tasks\/artifact\?/);
+  assert.equal(inference.definition.outputs[0].format, "npy");
+  assert.match(inference.definition.model, /^\/api\/tasks\/artifact\?/);
   console.log("ONNX graph signature, GPU, microbatches, binary results and recovery of a lost response passed.");
   await combinedResult(page, state, inference.taskId);
+  assert.equal(state.trainingQuotes.length, 2, "ONNX inference and templates must not request training prices");
 
   dialog = await open("Synchronous training");
   await select(dialog, /Execution mode/, "Training");
@@ -439,7 +659,12 @@ async function requester({ page, state }) {
   await dialog.getByLabel("Initial checkpoint").setInputFiles(fixture("checkpoint"));
   await shot(page, "training-model");
   await next();
-  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("images.npy"));
+  const uploads = state.uploads.length;
+  const features = dialog.getByLabel("Input 1 file");
+  const labels = dialog.getByLabel("Target 1 file");
+  assert.equal(await dialog.getByLabel("Target 1 name").inputValue(), "labels");
+  await features.setInputFiles(fixture("images.npz"));
+  await labels.setInputFiles(fixture("labels.npz"));
   await dialog.getByLabel("CPU devices").fill("2");
   await select(dialog, /Synchronize weights/, "After each global batch (Synchronous SGD)");
   await dialog.getByLabel("Learning rate").fill("0.001");
@@ -450,16 +675,39 @@ async function requester({ page, state }) {
   await shot(page, "batch-error");
   await dialog.getByLabel("Global batch size").fill("16");
   assert.equal(await dialog.getByRole("alert").count(), 0, "A corrected value must clear the previous validation message");
+  await next();
+  await dialog.getByText(/number of examples in your training data/).waitFor();
+  await dialog.getByLabel("Examples in dataset").fill("75");
   await shot(page, "training-input");
   await next();
-  assert.equal(await dialog.getByLabel("Target 1 name").inputValue(), "labels");
-  await dialog.getByLabel("Target 1 file").setInputFiles(fixture("labels.npy"));
-  await shot(page, "training-target");
+  await quote.getByText(/5 training steps/).waitFor();
+  assert.equal(state.trainingQuotes.at(-1).maxTrainingSteps, 5);
   await button("Previous").click();
-  await dialog.getByText("images.npy").waitFor();
+  await features.setInputFiles(fixture("images.npy", trainingArray(98, 3)));
+  await labels.setInputFiles(fixture("labels.npy", trainingArray(98)));
+  await dialog.getByText("Detected 98 examples in images.npy.").waitFor();
+  assert.equal(await dialog.getByLabel("Examples in dataset").count(), 0);
+  await shot(page, "training-target");
+  for (const [status, error] of [["unavailable", /Training quote unavailable/],
+    ["mismatch", /verify the maximum training charge/], ["expired", /training quote expired/]]) {
+    state.nextTrainingQuote = status;
+    await next();
+    await dialog.getByText(error).waitFor();
+    assert.equal(state.uploads.length, uploads, "No uploads until a valid quote is accepted");
+  }
   await next();
-  await dialog.getByText("labels.npy").waitFor();
-  const uploads = state.uploads.length;
+  await quote.getByText(/7 training steps/).waitFor();
+  await button("Previous").click();
+  await dialog.getByLabel("Epochs", { exact: true }).fill("3");
+  await next();
+  await quote.getByText(/21 training steps/).waitFor();
+  await dialog.getByText(/3 epochs · 7 steps per epoch/).waitFor();
+  assert.equal(state.uploads.length, uploads);
+  await shot(page, "training-quote");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await checkDialog(page);
+  await shot(page, "training-quote-mobile");
+  await page.setViewportSize({ width: 1400, height: 900 });
   state.failNextCreate = true;
   await button("Request execution").click();
   await dialog.getByText("Retry the same request.").waitFor();
@@ -471,13 +719,23 @@ async function requester({ page, state }) {
   assert.equal(training.evalModelUrl, undefined);
   assert.equal(training.training.learningRate, 0.001);
   assert.equal(training.training.batchSize, 16);
+  assert.equal(training.training.sampleCount, 98);
+  assert.equal(training.training.maxTrainingSteps, 21);
+  assert.equal(training.training.maxCostUsd, 0.00252);
+  assert.equal(training.training.quoteId, state.trainingQuotes.at(-1).quoteId);
   assert.deepEqual(training.training.distributed, {
     enabled: true, workerCount: 2, localEpochs: 1, aggregationStrategy: "synchronous-sgd",
   });
   assert.match(training.training.outputs[0].fileUrl, /inputName=target_labels&fileExtension=npy/);
   assert.deepEqual(state.uploads.slice(-5).map(slot => slot.inputName), ["model", "optimizer", "checkpoint", "x", "target_labels"]);
+  dialog = await openResult("Synchronous training");
+  await dialog.getByText("Training step limit · 21").waitFor();
+  assert.doesNotMatch(await dialog.textContent(), /Training steps billed/);
+  await close();
   const row = page.getByRole("row").filter({ hasText: "Synchronous training" });
+  await checkControlContrast(byName(row, "Stop task"), true);
   await byName(row, "Stop task").click();
+  await checkControlContrast(byName(row, "Confirm stop"), true);
   await shot(page, "stop-task");
   assert.equal(state.allRequests.some(value => value.endsWith("/cancel")), false);
   await byName(row, "Confirm stop").click();
@@ -532,21 +790,46 @@ async function sharing({ page, state }) {
   assert.match(metrics, /4 GiB budget/);
   await start.waitFor();
   assert.deepEqual(await auth(), [true, true], "Restored sign-in should survive a transient native bridge failure");
-  assert.deepEqual(await calls(), [], "Restoring sign-in must never start sharing");
+  assert.deepEqual(await calls(), [], "A fresh account does not start sharing");
   await start.click();
+  const consent = page.getByRole("dialog", { name: "Earn by sharing this PC" });
+  const accept = byName(consent, "Start sharing");
+  await accept.waitFor();
+  assert.doesNotMatch(await consent.textContent(), /Resume sharing when/i);
+  assert.equal(await consent.getByLabel("RAM", { exact: true }).inputValue(), "4");
+  await shot(page, "sharing-dialog");
+  await consent.getByRole("button", { name: /Light/ }).click();
+  assert.equal(await consent.getByLabel("Disk cache", { exact: true }).inputValue(), "8");
+  await consent.getByLabel("CPU threads", { exact: true }).fill("8");
+  assert.equal(await accept.isDisabled(), true);
+  await byName(consent, "Not now").click();
+  assert.equal((await calls()).length, 0);
   await page.getByText("Sharing is off on this PC.").waitFor();
   await shot(page, "dashboard");
   await answer("fail");
   await start.click();
-  await page.getByRole("alert").getByText("Could not change sharing. Check the Windows app.").waitFor();
+  await accept.click();
+  await consent.getByText(/Could not save your limits/).waitFor();
   await shot(page, "sharing-error");
   await answer("allow-relay");
-  await start.click();
+  await accept.click();
   await page.getByText("Sharing · Connected").waitFor();
+  await page.evaluate(() => {
+    window.fixtureRuntime.status.connected = false;
+    window.fixtureRuntime.status.capacity.ready = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.getByText("Waiting for free memory or disk space…").waitFor();
   await pause.click();
   await start.waitFor();
+  await page.evaluate(() => {
+    window.fixtureRuntime.status.capacity.ready = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
   await answer("allow-direct");
   await start.click();
+  await consent.getByLabel(/Allow direct connections/).check();
+  await accept.click();
   await page.getByText("Sharing · Direct connections allowed").waitFor();
   await page.evaluate(() => {
     window.fixtureRuntime.status.completedLastHour = 7;
@@ -554,7 +837,16 @@ async function sharing({ page, state }) {
   });
   await page.getByText("7 completed in the last hour").waitFor();
   await shot(page, "consent");
-  assert.deepEqual(await calls(), [true, true, true, false, true].map(enabled => ({ enabled })));
+  assert.deepEqual((await calls()).map(c => c.enabled), [true, true, false, true]);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await byName(page, "Edit sharing limits").click();
+  const edit = page.getByRole("dialog", { name: "Sharing limits" });
+  await edit.getByLabel("RAM", { exact: true }).fill("6");
+  await edit.getByLabel("RAM", { exact: true }).press("Enter");
+  await edit.waitFor();
+  await byName(edit, "Save changes").click();
+  await page.getByText("6 GiB", { exact: true }).waitFor();
+  await shot(page, "settings");
   assert.deepEqual(state.invocations, [], "The dashboard must not register browser hardware.");
   await page.getByRole("button", { name: /Casey Martin/ }).click();
   await page.getByRole("menuitem", { name: "Disconnect" }).click();
@@ -562,7 +854,7 @@ async function sharing({ page, state }) {
   assert.deepEqual(await auth(), [true, true, false]);
   assert.equal(await page.evaluate(() => window.fixtureRuntime.status.enabled), false);
   assert.equal(await page.evaluate(() => localStorage.getItem("infinitegpu.auth.token")), null);
-  console.log("Hydration, native consent, rejection and retry, relay, pause, direct and sign-out passed.");
+  console.log("Hydration, React sharing dialog, profiles, retry, relay, pause, direct, settings and sign-out passed.");
 }
 
 async function olderDesktop({ page, state }) {
@@ -672,8 +964,9 @@ async function desktopUpdates(native, signedIn = true) {
       await shot(page, "download-start");
       await byName(dialog, "Show update details").click();
       await dialog.getByText("Checking the release signature…").waitFor();
-      await checkMeter(dialog, "Update download");
+      await checkIndeterminate(dialog, "Update download", [320, 747, 1376]);
       await shot(page, "download-checking");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
       await event({ sequence: 3, phase: "downloading", received: 34 * 1024 ** 2, total: 100 * 1024 ** 2 });
       await event({ sequence: 2, phase: "downloading", received: 1, total: 100 });
       await dialog.getByText("34%").waitFor();
@@ -716,17 +1009,21 @@ async function desktopUpdates(native, signedIn = true) {
 }
 
 async function run() {
-  await desktopUpdates(false, false);
-  await desktopUpdates(false);
-  await desktopUpdates(true);
-  await checkBackgroundUpdates(browser, files, requiredDesktopVersion, shot);
-  if (process.argv.includes("--updates")) return;
-  await expiredSession();
+  const requesterOnly = process.argv.includes("--requester");
+  if (!requesterOnly) {
+    await desktopUpdates(false, false);
+    await desktopUpdates(false);
+    await desktopUpdates(true);
+    await checkBackgroundUpdates(browser, files, requiredDesktopVersion, shot);
+    if (process.argv.includes("--updates")) return;
+    await expiredSession();
+  }
   // Both screens are open to every authenticated account regardless of registration role.
   for (const [role, route, run, legacy] of [
     ["Provider", "/requests", requester], ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
     ["Provider", "/", olderDesktop, true],
   ]) {
+    if (requesterOnly && run !== requester) continue;
     const desktop = await mockedDesktop(browser, files, role, route, legacy);
     try {
       await run(desktop);
@@ -741,7 +1038,7 @@ async function run() {
       await desktop.context.close();
     }
   }
-  await publicMetrics();
+  if (!requesterOnly) await publicMetrics();
 }
 
 try {

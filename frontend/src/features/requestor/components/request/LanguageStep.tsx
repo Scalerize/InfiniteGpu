@@ -85,6 +85,9 @@ export function LanguageStep({ mode, value, onChange }: LanguageStepProps) {
           value={value.workerCount} onChange={workerCount => update({ workerCount })}
           hint="Leave blank to choose based on memory and transfer speed." />
       </div>
+      {training && <Field label="Maximum training steps" min={Number(value.epochs) || 1} max={10000}
+        value={value.maxTrainingSteps} onChange={maxTrainingSteps => update({ maxTrainingSteps })}
+        hint="Set a limit for the whole run. You pay only for completed steps. Long examples may take several steps." />}
       <Advanced>
         <div className="space-y-1">
           <label className={labelStyle}>

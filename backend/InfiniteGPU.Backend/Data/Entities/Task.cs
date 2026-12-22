@@ -73,7 +73,21 @@ public class Task
     [Column(TypeName = "decimal(4,3)")]
     public decimal ResourceSafetyFactor { get; set; } = 0.80m;
 
-    [Column(TypeName = "decimal(18,2)")]
+    // Null on grandfathered work. Each new job keeps the exact rate card used at admission.
+    public string? PricingJson { get; set; }
+    public Guid? BillingKeyId { get; set; }
+    public Guid? TemplateId { get; set; }
+    public int? TemplateVersion { get; set; }
+    [MaxLength(64)] public string? ReplayKey { get; set; }
+    [MaxLength(64)] public string? RequestHash { get; set; }
+    [Column(TypeName = "decimal(28,12)")]
+    public decimal ReferenceHourly { get; set; }
+    public bool Synthetic { get; set; }
+    public ICollection<TaskItem> Items { get; set; } = [];
+    [Column(TypeName = "decimal(28,12)")]
+    public decimal? ChargedUsd { get; set; }
+
+    [Column(TypeName = "decimal(28,12)")]
     public decimal EstimatedCost { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -8,21 +8,29 @@ using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Domain;
 
-internal sealed record CompletionInput(LanguageTaskRequest Command, string Digest, bool Chat,
-    bool Stream, bool IncludeUsage, bool Detached)
+internal readonly record struct CompletionAccess(string Owner, Guid KeyId);
+
+internal sealed record CompletionInput(CompletionAccess Access, LanguageTaskRequest Command, string Digest, bool Chat,
+    bool Stream, bool IncludeUsage, bool Detached, decimal? MaxCostUsd, Guid? HistoricalId)
 {
     internal const string TextPrefix = "API completion · ";
     internal const string ChatPrefix = "API chat · ";
-    internal Guid Id => Command.TaskId;
+    internal CompletionTicket? Replay { get; init; }
+    internal Guid Id => Replay?.Job ?? Command.TaskId;
 
     private static readonly JsonSerializerOptions RecordJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    internal static CompletionInput Parse(CompletionBody body, string owner, string? key, bool chat,
+    private static Guid ReplayId(string scope, string key) => new(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(new[] { "InfiniteGPU/v1", scope, key })).AsSpan(0, 16));
+
+    internal static CompletionInput Parse(CompletionBody body, CompletionAccess access, string? key, bool chat,
         bool detached, LanguageOptions limits)
     {
         if (key != null && (key.Length is 0 or > 128 || key.Any(c => c is < '!' or > '~' or ',')))
             throw CompletionError.Invalid("Idempotency-Key", "Use a single visible ASCII key of 1 to 128 characters.");
         if (string.IsNullOrWhiteSpace(body.Model)) throw CompletionError.Invalid("model", "Specify a model.");
+        if (body.MaxCostUsd is <= 0 or > 100000)
+            throw CompletionError.Invalid("max_cost_usd", "Choose a positive USD limit up to 100000.");
         var model = CompletionModel.Find(body.Model);
         if (body.Temperature is not (null or 0))
             throw CompletionError.Invalid("temperature", "Only greedy decoding with temperature 0 is available.");
@@ -67,10 +75,9 @@ internal sealed record CompletionInput(LanguageTaskRequest Command, string Diges
         var stop = body.Stop.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null :
             Strings(body.Stop, "stop", 4, 128, true);
 
-        // Key material never reaches job names, diagnostics, or storage. Scope the replay ID to the
-        // requester. Streaming and usage presentation do not change the calculation.
-        var id = key == null ? Guid.NewGuid() : new Guid(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new[] { "InfiniteGPU/v1", owner, key })).AsSpan(0, 16));
+        // Only hashes reach the feed. A pre-migration ID is a lookup candidate, never a new task ID.
+        var id = key == null ? Guid.NewGuid() : ReplayId($"{access.Owner}/{access.KeyId:N}/{chat}", key);
+        Guid? historical = key == null ? null : ReplayId(access.Owner, key);
         var request = new LanguageTaskRequest
         {
             TaskId = id, Name = (chat ? ChatPrefix : TextPrefix) + model.Id, Model = model.Id, Revision = model.Revision,
@@ -82,7 +89,12 @@ internal sealed record CompletionInput(LanguageTaskRequest Command, string Diges
             version = 1, chat, detached, request.Model, request.Prompt, request.JsonLines, request.WorkerCount,
             request.MaxNewTokens, request.Stop
         })));
-        return new(request, digest, chat, body.Stream == true, body.StreamOptions?.IncludeUsage == true, detached);
+        // Keep pre-limit idempotency records valid. Reusing the key with a different limit is a conflict.
+        if (body.MaxCostUsd is decimal ceiling)
+            digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                FormattableString.Invariant($"{digest}/{ceiling:G29}"))));
+        return new(access, request, digest, chat, body.Stream == true, body.StreamOptions?.IncludeUsage == true,
+            detached, body.MaxCostUsd, historical);
     }
 
     private static string[] Strings(JsonElement value, string name, int maximum, int length, bool allowSpaces)
@@ -118,6 +130,7 @@ internal sealed record CompletionBody
     public JsonElement Stop { get; init; }
     public int? MaxTokens { get; init; }
     public int? MaxCompletionTokens { get; init; }
+    public decimal? MaxCostUsd { get; init; }
     public int? WorkerCount { get; init; }
     public double? Temperature { get; init; }
     public double? TopP { get; init; }

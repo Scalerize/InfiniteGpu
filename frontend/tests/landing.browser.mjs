@@ -10,28 +10,152 @@ const origin = "https://local-landing.test";
 const resources = new Map();
 for (const [file, type] of Object.entries({
   "index.html": "text/html", "404.html": "text/html", "public-inference-api.html": "text/html",
-  "site.css": "text/css", "logo-blue.png": "image/png", "favicon.ico": "image/x-icon",
+  "site.css": "text/css", "logo-blue.png": "image/png", "logo-blue.svg": "image/svg+xml",
+  "favicon.ico": "image/x-icon", "infinitegpu.png": "image/png",
+  "robots.txt": "text/plain", "sitemap.xml": "application/xml",
+  "playground.js": "text/javascript", "examples.js": "text/javascript",
 })) {
   const body = await readFile(new URL("../../landing/" + file, import.meta.url));
   resources.set("/" + file, { body, contentType: type });
 }
 resources.set("/", resources.get("/index.html"));
+const publicOrigin = "https://www.infinite-gpu.scalerize.fr";
+const newsletterUrl = "https://api.infinite-gpu.scalerize.fr/api/newsletter/subscribe";
+const newsletterEmail = "user+updates@example.test";
+for (const [file, resource] of resources) {
+  if (/\.(html|js)$/.test(file))
+    assert.doesNotMatch(resource.body.toString("utf8"), /\/webhook\//i, "Direct webhook in " + file);
+}
+const robots = resources.get("/robots.txt").body.toString("utf8");
+assert.match(robots, /^User-agent: \*\r?\nAllow: \/\r?$/im);
+assert.ok(robots.split(/\r?\n/).includes("Sitemap: " + publicOrigin + "/sitemap.xml"));
 const version = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).requiredDesktopVersion;
+const preview = resources.get("/infinitegpu.png").body;
+assert.equal(preview.readUInt32BE(16), 1200);
+assert.equal(preview.readUInt32BE(20), 630);
 const failures = [];
 const browser = await chromium.launch({
   channel: process.env.IG_BROWSER_CHANNEL ||
     (process.platform === "win32" && !existsSync(chromium.executablePath()) ? "msedge" : undefined),
   headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-networking"],
 });
-const cors = { "access-control-allow-origin": origin, "access-control-allow-methods": "POST,GET",
-  "access-control-allow-headers": "content-type" };
+const cors = { "access-control-allow-origin": origin, "access-control-allow-methods": "POST,GET,PUT",
+  "access-control-allow-headers": "content-type,authorization,idempotency-key,prefer,x-ms-blob-type",
+  "access-control-expose-headers": "retry-after" };
 
 async function run(suffix, width, height) {
   const context = await browser.newContext({
     viewport: { width, height }, serviceWorkers: "block", locale: "en-US", reducedMotion: "reduce",
   });
   const page = await context.newPage();
-  let subscriptionCount = 0;
+  const locations = await page.evaluate(xml => {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    if (doc.querySelector("parsererror") || doc.documentElement.namespaceURI !==
+        "http://www.sitemaps.org/schemas/sitemap/0.9") return [];
+    return [...doc.querySelectorAll("urlset > url > loc")].map(node => node.textContent);
+  }, resources.get("/sitemap.xml").body.toString("utf8"));
+  assert.deepEqual(locations, [publicOrigin + "/", publicOrigin + "/public-inference-api.html"]);
+  for (const loc of locations) {
+    const html = resources.get(new URL(loc).pathname).body.toString("utf8");
+    assert.ok(html.includes('<link rel="canonical" href="' + loc + '">'));
+    assert.doesNotMatch(html, /noindex/i);
+  }
+  const secret = "local-playwright-secret";
+  const taskId = "70bbdefb-f71e-4936-b669-b521701ad92d";
+  const templateId = "5820e39d-8891-4331-ac08-a82e4b947f2f";
+  const uploadId = "f81e50d1-764f-4dcf-a2cf-1723e56c0673";
+  const collectionId = "0ffa0cf9-00c4-48b4-9ed2-59285133b1c8";
+  const output = "Madrid. <img src='/invalid' onerror='alert(1)'>";
+  const requests = [];
+  let mode = "ok", puts = 0, downloads = 0;
+  page.on("console", event => {
+    if (event.text().includes(secret)) failures.push("Credential logged to console");
+    if (event.text().includes(newsletterEmail)) failures.push("Newsletter address logged to console");
+  });
+  async function mockApi(route, req, url) {
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const headers = req.headers();
+    if (headers.authorization !== "Bearer " + secret || headers.cookie || headers.referer)
+      failures.push("Unexpected API credentials");
+    const path = url.pathname;
+    const body = req.postData() ? req.postDataJSON() : undefined;
+    requests.push({ path, search: url.search, method: req.method(), body, id: headers["idempotency-key"], prefer: headers.prefer });
+    const response = (json, status = 200) => route.fulfill({ json, status, headers: { ...cors, "retry-after": "5" } });
+    if (mode === "offline") return route.abort();
+    if (mode === "rejected") return response({ message: "Bad key " + secret }, 401);
+    if (mode === "redirect") return route.fulfill({ status: 307, headers: { ...cors, location: "https://foreign.test/unsafe" } });
+    if (path === "/v1/uploads" || path.endsWith("/inputs")) {
+      const file = {
+        uploadId, method: "PUT", maxBytes: 1024, field: "model", model: body.files?.[0]?.model,
+        uploadUrl: "https://" + (mode === "badhost" ? "blob.core.windows.net.foreign.test" : "test.blob.core.windows.net") + "/test?sig=temporary",
+      };
+      return response(path === "/v1/uploads" ? {
+        uploadGroup: collectionId, files: body.files.map((input, index) => ({
+          ...file, ...input, uploadId: index ? taskId : uploadId,
+        })),
+      } : { ...file, version: 3 });
+    }
+    const fields = { inputs: [{ name: "text", kind: "text" }], outputs: [{ name: "audio", kind: "audio" }] };
+    if (path === "/v1/models/inspect" && body.model === "Qwen/Qwen4-35B-A3B") return response({
+      source: "pipeline", model: body.model, pipeline: "image-text-to-text",
+      inputs: [{ name: "image", kind: "image", optional: true }, { name: "prompt", kind: "text", optional: true }],
+      outputs: [{ name: "text", kind: "text" }],
+    });
+    if (path === "/v1/templates/" + templateId && mode === "labels") return response({
+      id: templateId, version: 3, source: "pipeline",
+      inputs: [{ name: "text", kind: "text" }, { name: "labels", kind: "json" }],
+      outputs: [{ name: "result", kind: "json" }],
+    });
+    if (path === "/v1/templates/" + templateId && mode === "tensor-labels") return response({
+      id: templateId, version: 3, source: "onnx",
+      inputs: [{ name: "labels", kind: "json" }], outputs: [{ name: "y", kind: "json" }],
+    });
+    if (path === "/v1/templates/" + templateId && mode === "document") return response({
+      id: templateId, version: 3, source: "pipeline",
+      inputs: [{ name: "image", kind: "image", optional: true },
+        { name: "question", kind: "text" }, { name: "word_boxes", kind: "json" }],
+      outputs: [{ name: "result", kind: "json" }],
+    });
+    if (path === "/v1/templates/" + templateId) return response({ id: templateId, version: 3, ...fields });
+    if (path === "/v1/models/inspect") return response({ model: body.model, pipeline: "text-to-audio", ...fields });
+    if (path.endsWith("/quotes")) return response({
+      quoteId: "test-quote", maximumUsd: mode === "expensive" ? "0.12" : "0.0002", rateVersion: "2026-12",
+      expiresAtUtc: new Date(Date.now() + 120000).toISOString(),
+    });
+    if (path.endsWith("/runs")) return response({ taskId, status: "Pending", maximumUsd: "0.0002" }, 202);
+    if (path.endsWith("/cancel")) return response({ taskId, status: "Failed", terminal: true });
+    if (path.endsWith("/receipt")) return response({ taskId, chargedUsd: "0.00012", status: "Completed" });
+    if (path === "/v1/runs/" + taskId && (mode === "batch" || mode === "unsafe-cursor")) {
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const items = Array.from({ length: Math.min(32, 65 - offset) }, (_, index) => ({
+        index: offset + index,
+        outputs: { text: "Result " + (offset + index), ...(index ? {} : {
+          sound: { url: "https://test.blob.core.windows.net/test?sig=temporary" },
+        }) },
+      }));
+      const next = mode === "unsafe-cursor" ? "https://foreign.test/unsafe" : offset < 64 ? offset + 32 : null;
+      return response({ taskId, chargedUsd: "0.00012", status: "Completed", terminal: true, items, next });
+    }
+    if (path.endsWith("/" + taskId)) return response({
+      taskId, chargedUsd: "0.00012", status: "Completed", terminal: true, items: [{ index: 0, outputs: {
+        text: output, sound: { url: "https://test.blob.core.windows.net/test?sig=temporary" },
+        other: { url: "https://foreign.test/?sig=ignored" },
+      } }],
+    });
+    if (path.endsWith("/completions")) {
+      const id = (path.includes("/chat/") ? "chatcmpl-" : "cmpl-") + taskId.replaceAll("-", "");
+      if (body.stream) return route.fulfill({
+        contentType: "text/event-stream", headers: cors,
+        body: ": keep-alive\n\n" + ["Pa", "ris"].map(content =>
+          "data: " + JSON.stringify({ id, choices: [{ delta: { content } }] }) + "\n\n").join("") + "data: [DONE]\n\n",
+      });
+      return response({ id, choices: [{ text: output }] });
+    }
+    if (path === "/v1/models") return response({ data: [] });
+    failures.push("Unhandled API request " + path);
+    return route.abort();
+  }
+  let subscriptionCount = 0, subscriptionStatus = 204;
   let counters = "ok";
   page.setDefaultTimeout(5000);
   page.on("pageerror", error => failures.push(error.message));
@@ -48,6 +172,22 @@ async function run(suffix, width, height) {
     const url = new URL(req.url());
     if (url.origin === origin && resources.has(url.pathname))
       return route.fulfill(resources.get(url.pathname));
+    if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname.startsWith("/v1/"))
+      return mockApi(route, req, url);
+    if (url.origin === "https://test.blob.core.windows.net") {
+      if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      if (req.method() === "GET") {
+        if (req.headers().authorization || req.headers().cookie || req.headers().referer || !url.searchParams.has("sig"))
+          failures.push("Unexpected credentials or missing signature on a download");
+        downloads++;
+        return route.fulfill({ status: 200, contentType: "text/plain", body: "Offline result" });
+      }
+      if (req.method() !== "PUT" || req.headers().authorization || req.headers().cookie ||
+          req.headers()["x-ms-blob-type"] !== "BlockBlob" || req.postData() !== "file content")
+        failures.push("File upload contents or credentials incorrect");
+      puts++;
+      return route.fulfill({ status: 201, headers: cors });
+    }
     if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname === "/api/tasks/network-stats") {
       if (req.method() !== "GET" || req.headers().authorization || req.headers().cookie)
         failures.push("Expected anonymous GET for public statistics");
@@ -57,12 +197,28 @@ async function run(suffix, width, height) {
         completionCountLastHour: 4, totalProvidedTasks: 1264,
       }, headers: cors });
     }
-    if (url.origin === "https://www.scalerize.fr" && url.pathname.startsWith("/webhook/")) {
+    if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname === "/api/pricing") {
+      if (req.method() !== "GET" || req.headers().authorization || req.headers().cookie)
+        failures.push("Expected anonymous GET for public rates");
+      if (counters === "offline") return route.abort();
+      return route.fulfill({ json: {
+        version: "2026-12", inputPerMillion: counters === "ok" ? "0.04275" : "0",
+        outputPerMillion: "0.25425", cpuPerThousand: "0.08375", gpuPerThousand: "0.175", payoutMode: "test",
+      }, headers: cors });
+    }
+    if (url.href === newsletterUrl) {
       if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-      if (req.method() !== "POST" || req.postDataJSON().email !== "user@example.test" ||
-          req.headers().authorization || req.headers().cookie) failures.push("Unexpected newsletter data");
+      const headers = await req.allHeaders();
+      if (req.method() !== "POST" || headers["content-type"] !== "application/json" ||
+          req.postData() !== JSON.stringify({ email: newsletterEmail }) ||
+          headers.authorization || headers["x-api-key"] || headers.cookie || headers.referer)
+        failures.push("Unexpected newsletter data or credentials");
       subscriptionCount++;
-      return route.fulfill({ status: subscriptionCount === 1 ? 503 : 200, headers: cors });
+      if (subscriptionStatus === "offline") return route.abort();
+      if (subscriptionStatus === 307)
+        return route.fulfill({ status: 307, headers: { ...cors, location: "https://foreign.test/unsafe" } });
+      if (subscriptionStatus === 204) return route.fulfill({ status: 204, headers: cors });
+      return route.fulfill({ status: subscriptionStatus, headers: cors, body: "Already listed " + newsletterEmail });
     }
     failures.push("Unexpected origin or asset " + url.origin + url.pathname);
     return route.abort();
@@ -91,6 +247,26 @@ async function run(suffix, width, height) {
       }
       if (!Array.from(document.images).every(image => image.complete && image.naturalWidth > 0))
         bad.push("Broken image");
+      const brand = document.querySelector('a[href="/"] img[src="/logo-blue.svg"]');
+      if (!brand?.complete || !brand.naturalWidth || !brand.naturalHeight || !brand.width || !brand.height)
+        bad.push("Missing or unloaded InfiniteGPU home logo");
+      if (location.pathname !== "/404.html") {
+        const canonical = "https://www.infinite-gpu.scalerize.fr" + location.pathname;
+        const graph = JSON.parse(document.querySelector('script[type="application/ld+json"]').textContent);
+        const node = type => graph["@graph"].find(item => item["@type"] === type);
+        if (graph["@context"] !== "https://schema.org" || node("WebPage").url !== canonical ||
+            node("WebPage").isPartOf["@id"] !== node("WebSite")["@id"] ||
+            node("WebAPI").provider["@id"] !== node("Organization")["@id"] ||
+            node("WebPage").description !== document.querySelector('meta[name=description]').content ||
+            node("WebPage").mainEntity["@id"] !== document.querySelector(
+              '[itemtype$="/APIReference"], [itemtype$="/SoftwareApplication"]').getAttribute("itemid") ||
+            document.querySelector('link[rel=canonical]').href !== canonical ||
+            document.querySelector('meta[property="og:url"]').content !== canonical)
+          bad.push("Inconsistent structured data");
+        for (const selector of ['meta[property="og:image"]', 'meta[name="twitter:image"]'])
+          if (document.querySelector(selector)?.content !== "https://www.infinite-gpu.scalerize.fr/infinitegpu.png")
+            bad.push("Missing social image");
+      }
       return bad;
     });
     failures.push(...errors.map(reason => width + " " + new URL(page.url()).pathname + " " + reason));
@@ -105,53 +281,549 @@ async function run(suffix, width, height) {
     await page.screenshot({ path: path.join(directory, name + suffix + ".png"), animations: "disabled" });
   }
 
+
+  async function checkNewsletter() {
+    // Inert markup is the page a visitor gets before the submit handler is installed.
+    const fallback = await page.evaluate(html => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const form = doc.getElementById("subscribeForm");
+      const input = doc.getElementById("emailInput");
+      return [form.method, input.disabled, form.querySelector("button").disabled,
+        input.name, input.maxLength, form.querySelector("noscript").textContent.trim()];
+    }, resources.get("/").body.toString("utf8"));
+    assert.deepEqual(fallback, ["post", true, true, "", 254,
+      "Enable JavaScript to sign up for InfiniteGPU updates."]);
+
+    const form = page.locator("#subscribeForm");
+    const input = form.locator("#emailInput");
+    const submit = form.getByRole("button", { name: "Subscribe", exact: true });
+    const error = form.getByRole("alert");
+    const success = form.getByRole("status");
+    const key = page.locator("#w-key");
+    await key.fill(secret);
+    await context.addCookies([{ name: "test-session", value: "private", url: newsletterUrl,
+      secure: true, sameSite: "None" }]);
+    await input.fill("invalid");
+    await submit.click();
+    assert.equal(await input.evaluate(el => el.validity.typeMismatch), true);
+    await input.evaluate(el => {
+      el.value = "a".repeat(242) + "@example.test";
+      el.form.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+    assert.equal(await input.getAttribute("aria-invalid"), "true");
+    assert.equal(subscriptionCount, 0);
+
+    const errors = [
+      [400, /Check your email address/],
+      [429, /Too many attempts/],
+      [503, /temporarily unavailable/],
+      [307, /try again later/],
+      ["offline", /try again later/],
+    ];
+    for (const [status, message] of errors) {
+      subscriptionStatus = status;
+      await input.fill("");
+      await input.fill(newsletterEmail);
+      assert.equal(await error.isVisible(), false);
+      assert.equal(await input.getAttribute("aria-invalid"), null);
+      await submit.click();
+      await error.waitFor();
+      assert.match(await error.innerText(), message);
+      assert.doesNotMatch(await error.innerText(), /already listed|@/i);
+      assert.equal(await input.getAttribute("aria-invalid"), status === 400 ? "true" : null);
+      assert.equal(await input.inputValue(), newsletterEmail);
+      assert.equal(await input.isEditable(), true);
+      assert.equal(await submit.isEnabled(), true);
+      assert.equal(await success.isVisible(), false);
+      if (status === 503) {
+        assert.equal(await error.locator("svg[aria-hidden=true]").count(), 1);
+        assert.equal(await error.evaluate(e => getComputedStyle(e).borderTopWidth), "1px");
+        await capture("landing-contact", "#contact");
+      }
+    }
+
+    subscriptionStatus = 204;
+    const pending = await form.evaluate(el => {
+      el.requestSubmit();
+      el.requestSubmit();
+      return [el.querySelector("button").disabled, el.querySelector("input").readOnly, el.getAttribute("aria-busy")];
+    });
+    assert.deepEqual(pending, [true, true, "true"]);
+    await success.waitFor();
+    assert.equal((await success.textContent()).trim(), "Thanks for signing up for InfiniteGPU updates.");
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await error.isVisible(), false);
+    assert.equal(await form.getAttribute("aria-busy"), null);
+    assert.equal(subscriptionCount, errors.length + 1);
+    await input.fill(newsletterEmail);
+    assert.equal(await success.isVisible(), false);
+    await input.press("Enter");
+    await success.waitFor();
+    assert.equal((await success.textContent()).trim(), "Thanks for signing up for InfiniteGPU updates.");
+    assert.equal(subscriptionCount, errors.length + 2);
+    assert.equal(await key.inputValue(), secret);
+    await key.fill("");
+    await context.clearCookies();
+  }
+
+  async function checkPlayground() {
+    const operation = page.locator("#w-op");
+    const run = page.locator("#w-run");
+    const sample = page.locator("#w-src");
+    const answer = page.locator("#w-answer");
+    const secretField = page.locator("#w-key");
+    const choose = name => operation.selectOption(name);
+    const submit = async () => {
+      await run.click();
+      await page.waitForFunction(() => !document.getElementById("w-definition").disabled);
+    };
+    const clickTab = language => page.locator('[data-lang="' + language + '"]').click();
+    const previous = page.getByRole("button", { name: "Previous page", exact: true });
+    const next = page.getByRole("button", { name: "Next page", exact: true });
+    const pages = page.locator("#w-pages");
+    const inputs = page.locator("#w-inputs");
+    const rows = Array.from({ length: 65 }, (_, i) => ({ prompt: "Row " + i }));
+    async function follow(button) {
+      await button.click();
+      await page.waitForFunction(() => !document.getElementById("w-definition").disabled);
+    }
+    async function expectPage(offset) {
+      const result = JSON.parse(await answer.textContent());
+      const indexes = Array.from({ length: Math.min(32, 65 - offset) }, (_, index) => offset + index);
+      assert.deepEqual(result.items.map(item => item.index), indexes);
+      assert.equal(await previous.isDisabled(), offset === 0);
+      assert.equal(await next.isDisabled(), offset === 64);
+      assert.equal(await page.locator("#w-position").textContent(),
+        offset === 64 ? "Item 65" : "Items " + (offset + 1) + "–" + (offset + 32));
+      assert.equal(await answer.evaluate(element => element.scrollTop), 0);
+      await checkPage();
+    }
+    async function checkBatches() {
+      for (const name of ["onnx", "hub", "template"]) {
+        await choose(name);
+        assert.equal(await pages.isVisible(), false);
+        if (name === "template") {
+          await page.locator("#w-template").fill(templateId);
+          await page.locator("#w-version").fill("3");
+        }
+        if (name === "onnx") await page.locator("#w-modelId").fill(uploadId);
+        const items = name === "onnx" ? [{ x: [[1, 2]] }, { x: [[3, 4]] }] : rows;
+        const before = requests.length;
+        for (const invalid of ["[]", "[null]", '[{"x":1},[]]', "1"]) {
+          await inputs.fill(invalid);
+          assert.equal(await run.isDisabled(), true);
+          assert.match(await page.locator("#w-warning").textContent(), /array of objects/);
+        }
+        const limit = name === "hub" ? 128 : 1024;
+        if (name !== "template") {
+          await inputs.fill(JSON.stringify(Array(limit + 1).fill({ x: 1 })));
+          assert.equal(await run.isDisabled(), true);
+          assert.match(await page.locator("#w-warning").textContent(), /items per/);
+        }
+        await inputs.fill(JSON.stringify(items));
+        assert.equal(await run.textContent(), "Get quote");
+        for (const language of ["py", "cs", "curl"]) {
+          await clickTab(language);
+          const code = await sample.textContent();
+          assert.match(code, /"items": \[/);
+          if (name === "template") assert.doesNotMatch(code, /"maxItems"/);
+          else assert.ok(code.includes('"maxItems": ' + items.length));
+          assert.equal(code.includes(secret), false);
+        }
+        assert.equal(requests.length, before);
+        await submit();
+        const quote = requests.at(-1);
+        const path = name === "template" ? "/v1/templates/" + templateId : "/v1";
+        assert.equal(quote.path, path + "/quotes");
+        const payload = name === "template" ? quote.body : quote.body.run;
+        assert.deepEqual(payload.items, items);
+        assert.equal("inputs" in payload, false);
+        assert.equal(quote.id, undefined);
+        if (name === "template") assert.equal(payload.version, 3);
+        else assert.equal(quote.body.definition.maxItems, items.length);
+        assert.ok((await answer.textContent()).includes("All " + items.length + " items"));
+        await submit();
+        const accepted = requests.at(-1);
+        assert.equal(accepted.path, path + "/runs");
+        assert.ok(accepted.id);
+        const quoted = { ...payload, quoteId: "test-quote" };
+        assert.deepEqual(accepted.body, name === "template" ? quoted : { ...quote.body, run: quoted });
+        await page.locator("#w-watch").click();
+      }
+
+      mode = "batch";
+      const initial = requests.length;
+      await follow(page.locator("#w-watch"));
+      await expectPage(0);
+      mode = "offline";
+      await follow(next);
+      assert.match(await page.locator("#w-warning").textContent(), /could not reach/i);
+      await expectPage(0);
+      mode = "batch";
+      await answer.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await next.press("Enter");
+      await page.locator("#w-position", { hasText: "Items 33–64" }).waitFor();
+      await expectPage(32);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "w-next");
+      assert.match(await page.locator("#w-downloads a").textContent(), /item 33/);
+      await capture("landing-results", "#w-reply");
+      const popup = context.waitForEvent("page");
+      await page.locator("#w-downloads a").click();
+      const downloadPage = await popup;
+      await downloadPage.waitForLoadState();
+      await downloadPage.close();
+      assert.equal(downloads, 1);
+      await follow(page.locator("#w-receipt"));
+      assert.equal(await pages.isVisible(), false);
+      await follow(page.getByRole("button", { name: "Back to results" }));
+      await expectPage(32);
+      await follow(next);
+      await expectPage(64);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "w-prev");
+      await follow(previous);
+      await expectPage(32);
+      await follow(previous);
+      await expectPage(0);
+      const reads = requests.slice(initial);
+      assert.equal(reads.every(r => r.method === "GET" && !r.id && !r.body), true);
+      assert.deepEqual(reads.map(r => r.path + r.search),
+        ["", "?offset=32", "?offset=32", "/receipt", "?offset=32", "?offset=64", "?offset=32", ""]
+          .map(suffix => "/v1/runs/" + taskId + suffix));
+
+      await choose("result");
+      await page.locator("#w-runId").fill(taskId);
+      await page.locator("#w-offset").fill("-1");
+      assert.equal(await run.isDisabled(), true);
+      await page.locator("#w-offset").fill("32");
+      await submit();
+      await expectPage(32);
+      await follow(next);
+      for (const language of ["py", "cs", "curl"]) {
+        await clickTab(language);
+        assert.ok((await sample.textContent()).includes("/v1/runs/" + taskId + "?offset=64"));
+      }
+      mode = "unsafe-cursor";
+      await page.locator("#w-offset").fill("0");
+      await submit();
+      assert.equal(await pages.isVisible(), false);
+      assert.match(await page.locator("#w-warning").textContent(), /invalid result offset/);
+      await page.locator("#w-runId").fill("cmpl-" + taskId.replaceAll("-", ""));
+      assert.equal(await page.locator("#w-offset").isVisible(), false);
+      mode = "ok";
+
+      // Reusing a signed input binds the file to each row and preserves the other named inputs.
+      for (const upload of ["templateFile", "upload"]) {
+        await choose(upload);
+        if (upload === "templateFile") await page.locator("#w-template").fill(templateId);
+        else await page.locator("#w-role").selectOption("Model input");
+        await page.locator("#w-file").setInputFiles(file("example.png"));
+        await submit();
+        await page.getByRole("button", { name: "Use for every item" }).click();
+        assert.deepEqual(JSON.parse(await inputs.inputValue()), rows.map(row => ({ ...row, image: { uploadId } })));
+        assert.equal(await run.textContent(), "Get quote");
+      }
+    }
+    assert.equal(await page.locator("[data-lang][aria-pressed=true]").getAttribute("data-lang"), "curl");
+    assert.equal(await secretField.getAttribute("type"), "password");
+    await submit();
+    assert.equal(requests.length, 0);
+    assert.match(await page.locator("#w-status").textContent(), /Simulated/);
+    await capture("landing-demo", width < 701 ? "#w-reply" : "#api");
+    await secretField.fill(secret);
+    const userText = "It's $HOME. <script>example()</script> $(echo 12) true";
+    await page.locator("#w-prompt").fill(userText);
+    await page.locator("#w-cap").fill("0.005");
+    for (const language of ["py", "cs", "curl"]) {
+      await clickTab(language);
+      const content = await sample.textContent();
+      assert.match(content, /INFINITEGPU_API_KEY/);
+      assert.match(content, /max_cost_usd["']: 0\.005/);
+      assert.equal(content.includes(secret), false);
+      assert.equal(await sample.locator("script").count(), 0);
+      assert.equal(await run.isVisible(), language === "curl");
+      await page.locator("#w-copy").click();
+      assert.equal(await page.evaluate(() => window.lastCopy), content);
+      await checkPage();
+    }
+    assert.ok((await sample.textContent()).includes("'\"'\"'"));
+    assert.match(await run.textContent(), /max \$0\.005/);
+    assert.equal(requests.length, 0);
+    mode = "offline";
+    await submit();
+    assert.match(await page.locator("#w-warning").textContent(), /same idempotency key/);
+    assert.match(await run.textContent(), /^Retry/);
+    const failed = requests.at(-1);
+    assert.match(failed.id, /^[a-f0-9-]{36}$/);
+    assert.equal(failed.path, "/v1/completions");
+    assert.equal(failed.prefer, "respond-async");
+    assert.equal(failed.body.prompt, userText);
+    assert.equal(failed.body.max_cost_usd, .005);
+    assert.ok((await sample.textContent()).includes(failed.id));
+    mode = "ok";
+    await submit();
+    assert.deepEqual(requests.at(-2), failed);
+    assert.equal(requests.at(-1).path, "/v1/runs/" + taskId + "/receipt");
+    assert.ok((await answer.textContent()).includes(output));
+    assert.equal(await answer.locator("img").count(), 0);
+    assert.match(await page.locator("#w-charge").textContent(), /\$0\.00012 charged/);
+    assert.equal(await run.textContent(), "Prepare another run");
+    const requestCount = requests.length;
+    await submit();
+    assert.equal(requests.length, requestCount);
+    assert.ok(!(await sample.textContent()).includes(failed.id));
+    await checkPage();
+    await choose("stream");
+    await submit();
+    assert.match(await answer.textContent(), /Paris/);
+    assert.ok(requests.at(-2).body.stream_options.include_usage);
+    assert.equal(requests.at(-2).prefer, undefined);
+    await choose("template");
+    await page.locator("#w-template").fill("https://foreign.test/path");
+    assert.equal(await run.isDisabled(), true);
+    await page.locator("#w-template").fill(templateId);
+    mode = "expensive";
+    await submit();
+    assert.equal(requests.at(-1).path, "/v1/templates/" + templateId + "/quotes");
+    assert.equal(await run.isDisabled(), true);
+    assert.match(await page.locator("#w-warning").textContent(), /above your limit/);
+    mode = "ok";
+    await page.locator("#w-cap").fill("0.01");
+    await submit();
+    assert.match(await run.textContent(), /max \$0\.0002/);
+    await page.locator("#w-inputs").fill('{"x":[1,2]}');
+    assert.equal(await run.textContent(), "Get quote");
+    await submit();
+    await submit();
+    assert.equal(requests.at(-1).path, "/v1/templates/" + templateId + "/runs");
+    assert.deepEqual(requests.at(-1).body, { inputs: { x: [1,2] }, max_cost_usd: 0.01, quoteId: "test-quote" });
+    await page.locator("#w-watch").click();
+    assert.equal(await page.locator("#w-watch").textContent(), "Resume watching");
+    assert.equal(requests.at(-1).method, "POST");
+    await page.locator("#w-watch").click();
+    await page.locator("#w-status", { hasText: "Completed" }).waitFor();
+    assert.equal(requests.at(-1).path, "/v1/runs/" + taskId);
+    assert.equal(await page.locator("#w-downloads a").count(), 1);
+    assert.match(await page.locator("#w-downloads a").textContent(), /Download sound/);
+    await choose("inspect");
+    await page.locator("#w-repository").fill("Example/voice");
+    await submit();
+    await page.locator("#w-use").click();
+    assert.equal(await operation.inputValue(), "hub");
+    assert.equal(await page.locator("#w-repository").inputValue(), "Example/voice");
+    await submit();
+    assert.equal(requests.at(-1).path, "/v1/quotes");
+    await submit();
+    const direct = requests.at(-1);
+    assert.equal(direct.path, "/v1/runs");
+    assert.equal(direct.body.definition.source, "huggingface");
+    assert.equal(direct.body.definition.pipeline, "text-to-audio");
+    assert.equal(direct.body.run.quoteId, "test-quote");
+    await page.locator("#w-cancel").click();
+    await page.locator("#w-status", { hasText: "Run cancelled" }).waitFor();
+    assert.equal(requests.at(-1).path, "/v1/runs/" + taskId + "/cancel");
+    await choose("inspect");
+    await page.locator("#w-repository").fill("Qwen/Qwen4-35B-A3B");
+    await submit();
+    await page.locator("#w-use").click();
+    await submit();
+    assert.equal(requests.at(-1).path, "/v1/quotes");
+    assert.equal(requests.at(-1).body.definition.pipeline, "image-text-to-text");
+    assert.deepEqual(requests.at(-1).body.run.inputs, { prompt: "Example text" });
+    for (mode of ["labels", "tensor-labels", "document"]) {
+      await choose("signature");
+      await page.locator("#w-template").fill(templateId);
+      await submit();
+      await page.locator("#w-use").click();
+      await submit();
+      assert.equal(requests.at(-1).path, "/v1/templates/" + templateId + "/quotes");
+      const expected = {
+        "labels": { text: "Example text", labels: ["science", "sports"] },
+        "tensor-labels": { labels: [1] },
+        "document": { question: "What is the total?", word_boxes: [["Total", [25, 30, 150, 70]], ["$12", [160, 30, 210, 70]]] },
+      };
+      assert.deepEqual(requests.at(-1).body.inputs, expected[mode]);
+    }
+    mode = "ok";
+    await choose("upload");
+    await page.locator("#w-file").setInputFiles({
+      name: "model.onnx", mimeType: "application/octet-stream", buffer: Buffer.from("file content"),
+    });
+    mode = "badhost";
+    await submit();
+    assert.equal(puts, 0);
+    assert.match(await page.locator("#w-warning").textContent(), /storage destination/);
+    mode = "ok";
+    await submit();
+    assert.equal(puts, 1);
+    assert.doesNotMatch(await answer.textContent(), /sig=|uploadUrl/);
+    await page.locator("#w-use").click();
+    assert.equal(await operation.inputValue(), "onnx");
+    await submit();
+    await submit();
+    const onnx = requests.at(-1);
+    assert.equal(onnx.path, "/v1/runs");
+    assert.equal(onnx.body.definition.source, "onnx");
+    assert.equal(onnx.body.definition.model, uploadId);
+    assert.equal(onnx.body.uploadGroup, collectionId);
+    assert.equal(onnx.body.run.max_cost_usd, .01);
+    await page.locator("#w-watch").click();
+    await checkPage();
+    const file = name => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from("file content") });
+    await choose("upload");
+    await page.locator("#w-role").selectOption("ONNX model and input");
+    await page.locator("#w-field").fill("x");
+    await page.locator("#w-file").setInputFiles(file("example.onnx"));
+    await page.locator("#w-extraFile").setInputFiles(file("input.npy"));
+    await submit();
+    assert.equal(puts, 3);
+    assert.deepEqual(requests.at(-1).body.files, [
+      { field: "model", extension: "onnx", model: true }, { field: "x", extension: "npy", model: false },
+    ]);
+    await page.locator("#w-use").click();
+    await submit();
+    assert.equal(requests.at(-1).body.definition.inputs[0].kind, "binary");
+    assert.equal(requests.at(-1).body.run.inputs.x.uploadId, taskId);
+    await choose("upload");
+    await page.locator("#w-role").selectOption("Model input");
+    await page.locator("#w-file").setInputFiles(file("input.png"));
+    await submit();
+    await page.locator("#w-use").click();
+    assert.equal(await operation.inputValue(), "hub");
+    assert.equal(await page.locator("#w-repository").inputValue(), "Qwen/Qwen4-35B-A3B");
+    assert.deepEqual(JSON.parse(await inputs.inputValue()), { prompt: "Example text", image: { uploadId } });
+    await choose("templateFile");
+    await page.locator("#w-template").fill(templateId);
+    await page.locator("#w-file").setInputFiles(file("image.png"));
+    await submit();
+    await page.locator("#w-use").click();
+    assert.equal(await operation.inputValue(), "template");
+    assert.equal(await page.locator("#w-version").inputValue(), "3");
+    assert.equal(JSON.parse(await page.locator("#w-inputs").inputValue()).image.uploadId, uploadId);
+    assert.equal(puts, 5);
+    await checkBatches();
+    await choose("models");
+    mode = "redirect";
+    await submit();
+    assert.match(await page.locator("#w-warning").textContent(), /could not reach/i);
+    mode = "rejected";
+    await submit();
+    assert.match(await page.locator("#w-warning").textContent(), /401/);
+    assert.equal((await page.content()).includes(secret), false);
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    await page.locator("#w-clear").click();
+    assert.equal(await secretField.inputValue(), "");
+    assert.equal(await run.textContent(), "Run demo");
+    mode = "ok";
+    const demoStart = requests.length;
+    await choose("hub");
+    await inputs.fill(JSON.stringify(rows));
+    await submit();
+    await expectPage(0);
+    await follow(next);
+    await expectPage(32);
+    assert.equal(requests.length, demoStart);
+  }
+
   await page.goto(origin);
+  if (process.argv.includes("--playground-only")) {
+    await checkPlayground();
+    await context.close();
+    console.log("OK playground at", width);
+    return;
+  }
   await page.getByText(/^Network snapshot/).waitFor();
   assert.equal(await page.locator("#devices-count").textContent(), "0");
   assert.equal(await page.locator("#hour-count").textContent(), "4");
+  assert.equal(await page.locator(".network dd").count(), 3);
+  assert.doesNotMatch(await page.locator(".network").innerText(), /synthetic|organic|customer requests/i);
+  await page.getByText(/^USD · Reference workloads/).waitFor();
+  assert.equal(await page.locator("#input-price").textContent(), "$0.04275");
+  assert.equal(await page.locator("#output-price").textContent(), "$0.25425");
+  assert.equal(await page.locator("#cpu-price").textContent(), "$0.08375");
+  assert.match(await page.locator("#payout-status").textContent(), /no cash value/);
+  assert.equal(await page.locator("#gpu-price").textContent(), "$0.175");
   assert.equal(await page.locator("#day-count").textContent(), await page.evaluate(() => (1264).toLocaleString()));
   const download = page.locator('#download a[href$=".msi"]');
   assert.equal(await download.count(), 1);
   assert.equal(await download.getAttribute("href"),
     "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi");
+  assert.equal(await download.getAttribute("itemprop"), "downloadUrl");
+  assert.equal(await page.locator('#download [itemprop="softwareVersion"]').textContent(), version);
+  assert.doesNotMatch(await page.locator("#download").textContent(), /webview/i);
+  assert.match(await page.locator("#pricing").innerText(), /lower-end PC.*less billable memory/i);
+  const privacy = await page.locator("#faq-privacy").textContent();
+  assert.match(privacy, /Advanced privacy controls.*AppContainers/s);
+  assert.match(privacy, /short-lived links.*API key stays outside the compute worker/s);
+  assert.ok(await page.locator(".band, .w-api").evaluateAll(sections =>
+    sections.every(el => parseFloat(getComputedStyle(el).paddingTop) >= 44)));
+  const questions = page.locator('[itemtype$="/FAQPage"] [itemprop="mainEntity"][itemtype$="/Question"]');
+  assert.ok(await questions.count() >= 9);
+  for (const question of await questions.all()) {
+    assert.ok((await question.locator('summary[itemprop="name"]').textContent()).trim().endsWith("?"));
+    assert.ok((await question.locator('[itemprop="acceptedAnswer"][itemtype$="/Answer"] [itemprop="text"]')
+      .textContent()).trim().length > 70);
+  }
   await checkPage();
+  const picture = await page.locator(".w-hero .w-picture").boundingBox();
+  const lead = await page.locator(".w-hero .w-lead").boundingBox();
+  assert.ok(picture?.width > 0 && picture.height > 0 && lead?.width > 0 && lead.height > 0);
+  if (width <= 700)
+    assert.ok(picture.y + picture.height <= lead.y + 1, "The figure should precede the text on mobile");
+  else {
+    assert.ok(picture.x >= lead.x + lead.width - 1, "The figure should be right of the text on desktop");
+    assert.ok(picture.y < lead.y + lead.height && lead.y < picture.y + picture.height,
+      "The figure and text should share a desktop row");
+  }
   await capture("landing");
   await capture("landing-network", "[aria-label='Network activity']");
   await capture("landing-download", "#download");
   await capture("landing-price", "#pricing");
-  const input = page.locator("#emailInput");
-  const submit = page.getByRole("button", { name: "Subscribe", exact: true });
-  await input.fill("user@example.test");
-  await submit.click();
-  const error = page.getByRole("alert");
-  await error.waitFor();
-  assert.equal(await input.inputValue(), "user@example.test");
-  assert.equal(await error.locator("svg[aria-hidden=true]").count(), 1);
-  assert.equal(await error.evaluate(e => getComputedStyle(e).borderTopWidth), "1px");
-  await capture("landing-contact", "#contact");
-  await submit.click();
-  await page.locator("#subscribeMessage").waitFor();
-  assert.equal(await input.inputValue(), "");
-  assert.equal(await error.isVisible(), false);
-  assert.equal(subscriptionCount, 2);
+  await capture("landing-faq", "#billing");
+  const decentralized = page.locator("#faq-decentralized-computing");
+  await decentralized.locator("summary").press("Enter");
+  assert.equal(await decentralized.locator('[itemprop="text"]').isVisible(), true);
+  await checkPage();
+  await decentralized.locator("summary").press("Space");
+  assert.equal(await decentralized.locator('[itemprop="text"]').isVisible(), false);
+  await capture("landing-api", "#api");
+  for (const id of ["a", "c", "b"]) {
+    await page.locator('[data-pc="' + id + '"]').click();
+    assert.equal(await page.locator('[data-on=true]').getAttribute("data-slab"), id);
+    assert.equal(await page.locator('[data-pc][aria-pressed=true]').getAttribute("data-pc"), id);
+    assert.equal(await page.locator(".w-picture figcaption").count(), 0);
+  }
+  await checkNewsletter();
+  await checkPlayground();
 
   for (counters of ["bad", "offline"]) {
     await page.reload({ waitUntil: "load" });
     await page.waitForLoadState("networkidle");
     for (const id of ["devices-count", "hour-count", "day-count"])
       assert.equal(await page.locator("#" + id).textContent(), "Unavailable");
+    for (const id of ["input-price", "output-price", "gpu-price", "cpu-price"])
+      assert.equal(await page.locator("#" + id).textContent(), "—");
   }
 
   await page.locator('a[href="/public-inference-api.html"]:visible').last().click();
   await page.locator("#authentication").waitFor();
   await checkPage();
+  const crumbs = page.locator('[itemtype$="/BreadcrumbList"] [itemtype$="/ListItem"]');
+  assert.equal(await crumbs.count(), 2);
+  assert.deepEqual(await crumbs.locator('[itemprop="position"]').evaluateAll(positions => positions.map(p => p.content)), ["1", "2"]);
+  assert.equal(await crumbs.last().locator('[itemprop="item"]').getAttribute("href"), "/public-inference-api.html");
   if (width <= 390) {
     assert.ok(await page.locator("pre").evaluateAll(samples => samples.every(el => el.scrollWidth <= el.clientWidth + 1)));
   }
   await capture("documentation");
+  for (const [file, resource] of resources) {
+    if (/\.(html|js)$/.test(file))
+      assert.equal(/\/api\/inference\//i.test(resource.body.toString("utf8")), false, "Legacy route in " + file);
+  }
+  for (const section of ["#submit-inference", "#files", "#batches"])
+    assert.equal(await page.locator(section).count(), 1);
   for (const [name, selector] of Object.entries({
     "docs-chat": "#chat", "docs-completion": "#completions", "docs-onnx": "#submit-inference",
-    "docs-files": "#files",
+    "docs-files": "#files", "docs-batches": "#batches",
   })) await capture(name, selector);
   const copies = page.locator("[data-copy]");
   assert.equal(await copies.count(), 6);
@@ -164,7 +836,8 @@ async function run(suffix, width, height) {
   await page.evaluate(() => { window.denyClipboard = true; });
   await copies.last().click();
   assert.equal(await copies.last().textContent(), "Selected");
-  assert.match(await page.evaluate(() => window.getSelection().toString()), /response.raise_for_status/);
+  assert.equal(await page.evaluate(() => window.getSelection().toString()),
+    await copies.last().evaluate(element => element.closest(".sample").querySelector("code").textContent));
   await page.goto(origin + "/404.html");
   await checkPage();
   await capture("not-found");

@@ -61,9 +61,10 @@ internal static partial class WindowsInstaller
             attachment.SetClientTitle("InfiniteGPU");
             attachment.SetLocalPath(path);
             attachment.SetSource(origin.AbsoluteUri);
-            int status = attachment.Execute(0, null, out nint handle);
+            nint handle = 0;
+            int status = InstallerWindow.Invoke(owner => attachment.Execute(owner, null, out handle));
             using var installer = new SafeProcessHandle(handle, ownsHandle: true);
-            if (status != 0) throw new UnauthorizedAccessException("Windows declined the installation.");
+            if (status != 0) throw new COMException("Windows could not open the verified installer.", status);
             // Shell extensions do not always provide a handle. The installed product must still be checked.
             if (installer.IsInvalid) return null;
             if (WaitForSingleObject(installer, uint.MaxValue) != 0 || GetExitCodeProcess(installer, out uint exit) == 0)

@@ -43,6 +43,13 @@ internal static class WindowsWorkerJob
         catch { job.Dispose(); throw; }
     }
 
+    internal static long PeakCommit(SafeFileHandle job)
+    {
+        if (job.IsClosed || job.IsInvalid) return 0;
+        return QueryInformationJobObject(job.DangerousGetHandle(), ExtendedLimitInformation,
+            out var info, Marshal.SizeOf<Extended>(), IntPtr.Zero) ? checked((long)info.PeakMemory) : 0;
+    }
+
     // Only called by the worker after receiving the handshake from the parent.
     internal static long ReadCurrentLimit()
     {

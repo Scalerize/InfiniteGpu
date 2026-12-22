@@ -1,0 +1,239 @@
+using System.Text;
+using System.Text.Json;
+using InfiniteGPU.Backend.Features.Inference.Application;
+using InfiniteGPU.Backend.Features.Pricing.Application;
+using Microsoft.Extensions.Options;
+
+namespace InfiniteGPU.Backend.Features.Templates.Application;
+
+internal sealed record InputSlot(string Field, string Extension, int? Version = null);
+internal sealed record UploadSlot(string Field, string Extension, bool Model = false);
+internal sealed record UploadRequest(UploadSlot[] Files);
+internal sealed record BoundInputs(Dictionary<string, JsonElement>[] Items, long MaxBinaryBytes);
+
+internal sealed record Source(Guid Group, string Artifact);
+internal sealed record FileRow(Guid Id, string Field, string Artifact);
+internal sealed record UploadTicket(string Url, DateTimeOffset Expires);
+internal sealed record UploadHeadersDto([property: System.Text.Json.Serialization.JsonPropertyName("x-ms-blob-type")] string BlobType);
+internal sealed record FileUploadDto(string Field, bool Model, Guid UploadId, string UploadUrl, DateTimeOffset ExpiresUtc,
+    long MaxBytes, string Method, UploadHeadersDto Headers);
+internal sealed record GroupUploadDto(Guid UploadGroup, IReadOnlyList<FileUploadDto> Files);
+internal sealed record InputUploadDto(Guid UploadId, string UploadUrl, DateTimeOffset ExpiresUtc,
+    long MaxBytes, int Version, string Method, UploadHeadersDto Headers);
+
+internal interface IModelUploads
+{
+    Task<Source?> FindModelAsync(Guid key, Guid id, CancellationToken ct);
+    IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids);
+    Task<long> SizeAsync(ArtifactAddress address, string owner, CancellationToken ct);
+    Task<UploadTicket> StageAsync(string owner, Guid key, ArtifactAddress address, int version, CancellationToken ct);
+    Task SaveAsync(CancellationToken ct);
+}
+
+internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, IModelUploads storage,
+    IOptions<InferenceOptions> limits)
+{
+    private static readonly UploadHeadersDto Headers = new("BlockBlob");
+
+    internal async Task<string> ResolveModelAsync(string model, CancellationToken ct)
+    {
+        if (scope.KeyId is not Guid key || scope.TemplatesOnly || !Guid.TryParse(model, out var id) ||
+            await storage.FindModelAsync(key, id, ct) is not { } found ||
+            scope.UploadGroup.HasValue && found.Group != scope.UploadGroup ||
+            !ArtifactReference.IsFor(found.Artifact, found.Group, id, TaskUploadFileType.Model, "model", "onnx"))
+            throw new AdmissionException(422, "Use an unconsumed ONNX model uploadId from this API key.");
+        scope.UploadGroup = found.Group;
+        scope.Uploads = [id];
+        return found.Artifact;
+    }
+
+    internal async Task<GroupUploadDto> StageDirectAsync(string owner, UploadRequest request, CancellationToken ct)
+    {
+        if (scope.KeyId is not Guid key || scope.TemplatesOnly)
+            throw new AdmissionException(403, "Use your template's input endpoint.");
+        if (request.Files is not { Length: > 0 } slots || slots.Length > limits.Value.MaxBinaryFiles + 1 ||
+            slots.Any(f => f == null || f.Field is not { Length: > 0 and <= 256 } || f.Field.Any(char.IsControl) ||
+                string.IsNullOrWhiteSpace(f.Field) || f.Extension is not { Length: > 0 and <= 16 } ||
+                !f.Extension.All(char.IsAsciiLetterOrDigit) ||
+                f.Model && (f.Field != "model" || !f.Extension.Equals("onnx", StringComparison.OrdinalIgnoreCase))) ||
+            slots.Count(f => f.Model) > 1 || slots.Count(f => !f.Model) > limits.Value.MaxBinaryFiles)
+            throw new AdmissionException(422, "Provide one ONNX model at most and named file inputs.");
+        var group = Guid.NewGuid();
+        var files = new List<FileUploadDto>(slots.Length);
+        foreach (var slot in slots)
+        {
+            var id = Guid.NewGuid();
+            var address = new ArtifactAddress(group, id, slot.Model ? TaskUploadFileType.Model : TaskUploadFileType.Input,
+                slot.Field, slot.Extension.ToLowerInvariant());
+            if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid file name.");
+            var upload = await storage.StageAsync(owner, key, address, 0, ct);
+            files.Add(new FileUploadDto(slot.Field, slot.Model, id, upload.Url, upload.Expires,
+                slot.Model ? 1536L << 20 : 256L << 20, "PUT", Headers));
+        }
+        await storage.SaveAsync(ct);
+        return new GroupUploadDto(group, files);
+    }
+
+    internal async Task<InputUploadDto> StageAsync(string owner, Guid template, InputSlot request, CancellationToken ct)
+    {
+        var active = await templates.ResolveAsync(owner, template, ct);
+        if (request.Version.HasValue && request.Version != active.Version)
+            throw new AdmissionException(409, "The published version changed.");
+        var field = active.Definition.Inputs.SingleOrDefault(i => i.Name == request.Field && Binary(i))
+            ?? throw new AdmissionException(422, "Unknown binary input.");
+        var extension = request.Extension?.ToLowerInvariant();
+        if (extension is not { Length: > 0 and <= 16 } || !extension.All(char.IsAsciiLetterOrDigit) ||
+            !Allowed(field, extension)) throw new AdmissionException(422, "Unsupported input file type.");
+        var id = Guid.NewGuid();
+        var address = new ArtifactAddress(template, id, TaskUploadFileType.Input, field.Name, extension);
+        if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid input name.");
+        var upload = await storage.StageAsync(owner, scope.KeyId!.Value, address, active.Version, ct);
+        await storage.SaveAsync(ct);
+        return new InputUploadDto(id, upload.Url, upload.Expires, field.MaxBytes ?? 256L << 20, active.Version, "PUT", Headers);
+    }
+
+    private static bool Binary(ModelField field) => field.Kind is "binary" or "image" or "audio";
+    private static bool Allowed(ModelField field, string extension) => string.IsNullOrEmpty(field.Format) ||
+        field.Format.Split(',').Contains(extension, StringComparer.OrdinalIgnoreCase);
+
+    internal TemplateDefinition ValidatePresets(TemplateDefinition definition)
+    {
+        foreach (var field in definition.Inputs)
+        {
+            if (field.Fixed is not JsonElement value) continue;
+            if (Binary(field)) throw new AdmissionException(422, "Binary files must be uploaded for each run.");
+            ValidateInline(field, value, definition.Source == "pipeline");
+        }
+        return definition;
+    }
+
+    private void ValidateInline(ModelField field, JsonElement value, bool pipeline)
+    {
+        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
+            field.Kind == "text" && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())) ||
+            Encoding.UTF8.GetByteCount(field.Kind == "text" ? value.GetString()! : value.GetRawText()) >
+                (field.MaxBytes ?? limits.Value.MaxBodyMiB * 1048576L))
+            throw new AdmissionException(422, $"Invalid value or size for {field.Name}.");
+        if (field.Name == "labels" && pipeline &&
+            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 64 ||
+             value.EnumerateArray().Any(label => label.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(label.GetString()) || label.GetString()?.Length > 100)))
+            throw new AdmissionException(422, "Use a list of up to 64 labels.");
+        if (field.Name == "word_boxes" && pipeline &&
+            (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 512 ||
+             value.EnumerateArray().Any(item => !ValidWordBox(item))))
+            throw new AdmissionException(422,
+                "Provide 1 to 512 [word, [left, top, right, bottom]] pairs with integer coordinates from 0 to 1000.");
+    }
+
+    private static bool ValidWordBox(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() != 2 ||
+            item[0].ValueKind != JsonValueKind.String || item[0].GetString() is not { } word ||
+            string.IsNullOrWhiteSpace(word) || Encoding.UTF8.GetByteCount(word) > 128 ||
+            item[1].ValueKind != JsonValueKind.Array || item[1].GetArrayLength() != 4) return false;
+        Span<int> bounds = stackalloc int[4];
+        int i = 0;
+        foreach (var coordinate in item[1].EnumerateArray())
+        {
+            if (coordinate.ValueKind != JsonValueKind.Number || !coordinate.TryGetInt32(out int n) ||
+                n is < 0 or > 1000) return false;
+            bounds[i++] = n;
+        }
+        return bounds[0] <= bounds[2] && bounds[1] <= bounds[3];
+    }
+
+    internal async Task<BoundInputs> BindAsync(string owner, Guid taskId, TemplateDefinition definition, ModelRun run,
+        CancellationToken ct)
+    {
+        var items = run.Items ?? (run.Inputs != null ? [run.Inputs] : []);
+        if (run.Items != null && run.Inputs != null || items.Length < 1 || items.Length > definition.MaxItems ||
+            items.Any(x => x == null))
+            throw new AdmissionException(422, "Provide one inputs object or a non-empty items array within the limit.");
+        var fields = definition.Inputs.ToDictionary(f => f.Name, StringComparer.Ordinal);
+        var binaries = new List<(int Index, ModelField Field, Guid Id, string? Ref)>();
+        for (int i = 0; i < items.Length; i++)
+        {
+            var values = items[i] = new(items[i], StringComparer.Ordinal);
+            if (values.Keys.Any(k => !fields.TryGetValue(k, out var f) || f.Fixed != null))
+                throw new AdmissionException(422, "Unknown or fixed input field.");
+            foreach (var field in definition.Inputs)
+            {
+                if (field.Fixed is JsonElement preset) values[field.Name] = preset;
+                if (!values.TryGetValue(field.Name, out var value))
+                {
+                    if (field.Optional) continue;
+                    throw new AdmissionException(422, $"Missing input {field.Name}.");
+                }
+                if (Binary(field))
+                {
+                    if (scope.KeyId == null && value.ValueKind == JsonValueKind.String)
+                        binaries.Add((i, field, Guid.Empty, value.GetString()));
+                    else if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("uploadId", out var slot) &&
+                             slot.ValueKind == JsonValueKind.String && slot.TryGetGuid(out var id))
+                        binaries.Add((i, field, id, null));
+                    else throw new AdmissionException(422, $"Use an uploadId for {field.Name}.");
+                }
+                else ValidateInline(field, value, definition.Source == "pipeline");
+            }
+            if (values.Count == 0) throw new AdmissionException(422, "An input is required.");
+        }
+        if (binaries.Count == 0) return new BoundInputs(items, 0);
+        var ids = binaries.Where(b => b.Id != Guid.Empty).Select(b => b.Id).Distinct().ToArray();
+        if (ids.Length > limits.Value.MaxBinaryFiles) throw new AdmissionException(413, "Too many files.");
+        var records = new Dictionary<Guid, FileRow>(ids.Length);
+        if (scope.KeyId is Guid key)
+        {
+            if ((scope.TemplateId ?? scope.UploadGroup) is not Guid source)
+                throw new AdmissionException(422, "Supply the uploadGroup from /v1/uploads.");
+            await foreach (var record in storage.FindFiles(key, source, scope.Version ?? 0, ids).WithCancellation(ct))
+                records.Add(record.Id, record);
+            scope.Uploads = scope.Uploads.Union(ids).ToArray();
+        }
+        // A batch may use the same image or audio file in many rows. Verify and measure each
+        // physical object once, then account for it separately in every row that references it.
+        var positions = new int[binaries.Count];
+        var lookup = new Dictionary<string, int>(StringComparer.Ordinal);
+        var files = new List<(ArtifactAddress Address, JsonElement Value, long Limit)>();
+        for (int n = 0; n < binaries.Count; ++n)
+        {
+            var slot = binaries[n];
+            var reference = slot.Ref;
+            if (records.TryGetValue(slot.Id, out var record) && record.Field == slot.Field.Name)
+                reference = record.Artifact;
+            if (reference == null) throw new AdmissionException(422, "Upload missing, expired or assigned to another field.");
+            if (!lookup.TryGetValue(reference, out var position))
+            {
+                if (!ArtifactReference.TryParse(reference, out var file) || file.TaskId != (scope.TemplateId ?? scope.UploadGroup ?? taskId) ||
+                    file.FileType != TaskUploadFileType.Input || !Allowed(slot.Field, file.FileExtension))
+                    throw new AdmissionException(422, "Upload missing, expired or assigned to another field.");
+                if (files.Count >= limits.Value.MaxBinaryFiles) throw new AdmissionException(413, "Too many files.");
+                position = files.Count;
+                lookup.Add(reference, position);
+                var maxBytes = slot.Field.MaxBytes ?? 256L << 20;
+                if (scope.UploadGroup.HasValue) maxBytes = Math.Min(maxBytes, 256L << 20);
+                files.Add((file, JsonSerializer.SerializeToElement(reference), maxBytes));
+            }
+            if (files[position].Address.InputName != slot.Field.Name)
+                throw new AdmissionException(422, "Upload assigned to another field.");
+            positions[n] = position;
+        }
+        var lengths = new long[files.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, files.Count),
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 }, async (index, token) =>
+            {
+                var file = files[index];
+                var bytes = await storage.SizeAsync(file.Address, owner, token);
+                if (bytes > file.Limit) throw new AdmissionException(413, "File size exceeds the input limit.");
+                lengths[index] = bytes;
+            });
+        var totals = new long[items.Length];
+        for (int n = 0; n < binaries.Count; ++n)
+        {
+            var slot = binaries[n];
+            totals[slot.Index] += lengths[positions[n]];
+            items[slot.Index][slot.Field.Name] = files[positions[n]].Value;
+        }
+        return new BoundInputs(items, totals.Max());
+    }
+}

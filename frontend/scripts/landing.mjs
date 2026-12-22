@@ -17,7 +17,10 @@ const compiler = await compile(await readFile(resolve(base, "landing.css"), "utf
   onDependency() {},
 });
 const target = resolve(site, "site.css");
-const css = optimize(compiler.build([...candidates].sort()), { file: "site.css", minify: true }).code.trimEnd() + "\n";
+const theme = await readFile(resolve(site, "theme.css"), "utf8");
+const css = optimize(compiler.build([...candidates].sort()) + "\n" + theme, {
+  file: "site.css", minify: true,
+}).code.trimEnd() + "\n";
 if (process.argv.includes("--check")) {
   if ((await readFile(target, "utf8")).replaceAll("\r\n", "\n") !== css)
     throw new Error("Run npm run build:landing to update the static stylesheet.");

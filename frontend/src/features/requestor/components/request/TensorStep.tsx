@@ -5,7 +5,6 @@ import { newOutput, newTensor, type Mode, type OnnxDraft, type TensorOutput, typ
 import { formats, inferenceFormats } from "../../requestValidation";
 import { Field, FileField } from "./Fields";
 import { hintStyle, inputStyle, labelStyle, textButton } from "./formStyles";
-import { ApiBindings } from "./ApiBindings";
 import { ExecutionSettings } from "./ExecutionSettings";
 
 interface TensorStepProps {
@@ -25,7 +24,7 @@ export function TensorStep({ step, mode, value, onChange }: TensorStepProps) {
   const key = inputs ? "inputs" : training ? "targets" : "outputs";
   const rows = value[key];
   const title = inputs ? "Input" : training ? "Target" : "Output";
-  const max = training ? (inputs ? 128 : 124) : (inputs ? 252 : 1024);
+  const max = training && !inputs ? 124 : 128;
   const add = () => {
     if (key === "outputs") onChange({ ...value, outputs: [...value.outputs, newOutput()] });
     else onChange({ ...value, [key]: [...value[key], newTensor("", training)] });
@@ -33,21 +32,13 @@ export function TensorStep({ step, mode, value, onChange }: TensorStepProps) {
 
   return (
     <section className="space-y-5">
-      {inputs && !training && (
-        <label className={labelStyle}>
-          <input type="checkbox" className="mr-2 accent-indigo-600" checked={viaApi}
-            onChange={event => onChange({ ...value, fillBindingsViaApi: event.target.checked })} />
-          Supply inputs through the API
-        </label>
-      )}
-      {inputs && viaApi && <ApiBindings />}
+      {inputs && viaApi && <p className={hintStyle}>Each call supplies its inputs. Only explicitly fixed values are saved in the template.</p>}
       {!inputs && !training && !viaApi && value.partition && Number(value.microBatches) > 1 &&
         <p className={hintStyle}>Choose File and NPY to download all microbatches in one NumPy file per output.</p>}
       {training && <p className={hintStyle}>
         {inputs
-          ? "Match the graph’s feature inputs. Each file must have the same number of examples along its first axis."
+          ? "Attach an NPY, NPZ or JSON file for each input. All tensors need the same number of examples along their first axis."
           : "Use the graph’s label input names. The training graph returns the loss separately."}
-        {" "}Check the tensor names and attach NPY, NPZ or JSON files.
       </p>}
       {rows.map((row, i) => (
         <TensorRow key={row.id} index={i} title={title} row={row}
@@ -61,7 +52,7 @@ export function TensorStep({ step, mode, value, onChange }: TensorStepProps) {
           <CirclePlus className="h-4 w-4" /> Add {title.toLowerCase()}
         </button>
       )}
-      {inputs && <ExecutionSettings mode={mode} value={value} onChange={onChange} />}
+      {inputs && !training && <ExecutionSettings mode={mode} value={value} onChange={onChange} />}
     </section>
   );
 }
@@ -93,7 +84,7 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
             <div className="space-y-1.5">
               <label className={labelStyle} htmlFor={kindId}>Data type</label>
               <SelectDropdown<TensorSource["payloadType"]> id={kindId} value={row.payloadType}
-                onValueChange={payloadType => update({ payloadType })}
+                onValueChange={payloadType => update({ payloadType, fixed: false })}
                 options={[
                   { value: "Json", label: "JSON" },
                   { value: "Text", label: "Text" },
@@ -109,6 +100,14 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
           </button>
         )}
       </div>
+      {(row.dataType || row.shape) && <p className={hintStyle}>
+        {row.dataType} {row.shape && `[${row.shape.map(n => n < 0 ? "?" : n).join(" × ")}]`}
+      </p>}
+      {"file" in row && viaApi && row.payloadType !== "Binary" && <label className={labelStyle}>
+        <input type="checkbox" className="mr-2 accent-indigo-600" checked={!!row.fixed}
+          onChange={event => update({ fixed: event.target.checked })} />
+        Fix this value in the template
+      </label>}
       {!training && row.payloadType === "Text" && (
         <p className={hintStyle}>
           Text uses the built-in tokenizer. {"file" in row && "Inputs are limited to 512 tokens. "}
@@ -123,7 +122,7 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
             options={outputFormats.map(format => ({ value: format, label: format.toUpperCase() }))} />
         </div>
       )}
-      {"file" in row && !training && !viaApi && (
+      {"file" in row && !training && (!viaApi || row.fixed) && (
         row.payloadType === "Binary" ? (
           <FileField label={label + " file"} file={row.file}
             accept={accept(inferenceFormats)} onChange={file => update({ file })} />

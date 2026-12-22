@@ -22,7 +22,7 @@ try {
     $xml = '<Project><PropertyGroup><Version>1.0.16.0</Version><FileVersion>1.0.16.0</FileVersion><AssemblyVersion>1.0.16.0</AssemblyVersion></PropertyGroup></Project>'
     $original = '{"name":"example","version":"1.0.16","requiredDesktopVersion":"1.0.16.0","note":"café 東京"}'
     $lockJson = '{"version":"1.0.16","packages":{"":{"name":"example","version":"1.0.16"},"node_modules/demo":{"version":"1.0.16"}}}'
-    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-1.0.16.0-x64.msi">Download</a> <p>東京 1.0.16.0</p>'
+    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-1.0.16.0-x64.msi">Download</a> <p>東京 1.0.16.0</p><span itemprop="softwareVersion">1.0.16.0</span>'
     [System.IO.File]::WriteAllText($csproj, $xml)
     [System.IO.File]::WriteAllText($package, $original, [System.Text.UTF8Encoding]::new($true))
     [System.IO.File]::WriteAllText($lock, $lockJson)
@@ -43,7 +43,7 @@ try {
     if ((& $versionScript -Check) -ne '1.0.16.0') { throw 'Version changes were partially applied.' }
     & $versionScript 1.1.0 | Out-Null
     if ((& $versionScript -Check) -ne '1.1.0.0') { throw 'Metadata is out of sync.' }
-    $current = $html.Replace('Desktop-1.0.16.0-x64', 'Desktop-1.1.0.0-x64')
+    $current = $html.Replace('Desktop-1.0.16.0-x64', 'Desktop-1.1.0.0-x64').Replace('>1.0.16.0</span>', '>1.1.0.0</span>')
     if ([System.IO.File]::ReadAllText($landing) -cne $current) { throw 'Unexpected landing change.' }
     foreach ($broken in @(
         $html,
@@ -55,6 +55,8 @@ try {
         ("<script>$current</script>"),
         $current.Replace('href=', 'data-href='),
         $current.Replace('/stable/', '/preview/'),
+        $current.Replace('softwareVersion', 'unrelated'),
+        $current.Replace('>1.1.0.0</span>', '>1.0.16.0</span>'),
         '<p>Missing download link</p>'
     )) {
         [System.IO.File]::WriteAllText($landing, $broken)

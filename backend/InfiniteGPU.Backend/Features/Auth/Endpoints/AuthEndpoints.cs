@@ -24,7 +24,13 @@ public static partial class AuthEndpoints
         credentials.MapPost("/forgot-password", ForgotPasswordAsync).WithName("ForgotPassword");
         credentials.MapPost("/reset-password", ResetPasswordAsync).WithName("ResetPassword");
         group.MapPut("/user", UpdateProfileAsync).WithName("UpdateProfile").RequireAuthorization();
+        group.MapGet("/session", (ClaimsPrincipal principal, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { account = principal.FindFirstValue(ClaimTypes.NameIdentifier) });
+        }).WithName("DesktopSession").RequireAuthorization();
         MapApiKeyEndpoint(group);
+        MapKeys(endpoints, options.MaxBodyBytes);
     }
 
     private static async Task<IResult> RegisterAsync([FromBody] RegisterCommand request,
@@ -91,17 +97,19 @@ public static partial class AuthEndpoints
     private static async ValueTask<object?> AuditAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
-        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.CacheControl = "private, no-store";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
         var operation = http.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName ?? "Auth";
         var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("InfiniteGPU.Auth");
         var started = Stopwatch.GetTimestamp();
-        Started(logger, operation);
+        var trace = Activity.Current?.TraceId.ToString() ?? http.TraceIdentifier;
+        Started(logger, operation, trace);
         var status = 500;
         try
         {
             var result = await next(context);
-            status = (result as IStatusCodeHttpResult)?.StatusCode ?? 200;
+            var response = result is INestedHttpResult nested ? nested.Result : result;
+            status = (response as IStatusCodeHttpResult)?.StatusCode ?? http.Response.StatusCode;
             return result;
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
@@ -109,12 +117,12 @@ public static partial class AuthEndpoints
             status = 499;
             throw;
         }
-        finally { Finished(logger, operation, status, Stopwatch.GetElapsedTime(started).TotalMilliseconds); }
+        finally { Finished(logger, operation, trace, status, Stopwatch.GetElapsedTime(started).TotalMilliseconds); }
     }
 
-    [LoggerMessage(7310, LogLevel.Information, "Starting {Operation}")]
-    private static partial void Started(ILogger logger, string operation);
+    [LoggerMessage(7310, LogLevel.Information, "Starting {Operation} on trace {TraceId}")]
+    private static partial void Started(ILogger logger, string operation, string traceId);
 
-    [LoggerMessage(7311, LogLevel.Information, "{Operation} ended with HTTP {StatusCode} in {ElapsedMs} ms")]
-    private static partial void Finished(ILogger logger, string operation, int statusCode, double elapsedMs);
+    [LoggerMessage(7311, LogLevel.Information, "{Operation} on trace {TraceId} ended with HTTP {StatusCode} in {ElapsedMs} ms")]
+    private static partial void Finished(ILogger logger, string operation, string traceId, int statusCode, double elapsedMs);
 }

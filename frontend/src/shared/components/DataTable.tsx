@@ -37,7 +37,7 @@ export function DataTable<T>({
       return (
         <tbody className="divide-y divide-slate-100 bg-white text-sm text-slate-600 dark:divide-slate-700 dark:bg-slate-900 dark:text-slate-300">
           {Array.from({ length: skeletonRows }).map((_, row) => (
-            <tr key={`skeleton-${row}`} className="animate-pulse">
+            <tr key={`skeleton-${row}`} className="motion-safe:animate-pulse">
               <td className="px-6 py-4" colSpan={columns.length}>
                 <div className="space-y-3">
                   <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-700" />
@@ -66,7 +66,7 @@ export function DataTable<T>({
       return (
         <tbody className="bg-white text-sm text-slate-600 dark:bg-slate-900 dark:text-slate-300">
           <tr>
-            <td colSpan={columns.length} className="px-6 py-6 text-center text-slate-500 dark:text-slate-400">
+            <td colSpan={columns.length} className="px-6 py-6 text-center text-slate-600 dark:text-slate-300">
               {emptyMessage}
             </td>
           </tr>
@@ -100,8 +100,8 @@ export function DataTable<T>({
 
   return (
     <div className="overflow-x-auto">
-      <table className="min-w-full divide-y divide-slate-100 text-left dark:divide-slate-700">
-        <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+      <table aria-busy={isLoading} className="min-w-full divide-y divide-slate-100 text-left dark:divide-slate-700">
+        <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           <tr>
             {columns.map((column) => (
               <th

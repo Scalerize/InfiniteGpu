@@ -11,6 +11,7 @@ using InfiniteGPU.DispatchTests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace InfiniteGPU.ExecutionTests;
@@ -43,9 +44,11 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         await TransportAsync();
         await FailuresAsync();
         await QuotaAsync();
+        await CheckPaymentsAsync();
     }
 
-    private async Task<WebApplication> HostAsync(LanguageOptions limits, bool completions = false)
+    private async Task<WebApplication> HostAsync(LanguageOptions limits, bool completions = false,
+        DbCommandInterceptor? trace = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -56,7 +59,9 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSignalR();
         builder.Services.AddSingleton<TimeProvider>(database.Clock);
-        builder.Services.AddScoped(_ => database.Open());
+        var dbOptions = trace == null ? database.DbOptions :
+            new DbContextOptionsBuilder<AppDbContext>(database.DbOptions).AddInterceptors(trace).Options;
+        builder.Services.AddScoped(_ => new AppDbContext(dbOptions));
         builder.Services.AddScoped(sp => database.Service(sp.GetRequiredService<AppDbContext>()));
         builder.Services.AddSingleton(Options.Create(limits));
         builder.Services.AddScoped<LanguageStore>();
@@ -98,6 +103,8 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         var id = Guid.NewGuid();
         var owner = $"owner-{id:N}";
         db.Users.Add(new Entity.ApplicationUser { Id = owner, UserName = owner, Balance = 20m });
+        // Admission locks the persisted account and checks its available balance before insert.
+        await db.SaveChangesAsync(_ct);
         var config = new DecoderConfig
         {
             ModelType = "llama", NumHiddenLayers = count, HiddenSize = 64, IntermediateSize = 96,

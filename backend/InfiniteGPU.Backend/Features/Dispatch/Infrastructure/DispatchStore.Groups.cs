@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
@@ -39,6 +40,11 @@ public sealed partial class DispatchStore
         // Retrying the identical barrier after an uncertain SQL commit must not pay anyone twice.
         if (fresh.Count == 0) return [];
         if (fresh.Count != rows.Count) return null;
+        var debit = fresh.Sum(p => p.Receipt.RequesterAmount);
+        var legacy = debit > 0
+            ? await RunAdmission.CheckLegacyDebitAsync(db, requester, debit, ct)
+                ?? throw new GroupSettlementRefusedException()
+            : null;
         await LockParentsAsync([taskId], Now, ct);
         var now = Now;
         await CloseGroupLeasesAsync(taskId, fresh, now, ct);
@@ -53,7 +59,8 @@ public sealed partial class DispatchStore
             changes[lease.ProviderId] = changes.GetValueOrDefault(lease.ProviderId) + receipt.ProviderAmount;
             changes[requester] = changes.GetValueOrDefault(requester) - receipt.RequesterAmount;
         }
-        if (changes.Count > 0) await UpdateBalancesAsync(changes, ct);
+        if (changes.Count > 0) await UpdateBalancesAsync(changes, ct, legacy);
+        if (rows[0].Metered) await SettleMeteredAsync(taskId, now, ct);
 
         Expect(await db.Tasks.Where(t => t.Id == taskId && t.Status == TaskState.InProgress &&
                 t.Subtasks.Count() == rows.Count && !t.Subtasks.Any(s => s.Status != SubtaskStatus.Completed))
@@ -74,9 +81,9 @@ public sealed partial class DispatchStore
     // provides a parameterized rowset to the guarded ExecuteUpdate, without a loop of SQL calls.
     private sealed record SessionKey(Guid LeaseId, string ConnectionId);
     private sealed record JobResult(Guid LeaseId, Guid JobId, string Result, double Seconds,
-        [property: Column(TypeName = "decimal(18,6)")] decimal Credit);
+        [property: Column(TypeName = "decimal(28,12)")] decimal? Credit, string? Meter);
     private sealed record BalanceChange(string UserId,
-        [property: Column(TypeName = "decimal(18,6)")] decimal Delta);
+        [property: Column(TypeName = "decimal(28,12)")] decimal Delta);
 
     private async Task CloseGroupLeasesAsync(Guid taskId, IReadOnlyList<(WorkerLease Lease, AcceptedResult Receipt)> batch,
         DateTime now, CancellationToken ct)
@@ -102,11 +109,12 @@ public sealed partial class DispatchStore
         IReadOnlyList<(WorkerLease Lease, AcceptedResult Receipt)> batch, DateTime now, CancellationToken ct)
     {
         var values = JsonSerializer.Serialize(batch.Select(p => new JobResult(
-            p.Lease.LeaseId, p.Lease.SubtaskId, p.Receipt.Json, p.Receipt.Seconds, p.Receipt.ProviderAmount)));
+            p.Lease.LeaseId, p.Lease.SubtaskId, p.Receipt.Json, p.Receipt.Seconds,
+            p.Receipt.MeterJson == null ? p.Receipt.ProviderAmount : null, p.Receipt.MeterJson)));
         var results = db.Database.SqlQuery<JobResult>($"""
-            SELECT [LeaseId], [JobId], [Result], [Seconds], [Credit] FROM OPENJSON({values})
+            SELECT [LeaseId], [JobId], [Result], [Seconds], [Credit], [Meter] FROM OPENJSON({values})
             WITH ([LeaseId] uniqueidentifier, [JobId] uniqueidentifier, [Result] nvarchar(max),
-                  [Seconds] float, [Credit] decimal(18,6))
+                  [Seconds] float, [Credit] decimal(28,12), [Meter] nvarchar(max))
             """);
         var updates = from job in db.Subtasks
                       join result in results on job.Id equals result.JobId
@@ -128,22 +136,34 @@ public sealed partial class DispatchStore
             .SetProperty(row => row.Job.NextHeartbeatDueAtUtc, (DateTime?)null)
             .SetProperty(row => row.Job.ResultsJson, row => row.Result.Result)
             .SetProperty(row => row.Job.DurationSeconds, row => row.Result.Seconds)
+            .SetProperty(row => row.Job.MeterJson, row => row.Result.Meter)
             .SetProperty(row => row.Job.CostUsd, row => row.Result.Credit)
             .SetProperty(row => row.Job.ExecutionStateJson, """{"phase":"completed"}"""), ct), batch.Count);
     }
 
-    private async Task UpdateBalancesAsync(Dictionary<string, decimal> changes, CancellationToken ct)
+    private async Task UpdateBalancesAsync(Dictionary<string, decimal> changes, CancellationToken ct,
+        RunAdmission.LegacyDebit? legacy = null)
     {
-        var values = JsonSerializer.Serialize(changes.Select(p => new BalanceChange(p.Key, p.Value)));
+        var accounts = changes.Keys.Order(StringComparer.Ordinal).ToArray();
+        var values = JsonSerializer.Serialize(accounts.Select(id => new BalanceChange(id, changes[id])));
         var deltas = db.Database.SqlQuery<BalanceChange>($"""
             SELECT [UserId], [Delta] FROM OPENJSON({values})
-            WITH ([UserId] nvarchar(450), [Delta] decimal(18,6))
+            WITH ([UserId] nvarchar(450), [Delta] decimal(28,12))
             """);
-        var updates = from user in db.Users
+        IQueryable<Data.Entities.ApplicationUser> participants = db.Users;
+        if (accounts.Length <= 1024) participants = participants.Where(u => accounts.Contains(u.Id));
+        var updates = from user in participants
                       join change in deltas on user.Id equals change.UserId
                       where user.IsActive && (change.Delta > 0 || user.Balance >= -change.Delta)
                       select new { User = user, Change = change };
         var stamp = Guid.NewGuid().ToString();
+        if (legacy != null)
+        {
+            // A concurrent hold invalidates the snapshot. Roll back and re-evaluate the whole group.
+            Expect(await db.Users.Where(u => u.Id == legacy.Owner && u.IsActive && u.ConcurrencyStamp == legacy.Stamp &&
+                    u.Balance >= legacy.RequiredBalance)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.ConcurrencyStamp, stamp), ct));
+        }
         var changed = await updates.ExecuteUpdateAsync(setters => setters
             .SetProperty(row => row.User.Balance, row => row.User.Balance + row.Change.Delta)
             .SetProperty(row => row.User.ConcurrencyStamp, stamp), ct);

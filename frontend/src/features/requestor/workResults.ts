@@ -38,7 +38,7 @@ export function visibleOutputs(work: SubtaskDto) {
   // Each LoRA stage owns a different part of the adapter, including nonterminal stages.
   if (spec?.language) return work.outputArtifacts.filter(output =>
     (output.tensorName === "adapter" && !!output.fileUrl) ||
-    (output.tensorName === "text" && output.payload != null));
+    ((output.tensorName === "text" || output.tensorName === "texts") && output.payload != null));
   if (work.partition?.isTerminal === false) return [];
   return work.outputArtifacts.filter(output => {
     const encoding = output.training?.encoding;

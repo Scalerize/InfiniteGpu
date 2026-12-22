@@ -1,3 +1,6 @@
+using InfiniteGPU.Backend.Features.Artifacts.Domain;
+using InfiniteGPU.Backend.Features.Pricing.Domain;
+using InfiniteGPU.Backend.Features.Training.Domain;
 using System.Text;
 using System.Text.Json;
 
@@ -14,15 +17,17 @@ internal sealed record LeaseSnapshot(
     Guid TaskId, string RequestorId, TaskType Type, bool Api, DateTime Acquired, DateTime? Released,
     DateTime Expiry, string? ProviderType, long Ram, bool Gpu, bool Npu, int ShardCount, int ShardIndex,
     Guid? StageId, string Spec, string Parameters, SubtaskStatus Status, byte[] Version, int Attempts,
-    string? PreviousResult, bool Cooperative, Guid? GroupId, bool RequiresGpu, bool RequiresNpu, WorkerLease Lease)
+    string? PreviousResult, bool Cooperative, Guid? GroupId, bool RequiresGpu, bool RequiresNpu, WorkerLease Lease,
+    bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes)
 {
     public bool Active(DateTime now) => Released is null && Expiry > now &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;
 }
 
-internal sealed record AcceptedResult(string Json, double Seconds, decimal ProviderAmount, bool Compiler)
+internal sealed record AcceptedResult(string Json, double Seconds, decimal ProviderAmount, bool Compiler,
+    string? MeterJson = null, decimal? Charge = null)
 {
-    public decimal RequesterAmount => ProviderAmount * 1.2m;
+    public decimal RequesterAmount => Charge ?? ProviderAmount * 1.2m;
 }
 
 /// <summary>Checks reported work against the acquired lease. No amounts supplied by a worker are trusted.</summary>
@@ -30,19 +35,45 @@ internal static class CompletionPolicy
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public static bool TrySerialize(SubmitResultDto result, WorkerLease lease, int limit, out string json)
+    public static bool TrySerialize(SubmitResultDto result, WorkerLease lease, int limit, out string json,
+        out ProviderArtifact[] files)
     {
         json = string.Empty;
+        files = [];
         if (!lease.IsValid || result.SubtaskId != lease.SubtaskId || result.LeaseId != lease.LeaseId ||
             result.Metrics is null || result.Outputs is null) return false;
         try
         {
             // The private lease capability is deliberately absent from the requester's result.
-            json = JsonSerializer.Serialize(new
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 result.SubtaskId, result.CompletedAtUtc, result.Metrics, result.Outputs
             }, Json);
-            return Encoding.UTF8.GetByteCount(json) <= limit;
+            if (bytes.Length > limit) return false;
+            using var document = JsonDocument.Parse(bytes);
+            var outputs = document.RootElement.GetProperty("outputs");
+            if (outputs.ValueKind != JsonValueKind.Array) return false;
+            List<ProviderArtifact>? artifacts = null;
+            foreach (var output in outputs.EnumerateArray())
+            {
+                if (Field(output, "fileUrl") is not { Length: > 0 } reference) continue;
+                if (!ArtifactReference.TryParse(reference, out var address) || address.SubtaskId != lease.SubtaskId ||
+                    address.FileType is not (TaskUploadFileType.Output or TaskUploadFileType.CheckpointShard))
+                    return false;
+                // Older ONNX and pipeline clients do not include a byte count.
+                long? expected = null;
+                if (output.TryGetProperty("training", out var training) && training.ValueKind == JsonValueKind.Object &&
+                    training.TryGetProperty("checkpointBytes", out var length))
+                {
+                    if (length.ValueKind != JsonValueKind.Number || !length.TryGetInt64(out var size) || size <= 0)
+                        return false;
+                    expected = size;
+                }
+                (artifacts ??= []).Add(new ProviderArtifact(address, expected));
+            }
+            files = artifacts?.ToArray() ?? [];
+            json = Encoding.UTF8.GetString(bytes);
+            return true;
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException)
         {
@@ -87,6 +118,38 @@ internal static class CompletionPolicy
             if (device is null) return null;
             using var result = JsonDocument.Parse(json);
             if (!ValidOutputs(work, subtaskId, mode, result.RootElement.GetProperty("outputs"))) return null;
+            if (work.Metered)
+            {
+                decimal effort = 1;
+                if (mode == "pipeline")
+                {
+                    if (device != "cpu" || !ValidPipeline(work, metrics, result.RootElement.GetProperty("outputs")))
+                        return null;
+                }
+                else if (work.Cooperative)
+                {
+                    if (!spec.RootElement.TryGetProperty("language", out var stage) ||
+                        !stage.TryGetProperty("layerCount", out var count) || !count.TryGetInt32(out var layers) || layers < 1)
+                        return null;
+                    effort = layers;
+                }
+                else if (work.StageId.HasValue) effort = Math.Max(1, work.StageSize);
+                else if (mode == "training" && (work.GroupId.HasValue ||
+                    spec.RootElement.TryGetProperty("trainingRound", out var round) && round.ValueKind == JsonValueKind.Object))
+                {
+                    // A quoted single-PC run also carries a round to validate its dataset and optimizer counts.
+                    // A final synchronous batch can have just one worker and still belongs to the group.
+                    if (TrainingExecutionSpec.WorkerEffort(spec.RootElement, result.RootElement.GetProperty("outputs"),
+                            work.ShardIndex, work.ShardCount) is not { } weight)
+                        return null;
+                    effort = weight;
+                }
+                var ram = work.ReservedRamBytes > 0 ? Math.Min(work.Ram, work.ReservedRamBytes) : work.Ram;
+                var video = work.ReservedVideoBytes > 0 ? Math.Min(work.VideoBytes, work.ReservedVideoBytes) : work.VideoBytes;
+                var meter = Meter.Capture(metrics, device, ram, video, work.Cooperative,
+                    mode ?? "inference", effort);
+                return new AcceptedResult(json, metrics.DurationSeconds, 0, compiler, JsonSerializer.Serialize(meter));
+            }
             var price = CalculateCost(TimeSpan.FromSeconds(metrics.DurationSeconds), device, (long)metrics.MemoryGBytes);
             return new AcceptedResult(json, metrics.DurationSeconds, price, compiler);
         }
@@ -102,11 +165,11 @@ internal static class CompletionPolicy
         if (mode == "compile") return outputs.GetArrayLength() == 0;
         if (outputs.GetArrayLength() == 0) return false;
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var output in outputs.EnumerateArray())
         {
             var name = Field(output, "tensorName");
-            if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) return false;
+            if (string.IsNullOrWhiteSpace(name) || !seen.TryAdd(name, output)) return false;
             var file = Field(output, "fileUrl");
             if (work.Cooperative)
             {
@@ -137,9 +200,9 @@ internal static class CompletionPolicy
                 return false;
         }
         if (work.Cooperative)
-            return seen.Contains("stage") && (work.Type == TaskType.Train
-                ? seen.Contains("adapter") : work.ShardIndex != 0 || (seen.Contains("text") ^ seen.Contains("texts")));
-        if (work.Type == TaskType.Train) return seen.Contains("updated_weights");
+            return seen.ContainsKey("stage") && (work.Type == TaskType.Train
+                ? seen.ContainsKey("adapter") : work.ShardIndex != 0 || (seen.ContainsKey("text") ^ seen.ContainsKey("texts")));
+        if (work.Type == TaskType.Train) return seen.ContainsKey("updated_weights");
         using var parameters = JsonDocument.Parse(work.Parameters);
         if (parameters.RootElement.ValueKind == JsonValueKind.Object &&
             parameters.RootElement.TryGetProperty("inference", out var inference) &&
@@ -148,8 +211,57 @@ internal static class CompletionPolicy
         {
             foreach (var expected in bindings.EnumerateArray())
             {
-                if (Field(expected, "tensorName") is not { } expectedName || !seen.Contains(expectedName)) return false;
+                if (Field(expected, "tensorName") is not { } expectedName || !seen.TryGetValue(expectedName, out var output))
+                    return false;
+                if (RequiresBinary(expected) && !MatchesBinary(expected, output)) return false;
             }
+        }
+        return true;
+    }
+
+    private static bool RequiresBinary(JsonElement expected) =>
+        string.Equals(Field(expected, "payloadType"), nameof(InferencePayloadType.Binary), StringComparison.OrdinalIgnoreCase) ||
+        expected.TryGetProperty("payloadType", out var type) && type.ValueKind == JsonValueKind.Number &&
+        type.TryGetInt32(out var value) && value == (int)InferencePayloadType.Binary;
+
+    private static bool MatchesBinary(JsonElement expected, JsonElement output)
+    {
+        // The ONNX worker defaults to NumPy and emits both aliases. Earlier clients emitted just one.
+        var format = (Field(expected, "fileFormat") ?? Field(expected, "format"))?.TrimStart('.');
+        if (string.IsNullOrWhiteSpace(format)) format = "npy";
+        return Field(output, "fileUrl") is { Length: > 0 } &&
+            string.Equals(Field(output, "payloadType"), nameof(InferencePayloadType.Binary), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Field(output, "format") ?? Field(output, "fileFormat"), format, StringComparison.OrdinalIgnoreCase) &&
+            (Field(output, "fileFormat") is not { } alias || alias.Equals(format, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool ValidPipeline(LeaseSnapshot work, ExecutionMetricsDto metrics, JsonElement outputs)
+    {
+        var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, Json);
+        if (parameters is null || outputs.GetArrayLength() != parameters.Pipeline.Outputs.Length) return false;
+        foreach (var target in parameters.Pipeline.Outputs)
+        {
+            var output = outputs.EnumerateArray().FirstOrDefault(v => Field(v, "tensorName") == target.Name);
+            if (output.ValueKind != JsonValueKind.Object) return false;
+            if (target.Kind is "audio" or "image")
+            {
+                if (Field(output, "format") != target.Format || Field(output, "fileUrl") == null ||
+                    Field(output, "payloadType") != "Binary") return false;
+            }
+            else
+            {
+                // Dense tensors can exceed the inline SignalR result budget. ValidOutputs verified ownership.
+                if (target.Kind == "json" && Field(output, "fileUrl") != null &&
+                    Field(output, "format") == "json" && Field(output, "payloadType") == "Binary") continue;
+                if (Field(output, "payload") is not { } payload || Field(output, "fileUrl") != null ||
+                    Field(output, "payloadType") != (target.Kind == "json" ? "Json" : "Text")) return false;
+                if (target.Kind == "json") using (JsonDocument.Parse(payload)) { }
+            }
+        }
+        if (Templates.Application.ModelRuns.UsesTokenPricing(parameters.Pipeline.Pipeline))
+        {
+            if (metrics.InputUnits < 1 || metrics.InputUnits > Templates.Application.ModelRuns.PromptLimit(parameters.Inputs) ||
+                metrics.OutputUnits < 1 || metrics.OutputUnits > parameters.Pipeline.MaxNewTokens) return false;
         }
         return true;
     }
@@ -177,7 +289,7 @@ internal static class CompletionPolicy
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    // Existing rates, tiers, precision and requester markup are intentionally unchanged.
+    // Only pre-migration work without an accepted schedule can use the grandfathered rates.
     internal static decimal CalculateCost(TimeSpan duration, string device, long memoryGBytes)
     {
         var rate = device switch { "gpu" => 0.0005m, "npu" => 0.0006m, _ => 0.0002m };

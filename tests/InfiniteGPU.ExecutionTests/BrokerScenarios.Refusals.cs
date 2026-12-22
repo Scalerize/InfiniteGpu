@@ -20,9 +20,9 @@ internal sealed partial class BrokerScenarios
         // The last HTTP reader disappears between admission and the first visible token.
         var body = Present(JsonSerializer.SerializeToElement(ApiBody(workers: 1))
             .Deserialize<CompletionBody>(CompletionBody.Json));
-        var input = CompletionInput.Parse(body, ApiOwner, "inactive-abandon", false, false,
+        var input = CompletionInput.Parse(body, _primary, "inactive-abandon", false, false,
             app.Services.GetRequiredService<IOptions<LanguageOptions>>().Value);
-        var subscriber = feed.Listen(input, ApiOwner);
+        var subscriber = feed.Listen(input);
         Require((await subscriber.Admission).Job == input.Id);
         var inactive = await AssignAsync(app, 1);
         Require(await db.Users.Where(u => u.Id == ApiOwner)

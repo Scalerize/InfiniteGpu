@@ -74,7 +74,9 @@ internal static class AvailabilityScenarios
                 .Select(i => ProbeAsync(ready, HttpStatusCode.NoContent, i % 2 == 0)));
             Require(connections == before + 1);
             string sql = database.Sql.Statements.Single();
-            foreach (string column in new[] { "LanguageMemoryBytes", "SubmissionSha256", "ReleasedAtUtc", "ReservedAtUtc" })
+            foreach (string column in new[] { "LanguageMemoryBytes", "SubmissionSha256", "ReleasedAtUtc", "ReservedAtUtc",
+                "PipelineRuntime", "PricingJson", "ReplacedById", "RequestTemplates", "TemplateVersions",
+                "TemplateUploads", "TaskItems", "Prefix" })
                 Require(sql.Contains(column, StringComparison.Ordinal));
             Require(sql.Contains("TOP(0)", StringComparison.Ordinal) || sql.Contains("TOP (0)", StringComparison.Ordinal));
             Console.WriteLine($"PASS readiness, {total} devices, 48 concurrent probes, single TOP (0) SQL command.");

@@ -28,8 +28,10 @@ export function FinanceDialog({
   const locked = useRef(false);
 
   useLayoutEffect(() => {
-    const trigger = document.activeElement;
-    return () => { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus(); };
+    const opener = document.activeElement;
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
 
   // A disabled or replaced control loses focus while the next step is loading.
@@ -68,7 +70,7 @@ export function FinanceDialog({
         badgeLabel={badge}
         closeLabel="Close dialog"
         onDismiss={() => { if (!locked.current) onClose(); }}
-        containerClassName="sm:!max-w-lg"
+        containerClassName="md:!max-w-lg"
         contentWrapperClassName="!space-y-5 !p-5 sm:!p-7"
         closeButtonClassName={busy ? 'hidden' : undefined}
       >

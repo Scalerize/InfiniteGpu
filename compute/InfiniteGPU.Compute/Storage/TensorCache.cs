@@ -25,6 +25,19 @@ public sealed partial class TensorCache : IWeights, IDisposable
     public string[] Inventory(int maxEntries) => Files().OrderByDescending(x => x.LastWriteTimeUtc)
         .Take(maxEntries).Select(f => Path.GetFileNameWithoutExtension(f.Name)).ToArray();
 
+    public void TrimToLimit()
+    {
+        if (_mapped.Count != 0) throw new InvalidOperationException("The cache is in use.");
+        var files = Files().OrderBy(f => f.LastWriteTimeUtc).ToArray();
+        long bytes = files.Sum(f => f.Length);
+        foreach (var file in files)
+        {
+            if (bytes <= _limit) break;
+            bytes -= file.Length;
+            file.Delete();
+        }
+    }
+
     public async Task<WeightDescriptor[]> PrepareAsync(WeightManifest manifest, long memoryBytes, CancellationToken ct)
     {
         manifest.Validate(memoryBytes, _limit);

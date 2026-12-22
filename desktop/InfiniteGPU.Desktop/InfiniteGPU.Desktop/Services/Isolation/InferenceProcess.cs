@@ -124,7 +124,7 @@ internal sealed class InferenceProcess : IDisposable
                 return InferenceTensorsPipe.ReadResult(_responses, _device, _budget.TensorBytes);
             }, lifetime.Token).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
-            return result;
+            return result with { WorkingBytes = WorkingSet };
         }
         catch (Exception error) when (lifetime.IsCancellationRequested && error is not OutOfMemoryException)
         {

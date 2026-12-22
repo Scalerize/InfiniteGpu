@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
 import type { Mode, OnnxDraft } from "../../requestDraft";
+import type { useTrainingSamples } from "../../useTrainingSamples";
 import { Advanced, Field } from "./Fields";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
@@ -8,16 +9,17 @@ interface SettingsProps {
   mode: Mode;
   value: OnnxDraft;
   onChange: (value: OnnxDraft) => void;
+  samples?: ReturnType<typeof useTrainingSamples>;
 }
 
-export function ExecutionSettings({ mode, value, onChange }: SettingsProps) {
+export function ExecutionSettings({ mode, value, onChange, samples }: SettingsProps) {
   const update = (patch: Partial<OnnxDraft>) => onChange({ ...value, ...patch });
   const strategyId = useId();
   const usingMany = Number(value.workerCount) > 1;
   const sync = usingMany && value.strategy === "synchronous-sgd";
   if (mode === "inference") {
     return (
-      <Advanced label={value.partition && !value.fillBindingsViaApi ? "Pipeline settings" : "Execution settings"}>
+      <Advanced label={value.partition ? "Pipeline settings" : "Execution settings"}>
         <div className="space-y-1.5">
           <label htmlFor={strategyId} className={labelStyle}>Inference hardware</label>
           <SelectDropdown<"cpu" | "gpu" | "npu"> id={strategyId}
@@ -30,7 +32,7 @@ export function ExecutionSettings({ mode, value, onChange }: SettingsProps) {
             ]} />
           {value.requiresNpu && <p className={hintStyle}>Requires a verified NPU and a compatible ONNX graph.</p>}
         </div>
-        {!value.fillBindingsViaApi && <>
+        <>
           <label className={labelStyle}>
             <input type="checkbox" className="mr-2 accent-indigo-600" checked={value.partition}
               onChange={event => update({ partition: event.target.checked })} />
@@ -50,7 +52,7 @@ export function ExecutionSettings({ mode, value, onChange }: SettingsProps) {
               One small input usually runs faster on one device.
             </p>
           </>}
-        </>}
+        </>
       </Advanced>
     );
   }
@@ -91,6 +93,14 @@ export function ExecutionSettings({ mode, value, onChange }: SettingsProps) {
           </>}
         </div>
       </Advanced>
+      {samples?.loading ? <p className={hintStyle} role="status">Reading sample count…</p> :
+        samples?.count ? <p className={`${hintStyle} [overflow-wrap:anywhere]`}>
+          Detected {samples.count.toLocaleString()} {samples.count === 1 ? "example" : "examples"} in {samples.name}.
+        </p> : Number(value.batchSize) > 0 && (
+          <Field label="Examples in dataset" min={1} max={2147483647}
+            value={value.sampleCount} onChange={sampleCount => update({ sampleCount })}
+            hint="Use the first dimension of your input and target tensors. All files must have the same number of examples." />
+        )}
     </div>
   );
 }

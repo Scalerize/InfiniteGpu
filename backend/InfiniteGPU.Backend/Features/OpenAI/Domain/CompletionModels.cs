@@ -27,12 +27,6 @@ internal sealed record CompletionModel(string Id, string Revision, long Created,
         id != null && ById.TryGetValue(id, out var model)
             ? model : throw new CompletionError(404, "model_not_found", "Select an available model from /v1/models.", "model");
 
-    internal object Descriptor => new
-    {
-        id = Id, @object = "model", created = Created, owned_by = Id[..Id.IndexOf('/')],
-        capabilities = new { completions = true, chat_completions = Format != ChatFormat.None }
-    };
-
     internal string Render(ChatTurn[]? messages)
     {
         if (Format == ChatFormat.None)

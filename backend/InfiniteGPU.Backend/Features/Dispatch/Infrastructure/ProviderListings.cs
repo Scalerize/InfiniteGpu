@@ -37,8 +37,10 @@ internal static class ProviderListings
 
     internal static readonly Func<AppDbContext, string, string, DateTime?, Guid, int, IAsyncEnumerable<SubtaskDto>> DeviceHistory =
         EF.CompileAsyncQuery((AppDbContext db, string providerId, string identifier, DateTime? before, Guid cursor, int take) =>
-            db.Subtasks.AsNoTracking()
-                .Where(s => s.Device != null && s.Device.ProviderUserId == providerId &&
+            // A failed attempt belongs to its original PC even after the plan moves to a new row.
+            db.Subtasks.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => (s.ReplacedById == null || s.Status == SubtaskStatus.Failed) &&
+                    s.Device != null && s.Device.ProviderUserId == providerId &&
                     s.Device.DeviceIdentifier == identifier && s.Device.Provider.IsActive &&
                     s.AssignedProviderId == providerId &&
                     (before == null || s.CreatedAt < before || s.CreatedAt == before && s.Id.CompareTo(cursor) < 0))

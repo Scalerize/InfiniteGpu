@@ -40,7 +40,7 @@ public sealed record HubTransfer(long AssignedBytes, long DownloadedBytes, int T
 public sealed record HubManifest(HubRevision Revision, StageDefinition Stage, HubWeight[] Weights);
 
 /// <summary>Anonymous, pinned, bounded reads from the model hub. A worker never follows a caller-selected URL.</summary>
-public sealed class HubClient : IDisposable
+public sealed partial class HubClient : IDisposable
 {
     private readonly HttpClient _client;
 

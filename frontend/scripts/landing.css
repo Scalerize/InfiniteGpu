@@ -37,7 +37,7 @@
 .reference a { color: #c7d2fe; text-decoration: underline; text-underline-offset: .2em; }
 .reference a:hover { color: #fff; }
 .reference strong { color: #f8fafc; font-weight: 600; }
-.reference section { border-bottom: 1px solid #1e293b; padding-block: 2.25rem; scroll-margin-top: .5rem; }
+.reference section { border-bottom: 1px solid #1e293b; padding-block: clamp(2.5rem, 5vw, 4rem); scroll-margin-top: .5rem; }
 .reference :not(pre) > code { font-size: .9em; border-radius: .3rem; padding: .08rem .25rem; background: #1e293b; color: #c7d2fe; }
 .reference pre { max-width: 100%; padding: 1.1rem; overflow-x: auto; color: #e0e7ff; font-size: .85rem; line-height: 1.65; tab-size: 4; }
 @media (width < 45rem) {
