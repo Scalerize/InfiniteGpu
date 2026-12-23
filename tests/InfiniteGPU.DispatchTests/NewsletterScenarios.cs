@@ -169,7 +169,7 @@ internal sealed partial class DispatchScenarios
         var due = sql.First(statement => statement.Contains("TOP(1)") && statement.Contains("NewsletterRegistrations"));
         Require(due.Contains("ORDER BY") && due.Contains("NextAttemptUtc") && due.Contains("[UserId]") &&
             due.Contains("IsActive") && due.Contains("[Email]") && !due.Contains("PasswordHash"));
-        var actualPlan = sql.Where(s => s.Contains("NewsletterRegistrations") && s.StartsWith("UPDATE")).ToArray();
+        var actualPlan = sql.Where(s => s.Contains("NewsletterRegistrations") && SqlTrace.IsUpdate(s)).ToArray();
         Require(actualPlan.Any(s => s.Contains("LeaseId") && s.Contains("Attempts")) &&
             actualPlan.Any(s => s.Contains("ConsentUtc") && s.Contains("InitialContactId")));
 

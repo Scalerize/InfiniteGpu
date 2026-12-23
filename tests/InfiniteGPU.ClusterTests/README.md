@@ -1,12 +1,12 @@
 # Local distributed language checks
 
-These integration tests start a loopback Kestrel broker and a disposable SQL Server LocalDB catalog. They use the actual worker program, independent provider cache directories, transient credentials and a synthetic ledger. Run from the repository root on Windows x64 with .NET 10, SQL Server LocalDB and PowerShell 7.4 or newer.
+These integration tests start a loopback Kestrel broker and a disposable SQL Server LocalDB catalog. They use the actual worker program, independent provider cache directories, transient credentials and a synthetic ledger. Run from the repository root on Windows x64 with .NET 11, SQL Server LocalDB and PowerShell 7.4 or newer.
 
 **Downloads and resources.** The opt-in tests read public Hugging Face model artifacts for SmolLM2-135M and, for chat, its Instruct variant. Each model has approximately 269 MB of source weights. Changing stage placement may cache overlapping ranges across workers. Allow room for the native libraries, the per-provider caches and multiple worker processes. The direct transport tests run on one PC and do not measure throughput across different home networks.
 
 ```powershell
 dotnet build compute/InfiniteGPU.Node -c Release -r win-x64
-$worker = (Resolve-Path 'compute/InfiniteGPU.Node/bin/Release/net10.0/win-x64/InfiniteGPU.Node.exe').Path
+$worker = (Resolve-Path 'compute/InfiniteGPU.Node/bin/Release/net11.0/win-x64/InfiniteGPU.Node.exe').Path
 $cache = Join-Path $env:LOCALAPPDATA 'InfiniteGPU/LocalCluster'
 dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --online-hf $worker $cache --direct
 ```

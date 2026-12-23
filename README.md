@@ -61,7 +61,7 @@ The API coordinates real-time sessions on one instance. SignalR delivers assignm
 
 ## Develop locally
 
-Use .NET 10, SQL Server LocalDB, PowerShell 7.4 or newer and Node.js 22.12 or newer on Windows x64. For the desktop build, install WinUI tooling, the Windows SDK, WebView2 and the x64 Visual C++ runtime. A .NET build of the API alone does not require the desktop toolchain.
+Use .NET 11, SQL Server LocalDB, PowerShell 7.4 or newer and Node.js 22.12 or newer on Windows x64. For the desktop build, install WinUI tooling, the Windows SDK, WebView2 and the x64 Visual C++ runtime. A .NET build of the API alone does not require the desktop toolchain.
 
 In a clean PowerShell session, use a dedicated local database. The example creates a new catalog and a temporary JWT key. Start the Azurite Blob service for local storage operations. Leave Stripe and Mailgun unconfigured for local API checks. Use the isolated test hosts for external integrations.
 

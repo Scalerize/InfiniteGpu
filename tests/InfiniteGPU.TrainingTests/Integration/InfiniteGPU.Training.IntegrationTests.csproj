@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -9,7 +9,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" Condition="'$(EnableDirectML)' != 'true'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(EnableDirectML)' == 'true'" />
     <PackageReference Include="Google.Protobuf" Version="3.36.1" />

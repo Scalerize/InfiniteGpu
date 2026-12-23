@@ -56,7 +56,7 @@ $repo = Split-Path -Parent $desktopRoot
 $version = & (Join-Path $repo 'update-version.ps1') -Check
 $installer = Join-Path $desktopRoot 'InfiniteGPU.Installer'
 $project = Join-Path $PSScriptRoot 'InfiniteGPU.Desktop\InfiniteGPU.Desktop.csproj'
-$builder = Join-Path $installer 'bin\Release\net10.0-windows\InfiniteGPU.Installer.dll'
+$builder = Join-Path $installer 'bin\Release\net11.0-windows\InfiniteGPU.Installer.dll'
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $installer "bin\$Configuration\$Platform\$version" }
 $release = [System.IO.Path]::TrimEndingDirectorySeparator(
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))

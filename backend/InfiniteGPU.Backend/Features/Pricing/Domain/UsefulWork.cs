@@ -16,6 +16,8 @@ internal sealed record Meter(string Engine, decimal ActiveSeconds, long RamBytes
             (value.AcceleratorBytes < 0 || value.AcceleratorBytes > video);
         var active = !invalidRam && !invalidVideo && value.ComputeSeconds is > 0 and <= 604800 &&
             value.ComputeSeconds <= value.DurationSeconds ? (decimal)value.ComputeSeconds : 0;
+        // Cooperative reports originate in TimeSpan ticks. Remove the double conversion noise on .NET 11.
+        if (cooperative) active = decimal.Round(active, 7);
         var memory = invalidRam ? 0 : value.WorkingBytes;
         var vram = !invalidVideo && (cooperative || engine != "cpu") ? value.AcceleratorBytes : 0;
         var tokens = cooperative || phase == "pipeline";

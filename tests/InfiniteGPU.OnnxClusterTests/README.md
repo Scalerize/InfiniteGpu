@@ -4,7 +4,7 @@ Ce banc lance trois providers desktop et leurs workers Windows AppContainer sur 
 
 ## Préparer une machine Windows
 
-Prévoir le SDK .NET 10, SQL Server LocalDB avec l'instance `MSSQLLocalDB`, Node.js avec `--experimental-strip-types` et Azurite 3.35.0. Depuis la racine du dépôt, ces commandes PowerShell permettent de préparer les éléments manquants. Le script de fixtures télécharge les fichiers absents depuis les révisions Hugging Face épinglées, vérifie leur SHA-256 et exécute les tests de partitionnement.
+Prévoir le SDK .NET 11, SQL Server LocalDB avec l'instance `MSSQLLocalDB`, Node.js avec `--experimental-strip-types` et Azurite 3.35.0. Depuis la racine du dépôt, ces commandes PowerShell permettent de préparer les éléments manquants. Le script de fixtures télécharge les fichiers absents depuis les révisions Hugging Face épinglées, vérifie leur SHA-256 et exécute les tests de partitionnement.
 
 ```powershell
 $fixtures = Join-Path $env:LOCALAPPDATA 'InfiniteGPU/PartitionTests'
@@ -28,7 +28,7 @@ $env:DOTNET_PROCESSOR_COUNT = '2'
 $env:DOTNET_GCConserveMemory = '9'
 dotnet build $project -c Release -m:1 --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Échec de compilation' }
-$exe = Join-Path $project 'bin/Release/net10.0/InfiniteGPU.OnnxClusterTests.exe'
+$exe = Join-Path $project 'bin/Release/net11.0/InfiniteGPU.OnnxClusterTests.exe'
 $common = @('--azurite', $azurite, '--fixtures', $fixtures, '--check-ui')
 & $exe @common
 & $exe @common --template-api

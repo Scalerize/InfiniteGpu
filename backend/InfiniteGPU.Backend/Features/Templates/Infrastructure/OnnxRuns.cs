@@ -70,7 +70,7 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
     {
         var payload = JsonSerializer.Serialize(request.Jobs, InferenceRequest.Json);
         var count = request.Jobs.Length;
-        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await db.Database.ExecuteSqlAsync($"""
             INSERT INTO [Subtasks] ([Id],[TaskId],[BatchGroupId],[Cooperative],[ShardIndex],[ShardCount],
                 [RequiredRamBytes],[RequiredVideoMemoryBytes],[RequiredDiskBytes],[RequiredComputeTops],
                 [RequiredNetworkMbps],[RequiresGpu],[RequiresNpu],[ResourceSafetyFactor],[Status],[Progress],[Params],

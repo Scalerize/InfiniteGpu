@@ -13,7 +13,7 @@ Le programme écrit `Resultat-AMD-ONNX.json` à côté de l’exécutable ou dan
 
 ## Reproduire la publication
 
-Depuis le dépôt, avec PowerShell et le SDK .NET 10 ou ultérieur, choisir un dossier neuf hors du dépôt.
+Depuis le dépôt, avec PowerShell et le SDK .NET 11 ou ultérieur, choisir un dossier neuf hors du dépôt.
 
 ```powershell
 $project = 'tests/InfiniteGPU.AmdTests'

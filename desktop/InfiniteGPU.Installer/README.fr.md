@@ -2,7 +2,7 @@
 
 ## Préparer une release
 
-Sur Windows x64, utiliser PowerShell 7.4 ou ultérieur avec le SDK .NET 10 et les outils nécessaires à la compilation du projet WinUI. Le constructeur du MSI utilise Windows Installer, MakeCab et SetupAPI. Lancer les commandes depuis la racine du dépôt avec le compte Windows qui détient la clé de signature du canal stable. Depuis la 1.1.2.0, l’assistant de redémarrage est publié en [Native AOT](https://learn.microsoft.com/dotnet/core/deploying/native-aot/). Prévoir les outils Visual C++ x64 et le SDK Windows pour le lier sur la machine de compilation.
+Sur Windows x64, utiliser PowerShell 7.4 ou ultérieur avec le SDK .NET 11 et les outils nécessaires à la compilation du projet WinUI. Le constructeur du MSI utilise Windows Installer, MakeCab et SetupAPI. Lancer les commandes depuis la racine du dépôt avec le compte Windows qui détient la clé de signature du canal stable. Depuis la 1.1.2.0, l’assistant de redémarrage est publié en [Native AOT](https://learn.microsoft.com/dotnet/core/deploying/native-aot/). Prévoir les outils Visual C++ x64 et le SDK Windows pour le lier sur la machine de compilation.
 
 Le client embarque la clé **publique** de [ReleasePublicKey.txt](./ReleasePublicKey.txt). La commande de construction utilise la clé de signature correspondante du compte Windows, via CNG. Elle signe les octets exacts de `release.json` avec ECDSA P-256 et SHA-256. En cas de clé absente ou différente, arrêter la publication et retrouver le compte ou la sauvegarde protégée de la clé d’origine. Conserver cette sauvegarde hors du dépôt. Remplacer la clé publique sur le serveur ne permettrait pas aux clients déjà installés de vérifier les futures mises à jour.
 

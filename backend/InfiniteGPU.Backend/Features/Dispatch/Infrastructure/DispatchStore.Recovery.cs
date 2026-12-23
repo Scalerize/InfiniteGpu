@@ -252,7 +252,7 @@ public sealed partial class DispatchStore
         if (requester is not null)
         {
             // EF has no insert-from-query operator. Keep cancellation of a large graph set-based.
-            await db.Database.ExecuteSqlInterpolatedAsync(
+            await db.Database.ExecuteSqlAsync(
                 $"""
                  INSERT INTO [SubtaskTimelineEvents] ([Id], [SubtaskId], [EventType], [Message], [CreatedAtUtc])
                  SELECT NEWID(), [s].[Id], N'cancellation', {reason}, {now}

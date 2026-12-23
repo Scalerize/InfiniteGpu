@@ -57,6 +57,16 @@ internal sealed class SqlTrace : DbCommandInterceptor
     public void Reset() => _sql.Clear();
     public string[] Statements => _sql.ToArray();
 
+    public static bool IsUpdate(string command)
+    {
+        // EF Core 11 prefixes SQL Server updates with SET NOCOUNT OFF.
+        const string prefix = "SET NOCOUNT OFF;";
+        var sql = command.AsSpan();
+        if (sql.StartsWith(prefix, StringComparison.Ordinal))
+            sql = sql[prefix.Length..].TrimStart();
+        return sql.StartsWith("UPDATE ", StringComparison.Ordinal);
+    }
+
     public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
         DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
     {

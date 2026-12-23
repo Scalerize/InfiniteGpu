@@ -1,6 +1,6 @@
 """Verify the cURL, Python and .NET playground examples without sending any requests.
 
-Run with Python, Node 22+, HTTPX, Bash (Git Bash on Windows) and the .NET 10 SDK.
+Run with Python, Node 22+, HTTPX, Bash (Git Bash on Windows) and the .NET 11 SDK.
 """
 import argparse
 import json
@@ -157,7 +157,7 @@ def dotnet_examples(work):
     (work / 'Offline.csproj').write_text("""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -192,7 +192,7 @@ class Offline : HttpMessageHandler
     build = subprocess.run(['dotnet', 'build', 'Offline.csproj', '-c', 'Release', '-m:1', '--nologo'],
                            cwd=work, capture_output=True, env=env)
     assert build.returncode == 0, (build.stderr + build.stdout).decode(errors='replace')
-    result = subprocess.run(['dotnet', 'bin/Release/net10.0/Offline.dll'],
+    result = subprocess.run(['dotnet', 'bin/Release/net11.0/Offline.dll'],
                             cwd=work, capture_output=True, env=env)
     assert result.returncode == 0, (result.stderr + result.stdout).decode(errors='replace')
     compare([json.loads(line[5:]) for line in result.stdout.splitlines() if line.startswith(b'WIRE:')])

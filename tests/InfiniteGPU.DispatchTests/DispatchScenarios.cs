@@ -148,7 +148,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         Require(!await registry.UpdateCapacityAsync(latest, capacity with { RamBytes = 17 * GiB }, _ct));
         database.Sql.Reset();
         Require(await registry.UpdateCapacityAsync(latest, capacity, _ct));
-        Require(database.Sql.Statements.Length == 1 && database.Sql.Statements[0].StartsWith("UPDATE", StringComparison.Ordinal));
+        Require(database.Sql.Statements is [var statement] && SqlTrace.IsUpdate(statement));
         var refreshed = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == latest.Id, _ct);
         Require(refreshed.AvailableRamBytes == capacity.RamBytes && refreshed.AvailableVideoMemoryBytes == GiB &&
             refreshed.AvailableDiskBytes == capacity.DiskBytes && refreshed.NetworkMbps == 16 &&

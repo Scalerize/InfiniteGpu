@@ -89,7 +89,7 @@ internal sealed partial class LegacyKeyMigration(IServiceScopeFactory scopes, IO
         // EF ExecuteUpdate cannot bind a distinct in-memory fingerprint per row. Only IDs and HMACs
         // are sent back to SQL Server. Recheck the old format and update the entire batch in one command.
         var payload = JsonSerializer.Serialize(changes);
-        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+        var changed = await db.Database.ExecuteSqlAsync($"""
             UPDATE k
                SET [Key] = p.[Fingerprint],
                    [Prefix] = CASE WHEN LEN(k.[Key]) <= 16

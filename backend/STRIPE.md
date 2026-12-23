@@ -34,7 +34,7 @@ Start with other permissions disabled. The backend receives refund and reversal 
 
 ## Verification
 
-Run the following checks from the repository root with .NET 10 and SQL Server LocalDB. They use synthetic accounts, signed fixture events and a fake payment gateway.
+Run the following checks from the repository root with .NET 11 and SQL Server LocalDB. They use synthetic accounts, signed fixture events and a fake payment gateway.
 
 ```powershell
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -- --finance

@@ -301,6 +301,7 @@ internal static class CompletionPolicy
             >= 8 => 1.2m,
             _ => 1.0m
         };
-        return Math.Round(rate * (decimal)duration.TotalSeconds * multiplier, 4, MidpointRounding.AwayFromZero);
+        var seconds = (decimal)duration.Ticks / TimeSpan.TicksPerSecond;
+        return Math.Round(rate * seconds * multiplier, 4, MidpointRounding.AwayFromZero);
     }
 }
