@@ -172,9 +172,12 @@ try {
     }, null);
   }
   await scenario("/", async page => {
-    await page.getByText("8 cores").waitFor();
+    await page.getByText("2 subtasks completed").waitFor();
     await button(page, "Share this PC").waitFor();
     await capture(page, "home");
+    await page.getByRole("button", { name: /Atlas.*This PC/ }).click();
+    await page.getByText("8 cores").waitFor();
+    await capture(page, "home-details");
     await resize(page, sizes[2]);
     await button(page, "Toggle navigation menu").click();
     await page.getByRole("navigation").waitFor();
@@ -307,10 +310,13 @@ try {
     await button(page, "Top Up").waitFor();
   });
   await scenario("/tasks", async (page, state) => {
-    await page.getByText("Inference", { exact: true }).waitFor();
+    await page.getByText("6 subtasks", { exact: true }).waitFor();
     state.emit("OnProgressUpdate", { subtask: state.provider, progress: 43 });
     await page.getByText("43%").waitFor();
     await capture(page, "tasks");
+    await page.getByRole("button", { name: /Inference.*Running/ }).click();
+    await page.getByText("GPU · 128 MiB RAM").waitFor();
+    await capture(page, "tasks-details");
   });
 } finally {
   await browser.close();

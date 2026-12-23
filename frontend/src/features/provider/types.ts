@@ -1,4 +1,20 @@
+import type { HardwareMetrics } from "../../shared/services/DesktopBridge";
+
 export type SubtaskStatus = 'Pending' | 'Assigned' | 'Executing' | 'Completed' | 'Failed';
+
+export interface ProviderDevice {
+  id: string;
+  displayName: string | null;
+  isCurrent: boolean;
+  connected: boolean;
+  busy: boolean;
+  lastSeenAtUtc: string | null;
+  completedLast24Hours: number;
+  measurements?: HardwareMetrics;
+}
+
+export type TaskSource = "all" | "network" | "personal";
+export type ProviderFilter = { deviceId?: string; source: TaskSource };
 
 export type ProviderTaskType = 'Train' | 'Inference';
 
@@ -15,12 +31,17 @@ export interface ResourceSpecification {
 export interface ProviderSubtaskDto {
   id: string;
   taskId: string;
+  deviceId?: string;
+  personal: boolean;
   taskType: ProviderTaskType;
   status: SubtaskStatus;
   progress: number;
   estimatedEarnings: number | null;
   resourceRequirements: ResourceSpecification;
   createdAtUtc: string;
+  startedAtUtc?: string;
+  completedAtUtc?: string;
+  failedAtUtc?: string;
   durationSeconds?: number | null;
   costUsd?: number | null;
 }

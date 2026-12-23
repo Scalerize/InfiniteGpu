@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using InfiniteGPU.Backend.Shared.Hubs;
+using InfiniteGPU.Backend.Features.Subtasks.Queries;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 
@@ -26,7 +28,18 @@ internal sealed partial class DispatchScenarios
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = app.BaseAddress };
         using (var anonymous = await http.GetAsync("/api/subtasks/available", _ct))
             Require(anonymous.StatusCode == HttpStatusCode.Unauthorized);
+        foreach (var route in new[] { "devices", "history" })
+        {
+            using var anonymous = await http.GetAsync("/api/subtasks/" + route, _ct);
+            Require(anonymous.StatusCode == HttpStatusCode.Unauthorized);
+        }
         http.DefaultRequestHeaders.Add(LoopbackHost.UserHeader, Provider);
+        foreach (var route in new[] { "devices?identifier=" + new string('x', 129),
+            "history?deviceId=" + Guid.Empty, "history?cursorId=" + Guid.NewGuid(), "history?take=0" })
+        {
+            using var invalid = await http.GetAsync("/api/subtasks/" + route, _ct);
+            Require(invalid.StatusCode == HttpStatusCode.BadRequest);
+        }
         using (var invalid = await http.GetAsync("/api/subtasks/available?take=0", _ct))
             Require(invalid.StatusCode == HttpStatusCode.BadRequest);
         using (var invalid = await http.GetAsync("/api/subtasks/device?identifier=left&cursorId=" + Guid.NewGuid(), _ct))
@@ -96,6 +109,13 @@ internal sealed partial class DispatchScenarios
         }, _ct)) Require(replay.StatusCode == HttpStatusCode.OK);
         Require(!offers.Reader.TryRead(out _));
         Require((await TestQueries.State(db, job.Id, _ct)) is { Earnings: 1, Debits: 1 });
+        var devices = Present(await http.GetFromJsonAsync<ProviderDevicesPage>("/api/subtasks/devices?identifier=left", _ct));
+        Require(devices.Items.Count(d => d.IsCurrent) == 1);
+        Require(devices.Items.Single(d => d.Id == lease.DeviceId) is { Connected: true, CompletedLast24Hours: 1 });
+        var history = Present(await http.GetFromJsonAsync<ProviderHistoryItem[]>(
+            $"/api/subtasks/history?deviceId={lease.DeviceId}&personal=false",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } }, _ct));
+        Require(history.Single().Id == job.Id && history.Single().Status == SubtaskStatus.Completed);
         Console.WriteLine("OK isolated HTTP and SignalR, authenticated owner, redacted browser and private delivery to exactly one of two same-account devices.");
     }
 }

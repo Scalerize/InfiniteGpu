@@ -17,6 +17,8 @@ import {
 import scalerize from "../../assets/logo-blue.png";
 import { useThemeStore, type ThemeMode } from "../stores/themeStore";
 
+const menuItem = "flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 outline-none transition data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-700 dark:data-[highlighted]:bg-indigo-950/50 dark:data-[highlighted]:text-indigo-300";
+
 type NavItem = {
   to: string;
   label: string;
@@ -101,10 +103,6 @@ export const AppNavigation = ({
       </ul>
 
       <div className="mt-auto border-t border-slate-200 p-3 dark:border-slate-700">
-        <NavLink to="/settings" onClick={onCloseMobileNav}
-          className="mb-2 flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-[current=page]:bg-indigo-950 dark:aria-[current=page]:text-indigo-300">
-          <Settings size={19} /> Settings
-        </NavLink>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button
@@ -127,31 +125,32 @@ export const AppNavigation = ({
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content
-              className="z-50 min-w-[220px] rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl will-change-[transform,opacity] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className="z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[220px] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl will-change-[transform,opacity] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               sideOffset={8}
               align="end"
+              collisionPadding={8}
             >
-              <DropdownMenu.Label className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+              <DropdownMenu.Label className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 Profile
               </DropdownMenu.Label>
               <DropdownMenu.Item
                 onSelect={() => {
                   onRequestProfileUpdate();
                 }}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 outline-none transition hover:bg-indigo-50 hover:text-indigo-600 data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-600 dark:hover:bg-indigo-950/50 dark:data-[highlighted]:bg-indigo-950/50"
+                className={menuItem}
               >
                 <UserRoundPen className="h-4 w-4" />
                 Update profile
               </DropdownMenu.Item>
-              
+
               <DropdownMenu.Separator className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
-              
-              <DropdownMenu.Label className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+
+              <DropdownMenu.Label className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 Appearance
               </DropdownMenu.Label>
-              
+
               <DropdownMenu.Sub>
-                <DropdownMenu.SubTrigger className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 outline-none transition hover:bg-indigo-50 hover:text-indigo-600 data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-600 data-[state=open]:bg-indigo-50 data-[state=open]:text-indigo-600 dark:hover:bg-indigo-950/50 dark:data-[highlighted]:bg-indigo-950/50 dark:data-[state=open]:bg-indigo-950/50">
+                <DropdownMenu.SubTrigger className={`${menuItem} data-[state=open]:bg-indigo-50 data-[state=open]:text-indigo-700 dark:data-[state=open]:bg-indigo-950/50 dark:data-[state=open]:text-indigo-300`}>
                   <Palette className="h-4 w-4" />
                   <span className="flex-1">Theme</span>
                   <ChevronDown className="h-3 w-3 -rotate-90" />
@@ -168,7 +167,7 @@ export const AppNavigation = ({
                         onSelect={() => {
                           setMode(option.value);
                         }}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 outline-none transition hover:bg-indigo-50 hover:text-indigo-600 data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-600 dark:hover:bg-indigo-950/50 dark:data-[highlighted]:bg-indigo-950/50"
+                        className={menuItem}
                       >
                         <span className="flex h-4 w-4 items-center justify-center">
                           {mode === option.value && <Check className="h-4 w-4" />}
@@ -179,24 +178,32 @@ export const AppNavigation = ({
                   </DropdownMenu.SubContent>
                 </DropdownMenu.Portal>
               </DropdownMenu.Sub>
-              
+
               <DropdownMenu.Separator className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
-              
+
               <DropdownMenu.Item
                 onSelect={() => {
                   window.open("https://github.com/Scalerize/InfiniteGpu/issues", "_blank");
                 }}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 outline-none transition hover:bg-indigo-50 hover:text-indigo-600 data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-600 dark:hover:bg-indigo-950/50 dark:data-[highlighted]:bg-indigo-950/50"
+                className={menuItem}
               >
                 <MessageSquare className="h-4 w-4" />
                 Send feedback
               </DropdownMenu.Item>
 
+              <DropdownMenu.Item asChild className={menuItem}>
+                <NavLink to="/settings" onClick={onCloseMobileNav}
+                  className="aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700 dark:aria-[current=page]:bg-indigo-950 dark:aria-[current=page]:text-indigo-300">
+                  <Settings size={16} aria-hidden /> Settings
+                </NavLink>
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
+
               <DropdownMenu.Item
                 onSelect={() => {
                   onSignOut();
                 }}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-semibold text-rose-600 outline-none transition hover:bg-rose-50 data-[highlighted]:bg-rose-50 dark:hover:bg-rose-950/30 dark:data-[highlighted]:bg-rose-950/30"
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-semibold text-rose-700 dark:text-rose-300 outline-none transition hover:bg-rose-50 data-[highlighted]:bg-rose-50 dark:hover:bg-rose-950/30 dark:data-[highlighted]:bg-rose-950/30"
               >
                 <LogOut className="h-4 w-4" />
                 Disconnect

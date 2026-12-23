@@ -5,6 +5,7 @@ import { HubConnectionBuilder, LogLevel } from "@microsoft/signalr";
 import { useAuthStore } from "../../features/auth/stores/authStore";
 import { invalidateDeviceSubtasksKey } from "../../features/provider/queries/useDeviceSubtasksQuery";
 import { invalidateAvailableSubtasksKey } from "../../features/provider/queries/useAvailableSubtasksQuery";
+import { providerDevicesKey } from "../../features/provider/queries/useProviderDevices";
 import type { ProviderSubtaskDto } from "../../features/provider/types";
 import { requestKeys } from "../../features/requestor/queries/pages";
 import { recordProgress, type TaskActivity } from "../../features/requestor/taskActivity";
@@ -57,7 +58,8 @@ export function useSignalRRefresh() {
       };
     }
     const reloadRequests = coalesce([[...requestKeys.account(owner)], [...requestKeys.subtasks(owner)]], 1_000);
-    const reloadQueue = coalesce([[...invalidateDeviceSubtasksKey, owner], [...invalidateAvailableSubtasksKey, owner]], 3_000);
+    const reloadQueue = coalesce([[...invalidateDeviceSubtasksKey, owner], [...invalidateAvailableSubtasksKey, owner],
+      [...providerDevicesKey, owner]], 3_000);
 
     connection.on("OnProgressUpdate", (event: SubtaskProgressUpdate) => {
       if (disposed || !event?.subtask?.taskId || !event.subtask.id || !Number.isFinite(event.progress)) return;

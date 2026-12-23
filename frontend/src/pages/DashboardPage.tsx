@@ -3,13 +3,10 @@ import { RequestorIntakeCard } from "../features/requestor/components/RequestorI
 import { WorkspacePage } from "../shared/components/WorkspacePage";
 
 export const DashboardPage = () => (
-  <WorkspacePage
-    title="Dashboard"
-    description="Check this PC, manage sharing and follow network activity."
-  >
-    <section className="grid gap-6 xl:grid-cols-2">
+  <WorkspacePage title="Dashboard">
+    <div className="@container space-y-6">
       <ProviderThroughputCard />
       <RequestorIntakeCard />
-    </section>
+    </div>
   </WorkspacePage>
 );

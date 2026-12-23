@@ -26,6 +26,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         await CooperativeRacesAsync();
         await ReservationSnapshotsAsync();
         await ListingsAsync();
+        await ProviderDashboardAsync();
         await CapacityAsync();
         await ConcurrencyAsync();
         await RecoveryAsync();

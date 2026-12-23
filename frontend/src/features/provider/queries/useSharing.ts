@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DesktopBridge, type SharingChange } from "../../../shared/services/DesktopBridge";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { recordFirstSharing } from "../../auth/acquisition";
+import { providerDevicesKey } from "./useProviderDevices";
 
 export function useSharing() {
   const account = useAuthStore(state => state.user?.id);
@@ -17,6 +18,7 @@ export function useSharing() {
     onMutate: () => client.cancelQueries({ queryKey: key }),
     onSuccess: status => {
       client.setQueryData(key, status);
+      void client.invalidateQueries({ queryKey: [...providerDevicesKey, account] });
       if (account && status.enabled) void recordFirstSharing(account);
     },
     onError: () => { void client.invalidateQueries({ queryKey: key }); },

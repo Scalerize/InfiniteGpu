@@ -812,8 +812,9 @@ async function requester({ page, state }) {
 }
 
 async function provider({ page, state }) {
-  await page.getByText("Inference", { exact: true }).waitFor();
+  await page.getByText("6 subtasks", { exact: true }).waitFor();
   await eventually(() => state.connected, "Provider socket");
+  await page.getByRole("button", { name: /Inference.*Running/ }).click();
   await page.getByText("GPU · 128 MiB RAM").waitFor();
   assert.doesNotMatch(await page.locator("body").textContent(), /private parameters/);
   state.emit("OnProgressUpdate", { subtask: state.provider, progress: 43 });
@@ -831,6 +832,9 @@ async function sharing({ page, state }) {
   const answer = consent => page.evaluate(choice => { window.fixtureRuntime.consent = choice; }, consent);
   const calls = () => page.evaluate(() => window.fixtureRuntime.changes);
   const auth = () => page.evaluate(() => window.fixtureRuntime.authenticated);
+  await page.getByText("2 subtasks completed").waitFor();
+  await page.getByRole("button", { name: /Atlas.*This PC/ }).click();
+  await byName(page, "More details").click();
   await page.getByText("8 cores").waitFor();
   await page.getByText("$0.0007", { exact: true }).waitFor();
   await page.getByText("17", { exact: true }).waitFor();
@@ -898,10 +902,12 @@ async function sharing({ page, state }) {
     window.fixtureRuntime.status.completedLastHour = 7;
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await page.getByText("7 completed in the last hour").waitFor();
+  await page.getByText("2 subtasks completed").waitFor();
+  await page.getByText("On this PC in the last 24 hours").waitFor();
   await shot(page, "consent");
   assert.deepEqual((await calls()).map(c => c.enabled), [true, true, false, true]);
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: /Casey Martin/ }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await byName(page, "Edit sharing limits").click();
   const edit = page.getByRole("dialog", { name: "Sharing limits" });
   await edit.getByLabel("RAM", { exact: true }).fill("6");
@@ -921,6 +927,7 @@ async function sharing({ page, state }) {
 }
 
 async function olderDesktop({ page, state }) {
+  await page.getByRole("button", { name: /^This PC/ }).click();
   await page.getByText("2 cores", { exact: true }).waitFor();
   await page.getByText("Measurement time unavailable").first().waitFor();
   await page.getByText(/Update the Windows app to measure/).waitFor();

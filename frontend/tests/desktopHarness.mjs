@@ -244,13 +244,39 @@ function createState() {
   training.modelUrl = address({ taskId: training.id, subtaskId: crypto.randomUUID(), fileType: 0, inputName: "model", fileExtension: "onnx" });
   const tasks = [live, adapter, training];
   const rows = new Map([[live.id, languageRows(live)], [adapter.id, languageRows(adapter)], [training.id, trainingRows(training)]]);
+  const devices = ["Atlas", "Orion", "Nova"].map((displayName, index) => ({
+    id: crypto.randomUUID(), displayName, isCurrent: index === 0, connected: index === 1, busy: index === 1,
+    completedLast24Hours: [2, 1, 0][index],
+    lastSeenAtUtc: new Date(Date.now() - (index === 2 ? 28 * 3600000 : 28000)).toISOString(),
+    measurements: {
+      metricsVersion: 2, timestamp: index === 2 ? new Date(Date.now() - 28 * 3600000).toISOString() : now,
+      calibratedAt: new Date(Date.now() - 32 * 3600000).toISOString(), cpuCores: 16, cpuFrequencyGhz: 4.7, cpuGflops: 192.7,
+      gpuName: ["Intel Iris Xe", "NVIDIA GeForce RTX 4090", "GeForce RTX 3060"][index],
+      gpuVendor: "NVIDIA", gpuGflops: 3875.42, videoMemoryAvailable: index === 2 ? 9 : 19, videoMemoryBudgetGb: index === 2 ? 12 : 24,
+      memoryTotalGb: 64, memoryAvailableGb: 39, storageFreeGb: 245, storageTotalGb: 1024,
+      networkDownlinkMbps: 672, networkUplinkMbps: 55, networkLatencyMs: 16.8,
+    },
+  }));
   const provider = {
-    ...rows.get(live.id)[0], progress: 11,
+    ...rows.get(live.id)[0], progress: 11, deviceId: devices[1].id, personal: false, costUsd: null,
     resourceRequirements: { requiresGpu: true, ramBytes: 128 * 1048576 },
     parametersJson: "private parameters never shown",
   };
+  const history = [provider, ...[0, 1, 0, 0, 2].map((index, i) => ({
+    id: crypto.randomUUID(), taskId: crypto.randomUUID(), deviceId: devices[index].id,
+    taskType: i === 1 ? "Train" : "Inference", status: i === 3 ? "Failed" : "Completed",
+    progress: i === 3 ? 32 : 100, durationSeconds: [19, 200, 8, 4, 26][i], personal: i === 2,
+    costUsd: [0.00042, 0.00381, null, null, 0.00053][i],
+    createdAtUtc: new Date(Date.now() - [5, 12, 17, 26, 1800][i] * 60000).toISOString(),
+  }))];
+  for (const row of history.slice(1)) {
+    const start = Date.parse(row.createdAtUtc) + 2000;
+    row.startedAtUtc = new Date(start).toISOString();
+    row[row.status === "Completed" ? "completedAtUtc" : "failedAtUtc"] = new Date(start + row.durationSeconds * 1000).toISOString();
+    row.resourceRequirements = { requiresGpu: true, ramBytes: 512 * 1048576, videoMemoryBytes: 1024 * 1048576 };
+  }
   return {
-    live, adapter, training, tasks, rows, provider, connected: false,
+    live, adapter, training, tasks, rows, provider, devices, history, connected: false,
     ...accessData(),
     token: testToken, newsletterChoices: [], rejectRegistration: false,
     allRequests: [], plans: [], creates: [], uploads: [], downloads: 0, nextUpload: 0, resultFiles: new Map(),
@@ -358,6 +384,7 @@ async function serveApi(route, url, state) {
     return route.fulfill({ json: {
       connectedNodes: 0, tasksPerHour: 5, totalProvidedTasks: 120, availableTasks: 2,
       providerEarningsUsd24h: 0.0007, completionCountLastHour: 17, measuredAtUtc: now,
+      ...state.intake,
       totalEarnings: "$0.0", taskThroughput: "5 tasks/hour",
     } });
   }
@@ -478,9 +505,20 @@ async function serveApi(route, url, state) {
     const file = state.resultFiles.has(subtask) ? subtask : "test-output";
     return route.fulfill({ json: { downloadUrl: `${blobOrigin}/${file}?sig=offline-only` } });
   }
-  if (path === "/api/subtasks/device") {
+  if (path === "/api/subtasks/devices") {
     assert.equal(url.searchParams.get("identifier"), "local-desktop");
-    return route.fulfill({ json: [state.provider] });
+    if (state.devicesUnavailable) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: { items: state.legacy ? [] : state.devices, next: null } });
+  }
+  if (path === "/api/subtasks/history") {
+    const device = url.searchParams.get("deviceId");
+    const personal = url.searchParams.get("personal");
+    const cursor = url.searchParams.get("cursorId");
+    const items = state.history.filter(row => (!device || row.deviceId === device) &&
+      (personal === null || String(row.personal) === personal));
+    const start = cursor ? items.findIndex(row => row.id === cursor) + 1 : 0;
+    if (cursor) assert.equal(url.searchParams.get("cursorUtc"), items[start - 1].createdAtUtc);
+    return route.fulfill({ json: items.slice(start, start + take) });
   }
   const taskId = path.split("/")[3];
   const match = state.tasks.find(item => item.id === taskId);

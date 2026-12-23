@@ -25,7 +25,8 @@ export const useDeviceIdentifierQuery = () =>
   useQuery({
     queryKey: QUERY_KEY,
     queryFn: fetchDeviceIdentifier,
-    staleTime: Infinity,
+    staleTime: query => query.state.data ? Infinity : 0,
+    refetchInterval: query => query.state.data ? false : 30_000,
     gcTime: Infinity,
     retry: 1
   });

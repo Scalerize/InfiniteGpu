@@ -129,3 +129,4 @@ pids/
 .Trashes
 ehthumbs.db
 Thumbs.db
+tmp/

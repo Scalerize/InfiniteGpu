@@ -9,6 +9,7 @@ public static class SubtaskExtensions
     {
         services.TryAddScoped<GetAvailableSubtasksQueryHandler>();
         services.TryAddScoped<GetDeviceSubtasksQueryHandler>();
+        services.TryAddScoped<ProviderDashboardHandler>();
         services.TryAddScoped<AcceptSubtaskCommandHandler>();
         services.TryAddScoped<ClaimNextSubtaskCommandHandler>();
         services.TryAddScoped<CompleteSubtaskCommandHandler>();

@@ -4,11 +4,13 @@ import { Activity, Archive, Braces, CodeXml, Pause, Plus, Rocket } from "lucide-
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import { PageActions } from "../../../shared/components/PageActions";
+import { EmptyState } from "../../../shared/components/EmptyState";
+import { ListPanel } from "../../../shared/components/ListPanel";
 import { NewTaskRequestDialog } from "../../requestor/components/NewTaskRequestDialog";
 import { hintStyle, primaryButton } from "../../requestor/components/request/formStyles";
 import type { Template, TemplateDetails } from "../contracts";
 import type { PublishChange } from "../api";
-import { actions, card, keyLabel, iconAction, panel, rowHeading, shortDate } from "../presentation";
+import { actions, card, keyLabel, iconAction, rowHeading, shortDate } from "../presentation";
 import { useApiKeys, useTemplates } from "../queries";
 import { TemplateDetailsDialog } from "./TemplateDetailsDialog";
 import { TemplateStateDialog } from "./TemplateStateDialog";
@@ -33,14 +35,11 @@ export function TemplateList() {
         <Plus size={16}/> New template
       </button>
     </div>
-    <div className={panel}>
+    <ListPanel busy={templates.isLoading}>
       {templates.isLoading && <LoadingText className={card}>Loading templates…</LoadingText>}
       {templates.isError && !templates.data && <Message variant="danger">Unable to load templates.</Message>}
-      {templates.data?.length === 0 && <div className="flex flex-col items-center gap-3 px-5 py-14 text-center">
-        <Braces size={26} className="text-indigo-500"/>
-        <h3 className={rowHeading}>Reuse a model from your code</h3>
-        <p className={`max-w-sm ${hintStyle}`}>Choose an ONNX file or a Hugging Face model, define its inputs and set a cost limit. Drafts are free.</p>
-      </div>}
+      {templates.data?.length === 0 && <EmptyState icon={Braces} title="Reuse a model from your code"
+        description="Choose an ONNX file or a Hugging Face model, define its inputs and set a cost limit. Drafts are free." />}
       {templates.data?.map(item => {
         const key = item.keyId ? map.get(item.keyId) : undefined;
         const live = item.state === "Published";
@@ -73,7 +72,7 @@ export function TemplateList() {
         </article>;
       })}
       <PageActions query={templates} label="templates"/>
-    </div>
+    </ListPanel>
     {dialog?.type === "wizard" && <NewTaskRequestDialog open template editing={dialog.editing} onDismiss={close} />}
     {dialog?.type === "view" && <TemplateDetailsDialog item={dialog.item} onDismiss={close}
       onEdit={editing => open({ type: "wizard", editing })} />}

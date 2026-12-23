@@ -1,10 +1,15 @@
 namespace InfiniteGPU.Contracts.Models;
 
 public sealed record AvailableCapacityDto(long RamBytes, long VideoBytes, long DiskBytes,
-    double? DownloadMbps, double? UploadMbps, double? ApiLatencyMs);
-
-public class HardwareCapabilitiesDto
+    double? DownloadMbps, double? UploadMbps, double? ApiLatencyMs)
 {
+    public DeviceMeasurementsDto? Measurements { get; init; }
+}
+
+public record HardwareCapabilitiesDto
+{
+    // Owner-facing hardware measurements are distinct from the limits offered to the scheduler.
+    public DeviceMeasurementsDto? Measurements { get; init; }
     public int ProtocolVersion { get; init; }
     public bool SupportsLanguage { get; init; }
     public long LanguageMemoryBytes { get; init; }

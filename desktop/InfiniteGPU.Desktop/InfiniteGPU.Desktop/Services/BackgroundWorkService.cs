@@ -309,6 +309,7 @@ namespace InfiniteGPU.Desktop.Services
                     bool npuReady = _preferences.Accelerators && _onnxRuntimeService.IsNpuReady && npuInfo != null;
                     var hardwareCapabilities = new HardwareCapabilitiesDto
                     {
+                        Measurements = snapshot.Measurements(_preferences.Accelerators),
                         ProtocolVersion = 2,
                         MinimumGrossHourly = _preferences.MinimumGrossHourly,
                         SupportsPipelines = AppContainerWorker.PipelinesAvailable,
@@ -375,7 +376,10 @@ namespace InfiniteGPU.Desktop.Services
                         await taskHub.ReportCapacity(new AvailableCapacityDto(
                             SharedMemory(current.Memory.AvailableGb), gpuReady ? GigabytesToBytes(current.Gpu.AvailableGb) : 0,
                             SharedDisk(current.Storage.FreeGb), current.Network.DownlinkMbps,
-                            current.Network.UplinkMbps, current.Network.LatencyMs));
+                            current.Network.UplinkMbps, current.Network.LatencyMs)
+                        {
+                            Measurements = current.Measurements(_preferences.Accelerators)
+                        });
                         transferVersion = latest.Revision;
                         lastReport = Stopwatch.GetTimestamp();
                     }
