@@ -46,6 +46,7 @@ The previous ONNX `/api/inference` routes have been retired. Existing definition
 
 | Workload | How the work is divided | Execution and recovery |
 | --- | --- | --- |
+| Inference on your own PCs | Select **My PCs** to split a supported model across Windows PCs signed in to the same account. | There’s no compute charge. Public sharing can stay off, and requests wait for your PCs instead of switching to the paid network. |
 | Hugging Face pipelines | Independent examples can run on different PCs. The selected task determines the inputs and outputs, including text, images and audio. | The client checks the pinned model revision, supported formats and worker capacity. A model must fit on a single eligible PC for this execution path. |
 | Native language inference | Contiguous decoder layers on devices with enough RAM and cache space. The planner considers cached layers, bandwidth, latency and available workers. | Providers fetch assigned ranges of pinned public Safetensors files. Each stage keeps its own attention cache. Windows workers can offload suitable matrix operations to a DirectX GPU. |
 | Language training | LoRA updates on the query and value projections of supported dense models. The frozen base stays in place. | Forward activations and reverse gradients cross stage boundaries. A complete versioned checkpoint can resume with a different number of workers. |
