@@ -100,12 +100,5 @@ dotnet run --project tests/InfiniteGPU.MigrationTests -c Release
 
 For a real three-process language run, see the [cluster tests](tests/InfiniteGPU.ClusterTests/README.md). Their model download is opt-in. The [browser checks](frontend/tests/README.md) run against fixtures. The [database guide](backend/README.md) lists the compiled queries and their expected access paths.
 
-## Operations
-
-- Run reviewed migrations with a separate deployment identity. The production API does not apply schema changes on startup. The 1.1 migration keeps the original users, Identity hashes, API keys and ledger. Treat this upgrade as forward-only.
-- Keep secrets out of source control. The [configuration template](.env.example) separates backend credentials from the two public Vite variables. See [Stripe setup](backend/STRIPE.md) for the two webhook destinations and the required API permissions.
-- For quoted tasks the [rate card](backend/InfiniteGPU.Backend/Features/Pricing/Domain/RateCard.cs) sets the maximum price. [Settlement](backend/InfiniteGPU.Backend/Features/Pricing/Domain/UsefulWork.cs) accounts for validated examples, tokens or training steps and eligible memory use. Provider earnings take active throughput into account. Uploads, queue time and result downloads are free. Configure the multipliers under `Pricing` in the API settings.
-- Keep signing keys, local datasets, credentials, deployment tokens, model files and release artifacts outside the public source tree. Use the [release guide](desktop/InfiniteGPU.Installer/README.fr.md) to verify the versioned MSI and signed update manifest. The manifest signature is independent of Windows publisher verification.
-
 [MIT license](LICENSE). Third-party software and model weights retain their own license terms.
 
