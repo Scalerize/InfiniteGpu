@@ -20,6 +20,8 @@ namespace InfiniteGPU.Desktop.Constants
 
 namespace InfiniteGPU.Desktop.Services
 {
+    using InfiniteGPU.Contracts.Models;
+
     // Only Windows inventory and the UI lifetime are simulated. The actual desktop handles every
     // lease, authenticated transfer, cache, compilation, tensor, inference, heartbeat and receipt.
     public sealed class DeviceIdentifierService(string name)
@@ -36,7 +38,18 @@ namespace InfiniteGPU.Desktop.Services
         public sealed record Memory(double? TotalGb, double? AvailableGb);
         public sealed record Disk(double? TotalGb, double? FreeGb);
         public sealed record Network(double? DownlinkMbps, double? UplinkMbps, double? LatencyMs);
-        public sealed record Snapshot(Cpu Cpu, Gpu Gpu, Npu? Npu, Memory Memory, Disk Storage, Network Network);
+        public sealed record Snapshot(Cpu Cpu, Gpu Gpu, Npu? Npu, Memory Memory, Disk Storage, Network Network)
+        {
+            public DeviceMeasurementsDto Measurements(bool accelerators) => new()
+            {
+                MetricsVersion = 2, Timestamp = DateTimeOffset.UtcNow,
+                CpuCores = Cpu.Cores, CpuGflops = Cpu.Gflops,
+                GpuName = accelerators ? Gpu.Name : null, NpuName = accelerators ? Npu?.Name : null,
+                MemoryTotalGb = Memory.TotalGb, MemoryAvailableGb = Memory.AvailableGb,
+                NetworkDownlinkMbps = Network.DownlinkMbps, NetworkUplinkMbps = Network.UplinkMbps,
+                NetworkLatencyMs = Network.LatencyMs, StorageFreeGb = Storage.FreeGb, StorageTotalGb = Storage.TotalGb
+            };
+        }
 
         public Memory GetMemoryInfo() => new(16, 12);
         internal static Disk GetStorageInfo() => new(64, 32);
