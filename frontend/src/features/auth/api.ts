@@ -14,6 +14,7 @@ export interface RegisterRequest {
   email: string;
   password: string;
   subscribeToNewsletter: boolean;
+  acquisitionCode?: string;
 }
 
 const ensureToken = (context: 'login' | 'register', response: AuthTokenResponse) => {

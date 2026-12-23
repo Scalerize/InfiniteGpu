@@ -50,13 +50,13 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .NotEmpty().WithMessage("Checkpoint URL is required for training tasks.")
                 .Must((c, uri) => ValidAddress(c, uri, TaskUploadFileType.Model, "checkpoint")).WithMessage("Checkpoint URL is invalid.");
             RuleFor(command => command.Training!.Epochs)
-                .InclusiveBetween(1, 10_000);
+                .InclusiveBetween(1, limits.MaxEpochs);
             RuleFor(command => command.Training!.BatchSize)
                 .GreaterThanOrEqualTo(0);
             RuleFor(command => command.Training!.LearningRate)
                 .InclusiveBetween(0.0000000001m, 1m).When(command => command.Training!.LearningRate.HasValue);
             RuleFor(command => command.Training!.GradientAccumulationSteps)
-                .InclusiveBetween(1, 10_000);
+                .InclusiveBetween(1, limits.MaxGradientAccumulationSteps);
             RuleFor(command => command.Training!.Inputs)
                 .NotEmpty().WithMessage("At least one training input is required.");
             RuleFor(command => command.Training!.Outputs)
@@ -65,7 +65,7 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .InclusiveBetween(2, limits.MaxTrainingWorkers)
                 .When(command => command.Training?.Distributed?.Enabled == true);
             RuleFor(command => command.Training!.Distributed!.LocalEpochs)
-                .InclusiveBetween(1, 10_000)
+                .InclusiveBetween(1, limits.MaxLocalEpochs)
                 .When(command => command.Training?.Distributed?.Enabled == true);
             RuleFor(command => command.Training!.Distributed!.AggregationStrategy)
                 .Must(value => value is "synchronous-sgd" or "local-sgd")

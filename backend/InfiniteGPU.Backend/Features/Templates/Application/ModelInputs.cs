@@ -68,7 +68,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
             if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid file name.");
             var upload = await storage.StageAsync(owner, key, address, 0, ct);
             files.Add(new FileUploadDto(slot.Field, slot.Model, id, upload.Url, upload.Expires,
-                (long)(slot.Model ? limits.Value.MaxModelMiB : limits.Value.MaxInputMiB) << 20, "PUT", Headers));
+                slot.Model ? (long)limits.Value.MaxModelMiB << 20 : InputLimit(address.FileExtension), "PUT", Headers));
         }
         await storage.SaveAsync(ct);
         return new GroupUploadDto(group, files);
@@ -90,12 +90,16 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
         if (!ArtifactReference.TryParse(address.ToString(), out _)) throw new AdmissionException(422, "Invalid input name.");
         var upload = await storage.StageAsync(owner, scope.KeyId!.Value, address, active.Version, ct);
         await storage.SaveAsync(ct);
-        return new InputUploadDto(id, upload.Url, upload.Expires, FileLimit(field, active.Definition.Source), active.Version, "PUT", Headers);
+        return new InputUploadDto(id, upload.Url, upload.Expires, FileLimit(field, active.Definition.Source, extension), active.Version, "PUT", Headers);
     }
 
-    private long FileLimit(ModelField field, string source)
+    private long InputLimit(string extension) => (long)(extension.ToLowerInvariant() is "txt" or "json"
+        ? Math.Min(limits.Value.MaxInputMiB, limits.Value.MaxTensorTextMiB)
+        : limits.Value.MaxInputMiB) << 20;
+
+    private long FileLimit(ModelField field, string source, string extension)
     {
-        long max = (long)limits.Value.MaxInputMiB << 20;
+        long max = InputLimit(extension);
         return source == "onnx" ? Math.Min(field.MaxBytes ?? max, max) : field.MaxBytes ?? max;
     }
 
@@ -109,17 +113,19 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
         {
             if (field.Fixed is not JsonElement value) continue;
             if (Binary(field)) throw new AdmissionException(422, "Binary files must be uploaded for each run.");
-            ValidateInline(field, value, definition.Source == "pipeline");
+            ValidateInline(field, value, definition.Source);
         }
         return definition;
     }
 
-    private void ValidateInline(ModelField field, JsonElement value, bool pipeline)
+    private void ValidateInline(ModelField field, JsonElement value, string source)
     {
+        bool pipeline = source == "pipeline";
+        long max = field.MaxBytes ?? limits.Value.MaxBodyMiB * 1048576L;
+        if (source == "onnx") max = Math.Min(max, (long)limits.Value.MaxTensorTextMiB << 20);
         if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
             field.Kind == "text" && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())) ||
-            Encoding.UTF8.GetByteCount(field.Kind == "text" ? value.GetString()! : value.GetRawText()) >
-                (field.MaxBytes ?? limits.Value.MaxBodyMiB * 1048576L))
+            Encoding.UTF8.GetByteCount(field.Kind == "text" ? value.GetString()! : value.GetRawText()) > max)
             throw new AdmissionException(422, $"Invalid value or size for {field.Name}.");
         if (field.Name == "labels" && pipeline &&
             (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 || value.GetArrayLength() > pipelines.Value.MaxLabels ||
@@ -181,7 +187,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                         binaries.Add((i, field, id, null));
                     else throw new AdmissionException(422, $"Use an uploadId for {field.Name}.");
                 }
-                else ValidateInline(field, value, definition.Source == "pipeline");
+                else ValidateInline(field, value, definition.Source);
             }
             if (values.Count == 0) throw new AdmissionException(422, "An input is required.");
         }
@@ -217,7 +223,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                 if (files.Count >= limits.Value.MaxBinaryFiles) throw new AdmissionException(413, "Too many files.");
                 position = files.Count;
                 lookup.Add(reference, position);
-                var maxBytes = FileLimit(slot.Field, definition.Source);
+                var maxBytes = FileLimit(slot.Field, definition.Source, file.FileExtension);
                 if (scope.UploadGroup.HasValue) maxBytes = Math.Min(maxBytes, (long)limits.Value.MaxInputMiB << 20);
                 files.Add((file, JsonSerializer.SerializeToElement(reference), maxBytes));
             }

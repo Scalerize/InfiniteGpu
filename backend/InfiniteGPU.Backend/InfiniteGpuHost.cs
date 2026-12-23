@@ -1,5 +1,6 @@
 using InfiniteGPU.Backend.Features.Templates.Web;
 using InfiniteGPU.Backend.Features.Newsletter.Web;
+using InfiniteGPU.Backend.Features.Acquisition;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Auth.Infrastructure;
@@ -39,6 +40,7 @@ public static class InfiniteGpuHost
 
         builder.Services.AddNetworkStatistics(builder.Configuration);
         builder.Services.AddNewsletter(builder.Configuration);
+        builder.Services.AddAcquisition(builder.Configuration);
         builder.Services.AddAvailability();
         IncomingRequests.Register(builder.Services, builder.Configuration);
 
@@ -175,6 +177,7 @@ public static class InfiniteGpuHost
         app.MapTaskEndpoints();
         app.MapNetworkStatistics();
         app.MapNewsletter();
+        app.MapAcquisition();
         app.MapAvailability();
         app.MapLanguageEndpoints();
         app.MapProviderSubtaskEndpoints();

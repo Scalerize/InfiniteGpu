@@ -30,7 +30,6 @@
           "@id": "https://www.scalerize.fr/#organization",
           "name": "Scalerize",
           "url": "https://www.scalerize.fr/",
-          "email": "hello@scalerize.fr",
           "logo": "https://www.scalerize.fr/assets/portfolio/logo.svg"
         },
         {
@@ -81,20 +80,10 @@
   </script>
   <meta name="theme-color" content="#020617">
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/site-1.2.4.css">
   <script type="module" src="/playground.js"></script>
-  <script>
-    if (["www.infinite-gpu.scalerize.fr", "infinite-gpu.scalerize.fr"].includes(location.hostname)) {
-      window.clarity = window.clarity || function () {
-        (window.clarity.q = window.clarity.q || []).push(arguments);
-      };
-      window.clarity("consentv2", { ad_Storage: "denied", analytics_Storage: "denied" });
-      const tag = document.createElement("script");
-      tag.async = true;
-      tag.src = "https://www.clarity.ms/tag/tofcolurjg";
-      document.head.appendChild(tag);
-    }
-  </script>
+  <script defer src="/network.js"></script>
+  <script defer src="/acquisition-1.2.4.js"></script>
 </head>
 <body class="public">
 <a class="skip" href="#advantages">Skip to content</a>
@@ -230,7 +219,7 @@
     <p>Use cURL, Python or .NET to run Hugging Face and ONNX models. Enable JavaScript for the interactive examples.</p>
   </div>
   <div class="w-pair w-small">
-    <span>Only send inputs you can share with other PCs. <a href="/public-inference-api.html#privacy">Data and privacy</a></span>
+    <span>Only send inputs you can share with other PCs. <a href="/privacy-policy.html#privacy">Data and privacy</a></span>
     <a href="/public-inference-api.html#authentication">API keys and documentation →</a>
   </div>
 </section>
@@ -261,10 +250,10 @@
   <div>
     <h2 id="download-title"><span itemprop="name">InfiniteGPU</span> for Windows</h2>
     <p itemprop="description">Run inference, train an ONNX model, fine-tune a supported language model with LoRA or manage your provider earnings.</p>
-    <p class="w-small"><span itemprop="operatingSystem">Windows 11 x64</span> · Version <span itemprop="softwareVersion">1.2.3.0</span><br>.NET and Visual C++ included</p>
+    <p class="w-small"><span itemprop="operatingSystem">Windows 11 x64</span> · Version <span itemprop="softwareVersion">1.2.4.0</span><br>.NET and Visual C++ included</p>
   </div>
   <div>
-    <a class="button w-primary" itemprop="downloadUrl" href="/releases/stable/InfiniteGPU.Desktop-1.2.3.0-x64.msi" aria-describedby="windows-installer-note">
+    <a class="button w-primary" itemprop="downloadUrl" href="/releases/stable/InfiniteGPU.Desktop-1.2.4.0-x64.msi" aria-describedby="windows-installer-note">
       <svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zM10 0h8v8h-8zM0 10h8v8H0zM10 10h8v8h-8z"/></svg>
       Download for Windows
     </a>
@@ -350,7 +339,7 @@
       <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
         <div itemprop="text">
           <p><strong>Advanced privacy controls are built in.</strong> Only the PCs assigned to your task receive short-lived links to the files they need. Windows AppContainers isolate ONNX and Hugging Face pipeline workers and restrict their access to files.</p>
-          <p>Your API key stays outside the compute worker. <a href="/public-inference-api.html#privacy">See how we protect your inputs</a>.</p>
+          <p>Your API key stays outside the compute worker. <a href="/privacy-policy.html#privacy">See how we protect your inputs</a>.</p>
         </div>
       </div>
     </details>
@@ -398,61 +387,29 @@
   </form>
 </section>
 </main>
-<footer class="w-pair">
-  <span>© <span id="year"></span> InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
-  <nav class="w-flex" aria-label="Footer">
-    <a href="#features">Platform</a>
-    <a href="#pricing">Pricing</a>
-    <a href="#billing">FAQ</a>
-    <a href="/public-inference-api.html#privacy">Privacy</a>
-    <a href="mailto:hello@scalerize.fr">Contact</a>
-    <span class="w-flex">
+<footer class="public site-footer">
+  <nav aria-label="Footer">
+    <div class="w-flex">
+      <a href="/providers.html">For providers</a>
+      <a href="/requesters.html">For requesters</a>
+      <a href="/#pricing">Pricing</a>
+      <a href="#billing">FAQ</a>
       <a href="/public-inference-api.html">API docs</a>
       <a href="https://github.com/Scalerize/InfiniteGpu">Open source on GitHub</a>
-    </span>
+    </div>
+    <div class="w-flex">
+      <a href="/privacy-policy.html">Privacy policy</a>
+      <a href="/terms-of-use.html">Terms of use</a>
+      <button type="button" data-choice>Cookie settings</button>
+    </div>
   </nav>
+  <div class="w-pair">
+    <span>© <span id="year"></span> InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
+    <a href="mailto:hello@scalerize.fr">Contact</a>
+  </div>
 </footer>
 <script>
     document.getElementById("year").textContent = new Date().getFullYear();
-
-    for (const pick of document.querySelectorAll("[data-pc]")) {
-      pick.addEventListener("click", () => {
-        for (const button of document.querySelectorAll("[data-pc]"))
-          button.setAttribute("aria-pressed", String(button === pick));
-        for (const chip of document.querySelectorAll("[data-slab]"))
-          chip.dataset.on = String(chip.dataset.slab === pick.dataset.pc);
-      });
-    }
-
-    async function readRates() {
-      try {
-        const response = await fetch("https://api.infinite-gpu.scalerize.fr/api/pricing", {
-          credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000)
-        });
-        if (!response.ok) return;
-        const rates = await response.json();
-        const prices = [
-          ["input-price", rates.inputPerMillion], ["output-price", rates.outputPerMillion],
-          ["cpu-price", rates.cpuPerThousand], ["gpu-price", rates.gpuPerThousand]
-        ];
-        if (typeof rates.version !== "string" ||
-          !prices.every(([, value]) => /^\d+(\.\d{1,12})?$/.test(value) && Number.isFinite(+value) && +value > 0)) return;
-        const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 12 });
-        for (const [id, value] of prices) document.getElementById(id).textContent = usd.format(+value);
-        document.getElementById("rates-status").textContent =
-          "USD · Reference workloads · Rate card " + rates.version + ". Check the quote for your model.";
-        if (rates.payoutMode === "test")
-          document.getElementById("payout-status").textContent = "Payments are in test mode. Test credits have no cash value.";
-        if (rates.payoutMode === "live") {
-          document.getElementById("providers-title").textContent = "Earn money by sharing your PC.";
-          document.getElementById("payout-status").textContent = "Withdraw eligible earnings from your wallet.";
-        }
-      } catch {
-        // Unavailable rates must never be shown as free or replaced with stale amounts.
-      }
-    }
-
-    void readRates();
 
     // Public measurements never use credentials from the inference playground.
     async function readNetworkStats() {

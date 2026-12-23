@@ -909,16 +909,37 @@ html {
   flex: 1 1 180px;
   min-height: 42px;
 }
-.public > footer {
+.public.site-footer {
+  width: min(100%, 1220px);
+  margin-inline: auto;
   border-top: 1px solid var(--line);
-  padding: 36px var(--gap) 48px;
+  padding: 30px var(--gap) 36px;
   color: var(--faint);
 }
-.public > footer nav {
-  gap: 16px;
+.site-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px 32px;
 }
-.public > footer nav a {
+.site-footer nav .w-flex { gap: 10px 20px }
+.site-footer > .w-pair { margin-top: 24px }
+.public.site-footer :is(a, button[data-choice]) {
+  display: inline;
+  font: inherit;
+  color: var(--lilac);
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   text-decoration: none;
+}
+.public.site-footer :is(a, button[data-choice]):hover {
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  background: transparent;
 }
 .public .w-params textarea {
   min-height: 70px;
@@ -1111,4 +1132,39 @@ html {
   .public #contact :is(input, button) {
     flex-basis: 100%;
   }
+}
+
+.public.ad-choice {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 24px;
+  padding: 12px var(--gap) calc(12px + env(safe-area-inset-bottom));
+  max-height: 45dvh;
+  overflow: auto;
+  background: var(--work);
+  color: var(--body);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 14px #0003;
+  font-size: 13px;
+}
+.public.ad-choice [role="status"] { grid-column: 1 / -1 }
+.public.ad-choice [role="status"]:empty { display: none }
+.public.ad-choice a { white-space: nowrap }
+.public.ad-choice .w-flex { gap: 10px }
+.public.ad-choice button.w-line { flex: 1; min-width: 94px; min-height: 44px }
+html:has(.ad-choice:not([hidden])) { scroll-padding-bottom: 90px }
+@media (max-width: 700px) {
+  .public.ad-choice { grid-template-columns: 1fr; padding-inline: 16px }
+  html:has(.ad-choice:not([hidden])) { scroll-padding-bottom: 150px }
+}
+@media (max-width: 700px) and (max-height: 760px) {
+  .public .w-hero { padding-top: 12px; gap: 4px }
+  .public .w-hero .w-picture { max-width: min(100%, 36svh) }
+  .public .w-hero button.w-pick { min-width: 72px }
+  .public .w-lead { gap: 10px; padding-block: 6px }
 }

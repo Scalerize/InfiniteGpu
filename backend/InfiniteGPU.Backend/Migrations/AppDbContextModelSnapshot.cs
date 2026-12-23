@@ -1280,6 +1280,123 @@ namespace InfiniteGPU.Backend.Migrations
                     b.ToTable("Withdrawals");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("OccurredUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("RetryUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("SubmittedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("AcquisitionEvent");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("BrowserHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("CodeHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("CodeUntil")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ConsentUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UserId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BrowserHash")
+                        .IsUnique();
+
+                    b.HasIndex("CodeHash")
+                        .IsUnique()
+                        .HasFilter("[CodeHash] IS NOT NULL");
+
+                    b.HasIndex("ExpiresUtc");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasFilter("[UserId] IS NOT NULL");
+
+                    b.ToTable("AcquisitionSession");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionTouchpoint", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Ad")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("ArrivedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Campaign")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Page")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Parameters")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "ArrivedUtc");
+
+                    b.ToTable("AcquisitionTouchpoint");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
                 {
                     b.Property<string>("Id")
@@ -1775,6 +1892,32 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("Task");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionEvent", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", null)
+                        .WithMany("Events")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", null)
+                        .WithOne()
+                        .HasForeignKey("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionTouchpoint", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", null)
+                        .WithMany("Touchpoints")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole", null)
@@ -1875,6 +2018,13 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("Subtasks");
 
                     b.Navigation("Withdrawals");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", b =>
+                {
+                    b.Navigation("Events");
+
+                    b.Navigation("Touchpoints");
                 });
 #pragma warning restore 612, 618
         }

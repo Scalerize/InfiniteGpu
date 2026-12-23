@@ -14,7 +14,8 @@ internal interface IModelCatalogReader
 }
 
 internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceEstimator resources,
-    Microsoft.Extensions.Options.IOptions<PipelineLimits> options)
+    Microsoft.Extensions.Options.IOptions<PipelineLimits> options,
+    Microsoft.Extensions.Options.IOptions<Language.Domain.LanguageOptions> language)
 {
     internal async Task<ModelSignature> InspectAsync(string owner, InspectModel request, CancellationToken ct)
     {
@@ -79,7 +80,9 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             _ => ([text], json)
         };
         return new ModelSignature(distributed ? "language" : "pipeline", bundle.Repository,
-            mapping.inputs.Select(field => options.Value.Apply(task, field)).ToArray(), [mapping.output],
+            mapping.inputs.Select(field => distributed
+                ? field with { MaxBytes = language.Value.MaxPromptBytes }
+                : options.Value.Apply(task, field)).ToArray(), [mapping.output],
             bundle.Revision, task, bundle.Bytes, bundle.License, bundle.Architecture,
             distributed ? "native" : PipelineBundle.Runtime, distributed);
     }

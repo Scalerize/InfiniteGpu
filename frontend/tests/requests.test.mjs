@@ -236,6 +236,23 @@ test("training reads only the first few KiB of a NumPy v1–3 header and falls b
   assert.equal(firstTrainingArray(data), undefined);
 });
 
+test("ONNX tensor text counts UTF-8 bytes and uses the configured training budgets", () => {
+  const draft = onnx();
+  const limits = { ...draft.limits, onnx: { ...draft.limits.onnx, maxTensorTextMiB: 1, maxEpochs: 3, maxTrainingSteps: 5 } };
+  draft.limits = limits;
+  const input = draft.onnx.inputs[0];
+  Object.assign(input, { payloadType: "Text", payload: "é".repeat(524288) });
+  assert.equal(validateStep(draft, 2), undefined);
+  input.payload += "a";
+  assert.match(validateStep(draft, 2), /NPY or NPZ/);
+  const training = onnx("training");
+  training.limits = limits;
+  training.onnx.epochs = "4";
+  assert.match(validateStep(training, 2), /3 epochs/);
+  Object.assign(training.onnx, { epochs: "3", batchSize: "1" });
+  assert.throws(() => trainingSize(training, 2), /within 5 steps/);
+});
+
 test("ONNX steps round each epoch on the full dataset, independently of local device count", () => {
   const draft = onnx("training");
   Object.assign(draft.onnx, { epochs: "3", batchSize: "16", accumulation: "2" });
@@ -256,7 +273,7 @@ test("ONNX steps round each epoch on the full dataset, independently of local de
   for (const count of [-1, 0, 1.5, 2147483648]) assert.throws(() => trainingSize(draft, count), /number of examples/);
 });
 
-test("LoRA limits cover all epochs and at least one window per example with a hard ceiling of 10,000", () => {
+test("LoRA limits cover all epochs and at least one window per example with a configurable ceiling", () => {
   const draft = initialDraft(undefined, "training");
   draft.source = "language";
   Object.assign(draft.language, { epochs: "2", sequencesPerStep: "4", prompt: "learn" });
@@ -272,6 +289,9 @@ test("LoRA limits cover all epochs and at least one window per example with a ha
   draft.language.maxTrainingSteps = "10000";
   assert.equal(trainingSize(draft, undefined, 20000).maxTrainingSteps, 10000);
   assert.throws(() => trainingSize(draft, undefined, 20001), /more than 10,000/);
+  draft.limits = { ...draft.limits, language: { ...draft.limits.language, maxTrainingSteps: 20000 } };
+  draft.language.maxTrainingSteps = "10002";
+  assert.equal(trainingSize(draft, undefined, 20001).maxTrainingSteps, 10002);
   Object.assign(draft.language, { maxTrainingSteps: "2", jsonLines: true, prompt: '"ok"\r\n'.repeat(5) });
   assert.throws(() => trainingSize(draft), /training step limit/);
 });

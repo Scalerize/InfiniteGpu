@@ -189,6 +189,13 @@ namespace InfiniteGPU.Desktop
             var appFolder = Path.Combine(localAppData, Constants.Constants.ProfileDirectory);
             var cachePath = Path.Combine(appFolder, "WebViewCache");
 
+            if (!_isDevelopment)
+            {
+                var signup = await Task.Run(() => InstallerAttribution.FirstLaunch(appFolder, Constants.Constants.FrontendUri));
+                if (_isShuttingDown) return;
+                _pendingDeepLinkUri ??= signup;
+            }
+
             var env = await CoreWebView2Environment.CreateWithOptionsAsync(
                 browserExecutableFolder: null,
                 userDataFolder: cachePath,

@@ -61,7 +61,7 @@ export function ExecutionSettings({ limits, mode, value, onChange, samples }: Se
   return (
     <div className="space-y-4">
       <div className={splitGrid}>
-        <Field label="Epochs" min={1} max={10000} value={value.epochs}
+        <Field label="Epochs" min={1} max={limits.maxEpochs} value={value.epochs}
           onChange={epochs => update({ epochs })} />
         <Field label="CPU devices" min={1} max={limits.maxTrainingWorkers} value={value.workerCount}
           onChange={workerCount => update({ workerCount })} />
@@ -77,7 +77,7 @@ export function ExecutionSettings({ limits, mode, value, onChange, samples }: Se
             ]} />
           <p className={hintStyle}>Each device trains a full copy of the graph on its share of examples.</p>
         </div>
-        {!sync && <Field label="Epochs between synchronizations" min={1} max={10000}
+        {!sync && <Field label="Epochs between synchronizations" min={1} max={limits.maxLocalEpochs}
           value={value.localEpochs} onChange={localEpochs => update({ localEpochs })} />}
       </>}
       {sync && <Field label="Learning rate" step="any" min={1e-10} max={1} value={value.learningRate}
@@ -90,7 +90,7 @@ export function ExecutionSettings({ limits, mode, value, onChange, samples }: Se
           {!sync && <>
             <Field label="Learning rate" min={1e-10} max={1} step="any" value={value.learningRate}
               placeholder="Optimizer default" onChange={learningRate => update({ learningRate })} />
-            <Field label="Gradient accumulation steps" min={1} max={10000}
+            <Field label="Gradient accumulation steps" min={1} max={limits.maxGradientAccumulationSteps}
               value={value.accumulation} onChange={accumulation => update({ accumulation })} />
           </>}
         </div>

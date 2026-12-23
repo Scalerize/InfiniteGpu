@@ -4,5 +4,6 @@ public sealed record RegisterCommand(
     string UserName,
     string Email,
     string Password,
-    bool SubscribeToNewsletter = false
+    bool SubscribeToNewsletter = false,
+    string? AcquisitionCode = null
 );

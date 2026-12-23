@@ -32,7 +32,6 @@
           "@id": "https://www.scalerize.fr/#organization",
           "name": "Scalerize",
           "url": "https://www.scalerize.fr/",
-          "email": "hello@scalerize.fr",
           "logo": "https://www.scalerize.fr/assets/portfolio/logo.svg"
         },
         {
@@ -80,6 +79,7 @@
   </script>
   <meta name="theme-color" content="#020617">
   <script type="module" src="/playground.js"></script>
+  <script defer src="/acquisition-1.2.4.js" data-settings-only></script>
 </head>
 <body class="bg-slate-950 text-slate-100 antialiased">
   <header class="public docs-header">
@@ -469,15 +469,33 @@ with httpx.Client(base_url=base, headers=headers, timeout=30) as api:
           <p>Keep secrets out of prompts and files. Use models and inputs you have permission to process on participating computers.</p>
           <p>Anyone with a valid key can use its permissions and your balance. Keep secrets out of application bundles, source control and logs. Treat temporary storage URLs as private. Revoke a key if it becomes exposed.</p>
           <p>The interactive example keeps your key in this tab while you use it. It sends credentials only to the InfiniteGPU API. Storage receives the selected file and a signed upload URL. Clear the key before leaving a shared device.</p>
+          <p id="cookies">See the <a href="/privacy-policy.html">privacy policy</a> for account data, your rights and <a href="/privacy-policy.html#cookies">cookie settings</a>. The <a href="/terms-of-use.html">terms of use</a> also apply to API requests.</p>
         </section>
       </div>
     </div>
     </div>
   </main>
 
-  <footer class="docs-column flex justify-between py-8 text-sm text-slate-400">
-    <a class="hover:text-white" href="/">InfiniteGPU</a>
-    <a class="hover:text-white" href="#api">Try a request ↑</a>
-  </footer>
+<footer class="public site-footer">
+  <nav aria-label="Footer">
+    <div class="w-flex">
+      <a href="/providers.html">For providers</a>
+      <a href="/requesters.html">For requesters</a>
+      <a href="/#pricing">Pricing</a>
+      <a href="/#billing">FAQ</a>
+      <a href="/public-inference-api.html">API docs</a>
+      <a href="https://github.com/Scalerize/InfiniteGpu">Open source on GitHub</a>
+    </div>
+    <div class="w-flex">
+      <a href="/privacy-policy.html">Privacy policy</a>
+      <a href="/terms-of-use.html">Terms of use</a>
+      <button type="button" data-choice>Cookie settings</button>
+    </div>
+  </nav>
+  <div class="w-pair">
+    <span>© InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
+    <a href="mailto:hello@scalerize.fr">Contact</a>
+  </div>
+</footer>
 </body>
 </html>

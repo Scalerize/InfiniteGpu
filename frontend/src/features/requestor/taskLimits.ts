@@ -11,10 +11,11 @@ export const defaultTaskLimits = {
   onnx: {
     maxModelMiB: 1536, maxInputMiB: 256, maxStages: 256, maxMicroBatches: 1024,
     maxStageRuns: 4096, maxItems: 1024, maxTrainingWorkers: 256,
+    maxTensorTextMiB: 16, maxEpochs: 10000, maxLocalEpochs: 10000, maxGradientAccumulationSteps: 10000, maxTrainingSteps: 10000000,
   },
   inference: { maxBodyMiB: 4, maxBinaryFiles: 64 },
 };
 
 export type TaskLimits = typeof defaultTaskLimits;
 export const generationLimit = (limits: TaskLimits, native: boolean) => native
-  ? limits.language.maxNewTokens : Math.min(limits.language.maxNewTokens, limits.pipelines.maxNewTokens);
+  ? limits.language.maxNewTokens : limits.pipelines.maxNewTokens;

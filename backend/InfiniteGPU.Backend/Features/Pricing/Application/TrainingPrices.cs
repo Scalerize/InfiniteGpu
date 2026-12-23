@@ -13,7 +13,7 @@ public interface ITrainingPrices
 }
 
 internal sealed class TrainingPrices(Quotes quotes, IOptions<RateCard> rates, IOptions<LanguageOptions> language,
-    RunContext scope) : ITrainingPrices
+    IOptions<Inference.Application.InferenceOptions> inference, RunContext scope) : ITrainingPrices
 {
     private static string Binding(string owner, Guid taskId, string source, int steps) =>
         $"training:{taskId:N}:{source}:{steps}:{owner}";
@@ -47,8 +47,8 @@ internal sealed class TrainingPrices(Quotes quotes, IOptions<RateCard> rates, IO
 
     private void Validate(Guid id, string source, int steps)
     {
-        if (id == Guid.Empty || source is not ("onnx" or "language") || steps is < 1 or > 10_000_000 ||
-            source == "language" && steps > language.Value.MaxTrainingSteps)
+        if (id == Guid.Empty || source is not ("onnx" or "language") || steps < 1 ||
+            steps > (source == "language" ? language.Value.MaxTrainingSteps : inference.Value.MaxTrainingSteps))
             throw new ArgumentException("Choose a valid model source, task ID and training step limit.");
     }
 }

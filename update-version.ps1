@@ -48,7 +48,10 @@ $desktop = Read-InfiniteReleaseText 'desktop\InfiniteGPU.Desktop\InfiniteGPU.Des
 $frontend = Read-InfiniteReleaseText 'frontend\package.json'
 $lock = Read-InfiniteReleaseText 'frontend\package-lock.json'
 $landing = Read-InfiniteReleaseText 'landing\index.html'
-$documents = @($desktop, $frontend, $lock, $landing)
+$providers = Read-InfiniteReleaseText 'landing\providers.html'
+$requesters = Read-InfiniteReleaseText 'landing\requesters.html'
+$pages = @($landing, $providers, $requesters)
+$documents = @($desktop, $frontend, $lock) + $pages
 $current = [version]([xml]$desktop.Text).SelectSingleNode('/Project/PropertyGroup/FileVersion').InnerText
 if ($Check) {
     $target = $current
@@ -76,19 +79,23 @@ Set-InfiniteReleaseField $frontend ($root + $npmField) $npm
 Set-InfiniteReleaseField $frontend ($root + '"requiredDesktopVersion"\s*:\s*"(?<value>[0-9.]+)"') $full
 Set-InfiniteReleaseField $lock ($root + $npmField) $npm
 Set-InfiniteReleaseField $lock ($root + '"packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?' + $npmField) $npm
-# A commented-out button, a data-href or a string inside a script cannot serve as the public link.
-$markup = [regex]::Replace($landing.Text, '(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>', '')
-$msiLinks = [regex]::Matches($markup, '(?i)<a(?=\s)[^<>]*?\shref\s*=\s*["''][^"''<>]*\.msi["''?#]')
 $downloadField = '\shref="/releases/stable/InfiniteGPU\.Desktop-(?<value>[0-9]+(?:\.[0-9]+){3})-x64\.msi"'
-if ($msiLinks.Count -ne 1 -or $msiLinks[0].Value -cnotmatch $downloadField) {
-    throw 'Expected one active Windows MSI download link in landing/index.html.'
-}
-Set-InfiniteReleaseField $landing $downloadField $full
 $schemaField = '<span itemprop="softwareVersion">(?<value>[0-9]+(?:\.[0-9]+){3})</span>'
-if ([regex]::Matches($markup, $schemaField).Count -ne 1) {
-    throw 'Expected one active softwareVersion in landing/index.html.'
+foreach ($page in $pages) {
+    # A commented-out button, a data-href or a string inside a script cannot serve as the public link.
+    $markup = [regex]::Replace($page.Text, '(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>', '')
+    $msiLinks = [regex]::Matches($markup, '(?i)<a(?=\s)[^<>]*?\shref\s*=\s*["''][^"''<>]*\.msi["''?#]')
+    if ($msiLinks.Count -ne 1 -or $msiLinks[0].Value -cnotmatch $downloadField) {
+        throw "Expected one active Windows MSI download link in $($page.Path)."
+    }
+    Set-InfiniteReleaseField $page $downloadField $full
+    if ($page.Path -eq $landing.Path) {
+        if ([regex]::Matches($markup, $schemaField).Count -ne 1) {
+            throw 'Expected one active softwareVersion in landing/index.html.'
+        }
+        Set-InfiniteReleaseField $page $schemaField $full
+    }
 }
-Set-InfiniteReleaseField $landing $schemaField $full
 $changed = @($documents | Where-Object { $_.Original -cne $_.Text })
 if ($Check) {
     if ($changed.Count -gt 0) { throw "Release versions disagree. Check $($changed.Path -join ', ')." }

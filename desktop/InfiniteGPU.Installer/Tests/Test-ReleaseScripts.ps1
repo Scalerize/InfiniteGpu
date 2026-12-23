@@ -8,6 +8,7 @@ try {
     $fixture = Join-Path $work.FullName 'Répertoire de test 東京'
     $frontend = Join-Path $fixture 'frontend'
     $landing = Join-Path $fixture 'landing\index.html'
+    $campaigns = 'providers', 'requesters' | ForEach-Object { Join-Path $fixture "landing\$_.html" }
     $desktop = Join-Path $fixture 'desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop'
     [System.IO.Directory]::CreateDirectory($frontend) | Out-Null
     [System.IO.Directory]::CreateDirectory((Split-Path -Parent $landing)) | Out-Null
@@ -27,6 +28,8 @@ try {
     [System.IO.File]::WriteAllText($package, $original, [System.Text.UTF8Encoding]::new($true))
     [System.IO.File]::WriteAllText($lock, $lockJson)
     [System.IO.File]::WriteAllText($landing, $html)
+    $campaignLink = '<a href="/releases/stable/InfiniteGPU.Desktop-1.0.16.0-x64.msi">Download for Windows</a>'
+    foreach ($page in $campaigns) { [System.IO.File]::WriteAllText($page, $campaignLink) }
     & $versionScript 1.1.0 -WhatIf
     if ((& $versionScript -Check) -ne '1.0.16.0') { throw 'WhatIf modified a version.' }
 
@@ -45,6 +48,20 @@ try {
     if ((& $versionScript -Check) -ne '1.1.0.0') { throw 'Metadata is out of sync.' }
     $current = $html.Replace('Desktop-1.0.16.0-x64', 'Desktop-1.1.0.0-x64').Replace('>1.0.16.0</span>', '>1.1.0.0</span>')
     if ([System.IO.File]::ReadAllText($landing) -cne $current) { throw 'Unexpected landing change.' }
+    $currentLink = $campaignLink.Replace('1.0.16.0', '1.1.0.0')
+    foreach ($page in $campaigns) {
+        if ([System.IO.File]::ReadAllText($page) -cne $currentLink) { throw "Unexpected change in $page." }
+        foreach ($broken in $campaignLink, ($currentLink + $currentLink), "<!-- $currentLink -->") {
+            [System.IO.File]::WriteAllText($page, $broken)
+            try {
+                & $versionScript -Check | Out-Null
+                throw "Accepted an invalid download link in $page."
+            } catch {
+                if ($_.Exception.Message -like 'Accepted an invalid*') { throw }
+            }
+        }
+        [System.IO.File]::WriteAllText($page, $currentLink)
+    }
     foreach ($broken in @(
         $html,
         '<a href="/ScalerizeInfiniteGpuDesktopSetup.msi">Outdated</a>',

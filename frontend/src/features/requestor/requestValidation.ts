@@ -22,8 +22,6 @@ function checkFile(file: File | null, label: string, allowed?: string[]) {
   if (!file || !file.size) return `Select a non-empty ${label} file.`;
   if (file.size > 2147483647) return "Each ONNX file must be smaller than 2 GiB. Use Hugging Face for sharded models.";
   if (allowed && !allowed.includes(extension(file))) return `Choose a supported file type for ${label}.`;
-  if (allowed && ["json", "txt"].includes(extension(file)) && file.size > 16 * 1024 ** 2)
-    return "JSON and text files support up to 16 MiB. Use NPY or NPZ for larger tensors.";
   if (!/^[\da-z]{1,16}$/i.test(extension(file, "ckpt"))) return "Use a short alphanumeric file extension.";
 }
 
@@ -88,7 +86,7 @@ function validateOnnxModel(onnx: OnnxDraft, mode: Mode, limits: TaskLimits["onnx
 }
 
 function validateTraining(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
-  if (!integer(onnx.epochs, 1, 10000)) return "Choose between 1 and 10,000 epochs.";
+  if (!integer(onnx.epochs, 1, limits.maxEpochs)) return `Choose between 1 and ${number(limits.maxEpochs)} epochs.`;
   if (!integer(onnx.batchSize, 0, 2147483647)) return "Choose a whole number for the batch size.";
   if (!integer(onnx.workerCount, 1, limits.maxTrainingWorkers)) return `Choose between 1 and ${limits.maxTrainingWorkers} devices.`;
   const strategy = distributed(onnx)?.aggregationStrategy;
@@ -97,10 +95,10 @@ function validateTraining(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
   if ((strategy === "synchronous-sgd" || onnx.learningRate) &&
     !(Number(onnx.learningRate) >= 1e-10 && Number(onnx.learningRate) <= 1))
     return "Choose a learning rate between 1e-10 and 1.";
-  if (strategy !== "synchronous-sgd" && !integer(onnx.accumulation, 1, 10000))
-    return "Choose between 1 and 10,000 gradient accumulation steps.";
-  if (strategy === "local-sgd" && !integer(onnx.localEpochs, 1, 10000))
-    return "Choose between 1 and 10,000 epochs per synchronization.";
+  if (strategy !== "synchronous-sgd" && !integer(onnx.accumulation, 1, limits.maxGradientAccumulationSteps))
+    return `Choose between 1 and ${number(limits.maxGradientAccumulationSteps)} gradient accumulation steps.`;
+  if (strategy === "local-sgd" && !integer(onnx.localEpochs, 1, limits.maxLocalEpochs))
+    return `Choose between 1 and ${number(limits.maxLocalEpochs)} epochs per synchronization.`;
 }
 
 function validatePartition(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
@@ -121,15 +119,17 @@ function validateNames(rows: { tensorName: string }[], maximum: number) {
   if (new Set(names).size !== names.length) return "Use a unique name for each tensor.";
 }
 
-function validateSources(rows: TensorSource[], training: boolean, viaApi = false) {
+function validateSources(rows: TensorSource[], training: boolean, maxTextMiB: number, viaApi = false) {
   for (const row of rows) {
     if (viaApi && !row.fixed) continue;
     if (training || row.payloadType === "Binary") {
       const fileError = checkFile(row.file, row.tensorName, training ? formats.training : inferenceFormats);
       if (fileError) return fileError;
+      if (row.file && ["json", "txt"].includes(extension(row.file)) && row.file.size > maxTextMiB * 1048576)
+        return `JSON and text files support up to ${maxTextMiB} MiB. Use NPY or NPZ for larger tensors.`;
     } else {
       if (!row.payload.trim()) return `Enter the input for ${row.tensorName}.`;
-      if (row.payload.length > 16 * 1024 ** 2) return "Use NPY or NPZ for large tensors.";
+      if (new TextEncoder().encode(row.payload).byteLength > maxTextMiB * 1048576) return "Use NPY or NPZ for large tensors.";
       if (row.payloadType === "Json") {
         try {
           if (!validJsonTensor(JSON.parse(row.payload)))
@@ -165,14 +165,14 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
         return `Keep the request under ${limits.inference.maxBodyMiB} MiB or upload tensor files.`;
     }
     return validateNames(onnx.inputs, training ? 128 : 252) ||
-      validateSources(onnx.inputs, training, !training && onnx.fillBindingsViaApi) ||
+      validateSources(onnx.inputs, training, limits.onnx.maxTensorTextMiB, !training && onnx.fillBindingsViaApi) ||
       (training ? validateTraining(onnx, limits.onnx) : validatePartition(onnx, limits.onnx));
   }
   if (!training) return validateNames(onnx.outputs, 1024);
   const inputNames = new Set(onnx.inputs.map(row => row.tensorName));
   if (onnx.targets.some(row => inputNames.has(row.tensorName) || inputNames.has("target_" + row.tensorName)))
     return "Use different names for feature and target tensors.";
-  return validateNames(onnx.targets, 124) || validateSources(onnx.targets, true);
+  return validateNames(onnx.targets, 124) || validateSources(onnx.targets, true, limits.onnx.maxTensorTextMiB);
 }
 
 export const validateDraft = (draft: RequestDraft) =>

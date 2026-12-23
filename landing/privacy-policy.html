@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Privacy Policy | InfiniteGPU</title>
+  <meta name="description" content="Learn what other PCs receive, how InfiniteGPU uses account and payment information, and how to control optional cookies and ad measurement.">
+  <link rel="canonical" href="https://www.infinite-gpu.scalerize.fr/privacy-policy.html">
+  <meta name="theme-color" content="#020617">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/site.css">
+  <script defer src="/acquisition-1.2.4.js" data-settings-only></script>
+</head>
+<body class="bg-slate-950 text-slate-100 antialiased">
+<header class="public docs-header">
+  <nav class="w-head" aria-label="InfiniteGPU website">
+    <a class="button w-brand" href="/" aria-label="InfiniteGPU home">
+      <img src="/logo-blue.svg" width="42" height="23" alt="">
+      InfiniteGPU
+    </a>
+    <div class="w-links">
+      <a class="button" href="/providers.html">Providers</a>
+      <a class="button" href="/requesters.html">Requesters</a>
+      <a class="button" href="/public-inference-api.html">API docs</a>
+      <a class="button" href="https://github.com/Scalerize/InfiniteGpu">Open source</a>
+    </div>
+  </nav>
+</header>
+<main id="privacy" class="docs-column pb-12">
+  <div class="pb-10 pt-8">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/">InfiniteGPU</a></li>
+        <li aria-current="page">Privacy Policy</li>
+      </ol>
+    </nav>
+    <h1 class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">Privacy Policy</h1>
+    <p class="mt-4 max-w-3xl text-lg leading-8 text-slate-300">You can use InfiniteGPU without accepting optional cookies. If you send a task, participating PCs can see data they need to run it.</p>
+  </div>
+  <div class="grid min-w-0 gap-4 border-t border-slate-800 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10">
+    <nav class="flex flex-wrap content-start gap-x-4 gap-y-3 pt-8 text-sm font-medium text-slate-300 lg:sticky lg:top-4 lg:flex-col lg:self-start" aria-label="Privacy Policy sections">
+      <a class="hover:text-brand-200" href="#accounts">Account and email</a>
+      <a class="hover:text-brand-200" href="#workloads">Models and inputs</a>
+      <a class="hover:text-brand-200" href="#devices">Shared PCs</a>
+      <a class="hover:text-brand-200" href="#payments">Payments</a>
+      <a class="hover:text-brand-200" href="#cookies">Cookies and ads</a>
+      <a class="hover:text-brand-200" href="#storage">Storage and retention</a>
+      <a class="hover:text-brand-200" href="#rights">Privacy requests</a>
+    </nav>
+    <div class="reference min-w-0 max-w-3xl">
+      <section id="accounts">
+        <h2>Your account and email</h2>
+        <p>Scalerize operates InfiniteGPU and controls how it uses your personal data. <a href="mailto:hello@scalerize.fr">Contact</a> us by email or write to Scalerize, 32 boulevard de Sébastopol, 75004 Paris, France.</p>
+        <p>We use your account ID, name if supplied, email and sign-in information to provide your account and restore access. The app stores your profile and sign-in token locally to keep you signed in. Mailgun delivers account emails such as password resets.</p>
+        <p>Newsletter updates are optional. We use Resend to manage email addresses and subscription choices. Registration can create an unsubscribed contact even if you decline updates. You can ask us to stop newsletter emails at any time.</p>
+      </section>
+      <section id="workloads">
+        <h2>What other PCs can see</h2>
+        <p>Only send models and inputs you have permission to share. For example, a PC assigned to caption a photo can see that photo. Other tasks can expose prompts, model data, intermediate values or training updates to providers. Keep passwords, private keys and other secrets out of your files and prompts.</p>
+        <p>We store requests, results and task progress. We check that a PC has an active assignment before giving it a short-lived link to the files it needs. Your API key stays outside the compute worker.</p>
+        <p>Windows AppContainers restrict file access and block direct network access for ONNX and Hugging Face pipeline workers. The separate language worker needs network and model cache access. These controls cannot guarantee confidentiality on someone else’s PC.</p>
+        <p>The <a href="/public-inference-api.html#api">interactive API example</a> keeps your key in the current tab and sends it only to the InfiniteGPU API. Storage receives the file and a signed upload link. Keep these links private and clear the key before leaving a shared device.</p>
+      </section>
+      <section id="devices">
+        <h2>When you share your PC</h2>
+        <p>We use your device identifier, connection times, available memory, hardware capabilities and network performance to match tasks to your PC and track work. The app remembers your sharing preferences on your PC.</p>
+        <p>Direct connections are optional. When two PCs connect directly, each can see the other’s IP address. You can change sharing settings in the app.</p>
+      </section>
+      <section id="payments">
+        <h2>Payments and payouts</h2>
+        <p>We record balances, charges, earnings, payment references and withdrawal status to run your wallet. Stripe processes payments and payout setup. For payouts we send Stripe your email and country and store your connected account ID.</p>
+      </section>
+      <section id="cookies">
+        <h2>Cookies and ad measurement</h2>
+        <p>Choose <strong>Accept</strong> or <strong>Decline</strong> in the cookie banner. We save your choice in this browser’s local storage for 90 days. You can download and use InfiniteGPU either way.</p>
+        <p><strong>Site usage.</strong> With your consent, <a href="https://privacy.microsoft.com/privacystatement">Microsoft Clarity</a> uses cookies and session replays to help us understand how people use the home page outside ad visits.</p>
+        <p><strong>Ad visits.</strong> With your consent, we store a random browser ID. We record the landing page, campaign, ad group, ad and click identifiers, matched keyword, device category, Google location code and times. We keep up to 30 visits for 90 days from the first recorded ad visit.</p>
+        <p><strong>Downloads and registration.</strong> A download click can add a random, single-use identifier to the installer filename. It expires after 24 hours or when replaced by a later download. It lets us connect your ad visit to a new account. The installer contents stay the same.</p>
+        <p><strong>App activity.</strong> We can record download clicks, opening the signup page, account creation, sharing, the first provider connection, completed jobs and requests, earnings and withdrawals.</p>
+        <p><strong>Google Ads.</strong> We can send <a href="https://policies.google.com/technologies/partner-sites">Google Ads</a> a click identifier and selected conversion events with an event ID and time. Sharing preferences, earnings, withdrawals, account IDs, email addresses and balances stay out of these reports. We disable ad personalization for these events.</p>
+        <p><strong>Changing your choice.</strong> Open <strong>Cookie settings</strong> in the footer on the same browser and choose <strong>Decline</strong> to stop measurement and delete the linked ad history. Previous reports may remain with Google. If you no longer have access to that browser, contact us.</p>
+      </section>
+      <section id="storage">
+        <h2>Where and why we keep records</h2>
+        <p>Our service database is hosted in the United States. We use Microsoft Azure Blob Storage for task files. Participating PCs can be in other countries. Contact us for details about international transfers and safeguards.</p>
+        <p>Providing your account, running tasks and settling payments require the data described above to perform the service you request. We rely on your consent for optional measurement and newsletter emails.</p>
+        <p>We keep account records while they are needed for sign-in and access to your history. We retain requests, files and results so you can retrieve your work. We keep transaction records as needed to settle payments, provide wallet statements and meet accounting obligations. Expiry of a temporary file link does not delete the underlying file. Contact us about retention or removal of a specific record.</p>
+      </section>
+      <section id="rights">
+        <h2>Your choices and rights</h2>
+        <p><a href="mailto:hello@scalerize.fr">Contact</a> us to request access, correction or deletion of your data. Depending on the circumstances, you can also ask to restrict processing, object to it or obtain a portable copy of your data.</p>
+        <p>You can withdraw consent at any time. You can also lodge a complaint with a data protection authority, including the <a href="https://www.cnil.fr/en">CNIL in France</a>.</p>
+      </section>
+    </div>
+  </div>
+</main>
+<footer class="public site-footer">
+  <nav aria-label="Footer">
+    <div class="w-flex">
+      <a href="/providers.html">For providers</a>
+      <a href="/requesters.html">For requesters</a>
+      <a href="/#pricing">Pricing</a>
+      <a href="/#billing">FAQ</a>
+      <a href="/public-inference-api.html">API docs</a>
+      <a href="https://github.com/Scalerize/InfiniteGpu">Open source on GitHub</a>
+    </div>
+    <div class="w-flex">
+      <a href="/privacy-policy.html">Privacy policy</a>
+      <a href="/terms-of-use.html">Terms of use</a>
+      <button type="button" data-choice>Cookie settings</button>
+    </div>
+  </nav>
+  <div class="w-pair">
+    <span>© InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
+    <a href="mailto:hello@scalerize.fr">Contact</a>
+  </div>
+</footer>
+</body>
+</html>

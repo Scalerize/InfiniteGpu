@@ -1,5 +1,6 @@
 using System.Globalization;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
+using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
@@ -50,7 +51,7 @@ internal sealed partial class BrokerScenarios
         var settings = Options.Create(limits);
         var id = Guid.NewGuid();
         TrainingPrices Prices(RunContext context) => new(new Quotes(cache, database.Clock, context, rates),
-            rates, settings, context);
+            rates, settings, Options.Create(new InferenceOptions()), context);
         QuoteDto Issue(string owner = ApiOwner, string source = "language") =>
             Prices(new RunContext()).Issue(owner, new TrainingQuoteRequest(id, source, LoRaLimit));
         var quote = quoted ? Issue() : null;

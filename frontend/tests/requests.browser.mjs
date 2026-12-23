@@ -511,7 +511,7 @@ async function requester({ page, state }) {
   await dialog.getByLabel("Epochs", { exact: true }).fill("2");
   const limit = dialog.getByLabel("Maximum training steps");
   assert.equal(await limit.inputValue(), "100");
-  for (const invalid of ["1", "10001"]) {
+  for (const invalid of ["1", "1000001"]) {
     await limit.fill(invalid);
     await next();
     await dialog.getByText(/at least one step per epoch/).waitFor();
@@ -522,7 +522,7 @@ async function requester({ page, state }) {
   await dialog.getByText("training.jsonl").waitFor();
   const plansBeforeLimit = state.plans.length;
   await next();
-  await dialog.getByText(/between 3[.,\s]?250 and 10[.,\s]?000/).waitFor();
+  await dialog.getByText(/between 3[.,\s]?250 and 1[.,\s]?000[.,\s]?000/).waitFor();
   assert.equal(state.plans.length, plansBeforeLimit, "A known step shortfall needs no remote preview");
   assert.equal(state.trainingQuotes.length, 0, "Reject underfunded training locally");
   await limit.fill("4000");

@@ -317,7 +317,7 @@ async function guidedInputs() {
   const labels = dialog.getByLabel("Labels", { exact: true });
   await labels.fill("[1]");
   await click("Next");
-  await dialog.getByText(/Enter 1 to 64 labels/).waitFor();
+  await dialog.getByText(/Enter 1 to 37 labels/).waitFor();
   assert.equal(state.quotes.length, prior + 2);
   await labels.fill(await labels.getAttribute("placeholder"));
   await click("Next");

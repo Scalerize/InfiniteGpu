@@ -24,15 +24,18 @@ function account(token: string) {
   };
 }
 
-export function useAccountSession<T>(authenticate: (request: T) => Promise<string>, setError: (message: string) => void) {
+export function useAccountSession<T>(authenticate: (request: T) => Promise<string>, setError: (message: string) => void,
+  onAuthenticated?: (id: string, request: T) => void) {
   const navigate = useNavigate();
   const setAuth = useAuthStore(state => state.setAuth);
   return useMutation({
     mutationFn: authenticate,
     gcTime: 0,
     retry: false,
-    onSuccess(token) {
-      setAuth(account(token), token);
+    onSuccess(token, request) {
+      const user = account(token);
+      setAuth(user, token);
+      onAuthenticated?.(user.id, request);
       void navigate("/", { replace: true });
     },
     onError(reason) {

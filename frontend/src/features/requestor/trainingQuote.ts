@@ -42,10 +42,11 @@ export function trainingSize(draft: RequestDraft, detected?: number, sequences?:
     const examples = sequences ?? (!text.file && text.jsonLines ? text.prompt.split(/\r\n|\n|\r/).filter(line => line.trim()).length : 1);
     // Each example needs at least one window. The exact count depends on tokenization.
     const minimum = Number(text.epochs) * Math.ceil(Math.max(1, examples) / Number(text.sequencesPerStep));
-    if (minimum > 10000)
-      throw new Error("This dataset needs more than 10,000 steps. Reduce epochs or increase sequences per step.");
-    if (!Number.isInteger(maxTrainingSteps) || maxTrainingSteps < minimum || maxTrainingSteps > 10000)
-      throw new Error(`Set the training step limit between ${minimum.toLocaleString()} and ${(10000).toLocaleString()} for this dataset.`);
+    const limit = draft.limits.language.maxTrainingSteps;
+    if (minimum > limit)
+      throw new Error(`This dataset needs more than ${limit.toLocaleString("en-US")} steps. Reduce epochs or increase sequences per step.`);
+    if (!Number.isInteger(maxTrainingSteps) || maxTrainingSteps < minimum || maxTrainingSteps > limit)
+      throw new Error(`Set the training step limit between ${minimum.toLocaleString()} and ${limit.toLocaleString()} for this dataset.`);
     return { maxTrainingSteps };
   }
 
@@ -60,8 +61,8 @@ export function trainingSize(draft: RequestDraft, detected?: number, sequences?:
   const accumulation = distributed(onnx)?.aggregationStrategy === "synchronous-sgd" ? 1 : Number(onnx.accumulation);
   const batches = batchSize && sampleCount ? Math.ceil(sampleCount / batchSize) : 1;
   const maxTrainingSteps = Number(onnx.epochs) * Math.ceil(batches / accumulation);
-  if (!Number.isInteger(maxTrainingSteps) || maxTrainingSteps < 1 || maxTrainingSteps > 10000000)
-    throw new Error("Keep training within 10,000,000 steps. Reduce epochs or increase the batch size.");
+  if (!Number.isInteger(maxTrainingSteps) || maxTrainingSteps < 1 || maxTrainingSteps > draft.limits.onnx.maxTrainingSteps)
+    throw new Error(`Keep training within ${draft.limits.onnx.maxTrainingSteps.toLocaleString("en-US")} steps. Reduce epochs or increase the batch size.`);
   return { maxTrainingSteps, sampleCount };
 }
 

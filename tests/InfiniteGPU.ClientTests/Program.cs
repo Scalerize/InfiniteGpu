@@ -1,6 +1,9 @@
 using System.Net;
 using InfiniteGPU.Desktop.Services;
 
+SignupLinkChecks.Run();
+if (args is ["--signup"]) return;
+
 if (args is ["--artifacts"])
 {
     await ArtifactChecks.RunAsync();

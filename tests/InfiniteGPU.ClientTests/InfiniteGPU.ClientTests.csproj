@@ -23,6 +23,8 @@
     <Compile Include="$(Desktop)/Services/ModelCacheService.cs" Link="Services/ModelCacheService.cs" />
     <Compile Include="$(Desktop)/Services/Sharing*.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/Services/Updates/*.cs" Link="Services/Updates/%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/Services/InstallerAttribution.cs" Link="Services/InstallerAttribution.cs" />
+    <Compile Include="../../desktop/InfiniteGPU.Installer/Domain/Package.cs" Link="Installer/Package.cs" />
     <Compile Include="$(Desktop)/../InfiniteGPU.Updater/InstallerWindow.cs;$(Desktop)/../InfiniteGPU.Updater/Installation.cs" Link="Updater/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/Services/BridgeOrigin.cs;$(Desktop)/Services/WebViewCommunicationService.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/MainWindow.Files.cs" Link="MainWindow.Files.cs" />

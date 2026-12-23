@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Terms of Use | InfiniteGPU</title>
+  <meta name="description" content="Review how InfiniteGPU handles requests, task pricing, PC sharing, payouts and software licenses before you start.">
+  <link rel="canonical" href="https://www.infinite-gpu.scalerize.fr/terms-of-use.html">
+  <meta name="theme-color" content="#020617">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/site.css">
+  <script defer src="/acquisition-1.2.4.js" data-settings-only></script>
+</head>
+<body class="bg-slate-950 text-slate-100 antialiased">
+<header class="public docs-header">
+  <nav class="w-head" aria-label="InfiniteGPU website">
+    <a class="button w-brand" href="/" aria-label="InfiniteGPU home">
+      <img src="/logo-blue.svg" width="42" height="23" alt="">
+      InfiniteGPU
+    </a>
+    <div class="w-links">
+      <a class="button" href="/providers.html">Providers</a>
+      <a class="button" href="/requesters.html">Requesters</a>
+      <a class="button" href="/public-inference-api.html">API docs</a>
+      <a class="button" href="https://github.com/Scalerize/InfiniteGpu">Open source</a>
+    </div>
+  </nav>
+</header>
+<main id="terms" class="docs-column pb-12">
+  <div class="pb-10 pt-8">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/">InfiniteGPU</a></li>
+        <li aria-current="page">Terms of Use</li>
+      </ol>
+    </nav>
+    <h1 class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">Terms of Use</h1>
+    <p class="mt-4 max-w-3xl text-lg leading-8 text-slate-300">Run AI tasks on other people’s PCs or share your own. Review the cost of a request or the limits on your PC before you start.</p>
+  </div>
+  <div class="grid min-w-0 gap-4 border-t border-slate-800 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10">
+    <nav class="flex flex-wrap content-start gap-x-4 gap-y-3 pt-8 text-sm font-medium text-slate-300 lg:sticky lg:top-4 lg:flex-col lg:self-start" aria-label="Terms of Use sections">
+      <a class="hover:text-brand-200" href="#service">Using InfiniteGPU</a>
+      <a class="hover:text-brand-200" href="#requests">Requests</a>
+      <a class="hover:text-brand-200" href="#billing">Prices and charges</a>
+      <a class="hover:text-brand-200" href="#refunds">Refunds</a>
+      <a class="hover:text-brand-200" href="#sharing">PC sharing</a>
+      <a class="hover:text-brand-200" href="#payouts">Earnings and payouts</a>
+      <a class="hover:text-brand-200" href="#licenses">Software licenses</a>
+      <a class="hover:text-brand-200" href="#contact">Contact</a>
+    </nav>
+    <div class="reference min-w-0 max-w-3xl">
+      <section id="service">
+        <h2>Using InfiniteGPU</h2>
+        <p>Scalerize operates InfiniteGPU. You can submit AI tasks through the Windows app or the API. You can also choose to share your PC. Creating an account leaves that choice up to you.</p>
+        <p>Keep your sign-in details and API keys private. Anyone with a valid key can use its permissions and spend your balance. Revoke exposed keys in <strong>API access</strong>.</p>
+      </section>
+      <section id="requests">
+        <h2>What you can send to other PCs</h2>
+        <p>Only submit models and data you have permission to share and process on participating PCs. Keep secrets out of prompts and files. Read <a href="/privacy-policy.html#workloads">how providers handle your inputs</a> before uploading.</p>
+        <p>For example, a batch of product photos can run on several PCs at once. The number of PCs and completion time depend on the model, available memory and network capacity.</p>
+      </section>
+      <section id="billing">
+        <h2>How charges work</h2>
+        <p>Review the <a href="/#pricing">reference prices</a> and check the quote or spending limit before starting paid work. Prices are in US dollars. Uploading files, waiting in the queue and retrieving results are free.</p>
+        <p>The cost limit covers the whole request. An active request can reserve part of your balance. You can check the final charge in <strong>Requests</strong> or on the <a href="/public-inference-api.html#poll-result">API receipt</a>.</p>
+        <p>Closing a text stream after output starts can leave a request running. Use the <a href="/public-inference-api.html#jobs">cancellation option</a> to stop unfinished work. A completed request incurs the usual charge.</p>
+      </section>
+      <section id="refunds">
+        <h2>Refunds for completed tasks</h2>
+        <p>Once you submit a task and InfiniteGPU has fully executed it, the charge for that task is final and non-refundable, except where applicable law requires otherwise. For example, changing your mind after a batch has finished does not qualify for a refund.</p>
+        <p>Your right of withdrawal ends as soon as the task you submitted has been fully executed, provided you expressly consented in advance to execution before the withdrawal period ends and acknowledged that you would lose this right on completion. This applies only where permitted by law.</p>
+        <p><a href="mailto:hello@scalerize.fr">Contact</a> us with the task reference if you think a charge is incorrect. Your mandatory consumer rights remain unaffected.</p>
+      </section>
+      <section id="sharing">
+        <h2>When you share your PC</h2>
+        <p>Choose how much memory and disk space to share. Tasks can use your CPU, GPU or compatible NPU and increase power consumption. Direct connections are optional and can reveal your IP address to another participating PC.</p>
+        <p>If sharing is enabled, it resumes when you reopen the app. You can pause sharing or adjust limits in <strong>Settings</strong>. To remove InfiniteGPU, open <strong>Installed apps</strong> in Windows Settings and select <strong>Uninstall</strong>.</p>
+      </section>
+      <section id="payouts">
+        <h2>What you can earn and withdraw</h2>
+        <p>Eligible completed work earns credit. Demand varies, and you may receive no tasks. Electricity costs can exceed earnings.</p>
+        <p>Check <strong>Wallet</strong> for your withdrawable earnings, the current minimum and the steps to set up payouts through Stripe. Availability depends on your country and account eligibility. Test credits have no cash value.</p>
+      </section>
+      <section id="licenses">
+        <h2>Software and model licenses</h2>
+        <p>The MIT license covers the <a href="https://github.com/Scalerize/InfiniteGpu">InfiniteGPU source code</a>. These terms govern use of the service. The Windows installation includes a separate <code>License.rtf</code> file and a <code>ThirdPartyNotices</code> folder. Third-party components and model weights have their own license terms.</p>
+      </section>
+      <section id="contact">
+        <h2>Questions about the service</h2>
+        <p><a href="mailto:hello@scalerize.fr">Contact</a> Scalerize by email or write to 32 boulevard de Sébastopol, 75004 Paris, France. For information about your data and choices, see the <a href="/privacy-policy.html">Privacy Policy</a>.</p>
+      </section>
+    </div>
+  </div>
+</main>
+<footer class="public site-footer">
+  <nav aria-label="Footer">
+    <div class="w-flex">
+      <a href="/providers.html">For providers</a>
+      <a href="/requesters.html">For requesters</a>
+      <a href="/#pricing">Pricing</a>
+      <a href="/#billing">FAQ</a>
+      <a href="/public-inference-api.html">API docs</a>
+      <a href="https://github.com/Scalerize/InfiniteGpu">Open source on GitHub</a>
+    </div>
+    <div class="w-flex">
+      <a href="/privacy-policy.html">Privacy policy</a>
+      <a href="/terms-of-use.html">Terms of use</a>
+      <button type="button" data-choice>Cookie settings</button>
+    </div>
+  </nav>
+  <div class="w-pair">
+    <span>© InfiniteGPU by <a href="https://www.scalerize.fr/">Scalerize</a></span>
+    <a href="mailto:hello@scalerize.fr">Contact</a>
+  </div>
+</footer>
+</body>
+</html>

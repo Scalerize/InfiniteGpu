@@ -9,8 +9,9 @@ internal static partial class MigrationChain
     internal const string August = "20260806202713_AddExecutionPlansAndLeases";
     internal const string Previous = "20261221173639_EnableDistributedExecutionAndSettlements";
     internal const string Templates = "20261222094434_UsefulWorkAndRequestTemplates";
-    internal const string Release = "20261222133602_NewsletterRegistrations";
-    internal const int ReleaseCount = 15;
+    internal const string Newsletter = "20261222133602_NewsletterRegistrations";
+    internal const string Release = "20261223093557_AcquisitionAttribution";
+    internal const int ReleaseCount = 16;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -20,12 +21,13 @@ internal static partial class MigrationChain
         var assembly = offline.GetService<IMigrationsAssembly>();
         var ids = assembly.Migrations.Keys.ToArray();
         Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
-            ids[12] == Previous && ids[13] == Templates && ids[14] == Release);
+            ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Release);
         var changes = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
-        var upgrade = changes[^3];
-        var templates = changes[^2];
-        var newsletter = changes[^1];
+        var upgrade = changes[^4];
+        var templates = changes[^3];
+        var newsletter = changes[^2];
+        var acquisition = changes[^1];
         foreach (var migration in changes)
             foreach (var operation in migration.UpOperations)
                 Require(operation is AddColumnOperation or CreateTableOperation or CreateIndexOperation or
@@ -50,11 +52,20 @@ internal static partial class MigrationChain
         Require(indexes.Any(i => i is { IsUnique: true, Columns: ["InitialContactId"], Filter: "[InitialContactId] IS NOT NULL" }));
         Require(indexes.Any(i => i is { Columns: ["NextAttemptUtc", "UserId"], Filter: "[NextAttemptUtc] IS NOT NULL" } &&
             i["SqlServer:Include"] is string[] fields && fields.SequenceEqual(["Attempts", "ConsentUtc", "InitialContactId"])));
+        var attribution = acquisition.UpOperations.OfType<CreateTableOperation>().ToArray();
+        Require(attribution.Select(t => t.Name).Order().SequenceEqual(
+            ["AcquisitionEvent", "AcquisitionSession", "AcquisitionTouchpoint"]));
+        Require(attribution.All(t => t.ForeignKeys.Single().OnDelete == ReferentialAction.Cascade));
+        var unique = acquisition.UpOperations.OfType<CreateIndexOperation>().Where(i => i.IsUnique).ToArray();
+        Require(unique.Length == 4 && unique.Any(i => i.Columns is ["SessionId", "Name"]) &&
+            unique.Any(i => i.Columns is ["BrowserHash"]) &&
+            unique.Any(i => i is { Columns: ["CodeHash"], Filter: "[CodeHash] IS NOT NULL" }) &&
+            unique.Any(i => i is { Columns: ["UserId"], Filter: "[UserId] IS NOT NULL" }));
         var migrator = offline.GetService<IMigrator>();
         var script = migrator.GenerateScript(Deployed, Release, MigrationsSqlGenerationOptions.Idempotent);
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
-        foreach (var (from, to) in new[] { (Release, Templates), (Templates, August) })
+        foreach (var (from, to) in new[] { (Release, Newsletter), (Newsletter, Templates), (Templates, August) })
         {
             try
             {

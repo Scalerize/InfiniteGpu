@@ -38,7 +38,7 @@ internal sealed class RunDecision
 
 internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates editor, ModelInputs inputs,
     ModelInspector inspector, IOptions<PipelineLimits> pipelines, IModelRunWriter writer, LanguageTaskHandler languages, IOptions<RateCard> rates,
-    IOptions<InferenceOptions> limits, RunContext scope, Quotes quotes, DispatchWakeup wakeup)
+    IOptions<InferenceOptions> limits, IOptions<Language.Domain.LanguageOptions> language, RunContext scope, Quotes quotes, DispatchWakeup wakeup)
 {
     internal Task<QuoteDto> QuoteTemplateAsync(string owner, Guid id, ModelRun run, CancellationToken ct) =>
         QuoteAsync(FromTemplateAsync(owner, id, null, run, true, ct));
@@ -93,6 +93,15 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
             };
             if (definition.MaxNewTokens > policy.MaxNewTokens)
                 throw new AdmissionException(422, "This template exceeds the current generation limit.");
+        }
+        else if (definition.Source == "language")
+        {
+            var policy = language.Value;
+            definition = definition with
+            {
+                Inputs = definition.Inputs.Select(field => field with { MaxBytes = policy.MaxPromptBytes }).ToArray(),
+                MaxItems = Math.Min(definition.MaxItems, policy.MaxInferenceSequences)
+            };
         }
         else if (definition.Source == "onnx")
             definition = definition with { MaxItems = Math.Min(definition.MaxItems, limits.Value.MaxItems) };

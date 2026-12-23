@@ -1,3 +1,4 @@
+using InfiniteGPU.Backend.Features.Acquisition;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using InfiniteGPU.Backend.Data.Entities;
@@ -11,28 +12,47 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     {
     }
 
-    public DbSet<NewsletterRegistration> NewsletterRegistrations => Set<NewsletterRegistration>();
-    public DbSet<RequestTemplate> RequestTemplates => Set<RequestTemplate>();
-    public DbSet<TemplateVersion> TemplateVersions => Set<TemplateVersion>();
-    public DbSet<TemplateUpload> TemplateUploads => Set<TemplateUpload>();
-    public DbSet<TaskItem> TaskItems => Set<TaskItem>();
-    public DbSet<TaskEntity> Tasks { get; set; } = null!;
-    public DbSet<Subtask> Subtasks { get; set; } = null!;
-    public DbSet<Payment> Payments { get; set; } = null!;
-    public DbSet<Earning> Earnings { get; set; } = null!;
-    public DbSet<Withdrawal> Withdrawals { get; set; } = null!;
-    public DbSet<Settlement> Settlements { get; set; } = null!;
-    public DbSet<Device> Devices { get; set; } = null!;
-    public DbSet<ApiKey> ApiKeys { get; set; } = null!;
-    public DbSet<SubtaskTimelineEvent> SubtaskTimelineEvents { get; set; } = null!;
-    public DbSet<DeviceModelCache> DeviceModelCaches { get; set; } = null!;
-    public DbSet<ExecutionPlan> ExecutionPlans { get; set; } = null!;
-    public DbSet<ExecutionStage> ExecutionStages { get; set; } = null!;
-    public DbSet<ExecutionLease> ExecutionLeases { get; set; } = null!;
+    public DbSet<AcquisitionSession> AcquisitionSessions { get; set; }
+    public DbSet<AcquisitionTouchpoint> AcquisitionTouchpoints { get; set; }
+    public DbSet<AcquisitionEvent> AcquisitionEvents { get; set; }
+    public DbSet<NewsletterRegistration> NewsletterRegistrations { get; set; }
+    public DbSet<RequestTemplate> RequestTemplates { get; set; }
+    public DbSet<TemplateVersion> TemplateVersions { get; set; }
+    public DbSet<TemplateUpload> TemplateUploads { get; set; }
+    public DbSet<TaskItem> TaskItems { get; set; }
+    public DbSet<TaskEntity> Tasks { get; set; }
+    public DbSet<Subtask> Subtasks { get; set; }
+    public DbSet<Payment> Payments { get; set; }
+    public DbSet<Earning> Earnings { get; set; }
+    public DbSet<Withdrawal> Withdrawals { get; set; }
+    public DbSet<Settlement> Settlements { get; set; }
+    public DbSet<Device> Devices { get; set; }
+    public DbSet<ApiKey> ApiKeys { get; set; }
+    public DbSet<SubtaskTimelineEvent> SubtaskTimelineEvents { get; set; }
+    public DbSet<DeviceModelCache> DeviceModelCaches { get; set; }
+    public DbSet<ExecutionPlan> ExecutionPlans { get; set; }
+    public DbSet<ExecutionStage> ExecutionStages { get; set; }
+    public DbSet<ExecutionLease> ExecutionLeases { get; set; }
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+
+        builder.Entity<AcquisitionSession>(entity =>
+        {
+            entity.ToTable("AcquisitionSession");
+            entity.HasIndex(x => x.BrowserHash).IsUnique();
+            entity.HasIndex(x => x.CodeHash).IsUnique();
+            entity.HasIndex(x => x.ExpiresUtc);
+            entity.HasOne<ApplicationUser>().WithOne().HasForeignKey<AcquisitionSession>(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(x => x.Touchpoints).WithOne().HasForeignKey(x => x.SessionId);
+            entity.HasMany(x => x.Events).WithOne().HasForeignKey(x => x.SessionId);
+        });
+        builder.Entity<AcquisitionEvent>().ToTable("AcquisitionEvent")
+            .HasIndex(x => new { x.SessionId, x.Name }).IsUnique();
+        builder.Entity<AcquisitionTouchpoint>().ToTable("AcquisitionTouchpoint")
+            .HasIndex(x => new { x.SessionId, x.ArrivedUtc });
 
         builder.Entity<NewsletterRegistration>(entity =>
         {

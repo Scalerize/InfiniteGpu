@@ -6,4 +6,8 @@
   <url>
     <loc>https://www.infinite-gpu.scalerize.fr/public-inference-api.html</loc>
   </url>
+  <url><loc>https://www.infinite-gpu.scalerize.fr/providers.html</loc></url>
+  <url><loc>https://www.infinite-gpu.scalerize.fr/requesters.html</loc></url>
+  <url><loc>https://www.infinite-gpu.scalerize.fr/privacy-policy.html</loc></url>
+  <url><loc>https://www.infinite-gpu.scalerize.fr/terms-of-use.html</loc></url>
 </urlset>

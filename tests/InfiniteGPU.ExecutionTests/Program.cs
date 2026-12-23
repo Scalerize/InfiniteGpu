@@ -9,6 +9,7 @@ var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
+if (args is ["--acquisition"]) { await AcquisitionScenarios.RunAsync(database); return; }
 if (args is ["--availability"]) { await AvailabilityScenarios.RunAsync(database); return; }
 if (args is ["--broker"]) { await new BrokerScenarios(database).RunAsync(); return; }
 if (args is ["--training-quotes"]) { await new BrokerScenarios(database).TrainingQuotesAsync(); return; }

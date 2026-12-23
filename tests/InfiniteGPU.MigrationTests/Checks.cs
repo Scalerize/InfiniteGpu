@@ -31,12 +31,16 @@ internal static class Checks
                     (N'Payments', N'IX_Payments_StripeId'),
                     (N'Settlements', N'IX_Settlements_StripeTransferId'),
                     (N'Settlements', N'IX_Settlements_FundingTransferId'),
-                    (N'NewsletterRegistrations', N'IX_NewsletterRegistrations_InitialContactId')
+                    (N'NewsletterRegistrations', N'IX_NewsletterRegistrations_InitialContactId'),
+                    (N'AcquisitionSession', N'IX_AcquisitionSession_CodeHash'),
+                    (N'AcquisitionSession', N'IX_AcquisitionSession_UserId')
                 ) AS expected(tableName, indexName)
                 EXCEPT
                 SELECT OBJECT_NAME(object_id), name FROM sys.indexes
                     WHERE is_unique = 1 AND is_disabled = 0 AND has_filter = 1
             ) THROW 51508, 'One or more filtered unique indexes are missing.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.AcquisitionSession)
+                THROW 51520, 'Legacy users should not acquire ad tracking consent.', 1;
             IF COL_LENGTH('dbo.Tasks', 'SubmissionSha256') <> 128
                 THROW 51509, 'Unexpected task fingerprint width.', 1;
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.NewsletterRegistrations')

@@ -1,6 +1,7 @@
 import { AuthField, AuthForm } from "./AuthForm";
-import { type FormEvent, useMemo, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { allowFirstSharing, recordLaunch, validCode } from '../acquisition';
 import { useAccountSession } from '../useAccountSession';
 import { register, type RegisterRequest } from '../api';
 import { AuthLayout } from './AuthLayout';
@@ -23,7 +24,25 @@ export const RegisterPage = () => {
   const [error, setError] = useState<string | null>(null);
 
   const user = useAuthStore(state => state.user);
-  const mutation = useAccountSession(register, setError);
+  const { pathname, hash } = useLocation();
+  const navigate = useNavigate();
+  const [linked, setLinked] = useState<string>();
+  const reported = useRef<string | undefined>(undefined);
+  const mutation = useAccountSession(register, setError, (id, request) => {
+    if (request.acquisitionCode) allowFirstSharing(id);
+  });
+
+  useEffect(() => {
+    if (!hash || user) return;
+    // A second activation can update just the fragment in the current WebView.
+    const code = validCode(hash.slice(1));
+    void navigate(pathname, { replace: true });
+    if (code && reported.current !== code) {
+      reported.current = code;
+      setLinked(code);
+      recordLaunch(code);
+    }
+  }, [hash, pathname, navigate, user]);
 
   const submitHandler = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -49,7 +68,9 @@ export const RegisterPage = () => {
       return;
     }
 
+    const acquisitionCode = linked;
     mutation.mutate({
+      ...(acquisitionCode && { acquisitionCode }),
       userName: form.userName.trim(),
       email: form.email.trim().toLowerCase(),
       password: form.password,

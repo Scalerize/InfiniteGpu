@@ -42,7 +42,7 @@ internal sealed class OnnxWorkloadCache(IOptions<QuoteSettings> settings) : IDis
 
 internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspector inspector, ModelInputs inputs,
     ITaskResourceEstimator resources, OnnxWorkloadCache workloads,
-    IOptions<InferenceOptions> inference, IOptions<PipelineLimits> pipelines)
+    IOptions<InferenceOptions> inference, IOptions<PipelineLimits> pipelines, IOptions<Language.Domain.LanguageOptions> language)
 {
     internal async ValueTask<long> OnnxWorkloadAsync(string owner, TemplateDefinition definition, CancellationToken ct)
     {
@@ -88,8 +88,11 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
                 !definition.Outputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
-            definition.MaxItems > (signature.Distributed ? 128 : pipelines.Value.MaxItems) ||
-            !signature.Distributed && (definition.WorkerCount > 1 || definition.MaxNewTokens > pipelines.Value.MaxNewTokens))
+            (signature.Distributed
+                ? definition.MaxItems > language.Value.MaxInferenceSequences || definition.WorkerCount > language.Value.MaxWorkers ||
+                  definition.ContextTokens > language.Value.MaxContext || definition.MaxNewTokens > language.Value.MaxNewTokens
+                : definition.MaxItems > pipelines.Value.MaxItems || definition.WorkerCount > 1 ||
+                  definition.MaxNewTokens > pipelines.Value.MaxNewTokens))
             throw new AdmissionException(422, "These inputs or placement settings do not match the inspected model.");
         return inputs.ValidatePresets(definition with
         {

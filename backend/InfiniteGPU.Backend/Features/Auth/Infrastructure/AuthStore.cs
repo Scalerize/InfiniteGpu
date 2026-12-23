@@ -60,6 +60,8 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
                 // Programmatic credentials are created explicitly after the user signs in.
                 var result = await users.CreateAsync(user, command.Password);
                 if (!result.Succeeded) return null;
+                await Acquisition.AcquisitionSession.BindAsync(db, command.AcquisitionCode, user.Id,
+                    time.GetUtcNow().UtcDateTime, token);
                 await tx.CommitAsync(token);
                 return new AuthIdentity(user.Id, user.UserName, user.Email, user.SecurityStamp);
             }

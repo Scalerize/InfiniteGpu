@@ -309,7 +309,10 @@ async function serveApi(route, url, state) {
     const { TaskLimits } = JSON.parse(await readFile(new URL("../../backend/InfiniteGPU.Backend/appsettings.json", import.meta.url), "utf8"));
     const limits = JSON.parse(JSON.stringify(TaskLimits).replace(/"([A-Z])(\w*)":/g,
       (_, first, rest) => '"' + first.toLowerCase() + rest + '":'));
+    // Use fixed, non-legacy thresholds for assertions even when local appsettings change.
     limits.language.maxWorkers = 7;
+    limits.language.maxTrainingSteps = 1000000;
+    limits.pipelines.maxLabels = 37;
     return route.fulfill({ json: limits });
   }
   if (path === "/api/finance/summary") {
@@ -372,7 +375,7 @@ async function serveApi(route, url, state) {
     assert.deepEqual(Object.keys(body).sort(), ["maxTrainingSteps", "source", "taskId"]);
     assert.ok(["language", "onnx"].includes(body.source));
     assert.ok(Number.isInteger(body.maxTrainingSteps) && body.maxTrainingSteps > 0);
-    assert.ok(body.maxTrainingSteps <= (body.source === "onnx" ? 10000000 : 10000));
+    assert.ok(body.maxTrainingSteps <= (body.source === "onnx" ? 10000000 : 1000000));
     const status = state.nextTrainingQuote;
     state.nextTrainingQuote = "ok";
     const quoteId = crypto.randomUUID();
@@ -631,7 +634,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
     }
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(7500);
+  page.setDefaultTimeout(Number(process.env.IG_BROWSER_TIMEOUT_MS) || 7500);
   page.on("pageerror", error => state.browserErrors.push(error.message));
   page.on("console", event => {
     if (/offline-only|offline-test-token|hidden access token|offline-synthetic-copy-only/.test(event.text())) state.browserErrors.push("Sensitive console message");

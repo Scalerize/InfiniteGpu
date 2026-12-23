@@ -14,6 +14,8 @@ __pycache__/
 /artifacts/
 /output/
 /landing/site.css
+/landing/site-*.css
+/landing/acquisition-*.js
 /tests/**/results/
 [Tt]est[Rr]esults/
 coverage/

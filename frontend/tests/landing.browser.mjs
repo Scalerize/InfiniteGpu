@@ -9,8 +9,12 @@ if (directory) await mkdir(directory, { recursive: true });
 const origin = "https://local-landing.test";
 const resources = new Map();
 for (const [file, type] of Object.entries({
+  "privacy-policy.html": "text/html", "terms-of-use.html": "text/html",
+  "providers.html": "text/html", "requesters.html": "text/html",
+  "network.js": "text/javascript", "acquisition-1.2.4.js": "text/javascript",
   "index.html": "text/html", "404.html": "text/html", "public-inference-api.html": "text/html",
   "site.css": "text/css", "logo-blue.png": "image/png", "logo-blue.svg": "image/svg+xml",
+  "site-1.2.4.css": "text/css",
   "favicon.ico": "image/x-icon", "infinitegpu.png": "image/png",
   "robots.txt": "text/plain", "sitemap.xml": "application/xml",
   "playground.js": "text/javascript", "examples.js": "text/javascript",
@@ -54,7 +58,9 @@ async function run(suffix, width, height) {
         "http://www.sitemaps.org/schemas/sitemap/0.9") return [];
     return [...doc.querySelectorAll("urlset > url > loc")].map(node => node.textContent);
   }, resources.get("/sitemap.xml").body.toString("utf8"));
-  assert.deepEqual(locations, [publicOrigin + "/", publicOrigin + "/public-inference-api.html"]);
+  assert.deepEqual(locations, [publicOrigin + "/", publicOrigin + "/public-inference-api.html",
+    publicOrigin + "/providers.html", publicOrigin + "/requesters.html",
+    publicOrigin + "/privacy-policy.html", publicOrigin + "/terms-of-use.html"]);
   for (const loc of locations) {
     const html = resources.get(new URL(loc).pathname).body.toString("utf8");
     assert.ok(html.includes('<link rel="canonical" href="' + loc + '">'));
@@ -157,7 +163,11 @@ async function run(suffix, width, height) {
   }
   let subscriptionCount = 0, subscriptionStatus = 204;
   let counters = "ok";
-  page.setDefaultTimeout(5000);
+  const acquisition = [];
+  let delayedDownload;
+  let clarityLoads = 0;
+  let payoutMode = "test";
+  page.setDefaultTimeout(Number(process.env.IG_BROWSER_TIMEOUT_MS) || 5000);
   page.on("pageerror", error => failures.push(error.message));
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", { value: {
@@ -170,8 +180,29 @@ async function run(suffix, width, height) {
   await context.route("**/*", async route => {
     const req = route.request();
     const url = new URL(req.url());
-    if (url.origin === origin && resources.has(url.pathname))
+    if ([origin, publicOrigin].includes(url.origin) && resources.has(url.pathname))
       return route.fulfill(resources.get(url.pathname));
+    if ([origin, publicOrigin].includes(url.origin) && url.pathname === "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi")
+      return route.fulfill({ body: "Offline installer", contentType: "application/x-msi" });
+    if (url.origin === "https://www.clarity.ms" && url.pathname === "/tag/tofcolurjg") {
+      clarityLoads++;
+      return route.fulfill({ contentType: "text/javascript", body: "/* offline */" });
+    }
+    if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname.startsWith("/api/acquisition/")) {
+      const headers = { ...cors, "access-control-allow-origin": req.headers().origin };
+      if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (req.method() !== "POST" || req.headers().authorization || req.headers().cookie || req.headers().referer || url.search)
+        failures.push("Unexpected acquisition data or credentials");
+      const event = url.pathname.split("/").pop();
+      const body = req.postDataJSON();
+      // Simulate the home page reaching the API before the prior landing page's visit.
+      if (event === "download" && delayedDownload === null) {
+        delayedDownload = body.code;
+        return route.fulfill({ status: 404, headers });
+      }
+      acquisition.push({ event, body });
+      return route.fulfill({ status: 204, headers });
+    }
     if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname.startsWith("/v1/"))
       return mockApi(route, req, url);
     if (url.origin === "https://test.blob.core.windows.net") {
@@ -203,8 +234,8 @@ async function run(suffix, width, height) {
       if (counters === "offline") return route.abort();
       return route.fulfill({ json: {
         version: "2026-12", inputPerMillion: counters === "ok" ? "0.04275" : "0",
-        outputPerMillion: "0.25425", cpuPerThousand: "0.08375", gpuPerThousand: "0.175", payoutMode: "test",
-      }, headers: cors });
+        outputPerMillion: "0.25425", cpuPerThousand: "0.08375", gpuPerThousand: "0.175", payoutMode,
+      }, headers: { ...cors, "access-control-allow-origin": req.headers().origin } });
     }
     if (url.href === newsletterUrl) {
       if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
@@ -724,7 +755,175 @@ async function run(suffix, width, height) {
     assert.equal(requests.length, demoStart);
   }
 
+  async function checkFooter() {
+    const footer = page.locator("footer.site-footer");
+    for (const [label, href] of [
+      ["For providers", "/providers.html"], ["For requesters", "/requesters.html"],
+      ["Privacy policy", "/privacy-policy.html"], ["Terms of use", "/terms-of-use.html"],
+      ["Contact", "mailto:hello@scalerize.fr"]
+    ]) {
+      assert.equal(await footer.getByRole("link", { name: label, exact: true }).getAttribute("href"), href);
+    }
+    assert.doesNotMatch(await page.locator("body").innerText(), /hello@scalerize\.fr/i);
+    const styles = await footer.evaluate(el => [el.querySelector("nav a"), el.querySelector("[data-choice]")].map(link => {
+      const css = getComputedStyle(link);
+      return [css.color, css.fontSize, css.fontWeight, css.lineHeight, css.textDecorationLine, css.padding, css.backgroundColor];
+    }));
+    assert.deepEqual(styles[0], styles[1]);
+  }
+
+  async function checkLegalPages() {
+    for (const [name, id] of [["privacy-policy", "cookies"], ["terms-of-use", "refunds"]]) {
+      await page.goto(origin + "/" + name + ".html");
+      await checkFooter();
+      assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), publicOrigin + "/" + name + ".html");
+      assert.ok(await page.locator("main #" + id).isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await capture(name);
+      const banner = page.getByRole("complementary", { name: "Cookie preferences" });
+      assert.equal(await banner.isVisible(), false);
+      await page.getByRole("button", { name: "Cookie settings" }).click();
+      assert.equal(await banner.isVisible(), true);
+      await page.keyboard.press("Escape");
+      assert.equal(await banner.isVisible(), false);
+    }
+  }
+
+  async function checkCampaigns() {
+    const banner = page.getByRole("complementary", { name: "Cookie preferences" });
+    const accept = banner.getByRole("button", { name: "Accept" });
+    const decline = banner.getByRole("button", { name: "Decline" });
+    const settings = page.getByRole("button", { name: "Cookie settings" });
+    const click = "gclid=Ad_01&campaignid=987&creative=123&variant=providers&email=private";
+    await checkLegalPages();
+    await page.goto(origin + "/providers.html?" + click);
+    await page.getByText(/^Test mode only/).waitFor();
+    assert.equal(await banner.isVisible(), true);
+    assert.match(await banner.innerText(), /link ad clicks to app signups and activity/);
+    assert.equal((await accept.boundingBox()).width, (await decline.boundingBox()).width);
+    assert.equal(await banner.getByRole("link").getAttribute("href"), "/privacy-policy.html#cookies");
+    assert.equal(await page.evaluate(() => localStorage.length), 0);
+    assert.equal(acquisition.length, 0);
+    payoutMode = "live";
+    await page.reload();
+    await page.getByText(/^Earn money when/).waitFor();
+    const bounds = await banner.boundingBox();
+    assert.ok(Math.abs(bounds.y + bounds.height - height) < 1, "Cookie banner should sit at viewport bottom");
+    const primary = page.locator(".w-actions a.w-primary");
+    const button = await primary.boundingBox();
+    assert.ok(button.y + button.height <= bounds.y, "Cookie banner must not cover the main action");
+    assert.equal(await banner.evaluate(el => el.contains(document.activeElement)), false);
+    await capture("cookies");
+    await primary.click({ trial: true });
+    const downloadLink = page.locator('a[itemprop="downloadUrl"]');
+    const standardName = "InfiniteGPU.Desktop-" + version + "-x64.msi";
+    async function download() {
+      const [file] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
+      assert.equal(file.url(), new URL("/releases/stable/" + standardName, page.url()).href);
+      return file.suggestedFilename();
+    }
+    assert.equal(await download(), standardName);
+    await decline.click();
+    assert.equal(await download(), standardName);
+    assert.equal(await banner.isVisible(), false);
+    assert.equal(acquisition.length, 0);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("ig.adChoice.v1")).browser), undefined);
+    for (const role of ["providers", "requesters"]) {
+      payoutMode = "live";
+      await page.goto(origin + "/" + role + ".html?" + click);
+      if (role === "providers") await page.getByText(/^Earn money when/).waitFor();
+      else await page.getByText(/^USD · Reference workloads/).waitFor();
+      assert.equal(await banner.isVisible(), false);
+      assert.equal(await page.locator(".w-head a[aria-current=page]").getAttribute("href"), "/" + role + ".html");
+      assert.equal((await primary.innerText()).trim(), "Download for Windows");
+      assert.equal(await primary.getAttribute("href"), "/releases/stable/" + standardName);
+      assert.equal(await primary.getAttribute("aria-describedby"), "windows-installer-note");
+      assert.equal((await page.locator("#windows-installer-note").innerText()).trim(), "Windows x64 · Details");
+      await checkFooter();
+      const items = page.locator('[itemtype="https://schema.org/FAQPage"] details[itemprop="mainEntity"][itemtype="https://schema.org/Question"]');
+      assert.equal(await items.count(), 5);
+      for (const item of await items.all()) {
+        assert.match(await item.locator('summary[itemprop="name"]').innerText(), /\?$/);
+        const answer = item.locator('[itemprop="acceptedAnswer"][itemtype="https://schema.org/Answer"] [itemprop="text"]');
+        assert.ok((await answer.textContent()).trim().length > 65);
+      }
+      const note = await page.locator("#windows-installer-note").boundingBox();
+      assert.ok(note.y + note.height <= bounds.y, "Cookie banner must not cover the Windows details link on " + role);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      await capture(role);
+      await page.locator('[data-pc="a"]').click();
+      assert.equal(await page.locator('[data-on=true]').getAttribute("data-slab"), "a");
+    }
+    assert.equal(acquisition.length, 0);
+    await settings.click();
+    await Promise.all([page.waitForResponse("**/api/acquisition/visit"), accept.click()]);
+    const browser = acquisition[0].body.browser;
+    assert.match(browser, /^[a-f0-9]{32}$/);
+    assert.deepEqual(acquisition, [{ event: "visit", body: {
+      browser, consent: true, page: "/requesters.html", parameters: {
+        gclid: "Ad_01", campaignid: "987", creative: "123", variant: "providers"
+      }
+    } }]);
+    async function checkTaggedDownload() {
+      const count = acquisition.length;
+      const currentUrl = page.url();
+      const [filename] = await Promise.all([download(), page.waitForResponse(response =>
+        response.url().endsWith("/api/acquisition/download") && response.status() === 204 &&
+        response.request().method() === "POST")]);
+      assert.equal(page.url(), currentUrl);
+      const code = acquisition[count].body.code;
+      assert.match(code, /^[a-f0-9]{32}$/);
+      assert.notEqual(code, browser);
+      assert.equal(filename, standardName.slice(0, -4) + "-" + code + ".msi");
+      assert.deepEqual(acquisition[count], { event: "download", body: { browser, code } });
+      assert.ok(!(await page.locator("body").innerText()).includes(code));
+      assert.equal(await page.locator('a[href^="infinitegpu:"]').count(), 0);
+      return code;
+    }
+    async function checkDownloadViaDetails() {
+      await page.locator('#windows-installer-note a[href="/#download"]').click();
+      await page.waitForURL(origin + "/#download");
+      return checkTaggedDownload();
+    }
+    const requesterCode = await checkTaggedDownload();
+    delayedDownload = null;
+    const requesterHomeCode = await checkDownloadViaDetails();
+    assert.equal(delayedDownload, requesterHomeCode);
+    await Promise.all([page.waitForResponse("**/api/acquisition/visit"),
+      page.goto(origin + "/providers.html?wbraid=another&campaignid=567")]);
+    assert.equal(acquisition.at(-1).body.browser, browser);
+    assert.equal(acquisition.at(-1).body.parameters.wbraid, "another");
+    const providerCode = await checkTaggedDownload();
+    const providerHomeCode = await checkDownloadViaDetails();
+    assert.equal(new Set([requesterCode, requesterHomeCode, providerCode, providerHomeCode]).size, 4);
+    await settings.click();
+    await Promise.all([page.waitForResponse("**/api/acquisition/forget"), decline.click()]);
+    assert.deepEqual(acquisition.at(-1), { event: "forget", body: { browser } });
+    assert.equal(await page.evaluate(() => window.dataLayer.at(-1)[2].ad_storage), "denied");
+    assert.equal(await download(), standardName);
+    assert.equal(acquisition.length, 7);
+    assert.equal(clarityLoads, 0);
+    // Real public hostname, entirely intercepted by the offline context above.
+    await page.goto(publicOrigin + "/");
+    assert.equal(clarityLoads, 0);
+    await Promise.all([page.waitForResponse("https://www.clarity.ms/tag/*"), accept.click()]);
+    assert.equal(clarityLoads, 1);
+    assert.equal(await download(), standardName);
+    assert.equal(acquisition.length, 7);
+    await Promise.all([page.waitForResponse("**/api/acquisition/visit"),
+      page.goto(publicOrigin + "/?gclid=Ad_02")]);
+    assert.equal(clarityLoads, 1);
+    assert.equal(await page.evaluate(() => typeof window.clarity), "undefined");
+  }
+
+  if (process.argv.includes("--campaigns-only")) {
+    await checkCampaigns();
+    await context.close();
+    console.log("OK campaigns at", width);
+    return;
+  }
   await page.goto(origin);
+  await page.keyboard.press("Escape");
   if (process.argv.includes("--playground-only")) {
     await checkPlayground();
     await context.close();
@@ -778,6 +977,7 @@ async function run(suffix, width, height) {
   await capture("landing-network", "[aria-label='Network activity']");
   await capture("landing-download", "#download");
   await capture("landing-price", "#pricing");
+  await checkFooter();
   await capture("landing-faq", "#billing");
   const decentralized = page.locator("#faq-decentralized-computing");
   await decentralized.locator("summary").press("Enter");
@@ -797,6 +997,7 @@ async function run(suffix, width, height) {
 
   for (counters of ["bad", "offline"]) {
     await page.reload({ waitUntil: "load" });
+    await page.keyboard.press("Escape");
     await page.waitForLoadState("networkidle");
     for (const id of ["devices-count", "hour-count", "day-count"])
       assert.equal(await page.locator("#" + id).textContent(), "Unavailable");
@@ -814,6 +1015,7 @@ async function run(suffix, width, height) {
   if (width <= 390) {
     assert.ok(await page.locator("pre").evaluateAll(samples => samples.every(el => el.scrollWidth <= el.clientWidth + 1)));
   }
+  await checkFooter();
   await capture("documentation");
   for (const [file, resource] of resources) {
     if (/\.(html|js)$/.test(file))
@@ -842,6 +1044,8 @@ async function run(suffix, width, height) {
   await checkPage();
   await capture("not-found");
   assert.ok(await page.locator('a[href="/"]').count() > 0);
+  counters = "ok";
+  await checkCampaigns();
   await context.close();
   console.log("OK landing, API reference and 404 at", width);
 }
