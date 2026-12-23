@@ -73,6 +73,9 @@ async function run() {
     await account.click();
     await settings.waitFor();
     assert.deepEqual((await page.getByRole("menuitem").allInnerTexts()).slice(-2), ["Settings", "Disconnect"]);
+    const menu = page.getByRole("menu");
+    assert.equal(await menu.evaluate(menu => getComputedStyle(menu).scrollbarWidth), "none");
+    assert.ok(await menu.evaluate(menu => menu.scrollHeight <= menu.clientHeight));
     await desktop("42-user-menu");
     await page.keyboard.press("Escape");
     await layout(page, 1024, 830, "dark", "03-dashboard-dark");
@@ -241,7 +244,8 @@ async function run() {
     await page.reload();
     await button("More details").click();
     assert.deepEqual(await page.locator("main dl dd").allTextContents(), ["0", "0", "0", "0"]);
-    await desktop();
+    await page.setViewportSize({ width: 970, height: 236 });
+    await account.scrollIntoViewIfNeeded();
     await account.focus();
     await page.keyboard.press("Enter");
     const focused = page.locator('[role="menuitem"]:focus');
@@ -250,6 +254,10 @@ async function run() {
     await page.getByRole("menuitem", { name: "Disconnect" }).and(focused).waitFor();
     await page.keyboard.press("ArrowUp");
     await settings.and(focused).waitFor();
+    assert.ok(await settings.evaluate(item => {
+      const { top, bottom } = item.getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    }), "The menu must scroll keyboard focus into view even on a short screen.");
     await page.keyboard.press("Enter");
     await page.waitForURL("**/settings");
     await button("Edit sharing limits").waitFor();

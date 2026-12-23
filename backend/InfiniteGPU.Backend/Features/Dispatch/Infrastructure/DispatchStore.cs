@@ -93,6 +93,7 @@ public sealed partial class DispatchStore(
             l.Device.ProviderUserId == lease.ProviderId && l.Device.IsConnected && l.Device.Provider.IsActive &&
             (lease.ConnectionId == null || l.Device.LastConnectionId == lease.ConnectionId) &&
             l.Subtask.DeviceId == lease.DeviceId && l.Subtask.AssignedProviderId == lease.ProviderId &&
+            l.Subtask.Task.Personal == (l.Subtask.Task.UserId == lease.ProviderId) &&
             l.Subtask.Task.User.IsActive && l.Subtask.Task.Status != TaskState.Failed &&
             l.Subtask.Task.Status != TaskState.Completed &&
             (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned));

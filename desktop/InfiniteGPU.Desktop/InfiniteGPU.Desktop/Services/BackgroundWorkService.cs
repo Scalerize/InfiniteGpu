@@ -46,6 +46,7 @@ namespace InfiniteGPU.Desktop.Services
         private readonly OnnxModelCompilerService _onnxModelCompilerService;
         private readonly HardwareMetricsService _hardwareMetricsService;
         private readonly TransferMetrics _transfers;
+        private const int PublicJob = 1, PersonalJob = 2;
         private int _executing;
         private readonly ModelCacheService _modelCacheService;
         private readonly LanguageNodeClient _language;
@@ -244,7 +245,7 @@ namespace InfiniteGPU.Desktop.Services
             while (!cancellationToken.IsCancellationRequested)
             {
                 var token = Volatile.Read(ref _authToken);
-                if (string.IsNullOrWhiteSpace(token) || !IsSharingEnabled) return;
+                if (string.IsNullOrWhiteSpace(token) || !SharingAccountReady) return;
 
                 if (string.IsNullOrWhiteSpace(_deviceIdentifier))
                 {
@@ -257,8 +258,7 @@ namespace InfiniteGPU.Desktop.Services
 
                 try
                 {
-                    // A saved opt-in survives a low-memory launch. Never register or accept work
-                    // before the approved limits can be applied.
+                    // Both personal and public requests respect this PC's resource limits.
                     if (waitForCapacity)
                     {
                         while (!TryApplySharingLimits(_preferences))
@@ -342,7 +342,10 @@ namespace InfiniteGPU.Desktop.Services
                     };
 
                     var taskHub = connection.CreateHubProxy<ITaskHub>();
-                    await taskHub.JoinAvailableTasks(string.Empty, "Provider", hardwareCapabilities);
+                    if (IsSharingEnabled)
+                        await taskHub.JoinAvailableTasks(string.Empty, "Provider", hardwareCapabilities);
+                    else
+                        await taskHub.JoinPersonalTasks(hardwareCapabilities);
 
                     // Report cached models to backend for priority dispatch
                     // Report an empty cache as well. A previous run might have been evicted locally.
@@ -467,7 +470,9 @@ namespace InfiniteGPU.Desktop.Services
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        if (Interlocked.CompareExchange(ref _executing, 1, 0) != 0) return;
+                        if (!_sharing.Accepts(item.Payload.Personal)) continue;
+                        var kind = item.Payload.Personal ? PersonalJob : PublicJob;
+                        if (Interlocked.CompareExchange(ref _executing, kind, 0) != 0) return;
                         try
                         {
                             await ProcessExecutionRequestAsync(item.Payload, cancellationToken).ConfigureAwait(false);
@@ -502,7 +507,7 @@ namespace InfiniteGPU.Desktop.Services
         // Implementation of ITaskHubClient logic delegator
         private Task HandleExecutionRequestedAsync(ExecutionRequestedDto? payload)
         {
-            if (payload?.Subtask is null)
+            if (payload?.Subtask is null || !_sharing.Accepts(payload.Personal))
             {
                 return Task.CompletedTask;
             }

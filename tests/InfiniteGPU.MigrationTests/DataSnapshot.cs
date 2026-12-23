@@ -32,6 +32,7 @@ internal sealed class DataSnapshot
     internal int Tables => _tables.Count;
     internal int Rows => _tables.Values.Sum(t => t.Rows.Count);
     internal int Cells => _tables.Values.Sum(t => t.Rows.Count * t.Columns.Count);
+    internal int RowCount(string table) => _tables[$"[{table}]"].Rows.Count;
     internal bool AllPopulated => _tables.Values.All(t => t.Rows.Count > 0);
 
     internal static async Task<DataSnapshot> ReadAsync(LocalCatalog db, CancellationToken ct)

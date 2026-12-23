@@ -36,7 +36,8 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
     {
         if (request.MaxTrainingSteps == null && request.QuoteId == null && request.MaxCostUsd == null)
             return (await AdmitAsync(request, owner, null, ct)).Job;
-        if (request.Type != TaskType.Train || request.MaxTrainingSteps == null || request.MaxCostUsd is not > 0
+        if (request.Type != TaskType.Train || request.MaxTrainingSteps == null ||
+            (store.Personal ? request.MaxCostUsd != 0 : request.MaxCostUsd is not > 0)
             || string.IsNullOrEmpty(request.QuoteId))
             throw new ArgumentException("Supply the accepted training limit, price and quote.");
         // Reissuing an identical quote must not create another training run.
@@ -56,7 +57,7 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
             var existing = await store.FindAsync(request.TaskId, owner, ct) ?? throw new LanguageReplayConflict();
             return (Replay(request, existing, submissionSha256), true);
         }
-        if (account.Balance <= 0) throw new InsufficientFundsException();
+        if (!store.Personal && account.Balance <= 0) throw new InsufficientFundsException();
         var prepared = await PrepareAsync(request, owner, ct);
         if (request.DatasetBytes > 0)
         {
@@ -87,9 +88,10 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
         }
     }
 
-    private static TaskDto Replay(LanguageTaskRequest request, SavedTask saved, string? submissionSha256)
+    private TaskDto Replay(LanguageTaskRequest request, SavedTask saved, string? submissionSha256)
     {
-        if (saved.SubmissionSha256 != submissionSha256 || saved.Spec.Length == 0 || request.Type != saved.Type ||
+        if (saved.Personal != store.Personal || saved.SubmissionSha256 != submissionSha256 ||
+            saved.Spec.Length == 0 || request.Type != saved.Type ||
             JsonSerializer.Deserialize<LanguageSpec>(saved.Spec, LanguageStore.Json) is not { } spec ||
             JsonSerializer.Deserialize<LanguageParameters>(saved.Parameters, LanguageStore.Json) is not { } parameters ||
             parameters.Prompt != request.Prompt || parameters.DatasetUrl != request.DatasetUrl ||
@@ -106,7 +108,7 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
             request.Type == TaskType.Inference && request.MaxNewTokens != spec.Job.MaxNewTokens)
             throw new LanguageReplayConflict();
         return new TaskDto { Id = saved.Id, Name = saved.Name, ModelUrl = saved.Model!, Type = saved.Type,
-            CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count };
+            CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count, Personal = saved.Personal };
     }
 
     private async Task<PreparedJob> PrepareAsync(LanguageTaskRequest request, string owner, CancellationToken ct)

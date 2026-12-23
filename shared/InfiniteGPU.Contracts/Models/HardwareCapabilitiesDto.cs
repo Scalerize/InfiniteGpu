@@ -14,6 +14,7 @@ public record HardwareCapabilitiesDto
     public bool SupportsLanguage { get; init; }
     public long LanguageMemoryBytes { get; init; }
     public decimal MinimumGrossHourly { get; init; }
+    public bool PersonalOnly { get; init; }
     public bool SupportsPipelines { get; init; }
     public string? PipelineRuntime { get; init; }
     public long LanguageCacheBytes { get; init; }

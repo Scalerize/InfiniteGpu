@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
+import { chooseNetwork, launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
 import { checkBackgroundUpdates } from "./updates.browser.mjs";
+import { personal } from "./personal.browser.mjs";
 import { trainingArray } from "./training.fixture.mjs";
 
 const { requiredDesktopVersion } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -283,6 +284,7 @@ async function requester({ page, state }) {
   const open = async name => {
     await newRequest.click();
     const modal = await checkDialog(page);
+    await chooseNetwork(modal);
     await modal.getByLabel("Name", { exact: true }).fill(name);
     return modal;
   };
@@ -306,10 +308,10 @@ async function requester({ page, state }) {
   await eventually(() => state.connected, "SignalR handshake");
   await checkMeter(page, "Request progress", 0);
   await shot(page, "history");
-  for (const width of [1400, 1152, 900, 390, 320]) {
+  for (const width of [1400, 1220, 1152, 966, 900, 810, 768, 767, 690, 530, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const clipped = await page.locator(".request-history table").evaluate(node =>
-      node.parentElement.scrollWidth > node.parentElement.clientWidth + 1);
+      [node.parentElement, node, ...node.querySelectorAll("tbody tr, td")].some(el => el.scrollWidth > el.clientWidth + 1));
     assert.equal(clipped, false, "Request history exceeds viewport at " + width);
     if (width === 390) {
       await byName(page, "Story generator").scrollIntoViewIfNeeded();
@@ -482,6 +484,7 @@ async function requester({ page, state }) {
   });
   console.log("Subtask output contents, chosen name, existing data and picker cancellation passed.");
   await button("Use adapter").click();
+  await chooseNetwork(dialog);
   await dialog.getByText("LoRA adapter from Robotics adapter").waitFor();
   await dialog.getByLabel("Name", { exact: true }).fill("Apply adapter");
   await next();
@@ -499,6 +502,7 @@ async function requester({ page, state }) {
 
   dialog = await openResult("Robotics adapter");
   await button("Continue training").click();
+  await chooseNetwork(dialog);
   await dialog.getByLabel("Name", { exact: true }).fill("Continue robotics");
   await next();
   await dialog.getByLabel("Import text").setInputFiles(fixture("small.jsonl", Buffer.from('{"text":"one"}\n"two"')));
@@ -805,10 +809,23 @@ async function requester({ page, state }) {
   }
   state.emit("TaskUpdated", { id: first.id });
   await byName(page, "Load more requests").click();
-  await byName(page, "Archived 100").waitFor();
-  assert.equal(await byName(page, "Archived 100").count(), 1);
+  const lastRequest = byName(page, "Archived 100");
+  await lastRequest.waitFor();
+  assert.equal(await lastRequest.count(), 1);
+  for (const [width, height] of [[1146, 672], [390, 700], [1400, 900]]) {
+    await page.setViewportSize({ width, height });
+    await lastRequest.scrollIntoViewIfNeeded();
+    assert.equal(await page.evaluate(() => document.scrollingElement.scrollHeight - innerHeight), 0,
+      "Only the request history should scroll at " + width);
+    for (const control of [byName(page, "New request"), lastRequest]) {
+      assert.ok(await control.evaluate(node => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return top >= 0 && bottom <= innerHeight;
+      }), "Both the header and last request should stay visible at " + width);
+    }
+  }
   assert.deepEqual(state.invocations, [], "Requester subscribed to the provider queue.");
-  console.log("Hub-triggered refresh and second history page passed.");
+  console.log("Hub-triggered refresh, pagination and single-scroll request history passed.");
 }
 
 async function provider({ page, state }) {
@@ -1093,10 +1110,11 @@ async function run() {
   }
   // Both screens are open to every authenticated account regardless of registration role.
   for (const [role, route, run, legacy] of [
-    ["Provider", "/requests", requester], ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
+    ["Provider", "/requests", requester], ["Requestor", "/requests", personal],
+    ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
     ["Provider", "/", olderDesktop, true],
   ]) {
-    if (requesterOnly && run !== requester) continue;
+    if (requesterOnly && run !== requester && run !== personal) continue;
     if (sharingOnly && run !== sharing && run !== olderDesktop) continue;
     const desktop = await mockedDesktop(browser, files, role, route, legacy);
     try {

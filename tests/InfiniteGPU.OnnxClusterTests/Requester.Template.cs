@@ -33,10 +33,7 @@ internal sealed partial class Requester
         var scope = await ApiAsync<KeyScope>("/v1/key", null, ct, key.Secret);
         Check(key.Id != Guid.Empty && scope.KeyId == key.Id && scope.TemplatesOnly && scope.Synthetic,
             "a synthetic template-only key is required");
-        var definition = new TemplateDefinition("onnx", modelUrl,
-            fixture.Files.Keys.Select(field => new ModelField(field, "binary", "npy")).ToArray(),
-            fixture.Expected.Keys.Select(field => new ModelField(field, "binary", "npy")).ToArray(),
-            Partitioning: partitioning, MaxItems: 1);
+        var definition = Definition(fixture, modelUrl, partitioning);
         var saved = await ApiAsync<Saved>("/api/request-templates",
             new { name = fixture.Name, keyId = key.Id, definition }, ct);
         var published = await ApiAsync<Publication>($"/api/request-templates/{saved.Id:D}/publish",

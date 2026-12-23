@@ -5,7 +5,7 @@ namespace InfiniteGPU.Backend.Features.Availability.Infrastructure;
 
 internal static class SchemaProbe
 {
-    private sealed record Schema(long Capacity, string? Runtime, string? Digest, DateTime? Release,
+    private sealed record Schema(bool PersonalOnly, bool Personal, long Capacity, string? Runtime, string? Digest, DateTime? Release,
         DateTime? Reservation, Guid? Retry, int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix);
 
     // TOP (0) requires SQL Server to resolve the columns and permissions, even on a new,
@@ -13,6 +13,8 @@ internal static class SchemaProbe
     private static readonly Func<AppDbContext, IAsyncEnumerable<Schema>> CheckSchema =
         EF.CompileAsyncQuery((AppDbContext db) =>
             db.Devices.AsNoTracking().OrderBy(d => d.Id).Select(device => new Schema(
+                device.PersonalOnly,
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.Personal).FirstOrDefault(),
                 device.LanguageMemoryBytes,
                 device.PipelineRuntime,
                 db.Tasks.Where(t => t.PricingJson != null).OrderBy(t => t.Id).Select(t => t.SubmissionSha256).FirstOrDefault(),

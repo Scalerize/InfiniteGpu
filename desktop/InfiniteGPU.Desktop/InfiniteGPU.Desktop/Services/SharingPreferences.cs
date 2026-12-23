@@ -23,7 +23,7 @@ internal sealed record SharingPreferences(int RamGiB = 4, int CacheGiB = 32, int
 
     // Fit clamps editable controls to one GiB even when the machine cannot share it yet.
     internal SharingPreferences? AvailableLimits(SharingCapacity maximum) =>
-        Enabled && maximum.Ready ? Fit(maximum) : null;
+        maximum.Ready ? Fit(maximum) : null;
 
     // Split the single cache allowance. Temporary pipeline files disappear with the job's profile.
     internal int OnnxMiB(int limitMiB) => Math.Min(limitMiB, CacheGiB * 256);

@@ -1,6 +1,8 @@
 import { ChevronRight } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
+export { StatusLabel as ProviderStatus } from "../../../shared/components/StatusLabel";
+
 export const rowHeading = "hidden @2xl:grid items-center gap-4 border-b border-slate-200 bg-slate-50 px-5 py-2.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
 export const detailLink = "inline-flex max-w-full items-center gap-1 rounded text-sm font-semibold text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:text-indigo-300";
 
@@ -26,18 +28,4 @@ export function ProviderRow({ columns, open, onToggle, summary, children }: Prov
       </div>}
     </div>
   );
-}
-
-const tones = {
-  online: "text-emerald-700 dark:text-emerald-300",
-  active: "text-indigo-700 dark:text-indigo-300",
-  muted: "text-slate-600 dark:text-slate-400",
-  failed: "text-rose-700 dark:text-rose-300",
-};
-
-export function ProviderStatus({ tone, children }: { tone: keyof typeof tones; children: ReactNode }) {
-  return <span className={`inline-flex items-center gap-1.5 text-xs font-semibold @md:text-[13px] ${tones[tone]}`}>
-    <span className="size-1.5 shrink-0 rounded-full bg-current" aria-hidden />
-    {children}
-  </span>;
 }

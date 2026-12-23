@@ -30,9 +30,11 @@ using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var ct = limit.Token;
 if (args is ["--provider"]) return await ProviderProcess.RunAsync(ct);
 if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
-    args.Skip(4).Any(flag => flag is not ("--tiny" or "--check-ui" or "--template-api")))
-    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui] [--template-api].");
+    args.Skip(4).Any(flag => flag is not ("--tiny" or "--check-ui" or "--template-api" or "--personal")) ||
+    args.Contains("--personal") && args.Contains("--template-api"))
+    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui] [--template-api | --personal].");
 
+var personal = args.Contains("--personal");
 var model = args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
 // Reuse only the rate card, engine settings and task limits. Never import deployment credentials or URLs.
 var backend = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").Build();
@@ -59,7 +61,7 @@ try
     var users = Enumerable.Range(1, 3).Select(i => $"onnx-provider-{i}").ToArray();
     db.Users.AddRange(users.Append(requester).Select(id => new User
     {
-        Id = id, UserName = id, IsActive = true, Balance = Requester.OpeningBalance
+        Id = id, UserName = id, IsActive = true, Balance = personal && id == requester ? 0m : Requester.OpeningBalance
     }));
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
@@ -93,6 +95,7 @@ try
         app.Use(download.HoldAsync);
         app.MapAuthEndpoints();
         app.MapTaskEndpoints();
+        app.MapLanguageEndpoints();
         app.MapProgrammaticAccess();
         app.MapFinanceEndpoints();
     });
@@ -100,20 +103,22 @@ try
     var providers = new List<ProviderProcess>();
     try
     {
-        var workerTokens = users.ToDictionary(user => user, user => identity.Issue(user), StringComparer.Ordinal);
+        var workerTokens = (personal ? [requester] : users).ToDictionary(user => user, user => identity.Issue(user), StringComparer.Ordinal);
         foreach (var user in users)
-            providers.Add(await ProviderProcess.StartAsync(host.BaseAddress, storage.Port, user, workerTokens[user], ct));
+            providers.Add(await ProviderProcess.StartAsync(host.BaseAddress, storage.Port, user,
+                workerTokens[personal ? requester : user], personal, ct));
         using (var ready = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             ready.CancelAfter(TimeSpan.FromSeconds(15));
             while (await db.Devices.AsNoTracking().CountAsync(d => d.IsConnected && d.ProtocolVersion == 2 &&
-                       d.MaxConcurrentTasks == 1, ready.Token) < users.Length)
+                       d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal, ready.Token) < users.Length)
                 await Task.Delay(100, ready.Token);
         }
         if (providers.Select(p => p.Id).Distinct().Count() != 3)
             throw new InvalidOperationException("Independent provider processes required.");
         Console.WriteLine($"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
-        using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester));
+        using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester),
+            personal ? identity.Issue(users[0]) : null);
         await owner.VerifyAnonymousDeniedAsync(ct);
         var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"), ct);
         using var current = Process.GetCurrentProcess();

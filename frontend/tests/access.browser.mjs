@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { launch, mockedDesktop } from "./desktopHarness.mjs";
+import { chooseNetwork, launch, mockedDesktop } from "./desktopHarness.mjs";
 import { checkLoadingThemes } from "./loading.browser.mjs";
 
 const { browser, files } = await launch();
@@ -188,6 +188,7 @@ async function templates() {
 async function modalities() {
   await tab("Requests");
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByLabel("Name", { exact: true }).fill("Voice test");
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Text to audio");
@@ -239,6 +240,7 @@ async function modalities() {
   await page.keyboard.press("Escape");
   await hidden();
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Image to text");
   await click("Next");
@@ -256,6 +258,7 @@ async function modalities() {
   assert.match(result.run.inputs.image, /inputName=image/);
   assert.equal(result.run.inputs.prompt, "What is in this image?");
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Similarity");
   await click("Next");
@@ -272,6 +275,7 @@ async function modalities() {
 async function guidedInputs() {
   const prior = state.quotes.length;
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Qwen4");
   await click("Next");
@@ -290,6 +294,7 @@ async function guidedInputs() {
   await hidden();
 
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await dialog.getByLabel("Hugging Face model ID").fill("example/layoutlm");
   await click("Next");
@@ -309,6 +314,7 @@ async function guidedInputs() {
   await hidden();
 
   await click("New request");
+  await chooseNetwork(dialog);
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await dialog.getByLabel("Hugging Face model ID").fill("facebook/bart-large-mnli");
   await click("Next");

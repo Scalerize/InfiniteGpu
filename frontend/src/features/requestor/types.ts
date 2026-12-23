@@ -71,6 +71,7 @@ export interface RequestorTaskTrainingDto {
 
 export interface RequestorTaskDto {
   id: string;
+  personal?: boolean;
   name?: string | null;
   type: RequestorTaskType;
   modelUrl: string;

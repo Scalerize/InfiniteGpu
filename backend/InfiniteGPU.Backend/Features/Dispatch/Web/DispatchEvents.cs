@@ -16,6 +16,7 @@ internal static class DispatchEvents
         await clients.Client(assignment.ConnectionId).OnExecutionRequested(new ExecutionRequestedDto
         {
             LeaseId = assignment.LeaseId,
+            Personal = job.Task.Personal,
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
             Subtask = SubtaskMapping.CreateDto(job)
@@ -97,7 +98,8 @@ internal static class DispatchEvents
             AvailabilityAsync(clients, job));
     }
 
-    private static Task AvailabilityAsync(IHubClients<ITaskHubClient> clients, Subtask job) =>
+    internal static Task AvailabilityAsync(IHubClients<ITaskHubClient> clients, Subtask job) =>
+        job.Task.Personal ? Task.CompletedTask :
         clients.Group(TaskHub.ProvidersGroupName).OnAvailableSubtasksChanged(new AvailableSubtasksChangedDto
         {
             SubtaskId = job.Id, TaskId = job.TaskId, Status = job.Status,

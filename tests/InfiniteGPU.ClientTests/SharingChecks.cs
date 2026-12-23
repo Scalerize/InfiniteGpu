@@ -34,15 +34,21 @@ internal static class SharingChecks
                 Verify(!Open().Read().Enabled);
             }
             var live = new SharingSession();
+            Verify(!live.Accepts(personal: true) && !live.Accepts(personal: false));
             live.OnIdentityChanged(true);
+            Verify(live.Accepts(personal: true) && !live.Accepts(personal: false));
             var generation = live.Read(DateTimeOffset.UtcNow).Generation;
             live.OnIdentityChanged(false);
             live.OnIdentityChanged(true);
             Verify(!live.Enable(generation, true));
             generation = live.Read(DateTimeOffset.UtcNow).Generation;
             Verify(live.Enable(generation, true));
+            Verify(live.Accepts(personal: true) && live.Accepts(personal: false));
             live.Pause();
+            Verify(live.Accepts(personal: true) && !live.Accepts(personal: false));
             Verify(!live.Enable(generation, true));
+            live.OnIdentityChanged(false);
+            Verify(!live.Accepts(personal: true) && !live.Accepts(personal: false));
             Console.WriteLine("PASS sharing: persisted consent, explicit pause, account/PC/API scope, stale dialogs, cache and CPU budgets.");
         }
         finally
@@ -95,8 +101,8 @@ internal static class SharingChecks
         session.Pause();
         transition.Release();
         Check(!await pausing && !await Close(), "A paused account must exit.");
-        Check((saved with { Enabled = false }).AvailableLimits(new(8, 64, 4)) == null,
-            "Recovered resources must never re-enable a paused account.");
+        Check((saved with { Enabled = false }).AvailableLimits(new(8, 64, 4)) is { Enabled: false },
+            "Private work must respect local resource limits without re-enabling public sharing.");
         session.OnIdentityChanged(true);
         Check(!await Close(), "Another account must opt in separately.");
         session.OnIdentityChanged(false);

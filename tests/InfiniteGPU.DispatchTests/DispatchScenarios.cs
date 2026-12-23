@@ -21,6 +21,8 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         Configuration();
         await SeedAsync();
         await RegistrationAsync();
+        await PersonalDispatchAsync();
+        await PersonalLanguageAsync();
         await CompletionAsync();
         await CooperativeAsync();
         await CooperativeRacesAsync();

@@ -14,6 +14,8 @@ public sealed class SubtaskProgressUpdateDto
 
 public sealed class ExecutionRequestedDto
 {
+    public bool Personal { get; init; }
+
     /// <summary>Identifies one device reservation. Only the assigned worker receives it.</summary>
     public Guid LeaseId { get; init; }
     public SubtaskDto Subtask { get; init; } = new();

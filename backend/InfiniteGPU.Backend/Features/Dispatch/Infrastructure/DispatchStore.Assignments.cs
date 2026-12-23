@@ -48,7 +48,7 @@ public sealed partial class DispatchStore
         var due = now.AddSeconds(_limits.LeaseSeconds);
         Expect(await db.Tasks
             .Where(t => taskIds.Contains(t.Id) && t.Status != TaskState.Failed && t.Status != TaskState.Completed &&
-                t.User.IsActive && t.User.Balance > 0)
+                t.User.IsActive && (t.Personal || t.User.Balance > 0))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(t => t.Status, TaskState.InProgress)
                 .SetProperty(t => t.UpdatedAt, now)
@@ -70,6 +70,8 @@ public sealed partial class DispatchStore
         var writes = from job in db.Subtasks
                      join lease in db.ExecutionLeases on job.Id equals lease.SubtaskId
                      where leaseIds.Contains(lease.Id) && lease.ReleasedAtUtc == null &&
+                           job.Task.Personal == (job.Task.UserId == lease.ProviderUserId) &&
+                           (job.Task.Personal || !lease.Device.PersonalOnly) &&
                            (job.Status == SubtaskStatus.Pending ||
                             job.Status == SubtaskStatus.Failed && job.RequiresReassignment)
                      select new { Job = job, Lease = lease };

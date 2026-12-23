@@ -8,6 +8,7 @@ using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
@@ -106,6 +107,10 @@ public static partial class ProgrammaticAccess
         app.MapPost("/tasks/training/quote", TrainingQuote);
         app.MapPost("/model-runs/quote", DirectQuoteAsync);
         app.MapPost("/model-runs", DesktopRunAsync).WithMetadata(new Mutation("RunDesktop"));
+        var personal = app.MapPersonalRuns("/personal");
+        personal.MapPost("/tasks/training/quote", TrainingQuote);
+        personal.MapPost("/model-runs/quote", DirectQuoteAsync);
+        personal.MapPost("/model-runs", DesktopRunAsync).WithMetadata(new Mutation("RunPersonal"));
         endpoints.MapGet("/api/pricing", Pricing).AllowAnonymous()
             .RequireCors("public-network-stats").RequireRateLimiting("public-network-stats");
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.EntityFrameworkCore;
@@ -16,15 +17,16 @@ public interface ITaskUploadUrlService
 
 public sealed record TaskUploadUrlResult(string BlobUri, string UploadUri, DateTimeOffset ExpiresAtUtc);
 
-public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbContext db, TimeProvider? time = null)
+public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbContext db, TimeProvider? time = null,
+    RunContext? run = null)
     : ITaskUploadUrlService
 {
     private sealed record Scope(string Owner, Guid? Lease);
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
 
-    private static readonly Func<AppDbContext, Guid, string, CancellationToken, Task<bool>> CanCreate =
-        EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, CancellationToken ct) =>
-            d.Users.Any(u => u.Id == owner && u.IsActive && u.Balance > 0 && !d.Tasks.Any(t => t.Id == job)));
+    private static readonly Func<AppDbContext, Guid, string, bool, CancellationToken, Task<bool>> CanCreate =
+        EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, bool personal, CancellationToken ct) =>
+            d.Users.Any(u => u.Id == owner && u.IsActive && (personal || u.Balance > 0) && !d.Tasks.Any(t => t.Id == job)));
 
     private static readonly Func<AppDbContext, Guid, Guid, string, DateTime, CancellationToken, Task<Scope?>> Producer =
         EF.CompileAsyncQuery((AppDbContext d, Guid taskId, Guid sub, string user, DateTime now, CancellationToken ct) =>
@@ -82,7 +84,8 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
         Scope scope;
         if (TaskArtifactStorage.IsSource(fileType))
         {
-            if (!await CanCreate(db, taskId, userId, cancellationToken)) throw new UnauthorizedAccessException();
+            if (!await CanCreate(db, taskId, userId, run?.Personal == true, cancellationToken))
+                throw new UnauthorizedAccessException();
             scope = new Scope(userId, null);
         }
         else

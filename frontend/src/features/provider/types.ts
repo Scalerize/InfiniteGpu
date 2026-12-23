@@ -7,6 +7,7 @@ export interface ProviderDevice {
   displayName: string | null;
   isCurrent: boolean;
   connected: boolean;
+  personalOnly?: boolean;
   busy: boolean;
   lastSeenAtUtc: string | null;
   completedLast24Hours: number;

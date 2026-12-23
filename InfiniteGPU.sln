@@ -276,7 +276,6 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "components", "components", 
 		frontend\src\shared\components\PageHeader.tsx = frontend\src\shared\components\PageHeader.tsx
 		frontend\src\shared\components\ProgressBar.tsx = frontend\src\shared\components\ProgressBar.tsx
 		frontend\src\shared\components\SelectDropdown.tsx = frontend\src\shared\components\SelectDropdown.tsx
-		frontend\src\shared\components\SummaryCard.tsx = frontend\src\shared\components\SummaryCard.tsx
 		frontend\src\shared\components\UpdatePrompt.tsx = frontend\src\shared\components\UpdatePrompt.tsx
 		frontend\src\shared\components\WorkspacePage.tsx = frontend\src\shared\components\WorkspacePage.tsx
 	EndProjectSection

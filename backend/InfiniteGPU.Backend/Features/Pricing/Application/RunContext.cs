@@ -5,6 +5,12 @@ namespace InfiniteGPU.Backend.Features.Pricing.Application;
 /// <summary>Scoped admission facts set only by server handlers after authentication.</summary>
 public sealed class RunContext
 {
+    internal bool Personal { get; set; }
+
+    // Keep unit limits, timing and work validation intact for personal receipts.
+    internal Domain.FrozenPrice PriceForTarget(Domain.FrozenPrice price) =>
+        Personal ? price with { InputRate = 0m, OutputRate = 0m } : price;
+
     internal Guid? KeyId { get; set; }
     internal bool TemplatesOnly { get; set; }
     internal bool Synthetic { get; set; }

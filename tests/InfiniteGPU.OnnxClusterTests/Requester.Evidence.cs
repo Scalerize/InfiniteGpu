@@ -61,8 +61,9 @@ internal sealed partial class Requester
                 held.TransfersBilled == false && Usd(held.MaximumUsd) == maximum && Usd(held.ReservedUsd) == maximum &&
                 Usd(held.ChargedUsd) == 0 && Usd(held.ProviderUsd) == 0 && held.Lines.Length == 0,
                 "a transfer was charged or the quote was not held during the compiler download");
-            Check(wallet.Balance == OpeningBalance && wallet.ReservedUsd == maximum &&
-                wallet.AvailableBalance == OpeningBalance - maximum && wallet.LedgerEntries.Count == 0,
+            var starting = Personal ? 0 : OpeningBalance;
+            Check(wallet.Balance == starting && wallet.ReservedUsd == maximum &&
+                wallet.AvailableBalance == starting - maximum && wallet.LedgerEntries.Count == 0,
                 "a hold must only reduce available funds");
         }
         finally { download.Resume(); }
@@ -86,6 +87,16 @@ internal sealed partial class Requester
         var graph = await ApiAsync<Topology>($"/api/tasks/{taskId:D}/topology", null, ct);
         Check(graph.Synthetic == receipt.Synthetic, "synthetic flag changed between topology and receipt");
         VerifyGraph(graph, jobs, leases, lines);
+        if (Personal)
+        {
+            var wallet = await SummaryAsync(ct);
+            Check(wallet.Balance == 0 && wallet.ReservedUsd == 0 && wallet.LedgerEntries.Count == 0 &&
+                Usd(receipt.ChargedUsd) == 0 && Usd(receipt.ProviderUsd) == 0 && Usd(receipt.FeeUsd) == 0 &&
+                receipt.Lines.All(l => Usd(l.ChargedUsd) == 0 && Usd(l.ProviderUsd) == 0),
+                "personal work produced a charge or credit");
+            Console.WriteLine("PASS personal execution on three PCs with public sharing off, zero balance, no holds or ledger entries.");
+            return;
+        }
         VerifyMeter(receipt, rates, leases, held);
 
         decimal debit = receipt.Lines.Sum(l => Usd(l.ChargedUsd));

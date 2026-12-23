@@ -2,6 +2,7 @@ using System.Security.Claims;
 using FluentValidation;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Tasks.Application;
 using InfiniteGPU.Backend.Features.Tasks.Handlers;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
@@ -27,6 +28,10 @@ public static class TaskEndpoints
 
     public static void MapTaskEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        var personal = endpoints.MapPersonalRuns("/api/personal/tasks").WithTags("Tasks");
+        personal.MapPost("/create", CreateTaskAsync);
+        personal.MapPost("/upload-url", GenerateTaskUploadUrlAsync);
+
         var group = endpoints.MapGroup("/api/tasks")
             .WithTags("Tasks")
             .RequireAuthorization();

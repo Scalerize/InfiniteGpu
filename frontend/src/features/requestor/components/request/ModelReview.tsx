@@ -42,11 +42,11 @@ export function ModelReview({ draft, prepared, quote, editing, onChange }: {
       {!editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
       <p className={hintStyle}>{editing ? "The published version and its key stay active until you publish this revision." :
         "Save a draft, then publish it with an active key from API access."} Saving does not launch a task or reserve funds.</p>
-    </> : quote && <MaximumCharge quote={quote}>
+    </> : quote && <MaximumCharge quote={quote} target={draft.target}>
       {quote.unit === "token" ?
         `Up to ${quote.units.toLocaleString()} input and ${quote.outputUnits.toLocaleString()} output tokens.` :
         `${quote.units.toLocaleString()} ${quote.unit}${quote.units === 1 ? "" : "s"} · ${quote.profile.toUpperCase()}.`}
-      {" "}Uploads and downloads are free. Only useful computation is charged.
+      {draft.target === "network" && " Uploads and downloads are free. Only useful computation is charged."}
     </MaximumCharge>}
   </div>;
 }

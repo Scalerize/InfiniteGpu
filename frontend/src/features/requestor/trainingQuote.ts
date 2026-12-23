@@ -1,6 +1,7 @@
 import type { Quote } from "../access/contracts.ts";
 import { distributed, type OnnxDraft, type RequestDraft } from "./requestDraft.ts";
 import type { TrainingBudget } from "./types.ts";
+import { validMaximum } from "./runTarget.ts";
 
 export interface TrainingReview {
   draft: RequestDraft;
@@ -75,10 +76,10 @@ export function trainingBudget(draft: RequestDraft, taskId: string, review?: Tra
   if (quote?.unit !== "step" || quote.units !== maxTrainingSteps ||
       typeof quote.rateVersion !== "string" || !quote.rateVersion.trim() ||
       typeof quote.quoteId !== "string" || !quote.quoteId.trim() ||
-      typeof quote.maximumUsd !== "string" || !/^[0-9]+(?:\.[0-9]{1,12})?$/.test(quote.maximumUsd) ||
-      !Number.isFinite(+quote.maximumUsd) || +quote.maximumUsd <= 0)
+      !validMaximum(draft.target, quote.maximumUsd))
     throw new Error("Couldn’t verify the maximum training charge. Request a new quote.");
   if (typeof quote.expiresAtUtc !== "string" || !(Date.parse(quote.expiresAtUtc) > Date.now()))
-    throw new ExpiredTrainingQuote("The training quote expired. Refresh it and confirm the new maximum charge.");
+    throw new ExpiredTrainingQuote(draft.target === "personal" ? "The training plan expired. Refresh it to continue." :
+      "The training quote expired. Refresh it and confirm the new maximum charge.");
   return { maxTrainingSteps, maxCostUsd: +quote.maximumUsd, quoteId: quote.quoteId };
 }

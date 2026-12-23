@@ -111,8 +111,9 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
       </>,
     },
     {
-      key: "cost", header: "Charged", cellClassName: "request-cost px-6 py-4 align-top",
-      render: (row: SubtaskDto) => <><span className="request-mobile-label">Charged</span>{taskCost(row.costUsd)}</>,
+      key: "cost", header: task.personal ? "Cost" : "Charged", cellClassName: "request-cost px-6 py-4 align-top",
+      render: (row: SubtaskDto) => task.personal ? "No charge" :
+        <><span className="request-mobile-label">Charged</span>{taskCost(row.costUsd)}</>,
     },
     {
       key: "events", header: "Activity", cellClassName: "request-actions px-6 py-4 align-top",
@@ -123,7 +124,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
         </button>
       ),
     },
-  ], [plan, showGraph]);
+  ], [plan, showGraph, task.personal]);
 
   return (
     <DialogShell open managedFocus onDismiss={onDismiss} closeLabel="Close subtasks dialog"
@@ -132,7 +133,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
       <TaskSummary task={task} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
       {task.status === "Completed" && !task.fillBindingsViaApi &&
         <CombinedOutputs key={task.id} taskId={task.id} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} />}
-      {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} />}
+      {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} />}
       {plan.byId.size > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
           {plan.byId.size} {plan.byId.size === 1 ? "subtask" : "subtasks"} · {graph.data?.devices} {graph.data?.devices === 1 ? "PC" : "PCs"}
@@ -160,7 +161,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
         </div>
       </section>}
       {graph.isError && !graph.data && <p className={hintStyle}>PC assignments are unavailable. Showing subtask details.</p>}
-      <div className="request-history request-subtasks overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+      <div className="request-subtasks overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
         <div className={showGraph ? "graph-stage relative" : undefined}>
         <DataTable data={rows} columns={columns} keyExtractor={row => row.id}
           isLoading={query.isLoading} isError={query.isError && !query.data}

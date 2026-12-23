@@ -1,0 +1,9 @@
+export type RunTarget = "personal" | "network";
+
+// A personal request never retries on a public endpoint, even with an older server.
+export const runBase = { personal: "/api/personal", network: "/api" } as const;
+
+export function validMaximum(target: RunTarget, amount: unknown) {
+  return typeof amount === "string" && /^[0-9]+(?:\.[0-9]{1,12})?$/.test(amount) &&
+    Number.isFinite(+amount) && (target === "personal" ? +amount === 0 : +amount > 0);
+}

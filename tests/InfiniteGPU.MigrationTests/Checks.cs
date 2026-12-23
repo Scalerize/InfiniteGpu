@@ -7,6 +7,11 @@ internal static class Checks
         await using var connection = await db.ConnectAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
+            IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE Personal = 1) OR EXISTS (SELECT 1 FROM dbo.Devices WHERE PersonalOnly = 1)
+                THROW 51521, 'A historical task or device changed execution target.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.Tasks')
+                AND name = N'CK_Tasks_Personal' AND is_disabled = 0 AND is_not_trusted = 0)
+                THROW 51522, 'The zero-cost rule for personal tasks must be enforced.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE SubmissionSha256 IS NOT NULL OR ResourceSafetyFactor <> 0.80)
                 THROW 51501, 'Unexpected legacy task fingerprint or safety factor.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Subtasks WHERE Cooperative <> 0 OR PreferredDeviceId IS NOT NULL)

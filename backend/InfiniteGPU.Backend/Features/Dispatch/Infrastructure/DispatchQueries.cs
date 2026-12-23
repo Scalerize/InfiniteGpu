@@ -61,7 +61,10 @@ internal static class DispatchQueries
                    (providerId == "" || d.ProviderUserId == providerId) && active < d.MaxConcurrentTasks
              from s in db.Subtasks
                  .Where(s => (jobId == Guid.Empty || s.Id == jobId) &&
-                     (d.MinimumGrossHourly <= 0 || s.Task.ReferenceHourly >= d.MinimumGrossHourly) &&
+                     (s.Task.Personal
+                         ? s.Task.UserId == d.ProviderUserId
+                         : !d.PersonalOnly && s.Task.UserId != d.ProviderUserId && s.Task.User.Balance > 0 &&
+                             (d.MinimumGrossHourly <= 0 || s.Task.ReferenceHourly >= d.MinimumGrossHourly)) &&
                      (!s.Pipeline || d.SupportsPipelines && d.PipelineRuntime == Compute.Hub.PipelineBundle.Runtime) &&
                      (s.PreviousDeviceId == null || s.PreviousDeviceId != d.Id || s.ReassignmentRequestedAtUtc <= retryBefore) &&
                      (!s.Cooperative || d.SupportsLanguage && s.ShardCount > 0 && s.ShardCount <= cooperativeLimit &&
@@ -70,7 +73,7 @@ internal static class DispatchQueries
                               (activeJob.Status == SubtaskStatus.Assigned || activeJob.Status == SubtaskStatus.Executing))) &&
                      (s.Status == SubtaskStatus.Pending || s.Status == SubtaskStatus.Failed && s.RequiresReassignment) &&
                      s.Task.Status != TaskState.Failed && s.Task.Status != TaskState.Completed &&
-                     s.Task.UserId != d.ProviderUserId && s.Task.User.IsActive && s.Task.User.Balance > 0 &&
+                     s.Task.User.IsActive &&
                      s.ResourceSafetyFactor >= 0.50m && s.ResourceSafetyFactor <= 0.80m &&
                      // A decimal(4,3) factor otherwise causes EF to cast whole byte counts to decimal(4,3).
                      // MatchPlanner also rechecks the exact decimal budget with concurrent reservations.
@@ -106,7 +109,7 @@ internal static class DispatchQueries
             .Where(s => ids.Contains(s.Id))
             .Select(s => new DispatchRow(s, new TaskEntity
             {
-                Id = s.TaskId, UserId = s.Task.UserId, Name = s.Task.Name, Type = s.Task.Type,
+                Id = s.TaskId, UserId = s.Task.UserId, Name = s.Task.Name, Type = s.Task.Type, Personal = s.Task.Personal,
                 CreatedAt = s.Task.CreatedAt, Status = s.Task.Status, EstimatedCost = s.Task.EstimatedCost,
                 FillBindingsViaApi = s.Task.FillBindingsViaApi, CompletionPercent = s.Task.CompletionPercent
             }, s.Task.Subtasks.Count())));
@@ -134,7 +137,7 @@ internal static class DispatchQueries
                 (connection == null || l.Device.LastConnectionId == connection) &&
                 l.Subtask.AssignedProviderId == providerId && l.Subtask.DeviceId == deviceId &&
                 (l.Subtask.Status != SubtaskStatus.Completed || l.ReleasedAtUtc == l.Subtask.CompletedAt) &&
-                l.Subtask.Task.UserId != providerId && l.Subtask.Task.User.IsActive)
+                l.Subtask.Task.Personal == (l.Subtask.Task.UserId == providerId) && l.Subtask.Task.User.IsActive)
             .Select(LeaseFields)
             .SingleOrDefault());
 
@@ -145,7 +148,7 @@ internal static class DispatchQueries
                 l.Device.ProviderUserId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
                 l.Subtask.AssignedProviderId == l.ProviderUserId &&
                 (l.Subtask.Status != SubtaskStatus.Completed || l.ReleasedAtUtc == l.Subtask.CompletedAt) &&
-                l.Subtask.Task.UserId != l.ProviderUserId && l.Subtask.Task.User.IsActive)
+                l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId) && l.Subtask.Task.User.IsActive)
             .Select(LeaseFields));
 
     internal static readonly Func<AppDbContext, Guid, CancellationToken, Task<bool>> HasIncomplete =

@@ -134,6 +134,7 @@ public sealed class WorkerRegistry(
                     .SetProperty(d => d.SupportsLanguage, worker.SupportsLanguage)
                     .SetProperty(d => d.LanguageMemoryBytes, worker.LanguageMemoryBytes)
                     .SetProperty(d => d.MinimumGrossHourly, worker.MinimumGrossHourly)
+                    .SetProperty(d => d.PersonalOnly, worker.PersonalOnly)
                     .SetProperty(d => d.SupportsPipelines, worker.SupportsPipelines)
                     .SetProperty(d => d.PipelineRuntime, worker.PipelineRuntime)
                     .SetProperty(d => d.LanguageCacheBytes, worker.LanguageCacheBytes)
@@ -175,7 +176,7 @@ public sealed class WorkerRegistry(
             LastConnectedAtUtc = now, LastSeenAtUtc = now, IsConnected = true, ProtocolVersion = input.ProtocolVersion,
             SupportsLanguage = input.SupportsLanguage,
             LanguageMemoryBytes = input.SupportsLanguage ? Math.Min(input.TotalRamBytes, input.LanguageMemoryBytes) : 0,
-            MinimumGrossHourly = input.MinimumGrossHourly, SupportsPipelines = input.SupportsPipelines,
+            PersonalOnly = input.PersonalOnly, MinimumGrossHourly = input.MinimumGrossHourly, SupportsPipelines = input.SupportsPipelines,
             PipelineRuntime = input.PipelineRuntime,
             LanguageCacheBytes = input.SupportsLanguage ? input.LanguageCacheBytes : 0,
             MemoryBandwidthGBps = input.MemoryBandwidthGBps,

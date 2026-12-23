@@ -42,14 +42,23 @@ internal static class LiveWorkers
         get { lock (Gate) return Connections.Count; }
     }
 
+    public static int PublicCount
+    {
+        get { lock (Gate) return Connections.Values.Count(worker => worker.Capabilities?.PersonalOnly != true); }
+    }
+
     public static HashSet<Guid> Identifiers()
     {
         lock (Gate) return Connections.Keys.ToHashSet();
     }
 
-    public static int Providers
+    public static int PublicProviders
     {
-        get { lock (Gate) return Connections.Values.Select(c => c.ProviderId).Distinct(StringComparer.Ordinal).Count(); }
+        get
+        {
+            lock (Gate) return Connections.Values.Where(worker => worker.Capabilities?.PersonalOnly != true)
+                .Select(worker => worker.ProviderId).Distinct(StringComparer.Ordinal).Count();
+        }
     }
 
     public static Guid[] Next(int take)

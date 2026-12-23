@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
@@ -32,6 +33,10 @@ public static class LanguageEndpoints
 
     public static void MapLanguageEndpoints(this IEndpointRouteBuilder builder)
     {
+        var personal = builder.MapPersonalRuns("/api/personal/tasks/language").WithTags("Language");
+        personal.MapPost("/", SubmitAsync);
+        personal.MapPost("/plan", PreviewAsync);
+
         var group = builder.MapGroup("/api/tasks/language").WithTags("Language");
         group.MapPost("/", SubmitAsync).RequireAuthorization();
         group.MapPost("/plan", PreviewAsync).RequireAuthorization();

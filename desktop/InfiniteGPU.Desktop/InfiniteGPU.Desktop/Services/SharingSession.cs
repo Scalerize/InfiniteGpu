@@ -59,6 +59,11 @@ internal sealed class SharingSession
         }
     }
 
+    internal bool Accepts(bool personal)
+    {
+        lock (_gate) return _authenticated && (personal || _active);
+    }
+
     internal bool Enable(long generation, bool direct)
     {
         lock (_gate)
@@ -84,7 +89,7 @@ internal sealed class SharingSession
         var minute = now.ToUnixTimeSeconds() / 60;
         lock (_gate)
         {
-            if (!_active) return;
+            if (!_authenticated) return;
             ref var bucket = ref _buckets[(int)(minute % 60)];
             bucket = (minute, bucket.Minute == minute ? bucket.Count + 1 : 1);
         }

@@ -85,6 +85,10 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         });
         builder.Entity<TaskEntity>(entity =>
         {
+            entity.Property(t => t.Personal).HasDefaultValue(false);
+            entity.ToTable(t => t.HasCheckConstraint("CK_Tasks_Personal",
+                "[Personal] = 0 OR ([PricingJson] IS NOT NULL AND [EstimatedCost] = 0 AND " +
+                "([ChargedUsd] IS NULL OR [ChargedUsd] = 0) AND [BillingKeyId] IS NULL AND [FillBindingsViaApi] = 0)"));
             entity.HasMany(t => t.Items).WithOne().HasForeignKey(i => i.TaskId);
             entity.HasIndex(t => t.ReplayKey).IsUnique().HasFilter("[ReplayKey] IS NOT NULL");
             entity.HasIndex(t => new { t.TemplateId, t.UserId, t.CreatedAt, t.Id })
@@ -168,6 +172,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
 
         builder.Entity<Device>(entity =>
         {
+            entity.Property(d => d.PersonalOnly).HasDefaultValue(false);
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => new { e.DeviceIdentifier, e.ProviderUserId }).IsUnique();
             entity.HasIndex(e => e.ProviderUserId);

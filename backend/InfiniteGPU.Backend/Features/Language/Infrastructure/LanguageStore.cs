@@ -23,11 +23,14 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
 
-    private static readonly Func<AppDbContext, string, string, int, DateTime, IAsyncEnumerable<WorkerProfile>> Offers =
-        EF.CompileAsyncQuery((AppDbContext d, string owner, string cachePrefix, int take, DateTime since) =>
+    internal bool Personal => scope?.Personal == true;
+
+    private static readonly Func<AppDbContext, string, string, int, DateTime, bool, IAsyncEnumerable<WorkerProfile>> Offers =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, string cachePrefix, int take, DateTime since, bool personal) =>
             d.Devices.Where(v => v.ProtocolVersion >= 2 && v.IsConnected && v.LastConnectionId != null &&
                     v.CapabilitiesMeasuredAtUtc >= since &&
-                    v.ProviderUserId != owner && v.Provider.IsActive && v.SupportsLanguage &&
+                    (personal ? v.ProviderUserId == owner : !v.PersonalOnly && v.ProviderUserId != owner) &&
+                    v.Provider.IsActive && v.SupportsLanguage &&
                     v.LanguageMemoryBytes > 0 && v.LanguageCacheBytes > 0 &&
                     !v.Subtasks.Any(s => s.Status == SubtaskStatus.Executing || s.Status == SubtaskStatus.Assigned))
                 .OrderByDescending(v => v.CachedModels.Any(m => m.ModelUrl.StartsWith(cachePrefix)))
@@ -45,7 +48,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 t.OnnxModelBlobUri, t.Status, t.CreatedAt, t.Subtasks.Count(),
                 t.Subtasks.Where(s => s.Cooperative && s.ShardIndex == 0).Select(s => s.ExecutionSpecJson).FirstOrDefault() ?? "",
                 t.Subtasks.Where(s => s.Cooperative && s.ShardIndex == 0).Select(s => s.Params).FirstOrDefault() ?? "",
-                t.SubmissionSha256))
+                t.SubmissionSha256, t.Personal))
                 .SingleOrDefault());
 
     internal sealed record Reservation(Guid Job, string Owner, int Index, int Count, WorkerLease Lease, DateTime Expires);
@@ -54,7 +57,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
     private static readonly Expression<Func<ExecutionLease, bool>> Current =
         l => l.ReleasedAtUtc == null && l.Subtask.Cooperative && l.Subtask.BatchGroupId == l.Subtask.TaskId &&
             l.Subtask.Task.Status == TaskState.InProgress && l.Subtask.Task.User.IsActive &&
-            l.Subtask.Task.UserId != l.ProviderUserId &&
+            l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId) &&
             (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned) &&
             l.Subtask.AssignedProviderId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
             l.Device.IsConnected && l.Device.ProviderUserId == l.ProviderUserId && l.Device.Provider.IsActive &&
@@ -99,7 +102,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         if (online.Count == 0) return [];
         var since = time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
         // A crash cannot leave disconnected devices eligible, even if an old SQL flag survived the process.
-        var candidates = await Offers(db, owner, prefix, Math.Min(512, count * 2), since).ToArrayAsync(ct);
+        var candidates = await Offers(db, owner, prefix, Math.Min(512, count * 2), since, Personal).ToArrayAsync(ct);
         return candidates.Where(x => online.Contains(x.Id)).Take(count).ToArray();
     }
     internal Task<SavedTask?> FindAsync(Guid job, string owner, CancellationToken ct) => Existing(db, job, owner, ct);

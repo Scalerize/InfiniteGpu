@@ -1,5 +1,5 @@
 import { apiRequest } from "../../shared/utils/apiClient";
-import type { Activity, IssuedKey, KeyInfo, KeyOptions, ModelRequest, ModelSignature, Page, Quote, Template,
+import type { Activity, IssuedKey, KeyInfo, KeyOptions, ModelSignature, Page, Quote, Template,
   TemplateDefinition, TemplateDetails } from "./contracts";
 
 const keys = "/api/keys";
@@ -39,11 +39,5 @@ export const changeTemplate = ({ action, template, keyId, version }: PublishChan
 export const inspectModel = (model: string, revision: string | undefined, pipeline: string | undefined, signal: AbortSignal,
   source?: "language" | "pipeline") =>
   apiRequest<ModelSignature>("/api/models/inspect", { method: "POST", signal, body: { model, revision, pipeline, source } });
-export const quoteModel = (body: ModelRequest, signal: AbortSignal) =>
-  apiRequest<Quote>("/api/model-runs/quote", { method: "POST", signal, body });
 export const quoteUnits = (profile: string, items: number, signal: AbortSignal, inputTokens?: number, outputTokens?: number) =>
   apiRequest<Quote>("/api/quotes", { method: "POST", signal, body: { profile, items, inputTokens, outputTokens } });
-export const executeModel = (body: ModelRequest, signal: AbortSignal) =>
-  apiRequest<{ taskId: string; status: string }>("/api/model-runs", {
-    method: "POST", signal, body, headers: { "Idempotency-Key": body.taskId },
-  });

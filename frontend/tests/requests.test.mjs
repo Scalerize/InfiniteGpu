@@ -302,6 +302,11 @@ test("only a valid unexpired quote bound to the reviewed training draft authoriz
     expiresAtUtc: new Date(Date.now() + 60000).toISOString() };
   const review = { draft, taskId, quote };
   assert.deepEqual(trainingBudget(draft, taskId, review), { maxTrainingSteps: 1, maxCostUsd: 0.000123, quoteId: "approved" });
+  const personal = { ...draft, target: "personal" };
+  const free = { draft: personal, taskId, quote: { ...quote, maximumUsd: "0.000000000000" } };
+  assert.deepEqual(trainingBudget(personal, taskId, free), { maxTrainingSteps: 1, maxCostUsd: 0, quoteId: "approved" });
+  assert.throws(() => trainingBudget(personal, taskId, { ...free, quote }), /maximum training charge/);
+  assert.throws(() => trainingBudget(personal, taskId, review), /review/);
   assert.throws(() => trainingBudget(draft, taskId), /review/);
   assert.throws(() => trainingBudget(draft, subtaskId, review), /review/);
   assert.throws(() => trainingBudget({ ...draft }, taskId, review), /review/);

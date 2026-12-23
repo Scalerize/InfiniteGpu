@@ -17,7 +17,7 @@ internal sealed partial class DispatchScenarios
     private const string CreateTrainingRoute = "/api/tasks/create";
     private sealed record TrainingPost(Guid TaskId, Guid InitialSubtaskId, string ModelUrl, string OptimizerModelUrl,
         string CheckpointUrl, CreateTaskCommand.TrainingParameters Training, TaskType Type = TaskType.Train);
-    private sealed record TrainingCreated(Guid Id, int SubtasksCount, decimal EstimatedCost);
+    private sealed record TrainingCreated(Guid Id, int SubtasksCount, decimal EstimatedCost, bool Personal);
 
     // Artifact ownership, upload and size checks have a separate Azurite suite. Here equal RAM
     // budgets let us compare a single PC with a distributed execution of the same dataset.
@@ -48,6 +48,7 @@ internal sealed partial class DispatchScenarios
         string owner = Jwt(app, Requester), other = Jwt(app, Other);
         var single = TrainingInput(5, 1, 4, 1, false);
         var distributed = TrainingInput(5, 1, 4, 1, true);
+        var personal = TrainingInput(5, 1, 4, 1, true);
         var accumulated = TrainingInput(11, 2, 4, 2, false);
         var legacy = TrainingInput(11, 2, 4, 2, false);
         legacy = legacy with { Training = legacy.Training with { MaxTrainingSteps = null, SampleCount = null } };
@@ -95,6 +96,24 @@ internal sealed partial class DispatchScenarios
             var split = await CreateAsync(distributed);
             Require(split.SubtasksCount == 2 && split.EstimatedCost == first.EstimatedCost);
             Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 3 + second.EstimatedCost);
+            var personalRequest = request with { TaskId = personal.TaskId };
+            const string privateQuote = "/api/personal/tasks/training/quote";
+            const string privateCreate = "/api/personal/tasks/create";
+            await StatusAsync(null, privateQuote, personalRequest, HttpStatusCode.Unauthorized);
+            using var response = await HostRequestAsync(http, privateQuote, owner, personalRequest);
+            Require(response.StatusCode == HttpStatusCode.OK);
+            var free = Present(await response.Content.ReadFromJsonAsync<QuoteDto>(_ct));
+            Require(free is { Units: 2, Unit: "step", QuoteId.Length: 48 } && Price(free) == 0);
+            personal = Accepted(personal, free);
+            var paid = await QuoteAsync(owner, personalRequest);
+            await StatusAsync(owner, privateCreate, Accepted(personal, paid), HttpStatusCode.BadRequest);
+            await StatusAsync(owner, privateCreate, personal with { Training = personal.Training with { QuoteId = paid.QuoteId } },
+                HttpStatusCode.Conflict);
+            var accepted = await CreateAsync(personal, privateCreate);
+            Require(accepted is { Personal: true, EstimatedCost: 0, SubtasksCount: 2 });
+            Require(await CreateAsync(personal, privateCreate) == accepted);
+            await StatusAsync(owner, CreateTrainingRoute, personal, HttpStatusCode.Conflict);
+            Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 3 + second.EstimatedCost);
             Console.WriteLine("PASS authenticated training quotes, owner/task/source/step binding, ceiling and refreshed replay.");
         }
         finally { await app.StopAsync(CancellationToken.None); }
@@ -116,6 +135,15 @@ internal sealed partial class DispatchScenarios
         Require(after.Reserved == 0m && before.Balance - after.Balance == singleDebit + distributedDebit + accumulatedDebit);
         Console.WriteLine(FormattableString.Invariant(
             $"PASS identical ONNX charge on one or two PCs ({singleDebit} USD), no remaining hold."));
+
+        var ownLeft = await ConnectAsync(db, "own-left", Requester, Hardware() with { PersonalOnly = true });
+        var ownRight = await ConnectAsync(db, "own-right", Requester);
+        await FinishPartialBatchAsync(db, ownLeft, ownRight, personal);
+        var zero = await SettlementForRun(db, Requester, personal.TaskId, _ct);
+        Require(zero is { Charge: 0, Maximum: 0, Debited: 0, Paid: 0, Debits: 0, Credits: 0 });
+        var receipt = Present(await evidence.ReceiptAsync(Requester, personal.TaskId, _ct));
+        Require(receipt is { Status: TaskState.Completed, MaxTrainingSteps: 2, Lines.Count: 5, ReservedUsd: "0" });
+        Console.WriteLine("PASS personal training on two PCs with different sharing states. No debits or credits.");
 
         async Task<decimal> FinishSingleAsync(TrainingPost input)
         {
@@ -156,9 +184,9 @@ internal sealed partial class DispatchScenarios
         Task RejectAsync(CreateTaskCommand.TrainingParameters invalid, HttpStatusCode expected) =>
             StatusAsync(owner, CreateTrainingRoute, single with { Training = invalid }, expected);
 
-        async Task<TrainingCreated> CreateAsync(TrainingPost input)
+        async Task<TrainingCreated> CreateAsync(TrainingPost input, string route = CreateTrainingRoute)
         {
-            using var response = await HostRequestAsync(http, CreateTrainingRoute, owner, input);
+            using var response = await HostRequestAsync(http, route, owner, input);
             Require(response.StatusCode == HttpStatusCode.Created, $"Training admission HTTP {(int)response.StatusCode}.");
             var task = Present(await response.Content.ReadFromJsonAsync<TrainingCreated>(_ct));
             Require(task.Id == input.TaskId);

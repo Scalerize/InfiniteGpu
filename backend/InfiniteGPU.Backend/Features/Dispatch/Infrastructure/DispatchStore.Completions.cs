@@ -71,6 +71,8 @@ public sealed partial class DispatchStore
 
     private void AddLedger(Guid jobId, string providerId, Guid taskId, decimal credit, decimal debit, string requester, DateTime now)
     {
+        if (providerId == requester)
+            throw new InvalidOperationException("Personal work cannot produce a ledger entry.");
         db.Earnings.Add(new Earning
         {
             ProviderUserId = providerId, TaskId = taskId, SubtaskId = jobId,

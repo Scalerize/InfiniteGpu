@@ -18,8 +18,10 @@ public sealed class ProviderDashboardHandler(AppDbContext db, TimeProvider clock
                            .WithCancellation(ct))
         {
             if (items.Count == limit) return new(items, items[^1].Id);
-            items.Add(new ProviderDevice(row.Id, row.DisplayName, row.IsCurrent, row.Connected, row.Busy,
-                row.LastSeenAtUtc, row.CompletedLast24Hours, ReadMeasurements(row.Capabilities)));
+            // Existing clients interpret Connected as publicly sharing. Only expose live
+            // personal connections to the account's own request picker.
+            items.Add(new ProviderDevice(row.Id, row.DisplayName, row.IsCurrent, row.Connected && !row.PersonalOnly, row.Busy,
+                row.LastSeenAtUtc, row.CompletedLast24Hours, ReadMeasurements(row.Capabilities), row.Connected && row.PersonalOnly));
         }
         return new(items, null);
     }

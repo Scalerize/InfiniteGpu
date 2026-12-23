@@ -237,8 +237,14 @@ function trainingRows(task) {
   });
 }
 
+export async function chooseNetwork(dialog) {
+  await dialog.getByRole("radio", { name: "InfiniteGPU network" }).check();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+}
+
 function createState() {
   const live = task("Story generator", "Inference", "InProgress");
+  live.estimatedCost = 0.00092;
   const adapter = task("Robotics adapter", "Train", "Completed");
   const training = task("Image classifier", "Train", "Completed", 3);
   training.modelUrl = address({ taskId: training.id, subtaskId: crypto.randomUUID(), fileType: 0, inputName: "model", fileExtension: "onnx" });
@@ -322,8 +328,14 @@ async function serveApi(route, url, state) {
     assert.equal(request.method(), "POST");
     return request.postDataJSON();
   };
-  const path = url.pathname;
-  state.allRequests.push(path);
+  const personal = url.pathname.startsWith("/api/personal/");
+  state.allRequests.push(url.pathname);
+  const path = personal ? url.pathname.replace("/api/personal/", "/api/") : url.pathname;
+  if (personal) {
+    assert.equal(request.method(), "POST");
+    assert.ok(["/api/model-runs", "/api/model-runs/quote", "/api/tasks/create", "/api/tasks/language",
+      "/api/tasks/language/plan", "/api/tasks/training/quote", "/api/tasks/upload-url"].includes(path), url.pathname);
+  }
   if (state.holdResponse?.endpoint === path && request.method() === "GET") await state.holdResponse.promise;
   const access = accessResponse(state, url, request, model, revision);
   if (access) return route.fulfill(access);
@@ -372,7 +384,7 @@ async function serveApi(route, url, state) {
     } });
   }
   if (path === "/api/tasks/my-tasks/summary") {
-    return route.fulfill({ json: { active: 1, requested24h: 134, completed24h: 132, chargedUsd: 0.96823 } });
+    return route.fulfill({ json: state.totals ?? { active: 1, requested24h: 134, completed24h: 132, chargedUsd: 0.96823 } });
   }
   if (path === "/api/tasks/my-tasks") {
     assert.equal(take, 100);
@@ -406,7 +418,7 @@ async function serveApi(route, url, state) {
     const status = state.nextTrainingQuote;
     state.nextTrainingQuote = "ok";
     const quoteId = crypto.randomUUID();
-    const maximumUsd = String(Number((state.trainingRate * body.maxTrainingSteps).toFixed(6)));
+    const maximumUsd = personal ? "0" : String(Number((state.trainingRate * body.maxTrainingSteps).toFixed(6)));
     state.trainingQuotes.push({ ...body, quoteId, maximumUsd, uploads: state.uploads.length });
     if (status === "unavailable")
       return route.fulfill({ status: 503, json: { error: "Training quote unavailable." } });
@@ -435,8 +447,8 @@ async function serveApi(route, url, state) {
   if (path === "/api/model-runs") {
     const body = post();
     assert.equal(body.taskId, request.headers()["idempotency-key"]);
-    assert.equal(body.run.quoteId, "test-quote");
-    assert.equal(body.run.max_cost_usd, 0.00072);
+    assert.equal(body.run.quoteId, personal ? "personal-quote" : "test-quote");
+    assert.equal(body.run.max_cost_usd, personal ? 0 : 0.00072);
     state.creates.push(body);
     const existing = state.tasks.find(item => item.id === body.taskId);
     if (existing) assert.deepEqual(body, state.creates.at(-2));
@@ -445,6 +457,7 @@ async function serveApi(route, url, state) {
       const language = model.source === "language";
       const result = task(body.name || model.model, "Inference", language ? "Completed" : "Pending",
         language ? model.workerCount || 2 : 1, body.taskId);
+      if (personal) Object.assign(result, { personal, estimatedCost: 0 });
       if (!language) Object.assign(result, { modelUrl: model.source === "onnx" ? model.model :
         `https://huggingface.co/${model.model}/tree/${model.revision}#pipeline`, fillBindingsViaApi: false });
       state.tasks.unshift(result);
@@ -484,6 +497,7 @@ async function serveApi(route, url, state) {
     const language = path.endsWith("language");
     const result = task(body.name || "New run", body.type === 0 ? "Train" : "Inference",
       language ? "Completed" : "Pending", language ? (body.workerCount || 2) : 1, body.taskId);
+    if (personal) Object.assign(result, { personal, estimatedCost: 0 });
     if (!language) Object.assign(result, { modelUrl: body.modelUrl, fillBindingsViaApi: body.fillBindingsViaApi });
     state.tasks.unshift(result);
     state.rows.set(result.id, language ? languageRows(result) : []);
@@ -548,10 +562,10 @@ async function serveApi(route, url, state) {
       const billedTrainingSteps = !request || match.status !== "Completed" ? null :
         request.training ? maxTrainingSteps : Math.ceil(maxTrainingSteps * .9);
       const usd = n => String(Number(n.toFixed(12)));
-      const charge = request ? (billedTrainingSteps ?? 0) * maxCostUsd / maxTrainingSteps : .00072;
+      const charge = match.personal ? 0 : request ? (billedTrainingSteps ?? 0) * maxCostUsd / maxTrainingSteps : .00072;
       const rows = state.rows.get(taskId) ?? [];
       const each = charge / Math.max(1, rows.length);
-      return route.fulfill({ json: { taskId, maximumUsd: usd(maxCostUsd ?? .00092),
+      return route.fulfill({ json: { taskId, maximumUsd: usd(match.personal ? 0 : maxCostUsd ?? .00092),
         reservedUsd: request && match.status === "Pending" ? usd(maxCostUsd) : "0", chargedUsd: usd(charge),
         providerUsd: usd(charge * .85), feeUsd: usd(charge * .15), rateVersion: "2026-12", unit: request ? "step" : "token",
         maxTrainingSteps, billedTrainingSteps,

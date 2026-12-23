@@ -8,6 +8,7 @@ namespace InfiniteGPU.Contracts;
 public interface ITaskHub
 {
     Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null);
+    Task JoinPersonalTasks(HardwareCapabilitiesDto? capabilities);
     Task JoinTask(Guid taskId);
     Task LeaveTask(Guid taskId);
     Task BroadcastAvailableTasks();

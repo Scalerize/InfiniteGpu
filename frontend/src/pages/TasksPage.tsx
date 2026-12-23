@@ -20,7 +20,7 @@ export function TasksPage() {
     { value: "all", label: "All my PCs" },
     { value: "this", label: local ? "This PC · " + deviceName(local) : "This PC" },
     ...pcs.filter(pc => !pc.isCurrent).map(pc => ({
-      value: pc.id, label: deviceName(pc) + (pc.connected ? "" : " · Offline"),
+      value: pc.id, label: deviceName(pc) + (pc.connected || pc.personalOnly ? "" : " · Offline"),
     })),
   ];
   const picker = <div className="w-full max-w-60">

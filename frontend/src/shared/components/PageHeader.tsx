@@ -4,6 +4,7 @@ interface PageHeaderProps {
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
+  inlineActions?: boolean;
   className?: string;
   titleClassName?: string;
   descriptionClassName?: string;
@@ -17,6 +18,7 @@ export const PageHeader = ({
   title,
   description,
   actions,
+  inlineActions,
   className,
   titleClassName,
   descriptionClassName,
@@ -39,6 +41,7 @@ export const PageHeader = ({
 
   const actionsContainerClassName = mergeClasses(
     "md:ml-6 md:self-end",
+    inlineActions && "max-w-full",
     actionsClassName
   );
 
@@ -47,8 +50,9 @@ export const PageHeader = ({
 
   return (
     <header className={headerClassName}>
-      <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-        <div className="flex-1">
+      <div className={inlineActions ? "flex flex-wrap items-center justify-between gap-3 md:flex-nowrap md:items-start md:gap-4"
+        : "flex flex-col gap-4 md:flex-row md:items-start md:justify-between"}>
+        <div className={inlineActions ? "min-w-0 md:flex-1" : "flex-1"}>
           <h2 className={headingClassName}>{title}</h2>
           {description !== undefined && description !== null ? (
             <DescriptionComponent className={descriptionClassNames}>

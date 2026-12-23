@@ -25,7 +25,7 @@ internal sealed class QuoteCache(IOptions<QuoteSettings> settings) : IDisposable
 
 internal sealed class Quotes(QuoteCache cache, TimeProvider time, RunContext scope, IOptions<RateCard> card)
 {
-    private sealed record Quote(string Binding, FrozenPrice Price, DateTimeOffset Expires);
+    private sealed record Quote(string Binding, bool Personal, FrozenPrice Price, DateTimeOffset Expires);
 
     internal QuoteDto Preview(QuoteRequest input)
     {
@@ -44,7 +44,8 @@ internal sealed class Quotes(QuoteCache cache, TimeProvider time, RunContext sco
     {
         var id = RandomNumberGenerator.GetHexString(48);
         var expires = time.GetUtcNow() + cache.Lifetime;
-        cache.Entries.Set(id, new Quote(binding, price, expires),
+        price = scope.PriceForTarget(price);
+        cache.Entries.Set(id, new Quote(binding, scope.Personal, price, expires),
             new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(cache.Lifetime));
         if (!cache.Entries.TryGetValue(id, out _))
             throw new AdmissionException(503, "Quote capacity reached. Try again shortly.");
@@ -55,7 +56,7 @@ internal sealed class Quotes(QuoteCache cache, TimeProvider time, RunContext sco
     {
         if (id == null) return;
         if (id.Length != 48 || !cache.Entries.TryGetValue<Quote>(id, out var result) || result == null ||
-            result.Expires <= time.GetUtcNow() || result.Binding != binding)
+            result.Expires <= time.GetUtcNow() || result.Binding != binding || result.Personal != scope.Personal)
             throw new AdmissionException(409, "This quote expired or its inputs changed.");
         scope.Quote = result.Price;
     }

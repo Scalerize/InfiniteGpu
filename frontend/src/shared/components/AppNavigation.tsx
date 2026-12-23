@@ -125,7 +125,7 @@ export const AppNavigation = ({
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content
-              className="z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[220px] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl will-change-[transform,opacity] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className="ig-profile-menu z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[220px] overflow-x-hidden overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl will-change-[transform,opacity] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               sideOffset={8}
               align="end"
               collisionPadding={8}
@@ -208,7 +208,6 @@ export const AppNavigation = ({
                 <LogOut className="h-4 w-4" />
                 Disconnect
               </DropdownMenu.Item>
-              <DropdownMenu.Arrow className="fill-white dark:fill-slate-800" />
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>

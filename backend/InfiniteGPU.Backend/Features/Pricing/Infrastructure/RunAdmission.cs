@@ -78,6 +78,8 @@ internal static class RunAdmission
         int bulkItemCount = 0)
     {
         var scope = context ?? new RunContext();
+        if (scope.Personal && (scope.KeyId != null || scope.TemplateId != null || task.FillBindingsViaApi))
+            throw new AdmissionException(403, "Use a signed-in desktop session for personal requests.");
         if (scope.Quote is { } accepted)
         {
             if (accepted.Limit != price.Limit || accepted.OutputLimit != price.OutputLimit || accepted.Unit != price.Unit ||
@@ -85,6 +87,8 @@ internal static class RunAdmission
                 throw new AdmissionException(409, "Requested work changed. Refresh the quote.");
             price = accepted;
         }
+        task.Personal = scope.Personal;
+        price = scope.PriceForTarget(price);
         if (scope.Ceiling.HasValue && price.Maximum > scope.Ceiling)
             throw new AdmissionException(402, "The quote exceeds max_cost_usd.");
         task.PricingJson = price.Freeze();
@@ -108,7 +112,7 @@ internal static class RunAdmission
             // A concurrent request can win after the initial replay lookup and reserve the last funds.
             // Let the caller read the winner and verify the request digest before checking any new hold.
             if (wallet.Replayed) throw new AdmissionException(409, "This request was already submitted.");
-            if (!wallet.Duplicate && wallet.Balance - wallet.Reserved < task.EstimatedCost)
+            if (!task.Personal && !wallet.Duplicate && wallet.Balance - wallet.Reserved < task.EstimatedCost)
                 throw new AdmissionException(402, "Insufficient available balance for this reservation.");
             if (scope.KeyId is Guid key)
             {

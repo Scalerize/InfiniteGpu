@@ -42,12 +42,14 @@ export function accessResponse(state, url, req, defaultModel, revision) {
     return { json: { source: native ? "language" : "pipeline", model: body.model, revision, inputs, outputs, distributed: native,
       pipeline: image ? "image-text-to-text" : voice ? "text-to-audio" : "text-generation", modelBytes: 125829120 } };
   }
-  if (path === "/api/model-runs/quote") {
+  if (path === "/api/model-runs/quote" || path === "/api/personal/model-runs/quote") {
+    const personal = path === "/api/personal/model-runs/quote";
     assert.equal(method, "POST");
     assert.ok(body.taskId);
     state.quotes.push(body);
-    return { json: { quoteId: "test-quote", expiresAtUtc: new Date(Date.now() + 600000).toISOString(),
-      maximumUsd: "0.00072", profile: "cpu", transfersBilled: false, units: 1, outputUnits: 0, unit: "item" } };
+    return { json: { quoteId: personal ? "personal-quote" : "test-quote", expiresAtUtc: new Date(Date.now() + 600000).toISOString(),
+      maximumUsd: personal ? state.personalMaximum ?? "0" : "0.00072",
+      profile: "cpu", transfersBilled: false, units: 1, outputUnits: 0, unit: "item" } };
   }
   if (path === "/api/api-activity") return { json: { items: state.activity.filter(run =>
     ["keyId", "templateId"].every(key => !url.searchParams.get(key) || url.searchParams.get(key) === run[key])) } };

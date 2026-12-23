@@ -33,11 +33,11 @@ internal sealed class TrainingPrices(Quotes quotes, IOptions<RateCard> rates, IO
         string? quoteId, decimal? maximumUsd)
     {
         Validate(taskId, source, steps);
-        if (string.IsNullOrEmpty(quoteId) || maximumUsd is not > 0)
+        if (string.IsNullOrEmpty(quoteId) || (scope.Personal ? maximumUsd != 0 : maximumUsd is not > 0))
             throw new ArgumentException("Review the training price and set a maximum cost before starting.");
         quotes.Apply(quoteId, Binding(owner, taskId, source, steps));
         var ceiling = scope.Quote ?? throw new AdmissionException(409, "Refresh the training quote.");
-        var price = ceiling.Rates.Compute(steps, memory, 0, false, false, training: true)
+        var price = scope.PriceForTarget(ceiling.Rates.Compute(steps, memory, 0, false, false, training: true))
             with { TrainingSource = source };
         scope.Ceiling = Math.Min(ceiling.Maximum, maximumUsd.Value);
         if (price.Maximum > scope.Ceiling) throw new AdmissionException(402, "The training quote exceeds your maximum cost.");

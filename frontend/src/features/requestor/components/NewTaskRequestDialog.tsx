@@ -3,12 +3,13 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Check, Loader2, NotebookPen } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { executeModel, inspectModel, quoteModel, saveTemplate } from "../../access/api";
+import { inspectModel, saveTemplate } from "../../access/api";
 import { accessKey } from "../../access/queries";
 import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { DesktopBridge } from "../../../shared/services/DesktopBridge";
-import { planLanguage, quoteTraining, type CreateTaskRequestBody } from "../api";
+import { executeModel, planLanguage, quoteModel, quoteTraining, type CreateTaskRequestBody } from "../api";
+import { validMaximum } from "../runTarget";
 import { checkDataset } from "../checkDataset";
 import type { DatasetDigest } from "../dataset";
 import { defaultTaskLimits, type TaskLimits } from "../taskLimits";
@@ -26,6 +27,7 @@ import { useAuthStore } from "../../auth/stores/authStore";
 import { LanguageStep } from "./request/LanguageStep";
 import { LanguagePreview } from "./request/LanguagePreview";
 import { ModelStep } from "./request/ModelStep";
+import { RunTargetStep } from "./request/RunTargetStep";
 import { ModelFields } from "./request/ModelFields";
 import { ModelReview } from "./request/ModelReview";
 import { TrainingCharge } from "./request/MaximumCharge";
@@ -60,7 +62,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const [taskId] = useState(() => crypto.randomUUID());
   const [fields, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
   const draft = fields.limits === limits ? fields : { ...fields, limits };
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const personal = draft.target === "personal";
+  const [step, setStep] = useState<0 | 1 | 2 | 3>(initialTemplate ? 1 : 0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [expiredQuote, setExpiredQuote] = useState<TrainingReview>();
@@ -84,11 +87,16 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const renewing = step === 3 && training && !!expiredQuote;
   const shared = universal(draft);
   const template = isTemplate(draft);
-  const action = step !== 3 ? "Next" : renewing ? "Refresh quote" :
-    !template ? "Request execution" : editing ? "Save version" : "Save draft";
+  const submitLabel = template ? (editing ? "Save version" : "Save draft") :
+    personal ? "Run on my PCs" : "Request execution";
+  const action = step !== 3 ? "Next" : renewing ? (personal ? "Refresh plan" : "Refresh quote") : submitLabel;
   const samples = useTrainingSamples(draft);
-  const steps = shared ? ["Model", "Inputs & outputs", template ? "Template" : "Review"] :
-    training ? ["Model", language ? "Corpus" : "Data", "Review"] : ["Model", "Prompt", "Preview"];
+  const steps = [
+    ...(initialTemplate ? [] : ["Run on"]),
+    "Model", shared ? "Inputs" : training ? language ? "Corpus" : "Data" : "Prompt",
+    template ? "Template" : "Review",
+  ];
+  const currentStep = initialTemplate ? step : step + 1;
   const review = useMutation({
     mutationFn: async (signal: AbortSignal) => {
       const prepared = await prepareModel(draft, taskId, async (file, inputName, model) => {
@@ -96,7 +104,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         const cached = staged.current.get(file) ?? new Map<string, string>();
         if (cached.has(key)) return cached.get(key)!;
         setBusy(model ? "Uploading ONNX graph…" : `Uploading ${inputName}…`);
-        const ref = await putFile(file, { taskId, subtaskId: crypto.randomUUID(), fileType: model ? 0 : 1,
+        const ref = await putFile(draft.target, file, { taskId, subtaskId: crypto.randomUUID(), fileType: model ? 0 : 1,
           inputName, fileExtension: extension(file) }, signal);
         cached.set(key, ref);
         staged.current.set(file, cached);
@@ -104,8 +112,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
       });
       signal.throwIfAborted();
       if (!prepared.request) return { prepared };
-      setBusy("Calculating maximum charge…");
-      const quote = await quoteModel(prepared.request, signal);
+      setBusy(personal ? "Checking personal request…" : "Calculating maximum charge…");
+      const quote = await quoteModel(draft.target, prepared.request, signal);
+      if (!validMaximum(draft.target, quote.maximumUsd))
+        throw new Error("The charge doesn’t match your destination. Review the request again.");
       return { prepared, quote };
     },
     retry: false, networkMode: "always", gcTime: 0,
@@ -126,7 +136,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
       }
       const size = training ? trainingSize(draft, undefined, digest?.sequences) : undefined;
       setBusy("Checking compatible devices…");
-      const plan = await planLanguage(languageRequest(draft, taskId, shared ? draft.inference.signature?.revision : undefined), signal);
+      const plan = await planLanguage(draft.target, languageRequest(draft, taskId, shared ? draft.inference.signature?.revision : undefined), signal);
       return { digest, plan, size };
     },
     retry: false,
@@ -136,7 +146,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const trainingReview = useMutation({
     mutationFn: async ({ signal, size }: { signal: AbortSignal; size: ReturnType<typeof trainingSize> }) => {
       const { maxTrainingSteps, sampleCount } = size;
-      const quote = await quoteTraining({ taskId, source: draft.source, maxTrainingSteps }, signal);
+      const quote = await quoteTraining(draft.target, { taskId, source: draft.source, maxTrainingSteps }, signal);
       const result: TrainingReview = { draft, taskId, sampleCount, quote };
       trainingBudget(draft, taskId, result);
       return result;
@@ -161,11 +171,11 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           editing?.template, signal);
         return;
       }
-      if (!prepared.request || !quote?.quoteId || !Number.isFinite(+quote.maximumUsd) || +quote.maximumUsd <= 0 ||
-          !quote.expiresAtUtc || new Date(quote.expiresAtUtc).getTime() <= Date.now())
+      if (!prepared.request || !quote?.quoteId || !validMaximum(draft.target, quote.maximumUsd) ||
+          !quote.expiresAtUtc || !(Date.parse(quote.expiresAtUtc) > Date.now()))
         throw new Error("Go back and refresh the quote before submitting.");
       const body = { ...prepared.request, run: { ...prepared.request.run, quoteId: quote.quoteId, max_cost_usd: +quote.maximumUsd } };
-      await submit(() => executeModel(body, signal), signal);
+      await submit(() => executeModel(draft.target, body, signal), signal);
     },
     retry: false,
     networkMode: "always",
@@ -193,6 +203,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const advance = async (event: FormEvent) => {
     event.preventDefault();
     if (pending.current || samples.loading || loading) return;
+    if (step === 0) {
+      setStep(1);
+      return;
+    }
     const message = validateModelStep(draft, step);
     if (message) {
       setError(message);
@@ -226,7 +240,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           size = (await preview.mutateAsync(controller.signal)).size;
         } else preview.reset();
         if (training) {
-          setBusy("Calculating maximum training charge…");
+          setBusy(personal ? "Checking training limits…" : "Calculating maximum training charge…");
           await trainingReview.mutateAsync({ signal: controller.signal, size: size ?? trainingSize(draft, samples.count) });
           setExpiredQuote(undefined);
           if (renewing) heading.current?.focus();
@@ -242,7 +256,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         await create.mutateAsync(controller.signal);
         if (controller.signal.aborted) return;
         if (account) void queries.invalidateQueries({ queryKey: accessKey(account) });
-        if (!template && account) void queries.invalidateQueries({ queryKey: ["financeSummary", account] });
+        if (!template && !personal && account) void queries.invalidateQueries({ queryKey: ["financeSummary", account] });
         if (!template) void queries.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
         onDismiss();
         if (template) navigate("/api-access?tab=templates");
@@ -253,7 +267,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
             (reason instanceof ApiRequestError && reason.status === 409 && /quote/i.test(reason.message))))
           setExpiredQuote(trainingReview.data);
         setError(displayMessage(reason, step === 3 && !renewing
-          ? "Couldn’t create the request. Check your connection and account balance, then retry."
+          ? personal ? "Couldn’t create the personal request. Check your connection and retry."
+            : "Couldn’t create the request. Check your connection and account balance, then retry."
           : "Couldn’t prepare this model. Check the model, settings and connection, then retry."));
       }
     } finally {
@@ -266,17 +281,24 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
     <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={create.isPending}
       closeLabel="Close new task request dialog"
       badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={template ? "API access" : "New task request"}
-      title={template ? editing ? "Edit request template" : "New request template" : language
+      title={step === 0 ? "Where to run" : template ? editing ? "Edit request template" : "New request template" : language
         ? (training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model")
         : training ? "Train an ONNX model" : "Run an ONNX model"}
       containerClassName="md:max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
       contentWrapperClassName="pb-0 max-sm:space-y-5 max-sm:px-4 max-sm:pt-4">
       <form noValidate onSubmit={advance} className="space-y-5" aria-busy={!!busy}>
-        <div ref={heading} tabIndex={-1} aria-label={`Step ${step} of 3, ${steps[step - 1]}`}
+        <div ref={heading} tabIndex={-1} aria-label={`Step ${currentStep} of ${steps.length}, ${steps[currentStep - 1]}`}
           className="border-b border-slate-200 pb-4 outline-none dark:border-slate-700">
-          <StepIndicator step={step} labels={steps} />
+          <StepIndicator step={currentStep} labels={steps} />
         </div>
         <fieldset disabled={!!busy} className="min-w-0 space-y-4">
+          {step === 0 && <RunTargetStep target={draft.target} onChange={target => {
+            setExpiredQuote(undefined);
+            review.reset();
+            preview.reset();
+            trainingReview.reset();
+            edit({ ...draft, target, onnx: { ...draft.onnx, fillBindingsViaApi: false } });
+          }} />}
           {step === 1 && <ModelStep draft={draft} editing={!!editing} onChange={edit} />}
           {step === 2 && !language && <>
             {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
@@ -298,8 +320,12 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         </fieldset>
         {step === 2 && shared && (!language || draft.inference.signature?.inputs.some(f => f.kind === "image" || f.kind === "audio")) &&
           <p className={hintStyle}>Next uploads the selected files for validation. Transfers are free.</p>}
-        {step === 2 && training && <p className={hintStyle}>Next shows the maximum charge before you upload any files.</p>}
-        {step === 3 && !template && <p className={hintStyle}>Participating devices process your inputs.</p>}
+        {step === 2 && training && <p className={hintStyle}>{personal
+          ? "Review the training steps before your files are uploaded."
+          : "Next shows the maximum charge before you upload any files."}</p>}
+        {step === 3 && !template && <p className={hintStyle}>{personal
+          ? "Only your PCs will run this request. It will wait if they’re busy."
+          : "Other providers on the InfiniteGPU network will process your inputs."}</p>}
         {error && <Message variant="danger" ref={feedback}>{error}</Message>}
         <footer className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-2 border-t border-slate-100 bg-white py-4 dark:border-slate-700 dark:bg-slate-900 max-sm:gap-1 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
           {busy && <p role="status" className="flex basis-full items-center gap-2 text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-300">
@@ -307,9 +333,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           </p>}
           <button type="button" className={secondaryButton} onClick={onDismiss} disabled={create.isPending}>Cancel</button>
           <div className="flex flex-wrap gap-2 max-sm:gap-1">
-            {step > 1 && (
+            {currentStep > 1 && (
               <button type="button" className={secondaryButton} disabled={!!busy}
-                onClick={() => { setError(""); setStep(step === 3 ? 2 : 1); }}>
+                onClick={() => { setError(""); setExpiredQuote(undefined); setStep(step === 3 ? 2 : step === 2 ? 1 : 0); }}>
                 Previous
               </button>
             )}
@@ -325,25 +351,25 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
 
 function StepIndicator({ step, labels }: { step: number; labels: string[] }) {
   return (
-    <ol className="flex justify-between">
+    <ol className="flex">
       {labels.map((label, index) => {
         const current = index + 1;
         const active = current === step;
         const complete = current < step;
         return (
-          <li key={label} aria-current={active ? "step" : undefined} className="flex flex-1 flex-col gap-2">
+          <li key={label} aria-current={active ? "step" : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5">
             <div className="flex items-center">
-              {index > 0 && <span className={`h-0.5 flex-1 ${current <= step ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600"}`} />}
-              <span className={`flex h-9 w-9 items-center justify-center rounded-full border-2 font-semibold ${
+              <span className={`h-0.5 flex-1 ${index === 0 ? "invisible" : current <= step ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600"}`} />
+              <span className={`flex size-8 items-center justify-center rounded-full border-2 text-sm font-semibold ${
                 complete ? "border-indigo-600 bg-indigo-600 text-white" : active
                   ? "border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400"
                   : "border-slate-300 text-slate-500 dark:border-slate-600 dark:text-slate-400"
               }`}>
                 {complete ? <Check className="h-4 w-4" /> : current}
               </span>
-              {index < 2 && <span className={`h-0.5 flex-1 ${complete ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600"}`} />}
+              <span className={`h-0.5 flex-1 ${current === labels.length ? "invisible" : complete ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600"}`} />
             </div>
-            <span className={`text-xs font-semibold ${index === 1 ? "text-center" : index === 2 ? "text-right" : ""} ${
+            <span className={`text-center text-xs font-semibold ${
               active ? "text-indigo-600 dark:text-indigo-400" : "text-slate-500 dark:text-slate-400"
             }`}>{label}</span>
           </li>

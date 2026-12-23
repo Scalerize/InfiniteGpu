@@ -56,6 +56,9 @@ public class Task
 
     public bool FillBindingsViaApi { get; set; }
 
+    // Chosen at admission and inherited by every stage, including retries.
+    public bool Personal { get; set; }
+
     public long RequiredRamBytes { get; set; }
 
     public long RequiredVideoMemoryBytes { get; set; }

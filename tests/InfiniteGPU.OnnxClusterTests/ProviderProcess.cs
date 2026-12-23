@@ -10,7 +10,7 @@ namespace InfiniteGPU.OnnxClusterTests;
 /// <summary>One desktop worker per child process. Credentials never enter the command line.</summary>
 internal sealed class ProviderProcess : IAsyncDisposable
 {
-    private sealed record Boot(Uri Api, int StoragePort, string User, string Token);
+    private sealed record Boot(Uri Api, int StoragePort, string User, string Token, bool Personal);
     internal sealed record Summary(int Id, int Executions, long Received, long Sent,
         int Starts, int Replacements, int Reuses, long IsolatedBytes);
     private readonly Process _child;
@@ -27,7 +27,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
     internal long WorkingSet { get { _child.Refresh(); return _child.HasExited ? 0 : _child.WorkingSet64; } }
 
     public static async Task<ProviderProcess> StartAsync(Uri host, int storagePort, string user,
-        string token, CancellationToken ct)
+        string token, bool personal, CancellationToken ct)
     {
         var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable.");
         var info = new ProcessStartInfo(exe)
@@ -44,7 +44,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
         var provider = new ProviderProcess(child);
         try
         {
-            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token)));
+            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token, personal)));
             var ready = await child.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
             if (ready != "READY") throw new InvalidOperationException("Could not start the desktop worker.");
             return provider;
@@ -123,14 +123,18 @@ internal sealed class ProviderProcess : IAsyncDisposable
                 parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(),
                 transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService());
             await worker.UpdateAuthTokenAsync(boot.Token);
-            await worker.ApplySharingAsync(worker.SharingStatus.Generation, new SharingPreferences(Enabled: true));
+            if (boot.Personal)
+            {
+                if (worker.IsSharingEnabled) throw new InvalidOperationException("Public sharing must be off.");
+            }
+            else await worker.ApplySharingAsync(worker.SharingStatus.Generation, new SharingPreferences(Enabled: true));
             while (!worker.IsConnected) await Task.Delay(50, ct);
             Console.WriteLine("READY");
             await Console.In.ReadLineAsync(ct);
             var isolation = runtime.InferenceStatistics;
             var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
                 isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes);
-            await worker.ApplySharingAsync(worker.SharingStatus.Generation, worker.Preferences with { Enabled = false });
+            await worker.UpdateAuthTokenAsync(null);
             Console.WriteLine(JsonSerializer.Serialize(summary));
             return 0;
         }

@@ -1,3 +1,4 @@
+using InfiniteGPU.Backend.Features.Dispatch.Web;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
@@ -69,7 +70,9 @@ public class CreateTaskCommandHandler
             ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest is not null)
             return await ReplayAsync(request, digest, account.ExistingDigest, cancellationToken);
-        if (account.Balance <= 0) throw new InsufficientFundsException();
+        if (_scope?.Personal == true && request.FillBindingsViaApi)
+            throw new ArgumentException("Personal requests cannot create API templates.");
+        if (_scope?.Personal != true && account.Balance <= 0) throw new InsufficientFundsException();
 
         var now = DateTime.UtcNow;
         var uris = new[] { request.ModelUrl, request.OptimizerModelUrl, request.CheckpointUrl, request.EvalModelUrl }
@@ -156,7 +159,7 @@ public class CreateTaskCommandHandler
         if (initialSubtasks.Count > 0)
         {
             foreach (var initialSubtask in initialSubtasks)
-                await BroadcastNewSubtaskAsync(initialSubtask, cancellationToken);
+                await BroadcastNewSubtaskAsync(initialSubtask);
             await TaskHub.DispatchPendingSubtaskAsync(_taskHubContext, _assignmentService, cancellationToken);
         }
 
@@ -202,8 +205,10 @@ public class CreateTaskCommandHandler
     {
         if (!string.Equals(digest, stored, StringComparison.Ordinal))
             throw new SubmissionConflictException();
-        return await TaskReadStore.Detail(_context, request.UserId, request.TaskId, ct)
-            ?? throw new SubmissionConflictException();
+        var existing = await TaskReadStore.Detail(_context, request.UserId, request.TaskId, ct);
+        if (existing == null || existing.Personal != (_scope?.Personal == true))
+            throw new SubmissionConflictException();
+        return existing;
     }
 
     private Subtask CreateInitialSubtask(TaskEntity task, CreateTaskCommand request, DateTime createdAtUtc,
@@ -275,34 +280,10 @@ public class CreateTaskCommandHandler
         };
     }
 
-    private async Task BroadcastNewSubtaskAsync(Subtask subtask, CancellationToken cancellationToken)
-    {
-        var dto = TaskHub.CreateAvailabilityDto(subtask);
-        var taskDto = subtask.Task is null ? null : TaskHub.BuildTaskDto(subtask.Task);
-        var timestampUtc = DateTime.UtcNow;
-
-        var broadcasts = new List<Task>
-        {
-            _taskHubContext.Clients.Group(TaskHub.ProvidersGroupName)
-                .OnAvailableSubtasksChanged(new AvailableSubtasksChangedDto
-                {
-                    SubtaskId = subtask.Id,
-                    TaskId = subtask.TaskId,
-                    Status = subtask.Status,
-                    TimestampUtc = timestampUtc,
-                    Subtask = dto
-                })
-        };
-
-        if (subtask.Task is not null)
-        {
-            broadcasts.Add(
-                _taskHubContext.Clients.Group(TaskHub.UserGroupName(subtask.Task.UserId))
-                    .TaskUpdated(taskDto!));
-        }
-
-        await Task.WhenAll(broadcasts);
-    }
+    private Task BroadcastNewSubtaskAsync(Subtask subtask) =>
+        Task.WhenAll(DispatchEvents.AvailabilityAsync(_taskHubContext.Clients, subtask),
+            _taskHubContext.Clients.Group(TaskHub.UserGroupName(subtask.Task.UserId))
+                .TaskUpdated(TaskHub.BuildTaskDto(subtask.Task)));
 
     private static TaskDto MapTaskDto(TaskEntity task,
         bool stripPayloads)
@@ -318,6 +299,7 @@ public class CreateTaskCommandHandler
             EvalModelUrl = task.EvalModelBlobUri,
             Status = task.Status,
             EstimatedCost = task.EstimatedCost,
+            Personal = task.Personal,
             FillBindingsViaApi = task.FillBindingsViaApi,
             Inference = task.InferenceBindings?.Any() == true || task.OutputBindings?.Any() == true
                 ? new TaskDto.InferenceParametersDto

@@ -52,7 +52,7 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
         </div>
       </div>
 
-      {!language.adapter && !training && !editing && <fieldset className="space-y-2">
+      {draft.target === "network" && !language.adapter && !training && !editing && <fieldset className="space-y-2">
         <legend className={labelStyle}>How will you run this model?</legend>
         <div className={splitGrid}>
           {[{ api: false, label: "Run now", help: "Provide inputs for one task." },

@@ -64,7 +64,9 @@ internal sealed partial class DispatchScenarios
         await browser.InvokeAsync("JoinAvailableTasks", Provider, "Provider", (HardwareCapabilitiesDto?)null, _ct);
         await left.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct);
         await right.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct);
+        await owner.InvokeAsync("JoinPersonalTasks", Hardware(), _ct);
         Require(TaskHub.GetConnectedNodesCount() == 2 && TaskHub.GetConnectedProvidersCount() == 1);
+        Require(TaskHub.GetConnectionStats() == (2, 1, 2));
 
         var job = await OneAsync(db);
         await owner.InvokeAsync("JoinTask", job.TaskId, _ct);
@@ -116,6 +118,7 @@ internal sealed partial class DispatchScenarios
             $"/api/subtasks/history?deviceId={lease.DeviceId}&personal=false",
             new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } }, _ct));
         Require(history.Single().Id == job.Id && history.Single().Status == SubtaskStatus.Completed);
+        await VerifyPersonalLeaseAsync(db, owner, left, offers.Reader, completed.Reader, status.Reader);
         Console.WriteLine("OK isolated HTTP and SignalR, authenticated owner, redacted browser and private delivery to exactly one of two same-account devices.");
     }
 }

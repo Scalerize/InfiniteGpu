@@ -4,13 +4,14 @@ import { readArtifact, storageUrl } from "./artifacts";
 import { buildOnnxRequest } from "./onnxSubmission";
 import { languageRequest } from "./requestDraft";
 import type { RequestDraft } from "./requestDraft";
+import type { RunTarget } from "./runTarget";
 import { validateDraft } from "./requestValidation";
 import type { LanguagePlan } from "./types";
 import type { DatasetDigest } from "./dataset";
 import { trainingBudget, type TrainingReview } from "./trainingQuote";
 
-export async function putFile(file: File, expected: GenerateTaskUploadUrlRequest, signal: AbortSignal) {
-  const { uploadUri, blobUri } = await generateTaskUploadUrl(expected, signal);
+export async function putFile(destination: RunTarget, file: File, expected: GenerateTaskUploadUrlRequest, signal: AbortSignal) {
+  const { uploadUri, blobUri } = await generateTaskUploadUrl(destination, expected, signal);
   const target = storageUrl(uploadUri, import.meta.env.DEV);
   const address = readArtifact(blobUri);
   if (!target || !address || address.taskId !== expected.taskId ||
@@ -78,7 +79,7 @@ export async function dispatchRequest({
       request.datasetUrl = uploadedDatasets.get(key);
       if (!request.datasetUrl) {
         onProgress("Uploading dataset…");
-        request.datasetUrl = await putFile(file, {
+        request.datasetUrl = await putFile(draft.target, file, {
           taskId, subtaskId: crypto.randomUUID(), fileType: 1, inputName: "dataset", fileExtension,
         }, signal);
         uploadedDatasets.set(key, request.datasetUrl);
@@ -86,7 +87,7 @@ export async function dispatchRequest({
     }
     if (training) Object.assign(request, trainingBudget(draft, taskId, trainingReview));
     onProgress("Creating request…");
-    return submit(() => createLanguage(request, signal), signal);
+    return submit(() => createLanguage(draft.target, request, signal), signal);
   }
 
   // The draft is immutable. Reuse its exact body and source references on an explicit retry.
@@ -96,7 +97,7 @@ export async function dispatchRequest({
     request = await buildOnnxRequest(draft, taskId, crypto.randomUUID(), async (file, address) => {
       signal.throwIfAborted();
       onProgress(`Uploading ${file.name}…`);
-      return putFile(file, address, signal);
+      return putFile(draft.target, file, address, signal);
     });
     preparedGraphs.set(draft, request);
   }
@@ -106,5 +107,5 @@ export async function dispatchRequest({
       sampleCount: trainingReview?.sampleCount } };
   }
   onProgress("Creating request…");
-  return submit(() => createTask(request, signal), signal);
+  return submit(() => createTask(draft.target, request, signal), signal);
 }

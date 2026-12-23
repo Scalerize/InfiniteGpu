@@ -64,7 +64,8 @@ async Task PreserveTemplatesAsync(CancellationToken cancellation)
     await ApplyScriptAsync(db, script, cancellation);
     var after = await DataSnapshot.ReadAsync(db, cancellation);
     before.Validate(after);
-    Require(after.Tables == before.Tables + 4 && after.Cells == before.Cells && after.Rows == before.Rows);
+    var targetFlags = before.RowCount("Tasks") + before.RowCount("Devices");
+    Require(after.Tables == before.Tables + 4 && after.Cells == before.Cells + targetFlags && after.Rows == before.Rows);
     await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);
     await seed.CheckCredentialsAsync(db, cancellation);
     await Checks.ReleaseAsync(db, cancellation);

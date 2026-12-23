@@ -2,6 +2,8 @@ namespace InfiniteGPU.Contracts.Models;
 
 public class TaskDto
 {
+    public bool Personal { get; set; }
+
     public Guid Id { get; set; }
 
     public string? Name { get; set; }

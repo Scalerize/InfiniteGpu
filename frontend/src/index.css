@@ -110,6 +110,15 @@ label,
   scrollbar-color: #3e3e3e #1e1e1e;
 }
 
+/* Preserve keyboard and touch scrolling if the window is shorter than the menu. */
+:root .ig-profile-menu {
+  scrollbar-width: none;
+}
+
+.ig-profile-menu::-webkit-scrollbar {
+  display: none;
+}
+
 /* Mobile dialogs fill the visual viewport, including nested dialogs. Keep internal padding for readability. */
 @layer mobile-dialogs {
   @media (width < 48rem) {

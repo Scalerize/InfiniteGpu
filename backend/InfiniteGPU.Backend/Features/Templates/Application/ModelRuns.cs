@@ -114,11 +114,14 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         if (request.Run == null || request.Definition == null || request.TaskId == Guid.Empty || request.Name?.Length > 128 ||
             scope.KeyId.HasValue && request.TaskId.HasValue || !scope.KeyId.HasValue && request.UploadGroup.HasValue)
             throw new AdmissionException(422, "Supply the model definition and inputs. Only the desktop can set a task ID.");
-        scope.RequestHash = RequestIdentity.Hash(request with
+        var normalized = request with
         {
             Run = ReplayBody(request.Run),
             Definition = request.Definition with { MaxCostUsd = NormalizeMaximum(request.Definition.MaxCostUsd) }
-        });
+        };
+        scope.RequestHash = scope.Personal
+            ? RequestIdentity.Hash(new { request = normalized, scope.Personal })
+            : RequestIdentity.Hash(normalized);
         scope.ReplayKey = RequestIdentity.Key(owner, scope.KeyId, "direct", Guid.Empty, replayKey ?? request.TaskId?.ToString("N"));
         if (!quote && await templates.ReplayAsync(owner, ct) is { } ticket) return new RunDecision(new StartedRun(ticket.TaskId, ticket, true));
         var source = request.Definition;

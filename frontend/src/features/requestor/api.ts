@@ -1,5 +1,6 @@
 import { apiRequest } from "../../shared/utils/apiClient";
-import type { Quote } from "../access/contracts";
+import type { ModelRequest, Quote } from "../access/contracts";
+import { runBase, type RunTarget } from "./runTarget";
 import type { Source } from "./requestDraft";
 import type {
   RequestorTaskDto,
@@ -42,9 +43,9 @@ export interface GenerateTaskUploadUrlResponse {
   expiresAtUtc: string;
 }
 
-export const generateTaskUploadUrl = (payload: GenerateTaskUploadUrlRequest, signal?: AbortSignal) =>
+export const generateTaskUploadUrl = (target: RunTarget, payload: GenerateTaskUploadUrlRequest, signal: AbortSignal) =>
   apiRequest<GenerateTaskUploadUrlResponse, GenerateTaskUploadUrlRequest>(
-    "/api/tasks/upload-url",
+    `${runBase[target]}/tasks/upload-url`,
     {
       method: "POST",
       body: payload,
@@ -102,25 +103,33 @@ interface TrainingQuoteRequest {
   maxTrainingSteps: number;
 }
 
-export const quoteTraining = (payload: TrainingQuoteRequest, signal: AbortSignal) =>
-  apiRequest<Quote, TrainingQuoteRequest>("/api/tasks/training/quote", { method: "POST", body: payload, signal });
+export const quoteModel = (target: RunTarget, body: ModelRequest, signal: AbortSignal) =>
+  apiRequest<Quote>(`${runBase[target]}/model-runs/quote`, { method: "POST", signal, body });
 
-export const createTask = (payload: CreateTaskRequestBody, signal?: AbortSignal) =>
-  apiRequest<RequestorTaskDto, CreateTaskRequestBody>("/api/tasks/create", {
+export const executeModel = (target: RunTarget, body: ModelRequest, signal: AbortSignal) =>
+  apiRequest<{ taskId: string; status: string }>(`${runBase[target]}/model-runs`, {
+    method: "POST", signal, body, headers: { "Idempotency-Key": body.taskId },
+  });
+
+export const quoteTraining = (target: RunTarget, payload: TrainingQuoteRequest, signal: AbortSignal) =>
+  apiRequest<Quote, TrainingQuoteRequest>(`${runBase[target]}/tasks/training/quote`, { method: "POST", body: payload, signal });
+
+export const createTask = (target: RunTarget, payload: CreateTaskRequestBody, signal: AbortSignal) =>
+  apiRequest<RequestorTaskDto, CreateTaskRequestBody>(`${runBase[target]}/tasks/create`, {
     method: "POST",
     body: payload,
     signal,
   });
 
-export const planLanguage = (payload: LanguageTaskRequest, signal?: AbortSignal) =>
-  apiRequest<LanguagePlan, LanguageTaskRequest>("/api/tasks/language/plan", {
+export const planLanguage = (target: RunTarget, payload: LanguageTaskRequest, signal: AbortSignal) =>
+  apiRequest<LanguagePlan, LanguageTaskRequest>(`${runBase[target]}/tasks/language/plan`, {
     method: "POST",
     body: payload,
     signal,
   });
 
-export const createLanguage = (payload: LanguageTaskRequest, signal?: AbortSignal) =>
-  apiRequest<RequestorTaskDto, LanguageTaskRequest>("/api/tasks/language", {
+export const createLanguage = (target: RunTarget, payload: LanguageTaskRequest, signal: AbortSignal) =>
+  apiRequest<RequestorTaskDto, LanguageTaskRequest>(`${runBase[target]}/tasks/language`, {
     method: "POST",
     body: payload,
     signal,

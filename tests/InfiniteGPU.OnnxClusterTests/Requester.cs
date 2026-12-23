@@ -25,13 +25,17 @@ internal sealed partial class Requester : IDisposable
     };
     private sealed record Upload(string BlobUri, Uri UploadUri);
     private readonly string _token;
+    private readonly string? _outsiderToken;
+    private bool Personal => _outsiderToken != null;
+    private string TaskPath => Personal ? "/api/personal/tasks" : "/api/tasks";
     private readonly HttpClient _http;
     private readonly ArtifactClient _artifacts;
 
-    public Requester(Uri host, int port, string token)
+    public Requester(Uri host, int port, string token, string? outsiderToken = null)
     {
         if (!host.IsLoopback || host.Host != "127.0.0.1") throw new InvalidOperationException("Local HTTP only.");
         _token = token;
+        _outsiderToken = outsiderToken;
         _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
         _artifacts = new ArtifactClient(_http, new ExecutionSettings
         {
@@ -46,10 +50,29 @@ internal sealed partial class Requester : IDisposable
             using var response = await _http.GetAsync(route, ct);
             Check(response.StatusCode == HttpStatusCode.Unauthorized, $"anonymous access was accepted on {route}");
         }
+        if (!Personal) return;
+        foreach (var route in new[] { "tasks/create", "tasks/upload-url", "tasks/training/quote",
+            "tasks/language", "tasks/language/plan", "model-runs", "model-runs/quote" })
+        {
+            using var response = await _http.PostAsJsonAsync("/api/personal/" + route, new { }, ct);
+            Check(response.StatusCode == HttpStatusCode.Unauthorized,
+                $"Anonymous POST to /api/personal/{route} returned {(int)response.StatusCode}, expected 401.");
+        }
     }
 
     private async Task VerifyProviderDashboardAsync(string user, string token, HashSet<Guid> completed, CancellationToken ct)
     {
+        if (Personal)
+        {
+            var mine = await ApiAsync<ProviderDevicesPage>("/api/subtasks/devices", null, ct);
+            var own = await ApiAsync<ProviderHistoryItem[]>("/api/subtasks/history?personal=true&take=100", null, ct);
+            var network = await ApiAsync<ProviderHistoryItem[]>("/api/subtasks/history?personal=false&take=100", null, ct);
+            Check(mine.Items.Count == 3 && mine.Items.All(d => !d.Connected && d.PersonalOnly) &&
+                mine.Items.Sum(d => d.CompletedLast24Hours) == completed.Count && network.Length == 0 &&
+                completed.SetEquals(own.Select(item => item.Id)) && own.All(item => item.Personal && item.CostUsd == 0),
+                "private PCs, history scope or earnings differ from their leases");
+            return;
+        }
         var page = await ApiAsync<ProviderDevicesPage>($"/api/subtasks/devices?identifier={user}-pc", null, ct, token);
         Check(page.Next == null && page.Items is [{ IsCurrent: true, Connected: true,
             Measurements: { MetricsVersion: 2, CpuCores: 4, MemoryTotalGb: 16, StorageTotalGb: 64 } }],
@@ -77,7 +100,7 @@ internal sealed partial class Requester : IDisposable
     private async Task<string> UploadAsync(Guid taskId, Guid subtaskId, TaskUploadFileType fileType, string inputName,
         string fileExtension, byte[] bytes, CancellationToken ct)
     {
-        var ticket = await ApiAsync<Upload>("/api/tasks/upload-url",
+        var ticket = await ApiAsync<Upload>(TaskPath + "/upload-url",
             new { taskId, subtaskId, fileType, inputName, fileExtension }, ct);
         Check(ArtifactReference.IsFor(ticket.BlobUri, taskId, subtaskId, fileType, inputName, fileExtension) &&
             _artifacts.IsStorage(ticket.UploadUri), "invalid upload ticket");
@@ -122,10 +145,11 @@ internal sealed partial class Requester : IDisposable
         };
         var api = templateApi ? await SubmitTemplateAsync(fixture, modelUrl, partitioning, quote, ct) : null;
         var taskId = api?.TaskId ?? uploadId;
-        var created = api is null
+        if (Personal) quote = await SubmitPersonalAsync(fixture, taskId, modelUrl, partitioning, quote, ct);
+        var created = api is null && !Personal
             ? await SubmitDesktopAsync(fixture, taskId, initialSubtaskId, modelUrl, partitioning, ct)
             : await ApiAsync<TaskDto>($"/api/tasks/{taskId:D}", null, ct);
-        Check(created.Id == taskId && created.SubtasksCount == 1 && created.TemplateId == api?.TemplateId &&
+        Check(created.Personal == Personal && created.Id == taskId && created.SubtasksCount == 1 && created.TemplateId == api?.TemplateId &&
             created.Synthetic == templateApi && created.ViaApi == templateApi, "compiler was not queued for this request");
         Console.WriteLine($"Submitted {fixture.Name}, {fixture.Batches} microbatches, {ModelCase.Stages} requested stages.");
         await VerifyHoldAsync(created, quote, download, ct);
@@ -138,7 +162,7 @@ internal sealed partial class Requester : IDisposable
         }
         if (completed.Status != Status.Completed) await PrintDiagnosticsAsync(db, taskId, ct);
         int expected = 1 + fixture.Batches * ModelCase.Stages;
-        Check(completed.Id == taskId && completed.Status == Status.Completed && completed.SubtasksCount == expected && updates > 0,
+        Check(completed.Personal == Personal && completed.Id == taskId && completed.Status == Status.Completed && completed.SubtasksCount == expected && updates > 0,
             "missing SignalR completions or updates");
         var jobs = await ApiAsync<SubtaskDto[]>($"/api/tasks/{taskId:D}/subtasks?take=100", null, ct);
         Check(jobs.Length == expected && jobs.Select(j => j.Id).Distinct().Count() == expected &&
@@ -156,7 +180,7 @@ internal sealed partial class Requester : IDisposable
         Check(final.Length == fixture.Batches && final.Select(j => j.ExecutionSpec!.Shard!.Index)
             .SequenceEqual(Enumerable.Range(0, fixture.Batches)), "missing or repeated terminal batches");
         var probe = new FrontendProbe(taskId);
-        var formerOwner = workerTokens[leases[final[0].Id].ProviderUserId];
+        var formerOwner = _outsiderToken ?? workerTokens[leases[final[0].Id].ProviderUserId];
         var receipt = await ReceiptAsync(taskId, ct);
         await VerifyDownloadsAsync(fixture, final, formerOwner, probe, ct);
         if (api != null) await VerifyApiResultsAsync(api, final, receipt, ct);
@@ -177,7 +201,7 @@ internal sealed partial class Requester : IDisposable
         }
         var outputs = fixture.Expected.Keys.Select(tensorName =>
             new { tensorName, payloadType = InferencePayloadType.Binary, fileFormat = "npy" }).ToArray();
-        return await ApiAsync<TaskDto>("/api/tasks/create", new
+        return await ApiAsync<TaskDto>(TaskPath + "/create", new
         {
             taskId, initialSubtaskId, name = fixture.Name, type = TaskType.Inference, fillBindingsViaApi = false, modelUrl,
             inference = new { bindings, outputs }, partitioning

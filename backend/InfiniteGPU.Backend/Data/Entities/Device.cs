@@ -26,6 +26,8 @@ public class Device
     public bool SupportsPipelines { get; set; }
     [MaxLength(48)] public string? PipelineRuntime { get; set; }
     [Column(TypeName = "decimal(18,6)")] public decimal MinimumGrossHourly { get; set; }
+    // Connection state. A signed-in PC is personal-only while public sharing is off.
+    public bool PersonalOnly { get; set; }
 
     public bool SupportsLanguage { get; set; }
     public long LanguageMemoryBytes { get; set; }

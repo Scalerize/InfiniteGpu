@@ -274,6 +274,11 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<double?>("NetworkMbps")
                         .HasColumnType("float");
 
+                    b.Property<bool>("PersonalOnly")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("PipelineRuntime")
                         .HasMaxLength(48)
                         .HasColumnType("nvarchar(48)");
@@ -1022,6 +1027,11 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
 
+                    b.Property<bool>("Personal")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("PricingJson")
                         .HasColumnType("nvarchar(max)");
 
@@ -1126,7 +1136,10 @@ namespace InfiniteGPU.Backend.Migrations
 
                     SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id"), new[] { "Status", "BillingKeyId" });
 
-                    b.ToTable("Tasks");
+                    b.ToTable("Tasks", t =>
+                        {
+                            t.HasCheckConstraint("CK_Tasks_Personal", "[Personal] = 0 OR ([PricingJson] IS NOT NULL AND [EstimatedCost] = 0 AND ([ChargedUsd] IS NULL OR [ChargedUsd] = 0) AND [BillingKeyId] IS NULL AND [FillBindingsViaApi] = 0)");
+                        });
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.TaskItem", b =>
@@ -1311,7 +1324,7 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("SessionId", "Name")
                         .IsUnique();
 
-                    b.ToTable("AcquisitionEvent");
+                    b.ToTable("AcquisitionEvent", (string)null);
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", b =>
@@ -1356,7 +1369,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsUnique()
                         .HasFilter("[UserId] IS NOT NULL");
 
-                    b.ToTable("AcquisitionSession");
+                    b.ToTable("AcquisitionSession", (string)null);
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionTouchpoint", b =>
@@ -1394,7 +1407,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("SessionId", "ArrivedUtc");
 
-                    b.ToTable("AcquisitionTouchpoint");
+                    b.ToTable("AcquisitionTouchpoint", (string)null);
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>

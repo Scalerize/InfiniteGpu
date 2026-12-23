@@ -25,7 +25,7 @@ internal static class ProviderListings
     internal static readonly Func<Subtask, SubtaskDto> Summary = PublicFields.Compile();
 
     internal sealed record DeviceRow(Guid Id, string? DisplayName, bool IsCurrent, bool Connected,
-        bool Busy, DateTime? LastSeenAtUtc, int CompletedLast24Hours, string? Capabilities);
+        bool Busy, DateTime? LastSeenAtUtc, int CompletedLast24Hours, string? Capabilities, bool PersonalOnly);
 
     internal static readonly Func<AppDbContext, string, string?, Guid?, int, DateTime, DateTime, IAsyncEnumerable<DeviceRow>> Devices =
         EF.CompileAsyncQuery((AppDbContext db, string owner, string? identifier, Guid? after, int take,
@@ -41,7 +41,7 @@ internal static class ProviderListings
                     d.LastSeenAtUtc,
                     d.Subtasks.Count(s => s.AssignedProviderId == owner && s.Status == SubtaskStatus.Completed &&
                         s.CompletedAt >= day && s.CompletedAt <= now),
-                    d.HardwareCapabilitiesJson)));
+                    d.HardwareCapabilitiesJson, d.PersonalOnly)));
 
     // Same ownership and replacement rules as the legacy per-device endpoint, before paging.
     internal static readonly Func<AppDbContext, string, Guid?, bool?, DateTime?, Guid, int, IAsyncEnumerable<ProviderHistoryItem>> History =
@@ -67,7 +67,7 @@ internal static class ProviderListings
     internal static readonly Func<AppDbContext, string, DateTime?, Guid, int, IAsyncEnumerable<SubtaskDto>> Available =
         EF.CompileAsyncQuery((AppDbContext db, string providerId, DateTime? after, Guid cursor, int take) =>
             db.Subtasks.AsNoTracking()
-                .Where(s => s.Status == SubtaskStatus.Pending && s.Task.UserId != providerId &&
+                .Where(s => s.Status == SubtaskStatus.Pending && !s.Task.Personal && s.Task.UserId != providerId &&
                     s.Task.Status != TaskState.Completed && s.Task.Status != TaskState.Failed &&
                     s.Task.User.IsActive && s.Task.User.Balance > 0 &&
                     db.Users.Any(u => u.Id == providerId && u.IsActive) &&

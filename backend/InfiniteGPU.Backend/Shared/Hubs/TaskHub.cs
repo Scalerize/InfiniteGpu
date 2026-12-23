@@ -68,6 +68,14 @@ public sealed class TaskHub(
         finally { await base.OnDisconnectedAsync(exception); }
     }
 
+    // An older server must reject this method instead of treating a private PC as a provider.
+    public Task JoinPersonalTasks(HardwareCapabilitiesDto? capabilities)
+    {
+        // Pausing public sharing can reuse the existing connection and its personal lease.
+        var current = capabilities ?? Worker.Capabilities ?? throw new HubException("A hardware profile is required.");
+        return JoinAvailableTasks(string.Empty, "Personal", current with { PersonalOnly = true });
+    }
+
     public async Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null)
     {
         var provider = UserId;
@@ -87,7 +95,10 @@ public sealed class TaskHub(
         }
 
         // A browser can subscribe to redacted availability events. It does not become an execution target.
-        await Groups.AddToGroupAsync(Context.ConnectionId, ProvidersGroupName, Context.ConnectionAborted);
+        if (hardwareCapabilities?.PersonalOnly == true)
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, ProvidersGroupName, Context.ConnectionAborted);
+        else
+            await Groups.AddToGroupAsync(Context.ConnectionId, ProvidersGroupName, Context.ConnectionAborted);
         await Groups.AddToGroupAsync(Context.ConnectionId, ProviderGroupName(provider), Context.ConnectionAborted);
     }
 
@@ -178,16 +189,16 @@ public sealed class TaskHub(
         return Task.CompletedTask;
     }
 
-    public static int GetConnectedNodesCount() => LiveWorkers.Count;
-    public static int GetConnectedProvidersCount() => LiveWorkers.Providers;
+    public static int GetConnectedNodesCount() => LiveWorkers.PublicCount;
+    public static int GetConnectedProvidersCount() => LiveWorkers.PublicProviders;
     public static (int TotalDevices, int TotalProviders, int TotalConnections) GetConnectionStats() =>
-        (LiveWorkers.Count, LiveWorkers.Providers, LiveWorkers.Count);
+        (LiveWorkers.PublicCount, LiveWorkers.PublicProviders, LiveWorkers.PublicCount);
 
     public static SubtaskDto CreateAvailabilityDto(Subtask subtask) => ProviderListings.Summary(subtask);
 
     public static TaskDto BuildTaskDto(Data.Entities.Task task, int? subtaskCount = null) => new()
     {
-        Id = task.Id, Name = task.Name, Type = task.Type, Status = task.Status,
+        Id = task.Id, Name = task.Name, Type = task.Type, Status = task.Status, Personal = task.Personal,
         EstimatedCost = task.EstimatedCost, FillBindingsViaApi = task.FillBindingsViaApi,
         CreatedAt = task.CreatedAt, SubtasksCount = subtaskCount ?? task.Subtasks.Count
     };

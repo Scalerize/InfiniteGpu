@@ -6,6 +6,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using InfiniteGPU.Contracts;
+using Microsoft.AspNetCore.SignalR.Client;
+using TypedSignalR.Client;
 
 namespace InfiniteGPU.Desktop.Services;
 
@@ -49,12 +52,12 @@ public sealed partial class BackgroundWorkService
             _preferencesFile = new SharingPreferencesFile(root, _httpClient.BaseAddress!.AbsoluteUri, account.Account, device);
             var saved = _preferencesFile.Read();
             _preferences = saved;
-            if (saved.Enabled) BeginSharing(saved);
+            BeginWork(saved);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or UnauthorizedAccessException
             or OperationCanceledException or InvalidOperationException)
         {
-            // Missing authentication or an unreadable consent must never start the worker.
+            // Only a verified account can start a worker.
             _telemetryService.TrackException(new InvalidOperationException(ex.GetType().Name),
                 new System.Collections.Generic.Dictionary<string, string> { ["context"] = "Restoring provider settings" });
         }
@@ -84,26 +87,47 @@ public sealed partial class BackgroundWorkService
             if (_authToken == null || state.Generation != generation || _preferencesFile == null) return;
             if (preference.Enabled && !SharingCapacityNow().Ready)
                 throw new InvalidOperationException("Free up memory and storage before sharing.");
-            if (state.Enabled)
-            {
-                if (preference.Enabled && Volatile.Read(ref _executing) != 0)
-                    throw new InvalidOperationException("Wait for this job to finish or pause sharing before changing limits.");
-                _sharing.Pause();
-                await StopWorkersAsync().ConfigureAwait(false);
-            }
-            // Explicit preferences from the app survive sign-out and process exit.
+            if (preference.Enabled && Volatile.Read(ref _executing) != 0)
+                throw new InvalidOperationException("Wait for this job to finish before changing limits.");
+
             _preferencesFile.Write(preference);
+            _sharing.Pause();
+            if (!preference.Enabled && Volatile.Read(ref _executing) == PersonalJob)
+            {
+                _preferences = preference;
+                if (await KeepPersonalLeaseAsync().ConfigureAwait(false)) return;
+            }
+            await StopWorkersAsync().ConfigureAwait(false);
             _preferences = preference;
-            if (preference.Enabled) BeginSharing(preference);
-            else _sharing.Pause();
+            BeginWork(preference);
         }
         finally { _transition.Release(); }
     }
 
-    private void BeginSharing(SharingPreferences saved)
+    private async Task<bool> KeepPersonalLeaseAsync()
+    {
+        HubConnection? connection;
+        lock (_syncRoot) connection = _hubConnection;
+        if (connection?.State != HubConnectionState.Connected) return false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            await connection.CreateHubProxy<ITaskHub>(timeout.Token).JoinPersonalTasks(null).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or
+            IOException or Microsoft.AspNetCore.SignalR.HubException or HttpRequestException)
+        {
+            // Reconnect as a personal worker if the current session could not be updated.
+            return false;
+        }
+    }
+
+    private void BeginWork(SharingPreferences saved)
     {
         var ready = TryApplySharingLimits(saved);
-        if (_sharing.Enable(SharingStatus.Generation, saved.Direct)) StartWorkers(waitForCapacity: !ready);
+        if (saved.Enabled && !_sharing.Enable(SharingStatus.Generation, saved.Direct)) return;
+        StartWorkers(waitForCapacity: !ready);
     }
 
     private bool TryApplySharingLimits(SharingPreferences saved)
