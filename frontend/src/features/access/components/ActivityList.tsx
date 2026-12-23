@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { Activity as ActivityIcon, ArrowUpRight, RefreshCw } from "lucide-react";
+import { EmptyState } from "../../../shared/components/EmptyState";
+import { ListPanel } from "../../../shared/components/ListPanel";
 import { PageActions } from "../../../shared/components/PageActions";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
@@ -12,7 +14,7 @@ import { SubtasksDialog } from "../../requestor/components/SubtasksDialog";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { hintStyle, labelStyle, textButton } from "../../requestor/components/request/formStyles";
 import type { Activity } from "../contracts";
-import { card, keyLabel, money, panel, rowHeading, shortDate } from "../presentation";
+import { card, keyLabel, money, rowHeading, shortDate } from "../presentation";
 import { useActivity, useApiKeys, useTemplates } from "../queries";
 
 function RunDialog({ run, onDismiss }: { run: Activity; onDismiss: () => void }) {
@@ -70,10 +72,12 @@ export function ActivityList() {
         <PageActions query={keys} label="keys"/>
       </div>
     </div>
-    <div className={panel}>
+    <ListPanel busy={runs.isLoading}>
       {runs.isLoading && <LoadingText className={card}>Loading activity…</LoadingText>}
       {runs.isError && !runs.data && <Message variant="danger">Couldn’t load API activity.</Message>}
-      {runs.data?.length === 0 && <p className={`py-14 text-center ${hintStyle}`}>No API runs match this view.</p>}
+      {runs.data?.length === 0 && <EmptyState icon={ActivityIcon}
+        title={template || key ? "No API runs match this view" : "No API runs yet"}
+        description={template || key ? "Choose another key or template to see more runs." : "Your first API call will appear here with its status and cost."} />}
       {runs.data?.map(run => <article key={run.taskId} className={`flex flex-wrap items-center justify-between gap-3 ${card}`}>
         <div className="min-w-0 space-y-1">
           <button type="button" className={`inline-flex max-w-full items-center gap-2 text-left hover:underline ${rowHeading}`}
@@ -93,7 +97,7 @@ export function ActivityList() {
         </div>
       </article>)}
       <PageActions query={runs} label="runs"/>
-    </div>
+    </ListPanel>
     {selected && <RunDialog run={selected} onDismiss={() => select(undefined)}/>}
   </section>;
 }

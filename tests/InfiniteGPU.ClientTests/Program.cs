@@ -27,6 +27,22 @@ var hardware = new HardwareMetricsService(http, settings, transfers);
 using var control = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await CacheChecks.VerifyAsync(control.Token);
 var first = await hardware.CollectAsync(control.Token);
+var display = first.Measurements(true);
+var cpuOnly = first.Measurements(false);
+if (display.MetricsVersion != 2 || display.Timestamp == null || display.CalibratedAt != first.CalibratedAt ||
+    display.CpuCores != first.Cpu.Cores || display.CpuFrequencyGhz != first.Cpu.FrequencyGhz ||
+    display.CpuGflops != first.Cpu.Gflops || display.GpuName != first.Gpu.Name || display.GpuVendor != first.Gpu.Vendor ||
+    display.VideoMemoryAvailable != first.Gpu.AvailableGb || display.VideoMemoryBudgetGb != first.Gpu.BudgetGb ||
+    display.GpuGflops != first.Gpu.Gflops || display.NpuProvider != first.Npu?.Provider ||
+    display.NpuName != first.Npu?.Name || display.NpuGflops != first.Npu?.Gflops ||
+    display.MemoryAvailableGb != first.Memory.AvailableGb || display.MemoryTotalGb != first.Memory.TotalGb ||
+    display.StorageFreeGb != first.Storage.FreeGb || display.StorageTotalGb != first.Storage.TotalGb ||
+    display.NetworkLatencyMs != first.Network.LatencyMs || display.NetworkDownlinkMbps != first.Network.DownlinkMbps ||
+    display.NetworkUplinkMbps != first.Network.UplinkMbps || cpuOnly.GpuName != null || cpuOnly.GpuVendor != null ||
+    cpuOnly.GpuGflops != null || cpuOnly.VideoMemoryBudgetGb != null || cpuOnly.VideoMemoryAvailable != null ||
+    cpuOnly.NpuProvider != null || cpuOnly.NpuName != null || cpuOnly.NpuGflops != null)
+    throw new Exception("Invalid dashboard snapshot.");
+Console.WriteLine("PASS dashboard hardware readings and accelerator opt-out.");
 Console.WriteLine($"PASS system CPU {first.Cpu.Cores}, {first.Cpu.FrequencyGhz:F2} GHz, {first.Cpu.Gflops:F2} GFLOP/s, " +
     $"memory {first.Memory.AvailableGb:F2} / {first.Memory.TotalGb:F2} GiB.");
 Console.WriteLine($"GPU {first.Gpu.Name}, FP32 {first.Gpu.Gflops:F2} GFLOP/s, budget {first.Gpu.AvailableGb:F2} / {first.Gpu.BudgetGb:F2} GiB.");

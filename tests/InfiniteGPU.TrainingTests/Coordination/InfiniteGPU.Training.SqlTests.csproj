@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
     <Compile Include="..\..\..\backend\InfiniteGPU.Backend\GlobalUsings.cs" Link="GlobalUsings.cs" />
     <Compile Include="..\..\..\backend\InfiniteGPU.Backend\Data\**\*.cs" Link="Data\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\backend\InfiniteGPU.Backend\Features\Acquisition\AcquisitionSession.cs" Link="Acquisition\AcquisitionSession.cs" />
     <Compile Include="..\..\..\backend\InfiniteGPU.Backend\Features\Training\**\*.cs" Link="Training\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\..\backend\InfiniteGPU.Backend\Features\Subtasks\SubtaskMapping.cs" Link="SubtaskMapping.cs" />
     <Compile Include="..\..\..\backend\InfiniteGPU.Backend\Shared\Services\DistributedTrainingService.cs" Link="DistributedTrainingService.cs" />

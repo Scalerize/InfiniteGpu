@@ -797,7 +797,8 @@ async function run(suffix, width, height) {
     const click = "gclid=Ad_01&campaignid=987&creative=123&variant=providers&email=private";
     await checkLegalPages();
     await page.goto(origin + "/providers.html?" + click);
-    await page.getByText(/^Test mode only/).waitFor();
+    await page.getByText(/^Earn test credits when/).waitFor();
+    assert.doesNotMatch(await page.locator("#earnings").innerText(), /electricity costs|no cash value/i);
     assert.equal(await banner.isVisible(), true);
     assert.match(await banner.innerText(), /link ad clicks to app signups and activity/);
     assert.equal((await accept.boundingBox()).width, (await decline.boundingBox()).width);
@@ -939,7 +940,8 @@ async function run(suffix, width, height) {
   assert.equal(await page.locator("#input-price").textContent(), "$0.04275");
   assert.equal(await page.locator("#output-price").textContent(), "$0.25425");
   assert.equal(await page.locator("#cpu-price").textContent(), "$0.08375");
-  assert.match(await page.locator("#payout-status").textContent(), /no cash value/);
+  assert.match(await page.locator("#providers-title").textContent(), /Earn credits/);
+  assert.doesNotMatch(await page.locator("#providers").innerText(), /sharing resumes|no cash value|test mode/i);
   assert.equal(await page.locator("#gpu-price").textContent(), "$0.175");
   assert.equal(await page.locator("#day-count").textContent(), await page.evaluate(() => (1264).toLocaleString()));
   const download = page.locator('#download a[href$=".msi"]');
@@ -948,7 +950,7 @@ async function run(suffix, width, height) {
     "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi");
   assert.equal(await download.getAttribute("itemprop"), "downloadUrl");
   assert.equal(await page.locator('#download [itemprop="softwareVersion"]').textContent(), version);
-  assert.doesNotMatch(await page.locator("#download").textContent(), /webview/i);
+  assert.doesNotMatch(await page.locator("#download").textContent(), /webview|Visual C\+\+/i);
   assert.match(await page.locator("#pricing").innerText(), /lower-end PC.*less billable memory/i);
   const privacy = await page.locator("#faq-privacy").textContent();
   assert.match(privacy, /Advanced privacy controls.*AppContainers/s);

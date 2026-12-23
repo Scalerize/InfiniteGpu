@@ -27,6 +27,9 @@ namespace InfiniteGPU.Desktop
 {
     public sealed partial class MainWindow : Window
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         // P/Invoke for setting minimum window size
         [DllImport("user32.dll")]
         private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
@@ -731,7 +734,6 @@ namespace InfiniteGPU.Desktop
 
         private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
         {
-            // A second launch can show the window directly through Win32 during startup.
             if (args.DidVisibilityChange && sender.IsVisible) CancelTrayClose();
         }
 
@@ -742,30 +744,25 @@ namespace InfiniteGPU.Desktop
             pending?.Cancel();
         }
 
-        public void RestoreFromTray()
+        internal void BringToFront()
         {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_isShuttingDown) return;
-                CancelTrayClose();
-                _appWindow?.Show();
-                Activate();
-            });
+            if (_isShuttingDown) return;
+            CancelTrayClose();
+            _appWindow?.Show();
+            if (_appWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                presenter.Restore();
+            Activate();
+            SetForegroundWindow(WindowNative.GetWindowHandle(this));
         }
 
-        public void NavigateTo(Uri uri)
+        internal void NavigateTo(Uri uri)
         {
             if (!_isShuttingDown && BridgeOrigin.ResetDestination(uri, Constants.Constants.FrontendUri) is { } targetUri)
             {
                 // If the WebView bridge is ready, navigate immediately
                 if (_bridgeReady && AppWebView?.CoreWebView2 != null)
                 {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        AppWebView.Source = targetUri;
-                        _appWindow?.Show();
-                        Activate();
-                    });
+                    AppWebView.Source = targetUri;
                 }
                 else
                 {
@@ -789,6 +786,10 @@ namespace InfiniteGPU.Desktop
 
         private void ConfigureTrayMenu()
         {
+            var openCommand = new XamlUICommand();
+            openCommand.ExecuteRequested += (_, _) => DispatcherQueue.TryEnqueue(BringToFront);
+            AppTrayIcon.DoubleClickCommand = openCommand;
+
             if (!App.Current.Resources.TryGetValue("TrayMenu", out var menuResource) || menuResource is not MenuFlyout trayMenu)
             {
                 return;
@@ -799,8 +800,7 @@ namespace InfiniteGPU.Desktop
                 switch (menuItem)
                 {
                     case MenuFlyoutItem { Tag: "TrayMenuOpen" } openItem:
-                        openItem.Click -= OnTrayIconOpenClick;
-                        openItem.Click += OnTrayIconOpenClick;
+                        openItem.Command = openCommand;
                         break;
                     case MenuFlyoutItem { Tag: "TrayMenuQuit" } quitItem:
                         quitItem.Click -= OnTrayIconQuitClick;
@@ -824,11 +824,6 @@ namespace InfiniteGPU.Desktop
 
             AppTrayIcon.Dispose();
             AppTrayIcon = null;
-        }
-
-        private void OnTrayIconOpenClick(object sender, RoutedEventArgs e)
-        {
-            RestoreFromTray();
         }
 
         private async void OnTrayIconQuitClick(object sender, RoutedEventArgs e) => await PrepareForShutdownAsync();

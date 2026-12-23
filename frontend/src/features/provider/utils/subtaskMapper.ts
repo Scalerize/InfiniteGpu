@@ -93,6 +93,11 @@ export const mapHubSubtaskToProviderSubtask = (input: unknown): ProviderSubtaskD
   return {
     id,
     taskId,
+    deviceId: toStringValue(record.deviceId ?? record.DeviceId),
+    personal: (record.personal ?? record.Personal) === true,
+    startedAtUtc: toStringValue(record.startedAtUtc ?? record.StartedAtUtc),
+    completedAtUtc: toStringValue(record.completedAtUtc ?? record.CompletedAtUtc),
+    failedAtUtc: toStringValue(record.failedAtUtc ?? record.FailedAtUtc),
     taskType,
     status,
     progress,

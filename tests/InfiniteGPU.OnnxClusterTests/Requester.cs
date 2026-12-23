@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
+using InfiniteGPU.Backend.Features.Subtasks.Queries;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
@@ -40,8 +41,25 @@ internal sealed partial class Requester : IDisposable
 
     public async Task VerifyAnonymousDeniedAsync(CancellationToken ct)
     {
-        using var response = await _http.GetAsync("/api/tasks/my-tasks", ct);
-        Check(response.StatusCode == HttpStatusCode.Unauthorized, "anonymous access was accepted");
+        foreach (var route in new[] { "/api/tasks/my-tasks", "/api/subtasks/devices", "/api/subtasks/history" })
+        {
+            using var response = await _http.GetAsync(route, ct);
+            Check(response.StatusCode == HttpStatusCode.Unauthorized, $"anonymous access was accepted on {route}");
+        }
+    }
+
+    private async Task VerifyProviderDashboardAsync(string user, string token, HashSet<Guid> completed, CancellationToken ct)
+    {
+        var page = await ApiAsync<ProviderDevicesPage>($"/api/subtasks/devices?identifier={user}-pc", null, ct, token);
+        Check(page.Next == null && page.Items is [{ IsCurrent: true, Connected: true,
+            Measurements: { MetricsVersion: 2, CpuCores: 4, MemoryTotalGb: 16, StorageTotalGb: 64 } }],
+            "the provider did not see its own PC and hardware measurements");
+        var device = page.Items.Single();
+        var history = await ApiAsync<ProviderHistoryItem[]>("/api/subtasks/history?take=100", null, ct, token);
+        Check(device.CompletedLast24Hours == completed.Count && history.Length == completed.Count &&
+            completed.SetEquals(history.Select(item => item.Id)) &&
+            history.All(item => item.DeviceId == device.Id && !item.Personal && item.Status == SubtaskStatus.Completed),
+            "the provider dashboard or history differed from its completed leases");
     }
 
     private async Task<T> ApiAsync<T>(string reference, object? body, CancellationToken ct, string? token = null,
@@ -127,6 +145,12 @@ internal sealed partial class Requester : IDisposable
             jobs.All(j => j.Status == SubtaskStatus.Completed && j.AssignedProviderId == null && j.DeviceId == null),
             "requester job list was incomplete or contained private identities");
         var leases = await VerifyAssignmentsAsync(db, taskId, workerTokens.Keys.ToArray(), fixture, jobs, ct);
+        foreach (var (user, token) in workerTokens)
+        {
+            var completedIds = leases.Where(pair => pair.Value.ProviderUserId == user).Select(pair => pair.Key).ToHashSet();
+            await VerifyProviderDashboardAsync(user, token, completedIds, ct);
+        }
+        Console.WriteLine("PASS provider measurements, 24-hour totals and per-account history for three PCs.");
         var final = jobs.Where(j => j.ExecutionSpec?.Partition?.IsTerminal == true)
             .OrderBy(j => j.ExecutionSpec!.Shard!.Index).ToArray();
         Check(final.Length == fixture.Batches && final.Select(j => j.ExecutionSpec!.Shard!.Index)

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pause, Play, SlidersHorizontal } from "lucide-react";
+import { Pause, Play } from "lucide-react";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import { primaryButton, secondaryButton } from "../../requestor/components/request/formStyles";
@@ -37,10 +37,8 @@ export function SharingControls({ sharing, dashboard = false }: Props) {
         {enabled ? <Pause size={15} /> : <Play size={15} />}
         {!status.configured ? "Reconnecting…" : change.isPending ? "Please wait…" : enabled ? "Pause sharing" : "Share this PC"}
       </button>
-      <button type="button" disabled={busy} onClick={() => open("edit")} title="Edit sharing limits" aria-label="Edit sharing limits"
-        className={dashboard ? "rounded-lg border border-white/40 p-2.5 text-white hover:bg-white/10" : secondaryButton}>
-        {dashboard ? <SlidersHorizontal size={16} /> : "Edit limits"}
-      </button>
+      {!dashboard && <button type="button" disabled={busy} onClick={() => open("edit")}
+        aria-label="Edit sharing limits" className={secondaryButton}>Edit limits</button>}
     </div>
     {!dialog && change.isError && <Message variant="danger" compact>Could not change sharing. Check your Windows app.</Message>}
     {dialog && <SharingDialog status={status} edit={dialog === "edit"} saving={change.isPending} failed={change.isError}

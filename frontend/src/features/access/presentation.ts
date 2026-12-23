@@ -6,7 +6,6 @@ export function fieldDescription(field: ModelField) {
     field.format, field.maxBytes && `up to ${formatBytes(field.maxBytes)}`].filter(Boolean).join(" · ");
 }
 
-export const panel = "min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200";
 export const card = "min-w-0 border-b border-slate-100 p-4 last:border-b-0 sm:p-5 dark:border-slate-800";
 export const rowHeading = "font-semibold text-slate-900 [overflow-wrap:anywhere] dark:text-slate-100";
 export const iconAction = "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 focus-visible:outline-indigo-500 dark:text-slate-200 dark:hover:bg-slate-800";

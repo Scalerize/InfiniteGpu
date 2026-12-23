@@ -1,0 +1,26 @@
+import { useQuery } from "@tanstack/react-query";
+import { useAuthStore } from "../../auth/stores/authStore";
+import { fetchProviderDevices } from "../api";
+import { useDeviceIdentifierQuery } from "./useDeviceIdentifierQuery";
+import type { ProviderDevice } from "../types";
+
+export const providerDevicesKey = ["provider", "devices"] as const;
+
+export function useProviderDevices() {
+  const owner = useAuthStore(state => state.user?.id);
+  const identifier = useDeviceIdentifierQuery();
+  const devices = useQuery({
+    queryKey: [...providerDevicesKey, owner, identifier.data],
+    queryFn: ({ signal }) => fetchProviderDevices(identifier.data ?? null, signal),
+    enabled: !!owner && !identifier.isPending,
+    staleTime: 10_000,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  });
+  const local = devices.data?.find(device => device.isCurrent);
+  return { devices, local, identified: !!identifier.data };
+}
+
+export function deviceName(device?: ProviderDevice) {
+  return device?.displayName?.trim() || (device?.id ? "PC " + device.id.slice(0, 6).toUpperCase() : "This PC");
+}

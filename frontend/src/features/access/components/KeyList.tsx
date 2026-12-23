@@ -2,12 +2,14 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Activity, KeyRound, Plus, RefreshCw, ShieldOff } from "lucide-react";
 import { PageActions } from "../../../shared/components/PageActions";
+import { EmptyState } from "../../../shared/components/EmptyState";
+import { ListPanel } from "../../../shared/components/ListPanel";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import { hintStyle, primaryButton, textButton } from "../../requestor/components/request/formStyles";
 import type { KeyInfo } from "../contracts";
 import { useApiKeys } from "../queries";
-import { actions, canUse, card, keyState, iconAction, money, panel, rowHeading, shortDate } from "../presentation";
+import { actions, canUse, card, keyState, iconAction, money, rowHeading, shortDate } from "../presentation";
 import { KeyDialog, RevokeDialog } from "./KeyDialog";
 
 type Operation = { type: "create"; previous?: KeyInfo } | { type: "revoke"; item: KeyInfo; replacement?: KeyInfo };
@@ -26,14 +28,11 @@ export function KeyList() {
         <Plus size={16}/> Create API key
       </button>
     </div>
-    <div className={panel}>
+    <ListPanel busy={keys.isLoading}>
       {keys.isLoading && <LoadingText className={card}>Loading keys…</LoadingText>}
       {keys.isError && !keys.data && <Message variant="danger">Unable to load API keys.</Message>}
-      {keys.data?.length === 0 && <div className="flex flex-col items-center gap-3 px-5 py-14 text-center">
-        <KeyRound size={25} className="text-indigo-500" />
-        <h3 className={rowHeading}>Connect your first integration</h3>
-        <p className={`max-w-sm ${hintStyle}`}>A key can run one or more published templates. Give it direct access to call models without a template.</p>
-      </div>}
+      {keys.data?.length === 0 && <EmptyState icon={KeyRound} title="Connect your first integration"
+        description="A key can run one or more published templates. Give it direct access to call models without a template." />}
       {keys.data?.map(item => {
         const previous = item.rotatedFromId && byId.get(item.rotatedFromId);
         const active = canUse(item);
@@ -69,7 +68,7 @@ export function KeyList() {
         </article>;
       })}
       <PageActions query={keys} label="keys" />
-    </div>
+    </ListPanel>
     {dialog?.type === "create" && <KeyDialog previous={dialog.previous} onDismiss={() => open(undefined)} />}
     {dialog?.type === "revoke" && <RevokeDialog item={dialog.item} replacement={dialog.replacement} onDismiss={() => open(undefined)} />}
   </section>;

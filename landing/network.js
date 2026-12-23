@@ -22,21 +22,16 @@ async function readRates() {
       !prices.every(([, value]) => /^\d+(\.\d{1,12})?$/.test(value) && Number.isFinite(+value) && +value > 0)) return;
     const pitch = document.getElementById("provider-pitch");
     if (pitch) {
-      if (rates.payoutMode === "live") pitch.textContent = "Earn money when your PC completes AI tasks. Work and earnings vary.";
-      if (rates.payoutMode === "test") pitch.textContent = "Test mode only. Credits have no cash value.";
+      if (rates.payoutMode === "live") pitch.textContent = "Earn money when your PC completes AI tasks.";
+      if (rates.payoutMode === "test") pitch.textContent = "Earn test credits when your PC completes AI tasks.";
       return;
     }
     const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 12 });
     for (const [id, value] of prices) document.getElementById(id).textContent = usd.format(+value);
     document.getElementById("rates-status").textContent =
       "USD · Reference workloads · Rate card " + rates.version + ". Check the quote for your model.";
-    if (!document.getElementById("payout-status")) return;
-    if (rates.payoutMode === "test")
-      document.getElementById("payout-status").textContent = "Payments are in test mode. Test credits have no cash value.";
-    if (rates.payoutMode === "live") {
-      document.getElementById("providers-title").textContent = "Earn money by sharing your PC.";
-      document.getElementById("payout-status").textContent = "Withdraw eligible earnings from your wallet.";
-    }
+    const title = document.getElementById("providers-title");
+    if (title && rates.payoutMode === "live") title.textContent = "Earn money by sharing your PC.";
   } catch {
     // Unavailable rates must never be shown as free or replaced with stale amounts.
   }

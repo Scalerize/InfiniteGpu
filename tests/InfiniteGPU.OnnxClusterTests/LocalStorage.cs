@@ -69,6 +69,16 @@ internal sealed class LocalStorage : IAsyncDisposable
             if (!_process.HasExited) _process.Kill(entireProcessTree: true);
             await _process.WaitForExitAsync();
         }
-        if (!_scratch.EnumerateFileSystemInfos().Any()) _scratch.Delete();
+        if (_scratch.EnumerateFileSystemInfos().Any()) return;
+        // Windows may briefly hold the working directory after the emulator exits.
+        const int sharingViolation = unchecked((int)0x80070020);
+        for (var attempt = 0; ; attempt++)
+        {
+            try { _scratch.Delete(); return; }
+            catch (IOException ex) when (ex.HResult == sharingViolation && attempt < 5)
+            {
+                await Task.Delay(100 << attempt);
+            }
+        }
     }
 }

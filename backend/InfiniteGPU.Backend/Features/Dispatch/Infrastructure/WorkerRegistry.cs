@@ -8,7 +8,10 @@ using Task = System.Threading.Tasks.Task;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
-public sealed record WorkerConnection(Guid Id, string ProviderId, string ConnectionId, DateTime RegisteredAtUtc = default);
+public sealed record WorkerConnection(Guid Id, string ProviderId, string ConnectionId, DateTime RegisteredAtUtc = default)
+{
+    internal HardwareCapabilitiesDto? Capabilities { get; init; }
+}
 
 /// <summary>Device ownership comes from the signed-in user and native connection, never from a hub argument.</summary>
 public sealed class WorkerRegistry(
@@ -46,28 +49,44 @@ public sealed class WorkerRegistry(
             capabilities.NetworkDownloadMbps > 100000 || capabilities.NetworkUploadMbps > 100000 ||
             capabilities.NetworkLatencyMs > 10000 ||
             capabilities.GpuName?.Length > 256 || capabilities.GpuVendor?.Length > 128 ||
-            capabilities.NpuName?.Length > 256 ||
+            capabilities.NpuName?.Length > 256 || !ValidMeasurements(capabilities.Measurements) ||
             capabilities.MaxConcurrentTasks < 1) return null;
 
         var now = store.Now;
         var worker = Describe(providerId, identifier, connectionId, capabilities, now);
-        try { return await RegisterAsync(worker, ct); }
+        WorkerConnection? joined;
+        try { joined = await RegisterAsync(worker, ct); }
         catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
         {
             // Concurrent first registration. An older request may only observe the winner, never displace it.
-            return await RegisterAsync(worker, ct);
+            joined = await RegisterAsync(worker, ct);
         }
+        return joined is null ? null : joined with { Capabilities = capabilities };
     }
 
     private static bool ValidMetric(double? value) => !value.HasValue || value.Value >= 0 && double.IsFinite(value.Value);
 
+    private static bool ValidMeasurements(DeviceMeasurementsDto? m) => m == null ||
+        m is { MetricsVersion: 2, Timestamp: not null } &&
+        m.GpuName?.Length is not > 256 && m.GpuVendor?.Length is not > 128 &&
+        m.NpuName?.Length is not > 256 && m.NpuProvider?.Length is not > 128 &&
+        ValidMetric(m.CpuFrequencyGhz) && ValidMetric(m.CpuGflops) && ValidMetric(m.GpuGflops) &&
+        ValidMetric(m.VideoMemoryAvailable) && ValidMetric(m.VideoMemoryBudgetGb) && ValidMetric(m.NpuGflops) &&
+        ValidMetric(m.MemoryTotalGb) && ValidMetric(m.MemoryAvailableGb) && ValidMetric(m.NetworkDownlinkMbps) &&
+        ValidMetric(m.NetworkUplinkMbps) && ValidMetric(m.NetworkLatencyMs) &&
+        ValidMetric(m.StorageFreeGb) && ValidMetric(m.StorageTotalGb);
+
     public async Task<bool> UpdateCapacityAsync(WorkerConnection worker, AvailableCapacityDto sample, CancellationToken ct)
     {
-        if (sample.RamBytes < 0 || sample.VideoBytes < 0 || sample.DiskBytes < 0 ||
+        if (sample.RamBytes < 0 || sample.VideoBytes < 0 || sample.DiskBytes < 0 || !ValidMeasurements(sample.Measurements) ||
             !ValidMetric(sample.UploadMbps) || !ValidMetric(sample.DownloadMbps) || !ValidMetric(sample.ApiLatencyMs) ||
             sample.UploadMbps > 100000 || sample.DownloadMbps > 100000 || sample.ApiLatencyMs > 10000)
             return false;
         var link = EffectiveMbps(sample.DownloadMbps, sample.UploadMbps);
+        // Preserve the registered dispatch capabilities without a read before each capacity update.
+        var snapshot = sample.Measurements != null && worker.Capabilities is { } registered
+            ? JsonSerializer.Serialize(registered with { Measurements = sample.Measurements }, JsonSerializerOptions.Web)
+            : null;
         var now = store.Now;
         var changed = await Connected(worker).Where(d => d.Provider.IsActive && sample.RamBytes <= d.TotalRamBytes)
             .ExecuteUpdateAsync(setters => setters
@@ -77,6 +96,7 @@ public sealed class WorkerRegistry(
                 .SetProperty(d => d.AvailableDiskBytes, sample.DiskBytes)
                 .SetProperty(d => d.NetworkMbps, link)
                 .SetProperty(d => d.NetworkLatencyMs, sample.ApiLatencyMs)
+                .SetProperty(d => d.HardwareCapabilitiesJson, d => snapshot ?? d.HardwareCapabilitiesJson)
                 // A report may arrive in the same clock tick as join. Every accepted report must
                 // invalidate a dispatch selection that still relies on the preceding measurement.
                 .SetProperty(d => d.CapabilitiesMeasuredAtUtc, d => d.CapabilitiesMeasuredAtUtc >= now

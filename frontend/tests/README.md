@@ -6,6 +6,7 @@ Use Node.js 22.12 or later and run these commands from `frontend`.
 npm ci
 npm run test:requests
 npm run test:browser
+npm run test:provider
 # Only the Windows update flows
 node tests/requests.browser.mjs --updates
 ```
@@ -15,6 +16,8 @@ The browser suite uses Playwright Chromium, or Microsoft Edge on Windows if Chro
 The unit suite covers upload descriptors, graph inputs and labels, UTF-8 dataset streaming, validation, progress ordering and final artifacts. The browser suite builds the application in memory. All HTTP and WebSocket traffic is intercepted. It simulates the Windows bridge, a requester, a provider, a task API, SignalR progress and signed storage URLs. Unexpected requests, browser errors and logging of the test credentials fail the run.
 
 The workflows cover the model wizard, live text, adapter reuse, resumed training, retries, downloads, the task timeline, cancellation, queue observation and device consent. They also check keyboard focus, light and dark styling and responsive layouts between 320 and 1400 pixels. Set `IG_SCREENSHOTS` to an absolute directory to save the example views.
+
+The provider suite checks the 24-hour total, local and remote hardware details, network statistics and task history. It exercises filters, keyboard input, pagination, missing devices and recovery at widths from 320 to 1440 pixels. It also checks that the shared empty states in the dashboard, provider tasks and API access stay still when motion is enabled. Set `IG_SCREENSHOTS` to an absolute directory for light, dark and narrow views.
 
 The NumPy tests check ordered microbatches, SHA-256 failures, malformed headers, 64-bit integers, cancellation and memory limits. The browser test writes through a real file handle in Chromium’s private test storage. It checks that a damaged final microbatch leaves an existing result unchanged and that the Blob download contains the same bytes.
 

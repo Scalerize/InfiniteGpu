@@ -7,6 +7,7 @@ using InfiniteGPU.Backend.Features.Subtasks.Commands;
 using InfiniteGPU.Backend.Features.Subtasks.Handlers;
 using InfiniteGPU.Backend.Features.Subtasks.Queries;
 using InfiniteGPU.Backend.Shared.Services;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 
@@ -23,6 +24,8 @@ public static class ProviderSubtaskEndpoints
         var limits = endpoints.ServiceProvider.GetRequiredService<IOptions<DispatchOptions>>().Value;
         group.MapGet("/available", GetAvailableSubtasksAsync).WithName("GetAvailableSubtasks");
         group.MapGet("/device", GetDeviceSubtasksAsync).WithName("GetDeviceSubtasks");
+        group.MapGet("/devices", DevicesAsync).WithName("GetProviderDevices");
+        group.MapGet("/history", HistoryAsync).WithName("GetProviderHistory");
         group.MapPost("/{id:guid}/complete", CompleteSubtaskAsync)
             .WithName("CompleteSubtask")
             // ResultsJson is itself escaped inside the legacy HTTP envelope.
@@ -54,6 +57,27 @@ public static class ProviderSubtaskEndpoints
         if (InvalidPage(cursorUtc, cursorId, take)) return Results.BadRequest("Invalid page.");
 
         return Results.Ok(await handler.Handle(new GetDeviceSubtasksQuery(userId, identifier), ct, cursorUtc, cursorId, take));
+    }
+
+    private static async Task<Results<Ok<ProviderDevicesPage>, UnauthorizedHttpResult, BadRequest>> DevicesAsync(
+        [FromQuery] string? identifier, [FromQuery] Guid? after, ClaimsPrincipal principal,
+        ProviderDashboardHandler handler, CancellationToken ct)
+    {
+        var owner = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(owner)) return TypedResults.Unauthorized();
+        if (identifier?.Length > 128 || after == Guid.Empty) return TypedResults.BadRequest();
+        return TypedResults.Ok(await handler.DevicesAsync(owner, identifier, after, ct));
+    }
+
+    private static async Task<Results<Ok<IReadOnlyList<ProviderHistoryItem>>, UnauthorizedHttpResult, BadRequest>> HistoryAsync(
+        [FromQuery] Guid? deviceId, [FromQuery] bool? personal,
+        [FromQuery] DateTime? cursorUtc, [FromQuery] Guid? cursorId, [FromQuery] int? take,
+        ClaimsPrincipal principal, ProviderDashboardHandler handler, CancellationToken ct)
+    {
+        var owner = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(owner)) return TypedResults.Unauthorized();
+        if (deviceId == Guid.Empty || InvalidPage(cursorUtc, cursorId, take)) return TypedResults.BadRequest();
+        return TypedResults.Ok(await handler.HistoryAsync(owner, deviceId, personal, cursorUtc, cursorId, take, ct));
     }
 
     private static bool InvalidPage(DateTime? date, Guid? id, int? take) =>

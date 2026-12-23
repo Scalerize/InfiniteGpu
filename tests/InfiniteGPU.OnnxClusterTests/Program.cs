@@ -34,12 +34,14 @@ if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
     throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui] [--template-api].");
 
 var model = args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
-// Reuse the shipped rate card and inference limits only. Never import deployment credentials or URLs.
+// Reuse only the rate card, engine settings and task limits. Never import deployment credentials or URLs.
 var backend = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").Build();
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
-    .AddInMemoryCollection(new[] { "Pricing", "Inference", "Language" }
+    .AddInMemoryCollection(new[] { "Pricing", "Inference", "Language", "TaskLimits" }
         .SelectMany(section => backend.GetRequiredSection(section).AsEnumerable()))
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
+// The language service validates its worker limit against the dispatch batch at startup.
+settings["Dispatch:BatchSize"] = backend["Dispatch:BatchSize"];
 var rates = settings.GetRequiredSection("Pricing").Get<RateCard>() ?? throw new InvalidDataException("Pricing");
 var connection = new SqlConnectionStringBuilder
 {

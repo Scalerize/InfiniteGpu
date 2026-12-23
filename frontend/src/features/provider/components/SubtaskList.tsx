@@ -1,171 +1,147 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ClipboardList, Monitor } from "lucide-react";
+import { EmptyState } from "../../../shared/components/EmptyState";
+import { ListPanel } from "../../../shared/components/ListPanel";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import { PageActions } from "../../../shared/components/PageActions";
 import { ProgressBar } from "../../../shared/components/ProgressBar";
 import { formatDuration, taskCost } from "../../../shared/utils/taskDisplay";
-import "./subtask-list.css";
-import { Clock, Gauge, Rocket, Timer, Wallet } from "lucide-react";
-import { useAvailableSubtasksQuery } from "../queries/useAvailableSubtasksQuery";
-import { useDeviceIdentifierQuery } from "../queries/useDeviceIdentifierQuery";
+import { formatUtcToLocal, formatUtcToLocalFull } from "../../../shared/utils/dateTime";
 import { useDeviceSubtasksQuery } from "../queries/useDeviceSubtasksQuery";
-import type { ResourceSpecification, SubtaskStatus } from "../types";
-import { getRelativeTime } from "../../../shared/utils/dateTime";
+import { deviceName } from "../queries/useProviderDevices";
+import type { ProviderDevice, ProviderSubtaskDto, ResourceSpecification, TaskSource } from "../types";
+import { detailLink, ProviderRow, ProviderStatus, rowHeading } from "./ProviderRow";
 
-const SUBTASK_STATE_DISPLAY: Record<
-  SubtaskStatus,
-  {
-    label: "Pending" | "Assigned" | "In Progress" | "Failed" | "Succeeded";
-    badgeClass: string;
-    indicatorClass: string;
-  }
-> = {
-  Pending: {
-    label: "Pending",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400",
-    indicatorClass: "bg-indigo-500 dark:bg-indigo-400",
-  },
-  Assigned: {
-    label: "Assigned",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400",
-    indicatorClass: "bg-indigo-500 dark:bg-indigo-400",
-  },
-  Executing: {
-    label: "In Progress",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-400",
-    indicatorClass: "bg-indigo-500 dark:bg-indigo-400",
-  },
-  Completed: {
-    label: "Succeeded",
-    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-400",
-    indicatorClass: "bg-emerald-500 dark:bg-emerald-400",
-  },
-  Failed: {
-    label: "Failed",
-    badgeClass: "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-400",
-    indicatorClass: "bg-rose-500 dark:bg-rose-400",
-  },
-};
+const columns = "grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_1rem] @2xl:grid-cols-[1.15fr_1fr_1fr_1fr_1rem]";
+const sources = { all: "All tasks", network: "Network", personal: "My workloads" } as const;
+const labels = { Pending: "Pending", Assigned: "Assigned", Executing: "Running", Completed: "Succeeded", Failed: "Failed" };
+const tones = { Pending: "muted", Assigned: "active", Executing: "active", Completed: "online", Failed: "failed" } as const;
+const secondary = "mt-0.5 block text-xs text-slate-600 dark:text-slate-400";
 
 interface SubtaskListProps {
-  executingSubtaskId?: string;
+  devices: ProviderDevice[];
+  scope: string;
+  deviceId?: string;
+  pending: boolean;
+  identified: boolean;
+  source: TaskSource;
+  onSourceChange: (value: TaskSource) => void;
 }
 
-export const SubtaskList = ({ executingSubtaskId }: SubtaskListProps) => {
-  const deviceIdentifierQuery = useDeviceIdentifierQuery();
-  const deviceIdentifier = deviceIdentifierQuery.data ?? null;
+export function SubtaskList({ devices, scope, deviceId, pending, identified, source, onSourceChange }: SubtaskListProps) {
+  const [opened, setOpened] = useState<string>();
+  const all = scope === "all";
+  const resolved = all || !!deviceId;
+  const query = useDeviceSubtasksQuery({ deviceId, source }, resolved);
+  const rows = resolved ? query.data : undefined;
+  const names = new Map(devices.map(pc => [pc.id, deviceName(pc)]));
+  const loading = resolved ? query.isLoading : pending;
+  const missingDevice = !resolved && (scope !== "this" || !identified);
 
-  const deviceSubtasksQuery = useDeviceSubtasksQuery(deviceIdentifier);
-  const availableSubtasksQuery = useAvailableSubtasksQuery(!deviceIdentifierQuery.isLoading && !deviceIdentifier);
-
-  const useDeviceAssignments = !!deviceIdentifier;
-  const activeQuery = useDeviceAssignments
-    ? deviceSubtasksQuery
-    : availableSubtasksQuery;
-
-  const isLoading = deviceIdentifierQuery.isLoading || activeQuery.isLoading;
-  const isError = activeQuery.isError;
-  const data = activeQuery.data;
-
-  if (isLoading) {
-    return (
-      <LoadingText className="rounded-lg border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
-        {useDeviceAssignments
-          ? "Loading subtasks assigned to this device…"
-          : "Loading subtasks for your capabilities…"}
-      </LoadingText>
-    );
-  }
-
-  if (isError && !data) {
-    return (
-      <Message variant="danger">
-        Unable to load subtasks. Please retry shortly.
-      </Message>
-    );
-  }
-
-  if (!data?.length) {
-    return (
-      <div className="rounded-lg border border-slate-200 bg-white p-6 text-center dark:border-slate-700 dark:bg-slate-900">
-        <div className="subtask-card flex flex-col items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-          <Rocket className="h-6 w-6 text-slate-400 dark:text-slate-500" />
-          <span>
-            {useDeviceAssignments
-              ? "No subtasks are currently assigned to this device."
-              : "No subtasks match your declared resources right now."}
-          </span>
-          <span>Manage sharing on the Dashboard. Assigned tasks appear here automatically.</span>
-        </div>
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div role="group" aria-label="Task source" className="flex max-w-full flex-wrap gap-0.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+        {(Object.keys(sources) as TaskSource[]).map(value =>
+          <button key={value} type="button" aria-pressed={value === source}
+            onClick={() => { setOpened(undefined); onSourceChange(value); }}
+            className="flex-auto rounded-lg px-2 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-500 aria-pressed:bg-indigo-50 aria-pressed:font-semibold aria-pressed:text-indigo-700 @md:px-3 @md:text-sm dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-indigo-950 dark:aria-pressed:text-indigo-300">
+            {sources[value]}
+          </button>)}
       </div>
-    );
-  }
-
-  return (
-    <>
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-      {data.map((subtask) => {
-        const isExecuting = executingSubtaskId === subtask.id || subtask.status === "Executing";
-        const requirements = describeRequirements(subtask.resourceRequirements);
-        const displayState =
-          SUBTASK_STATE_DISPLAY[subtask.status] ??
-          SUBTASK_STATE_DISPLAY.Pending;
-
-        return (
-          <div
-            key={subtask.id}
-            className={`subtask-card group h-full rounded-xl border bg-white shadow-sm transition hover:border-slate-300 dark:bg-slate-900 dark:hover:border-slate-600 ${
-              isExecuting ? "border-indigo-200 dark:border-indigo-800" : "border-slate-200 dark:border-slate-700"
-            }`}
-          >
-            <div className="flex flex-col gap-3 p-5 md:flex-row md:items-start md:justify-between">
-              <div className="flex flex-1 flex-col gap-3">
-                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  <Gauge className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
-                  <span>{subtask.taskType === "Train" ? "Training" : "Inference"}</span>
-                  <span
-                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${displayState.badgeClass}`}
-                  >
-                    <span
-                      className={`h-2.5 w-2.5 rounded-full ${displayState.indicatorClass}`}
-                    />
-                    <span>{displayState.label}</span>
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Clock className="h-3 w-3 text-slate-400 dark:text-slate-500" />
-                  <span>Queued {getRelativeTime(subtask.createdAtUtc)}</span>
-                </div>
-                {!!requirements && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300">{requirements}</p>
-                )}
-                {isExecuting && (
-                  <div className="flex items-center gap-3 text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                    <ProgressBar label="Task progress" value={subtask.progress} className="h-1.5 min-w-0 flex-1" />
-                    {Math.round(subtask.progress)}%
-                  </div>
-                )}
-                <div className="grid gap-2 text-sm sm:grid-cols-2">
-                  <InfoStat
-                    icon={<Timer className="h-4 w-4" />}
-                    label="Duration"
-                    value={formatDuration(subtask.durationSeconds)}
-                  />
-                  <InfoStat
-                    icon={<Wallet className="h-4 w-4" />}
-                    label={subtask.status === "Completed" ? "Earnings" : "Estimated earnings"}
-                    value={taskCost(subtask.costUsd ?? subtask.estimatedEarnings)}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })}
+      {rows && <span className="text-sm text-slate-600 tabular-nums dark:text-slate-300" aria-live="polite">
+        {rows.length.toLocaleString()}{query.hasNextPage && "+"} {rows.length === 1 ? "subtask" : "subtasks"}
+      </span>}
     </div>
-    <PageActions query={activeQuery} label="subtasks" />
-    </>
-  );
-};
+    {loading ? <LoadingText>Loading subtasks…</LoadingText> :
+      resolved && query.isError && !rows ? <Message variant="danger">Unable to load subtasks.</Message> :
+      !rows?.length ? <ListPanel>
+        {missingDevice ? <EmptyState icon={Monitor}
+          title={scope === "this" ? "This PC couldn’t be identified" : "This device isn’t on your account"}
+          description="Choose another device or see the history for all your PCs.">
+          <Link to="/tasks" className={detailLink}>View all PCs</Link>
+        </EmptyState> : source !== "all" ? <EmptyState icon={ClipboardList}
+          title={source === "personal" ? "No personal workloads" : "No network subtasks"}
+          description="No subtasks match these filters. Try a different device or show all task sources.">
+          <button type="button" className={detailLink} onClick={() => onSourceChange("all")}>Show all tasks</button>
+        </EmptyState> : <EmptyState icon={ClipboardList}
+          title={all ? "No subtasks yet" : "No subtasks on this device yet"}
+          description="When a PC you share receives work, you’ll see its progress and earnings here.">
+          <Link to="/" className={detailLink}>Manage sharing on the Dashboard</Link>
+        </EmptyState>}
+      </ListPanel> :
+      <ListPanel>
+        <div aria-hidden className={`${rowHeading} ${columns}`}>
+          <span>Subtask</span><span>Device</span><span>Progress</span><span className="text-right">Earned</span>
+        </div>
+        {rows.map(row => {
+          const pc = row.deviceId ? names.get(row.deviceId) ?? "PC " + row.deviceId.slice(0, 6).toUpperCase() : "—";
+          return <ProviderRow key={row.id} columns={columns} open={opened === row.id}
+            onToggle={() => setOpened(opened === row.id ? undefined : row.id)}
+            summary={<Summary row={row} pc={pc} />}>
+            <Details row={row} pc={pc} />
+          </ProviderRow>;
+        })}
+      </ListPanel>}
+    {resolved && <PageActions query={query} label="subtasks" />}
+    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+      Looking for work you sent to other providers? <Link to="/requests" className={detailLink}>View Requests</Link>
+    </p>
+  </>;
+}
+
+function Summary({ row, pc }: { row: ProviderSubtaskDto; pc: string }) {
+  const kind = row.personal ? "Personal" : "Network";
+  const amount = row.status === "Completed" && !row.personal ? taskCost(row.costUsd) : "—";
+  const running = row.status === "Executing";
+  const progress = Math.min(100, Math.max(0, Math.round(row.progress)));
+  return <>
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      <span className="font-semibold">{row.taskType === "Train" ? "Training" : "Inference"}</span>
+      <span className={secondary}>#{row.id.slice(0, 8)}<span className="hidden @[360px]:inline"> · </span>
+        <span className="block @[360px]:inline">{formatUtcToLocal(row.createdAtUtc)}</span>
+      </span>
+      <span className={`${secondary} truncate @2xl:hidden`} title={pc}>{pc} · {kind}</span>
+    </span>
+    <span className="hidden min-w-0 [overflow-wrap:anywhere] @2xl:block">
+      <span className="block truncate font-semibold" title={pc}>{pc}</span>
+      <span className={secondary}>{kind}</span>
+    </span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      <ProviderStatus tone={tones[row.status]}>{labels[row.status]}{running && ` · ${progress}%`}</ProviderStatus>
+      {running
+        ? <ProgressBar label="Task progress" value={progress} className="mt-1.5 h-1.5 max-w-36" />
+        : <span className={secondary}>{formatDuration(row.durationSeconds)}</span>}
+      {amount !== "—" && <span className="mt-1 block text-xs font-semibold tabular-nums @2xl:hidden">{amount}</span>}
+    </span>
+    <span className="hidden text-right font-semibold tabular-nums [overflow-wrap:anywhere] @2xl:block">{amount}</span>
+  </>;
+}
+
+function Details({ row, pc }: { row: ProviderSubtaskDto; pc: string }) {
+  const ended = row.completedAtUtc ?? row.failedAtUtc;
+  const resources = describeRequirements(row.resourceRequirements);
+  const values = [
+    ["Executed on", pc],
+    ["Subtask ID", row.id],
+    ["Queued", formatUtcToLocalFull(row.createdAtUtc)],
+    ["Started", row.startedAtUtc && formatUtcToLocalFull(row.startedAtUtc)],
+    [row.failedAtUtc ? "Failed" : "Completed", ended && formatUtcToLocalFull(ended)],
+    ["Duration", row.durationSeconds != null && formatDuration(row.durationSeconds)],
+    ["Requirements", resources],
+    [row.status === "Completed" ? "Earnings" : "Estimated earnings",
+      row.personal ? "Personal workload" : row.status === "Completed" ? taskCost(row.costUsd) :
+        row.estimatedEarnings != null && taskCost(row.estimatedEarnings)],
+  ];
+  return <dl className="space-y-2">
+    {values.map(([label, value]) => value && <div key={String(label)}
+      className="grid gap-1 @md:grid-cols-[10rem_1fr] @md:gap-4">
+      <dt className="text-slate-600 dark:text-slate-400">{label}</dt>
+      <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">{value}</dd>
+    </div>)}
+  </dl>;
+}
 
 function describeRequirements(resources: ResourceSpecification) {
   function mib(value: number) {
@@ -180,21 +156,3 @@ function describeRequirements(resources: ResourceSpecification) {
     resources.minimumNetworkMbps > 0 && `${resources.minimumNetworkMbps} Mbps`,
   ].filter(Boolean).join(" · ");
 }
-
-const InfoStat = ({
-  icon,
-  label,
-  value,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-}) => (
-  <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-    <span className="text-slate-400 dark:text-slate-500">{icon}</span>
-    <div className="flex flex-col">
-      <span className="font-medium text-slate-500 dark:text-slate-400">{label}</span>
-      <span className="text-slate-700 dark:text-slate-200">{value}</span>
-    </div>
-  </div>
-);

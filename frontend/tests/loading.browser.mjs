@@ -114,7 +114,7 @@ export async function checkLoadingThemes({ page, state, shot }) {
   await hold("/api/request-templates", go("/api-access"), "Loading templates…", "templates-loading");
   await main.getByText("Catalog descriptions", { exact: true }).waitFor();
   await check(main, "Templates");
-  await hold("/api/subtasks/device", go("/tasks"), "Loading subtasks assigned to this device…", "subtasks-loading");
+  await hold("/api/subtasks/history", go("/tasks"), "Loading subtasks…", "subtasks-loading");
   await hold("/api/finance/summary", go("/finance"), "Loading financial data…", "finance-loading");
   console.log("Minimum contrast across held requests, Activity filters, menus and rows", minima);
 }
