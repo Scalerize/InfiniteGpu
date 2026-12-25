@@ -10,6 +10,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="TypedSignalR.Client" Version="3.6.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
@@ -25,6 +26,7 @@
     <Compile Include="$(Services)/Updates/ArtifactDownload.cs;$(Services)/Updates/VerifiedDownload.cs;$(Services)/Updates/WindowsAttachment.cs;$(Services)/Updates/ReleaseManifest.cs"
              Link="Desktop/Updates/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/WorkerEnvironment.cs" Link="Desktop/WorkerEnvironment.cs" />
+    <Compile Include="$(Services)/ActivationClient.cs" Link="Desktop/ActivationClient.cs" />
     <Compile Include="$(Services)/Sandbox/*.cs" Link="Desktop/Sandbox/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Inference/**/*.cs;$(Services)/Partitioning/**/*.cs;$(Services)/Training/*.cs;$(Services)/Isolation/**/*.cs"
              Link="Client/%(RecursiveDir)%(Filename)%(Extension)" />
