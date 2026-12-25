@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -20,7 +21,14 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
     public Task<byte[]> DownloadModelAsync(string reference, string? authToken, CancellationToken ct) =>
         ReadAsync(reference, authToken, settings.MaxArtifactMiB, ct);
 
-    private async Task<byte[]> ReadAsync(string reference, string? authToken, int maxMiB, CancellationToken ct)
+    internal Task DownloadMediaAsync(string reference, string destination, long? fieldLimit, string authToken, CancellationToken ct) =>
+        ReadAsync(reference, authToken, settings.MaxInputMiB, ct, destination: destination, fieldLimit: fieldLimit);
+
+    internal Task DownloadVerifiedAsync(PipelineActivation artifact, string destination, string authToken, CancellationToken ct) =>
+        ReadAsync(artifact.FileUrl, authToken, settings.MaxArtifactMiB, ct, artifact, destination);
+
+    private async Task<byte[]> ReadAsync(string reference, string? authToken, int maxMiB, CancellationToken ct,
+        PipelineActivation? expected = null, string? destination = null, long? fieldLimit = null)
     {
         if (reference.Length > 8192 || !Uri.TryCreate(http.BaseAddress, reference, out var address))
             throw new InvalidDataException("Invalid artifact address.");
@@ -57,11 +65,18 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
             int maximum = checked(maxMiB * 1048576);
             if (length < 0 || length > maximum) throw new InvalidDataException("Artifact exceeds the local limit.");
             await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            if (length is long n)
+            if (destination is not null)
             {
-                var bytes = GC.AllocateUninitializedArray<byte>((int)n);
+                long bytes = await StageAsync(stream, destination, Math.Min(maximum, fieldLimit ?? long.MaxValue),
+                    length, expected, token).ConfigureAwait(false);
+                metrics?.Record(false, bytes, Stopwatch.GetElapsedTime(start));
+                return [];
+            }
+            if (length is long size)
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>((int)size);
                 await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-                metrics?.Record(false, n, Stopwatch.GetElapsedTime(start));
+                metrics?.Record(false, size, Stopwatch.GetElapsedTime(start));
                 return bytes;
             }
 
@@ -81,6 +96,56 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
             finally { ArrayPool<byte>.Shared.Return(rented, clearArray: true); }
         }
         throw new InvalidDataException("Unexpected artifact redirect.");
+    }
+
+    // A media upload may have no Content-Length. Activations always carry a trusted byte count and hash.
+    // CreateNew avoids overwriting any pre-existing file, even on failure or cancellation.
+    private static async Task<long> StageAsync(Stream stream, string destination, long maximum, long? length,
+        PipelineActivation? expected, CancellationToken ct)
+    {
+        if (maximum < 1 || length is <= 0 || length > maximum)
+            throw new InvalidDataException("File input exceeds size limit.");
+        if (expected != null && (expected.Bytes <= 0 || expected.Bytes > maximum ||
+            length.HasValue && length.Value != expected.Bytes))
+            throw new InvalidDataException("Intermediate artifact size mismatch.");
+
+        long? exact = expected?.Bytes ?? length;
+        long limit = exact ?? maximum;
+        bool created = false;
+        try
+        {
+            await using var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            created = true;
+            using var digest = expected == null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(131072);
+            try
+            {
+                long total = 0;
+                while (true)
+                {
+                    int count = (int)Math.Min(limit - total + 1, buffer.Length);
+                    int n = await stream.ReadAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    if (n == 0) break;
+                    total += n;
+                    if (total > limit) throw new InvalidDataException("Artifact exceeds the expected size.");
+                    digest?.AppendData(buffer.AsSpan(0, n));
+                    await target.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                }
+                if (total == 0 || total < exact) throw new EndOfStreamException();
+                if (expected != null &&
+                    !Convert.ToHexString(digest!.GetHashAndReset()).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Intermediate artifact failed integrity verification.");
+                return total;
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+        }
+        catch
+        {
+            if (created) File.Delete(destination);
+            throw;
+        }
     }
 
     internal bool IsStorage(Uri address) =>

@@ -66,6 +66,7 @@ interface SharingReply extends SharingPreferences {
   completedLastHour: number;
   generation: number;
   configured: boolean;
+  firstSetup?: boolean;
   capacity: { ramGiB: number; cacheGiB: number; threads: number; ready?: boolean };
 }
 

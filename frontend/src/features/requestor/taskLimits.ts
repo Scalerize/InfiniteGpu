@@ -2,7 +2,7 @@
 export const defaultTaskLimits = {
   pipelines: {
     maxLabels: 64, maxLabelCharacters: 100, maxWordBoxes: 512, maxWordBytes: 128,
-    maxItems: 128, maxNewTokens: 8192,
+    maxItems: 128, maxNewTokens: 8192, maxStages: 256,
   },
   language: {
     maxWorkers: 24, maxPromptBytes: 131072, maxContext: 32768, maxNewTokens: 4096,

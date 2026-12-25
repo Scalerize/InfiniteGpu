@@ -7,6 +7,7 @@ import { inspectModel, saveTemplate } from "../../access/api";
 import { accessKey } from "../../access/queries";
 import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
+import { importGraph, languageGraphAvailable } from "../importGraph";
 import { DesktopBridge } from "../../../shared/services/DesktopBridge";
 import { executeModel, planLanguage, quoteModel, quoteTraining, type CreateTaskRequestBody } from "../api";
 import { validMaximum } from "../runTarget";
@@ -66,6 +67,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const [step, setStep] = useState<0 | 1 | 2 | 3>(initialTemplate ? 1 : 0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const graphAvailable = step === 1 && languageGraphAvailable(error);
   const [expiredQuote, setExpiredQuote] = useState<TrainingReview>();
   function edit(next: RequestDraft) {
     setError("");
@@ -219,7 +221,13 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
     try {
       if (step === 1) {
         if (!language) await prepareTensors(controller.signal);
-        if (language && shared) {
+        if (language && shared && draft.inference.pipeline === "onnx" && DesktopBridge.isAvailable()) {
+          setBusy("Importing ONNX model…");
+          const imported = await importGraph(draft, taskId, controller.signal);
+          controller.signal.throwIfAborted();
+          setManualNames(false);
+          setDraft(imported);
+        } else if (language && shared) {
           setBusy("Inspecting model inputs and outputs…");
           const settings = draft.language;
           const previous = draft.inference.savedDefinition;
@@ -326,7 +334,14 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         {step === 3 && !template && <p className={hintStyle}>{personal
           ? "Only your PCs will run this request. It will wait if they’re busy."
           : "Other providers on the InfiniteGPU network will process your inputs."}</p>}
-        {error && <Message variant="danger" ref={feedback}>{error}</Message>}
+        {error && <Message variant={graphAvailable ? "info" : "danger"} ref={feedback}>
+          {error}
+          {graphAvailable && <button type="button" className="ml-1 font-medium underline underline-offset-2"
+            onClick={() => edit({ ...draft, inference: { ...draft.inference, pipeline: "onnx",
+              graphFile: undefined, storedModel: undefined, signature: undefined, savedDefinition: undefined, values: {} } })}>
+            Use ONNX inputs
+          </button>}
+        </Message>}
         <footer className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-2 border-t border-slate-100 bg-white py-4 dark:border-slate-700 dark:bg-slate-900 max-sm:gap-1 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
           {busy && <p role="status" className="flex basis-full items-center gap-2 text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-300">
             <Loader2 className="h-4 w-4 shrink-0 motion-safe:animate-spin" />{busy}

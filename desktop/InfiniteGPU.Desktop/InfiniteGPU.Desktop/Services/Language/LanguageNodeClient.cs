@@ -36,13 +36,21 @@ public sealed class LanguageNodeClient
     private readonly Lazy<double> _bandwidth = new(MeasureBandwidth);
     public bool Enabled => _limits.Enabled && File.Exists(_binary);
     internal int Threads => _budget.Threads;
+    internal string CacheDirectory => _cache;
     public long CacheBytes => _budget.CacheMiB * 1048576L;
     public long MemoryBytes => _budget.MemoryMiB * 1048576L;
     public double BandwidthGBps => _bandwidth.Value;
 
     public LanguageNodeClient(HttpClient http, ExecutionSettings settings, TransferMetrics? transfers = null) :
         this(http, settings.Language, Path.Combine(AppContext.BaseDirectory, "Language", "InfiniteGPU.Node.exe"),
-            settings.StorageHost, null, false) { _transfers = transfers; }
+#if INFINITEGPU_LOCAL_PREVIEW
+            settings.StorageHost, Path.Combine(Constants.Constants.PreviewRoot, "Weights"), true)
+#else
+            settings.StorageHost, null, false)
+#endif
+    {
+        _transfers = transfers;
+    }
 
     internal LanguageNodeClient(HttpClient http, LanguageNodeSettings limits, string executable, string storage,
         string? cache, bool diagnostics)
@@ -146,6 +154,13 @@ public sealed class LanguageNodeClient
                     if (transferred > 0 && data.TryGetProperty("fetchMs", out var elapsed) &&
                         elapsed.GetDouble() is > 0 and <= 3600000)
                         _transfers?.Record(false, transferred, TimeSpan.FromMilliseconds(elapsed.GetDouble()));
+                }
+                if (phase.GetString() == "weight-groups")
+                {
+                    long cumulative = data.GetProperty("traffic").GetProperty("downloadedBytes").GetInt64();
+                    if (cumulative < transferred) throw new InvalidDataException("Invalid cumulative weight transfer.");
+                    transferred = cumulative;
+                    continue;
                 }
                 if (phase.GetString() == "committed")
                 {

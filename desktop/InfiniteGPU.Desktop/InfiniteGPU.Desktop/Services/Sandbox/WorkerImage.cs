@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System;
 using System.IO;
 using System.Runtime.Versioning;
@@ -28,9 +27,8 @@ internal sealed class WorkerImage : IDisposable
             throw new FileNotFoundException("Missing local worker executable.");
         file = Path.GetFullPath(file);
         string parent = Path.GetDirectoryName(file)!;
-        bool packaged = Path.GetFileName(file) == "InfiniteGPU.Pipelines.zip";
-        IsPipeline = packaged || Path.GetFileName(file) == "python.exe";
-        if (!packaged && IsInstalled(file))
+        IsPipeline = Path.GetFileName(file).Equals("InfiniteGPU.Node.exe", StringComparison.OrdinalIgnoreCase);
+        if (IsInstalled(file))
         {
             DirectoryPath = parent;
             Executable = file;
@@ -46,15 +44,6 @@ internal sealed class WorkerImage : IDisposable
                 AccessControlType.Allow));
             _copy.SetAccessControl(permissions);
             DirectoryPath = _copy.FullName;
-            if (IsPipeline)
-            {
-                // The package and entry point are part of the signed MSI. Model files are staged separately.
-                ZipFile.ExtractToDirectory(file, DirectoryPath, overwriteFiles: false);
-                File.Copy(Path.Combine(parent, "worker.py"), Path.Combine(DirectoryPath, "worker.py"), false);
-                Executable = Path.Combine(DirectoryPath, "python.exe");
-                if (!File.Exists(Executable)) throw new IOException("Incomplete offline runtime.");
-                return;
-            }
             string name = Path.GetFileNameWithoutExtension(file);
             Executable = Path.Combine(DirectoryPath, Path.GetFileName(file));
             foreach (var source in new DirectoryInfo(parent).EnumerateFiles())
@@ -91,7 +80,6 @@ internal sealed class WorkerImage : IDisposable
     {
         var copy = Interlocked.Exchange(ref _copy, null);
         if (copy == null) return;
-        // Only the private runtime archive creates subdirectories. Never follow links outside this root.
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -100,14 +88,6 @@ internal sealed class WorkerImage : IDisposable
                 if (!copy.Exists) return;
                 if ((copy.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Unexpected worker image directory.");
-                if (IsPipeline)
-                {
-                    if (!Path.GetFullPath(copy.FullName).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetTempPath())
-                        + Path.DirectorySeparatorChar + "InfiniteGPU-Code-", StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("Unexpected worker image root.");
-                    copy.Delete(recursive: true);
-                    return;
-                }
                 foreach (var file in copy.EnumerateFiles())
                 {
                     if ((file.Attributes & FileAttributes.ReparsePoint) != 0)

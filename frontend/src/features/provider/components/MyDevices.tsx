@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useHardwareMetrics } from "../queries/useHardwareMetrics";
 import { Activity, ArrowRight, BrainCircuit, Cpu, HardDrive, MemoryStick, Monitor, Wifi } from "lucide-react";
-import { DesktopBridge, type HardwareMetrics, type SharingStatus } from "../../../shared/services/DesktopBridge";
+import type { HardwareMetrics, SharingStatus } from "../../../shared/services/DesktopBridge";
 import { EmptyState } from "../../../shared/components/EmptyState";
 import { ListPanel } from "../../../shared/components/ListPanel";
 import { MeasurementGrid } from "../../../shared/components/MeasurementGrid";
@@ -107,16 +107,7 @@ export function MyDevices({ roster, sharing }: {
 }) {
   const { local, devices, identified } = roster;
   const [expanded, setExpanded] = useState<string>();
-  const hardware = useQuery({
-    queryKey: ["hardware", "measurements"],
-    queryFn: () => DesktopBridge.getHardwareMetrics(),
-    enabled: DesktopBridge.isAvailable(),
-    refetchInterval: 60_000,
-    staleTime: 60_000,
-    refetchOnWindowFocus: true,
-    networkMode: "always",
-    retry: false,
-  });
+  const hardware = useHardwareMetrics();
   const others = devices.data?.filter(pc => !pc.isCurrent) ?? [];
 
   function row(current: boolean, pc?: ProviderDevice) {

@@ -6,7 +6,7 @@ using System.Linq.Expressions;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using ExecutionLease = InfiniteGPU.Backend.Data.Entities.ExecutionLease;
-using InfiniteGPU.Backend.Features.Dispatch.Application;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Compute.Cluster;
@@ -14,7 +14,6 @@ using InfiniteGPU.Contracts.Models;
 using Microsoft.EntityFrameworkCore;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 using JobEntity = InfiniteGPU.Backend.Data.Entities.Task;
-using Subtask = InfiniteGPU.Backend.Data.Entities.Subtask;
 
 namespace InfiniteGPU.Backend.Features.Language.Infrastructure;
 
@@ -24,23 +23,6 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
 
     internal bool Personal => scope?.Personal == true;
-
-    private static readonly Func<AppDbContext, string, string, int, DateTime, bool, IAsyncEnumerable<WorkerProfile>> Offers =
-        EF.CompileAsyncQuery((AppDbContext d, string owner, string cachePrefix, int take, DateTime since, bool personal) =>
-            d.Devices.Where(v => v.ProtocolVersion >= 2 && v.IsConnected && v.LastConnectionId != null &&
-                    v.CapabilitiesMeasuredAtUtc >= since &&
-                    (personal ? v.ProviderUserId == owner : !v.PersonalOnly && v.ProviderUserId != owner) &&
-                    v.Provider.IsActive && v.SupportsLanguage &&
-                    v.LanguageMemoryBytes > 0 && v.LanguageCacheBytes > 0 &&
-                    !v.Subtasks.Any(s => s.Status == SubtaskStatus.Executing || s.Status == SubtaskStatus.Assigned))
-                .OrderByDescending(v => v.CachedModels.Any(m => m.ModelUrl.StartsWith(cachePrefix)))
-                .ThenByDescending(v => v.NetworkMbps ?? 0).ThenBy(v => v.NetworkLatencyMs ?? 10000)
-                .ThenByDescending(v => v.AvailableRamBytes).ThenBy(v => v.Id).Take(take)
-                .Select(v => new WorkerProfile(v.Id, v.AvailableRamBytes, v.AvailableDiskBytes,
-                    v.LanguageMemoryBytes, v.LanguageCacheBytes, v.MemoryBandwidthGBps, v.NetworkMbps,
-                    v.NetworkLatencyMs, v.CachedModels.Where(m => m.ModelUrl.StartsWith(cachePrefix))
-                        .OrderByDescending(m => m.LastAccessedAtUtc).ThenBy(m => m.ModelUrl)
-                        .Select(m => m.ModelUrl).FirstOrDefault())));
 
     private static readonly Func<AppDbContext, Guid, string, CancellationToken, Task<SavedTask?>> Existing =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, CancellationToken ct) =>
@@ -61,7 +43,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned) &&
             l.Subtask.AssignedProviderId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
             l.Device.IsConnected && l.Device.ProviderUserId == l.ProviderUserId && l.Device.Provider.IsActive &&
-            l.Device.ProtocolVersion >= 2 && l.Device.SupportsLanguage &&
+            l.Device.ProtocolVersion >= HardwareCapabilitiesDto.NativeDecoderProtocol && l.Device.SupportsLanguage &&
             l.Device.LastConnectionId != null && l.Device.LastConnectionId != "";
 
     // Both authorization and liveness are narrow reads. Never fetch the prompt or plan per arriving worker.
@@ -96,14 +78,17 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                         .Select(l => (Guid?)l.Id).FirstOrDefault())));
 
     internal async Task<WorkerProfile[]> CandidatesAsync(string owner, string prefix, int count, int ageMinutes,
-        CancellationToken ct)
+        CancellationToken ct, decimal? hourly = null)
     {
-        var online = LiveWorkers.Identifiers();
-        if (online.Count == 0) return [];
         var since = time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
-        // A crash cannot leave disconnected devices eligible, even if an old SQL flag survived the process.
-        var candidates = await Offers(db, owner, prefix, Math.Min(512, count * 2), since, Personal).ToArrayAsync(ct);
-        return candidates.Where(x => online.Contains(x.Id)).Take(count).ToArray();
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Language, owner, Personal,
+            scope?.Quote?.ConservativeHourly ?? hourly, prefix);
+        var candidates = new List<WorkerProfile>();
+        await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
+            candidates.Add(item.LanguageProfile());
+        return candidates.OrderByDescending(c => c.Cached != null)
+            .ThenByDescending(c => c.Link ?? 0).ThenBy(c => c.Latency ?? 10000)
+            .ThenByDescending(c => Math.Min(c.MemoryLimit, c.Ram)).ThenBy(c => c.Id).Take(count).ToArray();
     }
     internal Task<SavedTask?> FindAsync(Guid job, string owner, CancellationToken ct) => Existing(db, job, owner, ct);
     internal Task<AdapterRow[]> CheckpointsAsync(Guid job, string owner, CancellationToken ct) =>
@@ -174,8 +159,12 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 spec.Job.TaskId != row.JobId || spec.Job.Layers.Length != entries.Length)
                 throw new UnauthorizedAccessException();
             canonical ??= spec.Job;
+            spec.Job.ValidatePurpose();
             var range = canonical.Layers[i];
             if (canonical.Model is not { Config: not null } || canonical.Workload == null ||
+                spec.Job.Workload.TrainingOnly != canonical.Workload.TrainingOnly ||
+                spec.Job.Workload.PhaseWeights != canonical.Workload.PhaseWeights ||
+                spec.Job.Workload.SliceWeightRows != canonical.Workload.SliceWeightRows ||
                 canonical.FrameLimit <= 0 || canonical.FrameLimit > settings.FrameBytes || canonical.Workload.ChunkTokens <= 0 ||
                 canonical.Resume != spec.ResumeFromTaskId.HasValue || i > 0 && result[0].ResumeFromTaskId != spec.ResumeFromTaskId ||
                 (canonical.Epochs > 0) != (entries[i].Type == TaskType.Train) ||
@@ -188,7 +177,10 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             var source = i == 0 ? JsonSerializer.Deserialize<LanguageParameters>(row.Parameters, Json) : null;
             result[i] = new(row.Owner, new WorkerLease(row.Subtask, row.LeaseId, row.Device, row.Provider, row.Connection),
                 new WorkerAssignment(canonical, i, row.Subtask, source?.Prompt, settings.StartupSeconds,
-                    settings.WorkSeconds, settings.IdleSeconds, source?.Stop), row.Ram, row.Acquired, spec.ResumeFromTaskId,
+                    settings.WorkSeconds, settings.IdleSeconds, source?.Stop)
+                {
+                    StorageLimitBytes = canonical.Workload.PhaseWeights ? stage.DiskBytes : null
+                }, row.Ram, row.Acquired, spec.ResumeFromTaskId,
                     source, entries[i].ApiCompletion);
         }
         var expiry = entries.Min(e => e.Expires);
@@ -209,30 +201,18 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             CreatedAt = now, Status = TaskState.Pending, OnnxModelBlobUri = $"https://huggingface.co/{job.Model.Repository}/tree/{job.Model.Commit}",
             RequiredRamBytes = prepared.Plan.Stages.Sum(s => s.PeakBytes), RequiredDiskBytes = prepared.Plan.Stages.Sum(s => s.DiskBytes)
         };
+        var source = new LanguageParameters(command.Prompt, command.DatasetUrl, command.DatasetSha256, command.Stop);
+        // A preview may have selected repeated weight downloads. Recheck the live cohort
+        // inside the grant transaction before committing to that fallback.
+        var placement = prepared.Deferred;
+        if (job.Workload.PhaseWeights && placement is { Original: not null })
+            placement = placement with { Queued = true };
         foreach (var stage in prepared.Plan.Stages)
         {
-            int index = stage.Index;
-            var partition = new SubtaskDto.PartitionDto
-            {
-                PartitionKey = $"{task.Id:N}:{index}", TopologyLevel = index,
-                IsTerminal = command.Type == TaskType.Train || index == 0,
-                OutputNames = command.Type == TaskType.Train ? ["adapter"] : index == 0 ? [job.JsonLines ? "texts" : "text"] : []
-            };
-            var spec = new LanguageSpec("language-stage", stage, job,
-                new { index, count = stage.Count, fraction = (decimal)stage.LayerCount / stage.TotalLayers },
-                partition, command.ResumeFromTaskId);
-            task.Subtasks.Add(new Subtask
-            {
-                Task = task, TaskId = task.Id, BatchGroupId = task.Id, Cooperative = true, CreatedAt = now,
-                ShardIndex = index, ShardCount = stage.Count, RequiredRamBytes = stage.PeakBytes,
-                RequiredDiskBytes = stage.DiskBytes, ResourceSafetyFactor = 0.8m,
-                PreferredDeviceId = prepared.Preferred[index],
-                OnnxModelBlobUri = LanguageStageDto.CacheKey(stage.Model, stage.Revision, stage.FirstLayer, stage.LayerCount),
-                Params = JsonSerializer.Serialize(index == 0
-                    ? new LanguageParameters(command.Prompt, command.DatasetUrl, command.DatasetSha256, command.Stop)
-                    : new LanguageParameters(null), Json),
-                ExecutionSpecJson = JsonSerializer.Serialize(spec, Json)
-            });
+            var member = LanguageStages.Create(job, stage, prepared.Preferred[stage.Index], now,
+                command.ResumeFromTaskId, placement, stage.Index == 0 ? source : null);
+            member.Task = task;
+            task.Subtasks.Add(member);
         }
         var rates = pricing?.Value ?? new RateCard();
         var price = command.Type switch

@@ -19,21 +19,41 @@ public sealed partial class DecoderPipeline
 
     private static (int Depth, long Bytes) PrefillPlan(TransformerShape shape, Workload job, int stages)
     {
-        if (stages <= 1 || job.ContextTokens <= job.ChunkTokens) return (1, 0);
+        bool conditional = shape.CrossAttention != null;
+        if (job.TrainingOnly || stages <= 1 || !conditional && job.ContextTokens <= job.ChunkTokens) return (1, 0);
         // Per additional chunk: a request, a reply and up to twice the activation size for the
         // encoded packet pool. Allow a further 128 KiB for message headers and transport fragments.
         const long limit = 16L << 20;
-        long reservation = checked(4L * sizeof(float) * job.ChunkTokens * shape.Width + (128L << 10));
-        int chunks = 1 + (job.ContextTokens - 1) / job.ChunkTokens;
+        long reservation = checked(4L * job.ChunkTokens * (sizeof(float) * (long)shape.StateWidth +
+            shape.LookupBytes + job.PositionBytes(shape)) + (128L << 10));
+        int chunks = conditional ? stages - 1 : 1 + (job.ContextTokens - 1) / job.ChunkTokens;
         int depth = Math.Min(Math.Min(stages, chunks), Math.Min(4, 1 + (int)(limit / reservation)));
         return (depth, (depth - 1) * reservation);
     }
 
-    private sealed class PromptState(int row, int[] prompt)
+    private sealed class PromptState(int row, int[] prompt, int boundary, int maxTokens)
     {
         public Guid Session { get; } = Guid.NewGuid();
         public int Row { get; } = row;
-        public int[] Prompt { get; } = prompt;
+        public int[] Prompt { get; private set; } = prompt;
+        public bool Extended => Prompt.Length > boundary;
+        // Only a sequence that may cross the boundary needs its generated suffix.
+        private int[]? _replay = prompt.Length <= boundary && boundary < int.MaxValue &&
+            (long)prompt.Length + maxTokens - 1 > boundary ? new int[boundary + 1] : null;
+
+        internal bool NeedsReplay(int next)
+        {
+            if (_replay == null) return false;
+            _replay[Processed] = next;
+            if (Processed < boundary) return false;
+            // The new angles affect all earlier keys, including those from previous
+            // layers. Rebuilding the prefix once avoids mixing incompatible caches.
+            Prompt.CopyTo(_replay, 0);
+            Prompt = _replay;
+            _replay = null;
+            Scheduled = Processed = 0;
+            return true;
+        }
         public int Scheduled { get; set; }
         public int Processed { get; set; }
         public int Generated { get; set; }
@@ -42,7 +62,7 @@ public sealed partial class DecoderPipeline
     }
 
     private readonly record struct InferenceReply(int Stage, Guid Session, DecoderOp Op, int Offset, int Length,
-        DecoderReply Reply);
+        DecoderReply Reply, int[]? Positions);
 
     /// <summary>
     /// Stream a continuously replenished batch. Tokens are ordered within each prompt. The terminal
@@ -55,10 +75,14 @@ public sealed partial class DecoderPipeline
         bool stopAtContext = false)
     {
         ArgumentNullException.ThrowIfNull(prompts);
+        _workload.RequireEvaluation();
         ct.ThrowIfCancellationRequested();
         int count = prompts.Count;
         if (count == 0) throw new ArgumentException("At least one prompt is required.", nameof(prompts));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTokens);
+        var feedback = _config.Hybrid?.Feedback;
+        if (feedback != null && maxTokens > _workload.Frames)
+            throw new ArgumentOutOfRangeException(nameof(maxTokens), "Codebook frame budget exceeded.");
         // Reject malformed later rows before the first peer sees any part of this batch.
         for (int i = 0; i < count; ++i)
         {
@@ -75,8 +99,9 @@ public sealed partial class DecoderPipeline
         }
 
         int last = _stages.Length - 1;
-        int window = _workload.Training ? 1 : Math.Min(count, _workload.ConcurrentSequences);
+        int window = Math.Min(count, _workload.EvaluationSlots);
         var active = new Dictionary<Guid, PromptState>(window);
+        var lookups = _lookups == null ? null : new LookupRouting.Pending(_lookups);
         var ready = Array.ConvertAll(_stages, _ => new Queue<DecoderRequest>());
         var busy = new bool[_stages.Length];
         var pending = new List<Task<InferenceReply>>(Math.Min(window, _stages.Length));
@@ -101,19 +126,10 @@ public sealed partial class DecoderPipeline
                         if (!_slots.Wait(0, ct)) break;
                         held++;
                     }
-                    var state = new PromptState(cursor, prompts[cursor]);
+                    var state = new PromptState(cursor, prompts[cursor], _contextBoundary, maxTokens);
                     cursor++;
                     active.Add(state.Session, state);
-                    EnqueueInput(state);
-                    // Distinct active prompts already fill the pipeline. For a single sequence,
-                    // send successive chunks through different stages under the same KV session.
-                    if (window == 1 && state.Scheduled < state.Prompt.Length && _prefillDepth > 1 &&
-                        Interlocked.CompareExchange(ref _prefillBusy, 1, 0) == 0)
-                    {
-                        overlapping = true;
-                        for (int i = 1; i < _prefillDepth && state.Scheduled < state.Prompt.Length; i++)
-                            EnqueueInput(state);
-                    }
+                    BeginPrompt(state);
                 }
 
                 // At most one RPC runs on a stage. A synchronous local Torch call must not prevent
@@ -129,13 +145,18 @@ public sealed partial class DecoderPipeline
                 }
                 var finished = pending.Count == 1 ? pending[0] : await Task.WhenAny(pending).ConfigureAwait(false);
                 pending.Remove(finished);
-                var (index, id, operation, offset, length, reply) = await finished.ConfigureAwait(false);
+                var (index, id, operation, offset, length, reply, positions) = await finished.ConfigureAwait(false);
                 busy[index] = false;
                 ct.ThrowIfCancellationRequested();
                 var current = active[id];
                 if (operation == DecoderOp.Release)
                 {
                     if (--current.Releases != 0) continue;
+                    if (current.Final == null)
+                    {
+                        BeginPrompt(current);
+                        continue;
+                    }
                     active.Remove(id);
                     if (held > 1 || cursor == count && active.Count == 0)
                     {
@@ -143,7 +164,7 @@ public sealed partial class DecoderPipeline
                         _slots.Release();
                     }
                     delivering = true;
-                    yield return current.Final!;
+                    yield return current.Final;
                     delivering = false;
                     continue;
                 }
@@ -152,11 +173,15 @@ public sealed partial class DecoderPipeline
                 {
                     if (index < last)
                     {
-                        if (reply.Activations?.Length != (long)length * _config.HiddenSize)
+                        if (reply.Activations?.Length != (long)length * _config.StateWidth)
                             throw new InvalidDataException("Invalid intermediate activation length.");
                         ready[index + 1].Enqueue(new(DecoderOp.Decode, id, offset, _version,
                             Activations: reply.Activations,
-                            SkipProjection: index + 1 == last && offset + length < current.Prompt.Length));
+                            SkipProjection: index + 1 == last && offset + length < current.Prompt.Length)
+                            {
+                                RotaryPositions = positions, ExtendedContext = current.Extended,
+                                LookupRows = lookups?.Forward(index + 1, id, offset, length, reply)
+                            });
                         continue;
                     }
                     if (offset != current.Processed) throw new InvalidDataException("Out-of-order decoder response.");
@@ -173,7 +198,7 @@ public sealed partial class DecoderPipeline
                         overlapping = false;
                         Volatile.Write(ref _prefillBusy, 0);
                     }
-                    if (ProjectionStage != last)
+                    if (ProjectionStage != last || feedback != null)
                     {
                         if (reply.Activations?.Length != _config.HiddenSize)
                             throw new InvalidDataException("Invalid final activation length.");
@@ -183,23 +208,29 @@ public sealed partial class DecoderPipeline
                     }
                 }
 
-                if ((uint)reply.TokenId >= (uint)_config.VocabSize || !float.IsFinite(reply.Score))
+                if ((uint)reply.TokenId >= (uint)(feedback?.Codes.CodebookSize ?? _config.VocabSize) || !float.IsFinite(reply.Score))
                     throw new InvalidDataException("Invalid prediction.");
                 int position = current.Generated++;
                 bool final = stopAfterToken?.Invoke(current.Row, reply.TokenId) == true ||
                     current.Generated == maxTokens || current.Processed == _workload.ContextTokens ||
-                    _config.IsEnd(reply.TokenId);
+                    (feedback != null ? feedback.Codes.Eos == reply.TokenId : _config.IsEnd(reply.TokenId));
                 var result = new BatchToken(current.Row, position, new(reply.TokenId, reply.Score), final);
-                if (final)
+                if (final || current.NeedsReplay(reply.TokenId))
                 {
-                    current.Final = result;
                     current.Releases = _stages.Length;
                     var release = new DecoderRequest(DecoderOp.Release, id, Version: _version);
                     foreach (var queue in ready) queue.Enqueue(release);
-                    continue;
+                    if (final)
+                    {
+                        current.Final = result;
+                        continue;
+                    }
                 }
-
-                EnqueueInput(current, reply.TokenId);
+                else
+                {
+                    // Codebook frames remain private to their predictor.
+                    EnqueueInput(current, feedback?.StartToken ?? reply.TokenId);
+                }
                 delivering = true;
                 yield return result;
                 delivering = false;
@@ -234,6 +265,20 @@ public sealed partial class DecoderPipeline
             }
         }
 
+        void BeginPrompt(PromptState state)
+        {
+            EnqueueInput(state);
+            // Distinct active prompts already fill the pipeline. For a single sequence,
+            // send successive chunks through different stages under the same KV session.
+            if (window == 1 && state.Scheduled < state.Prompt.Length && _prefillDepth > 1 &&
+                Interlocked.CompareExchange(ref _prefillBusy, 1, 0) == 0)
+            {
+                overlapping = true;
+                for (int i = 1; i < _prefillDepth && state.Scheduled < state.Prompt.Length; i++)
+                    EnqueueInput(state);
+            }
+        }
+
         void EnqueueInput(PromptState row, int? previous = null)
         {
             int offset = row.Scheduled;
@@ -246,14 +291,15 @@ public sealed partial class DecoderPipeline
             }
             row.Scheduled += ids.Length;
             ready[0].Enqueue(new(DecoderOp.Decode, row.Session, offset, _version, Tokens: ids,
-                SkipProjection: last == 0 && row.Scheduled < row.Prompt.Length));
+                SkipProjection: last == 0 && row.Scheduled < row.Prompt.Length) { ExtendedContext = row.Extended });
         }
 
         async Task<InferenceReply> ExecuteAsync(int index, DecoderRequest request)
         {
             var reply = await SendAsync(index, request, token).ConfigureAwait(false);
-            int length = request.Tokens?.Length ?? (request.Activations?.Length ?? 0) / _config.HiddenSize;
-            return new(index, request.Session, request.Op, request.Position, length, reply);
+            int length = request.Tokens?.Length ?? (request.Activations?.Length ?? 0) / _config.StateWidth;
+            return new(index, request.Session, request.Op, request.Position, length, reply,
+                request.RotaryPositions ?? reply.RotaryPositions);
         }
     }
 }

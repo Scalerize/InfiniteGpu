@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using InfiniteGPU.Compute.Execution;
@@ -20,18 +21,53 @@ public sealed partial record HubRevision(string Repository, string Commit, bool 
         HubName().IsMatch(repository) && !repository.Contains("..", StringComparison.Ordinal) &&
         !repository.Contains("--", StringComparison.Ordinal) && !repository.EndsWith(".git", StringComparison.OrdinalIgnoreCase);
     public static bool ValidCommit(string? revision) => revision is { Length: 40 } && revision.All(char.IsAsciiHexDigit);
+    public HubReadPolicy ReadPolicy { get; init; } = new();
+    public GgufSource? Gguf { get; init; }
+    public PipelineFile[]? Sources { get; init; }
+    public bool CompatibleTokenizer { get; init; }
+    public long VocabularyBytes { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? VocabularyDigest { get; init; }
+
+    // Converted files may need a transpose or have noncontiguous storage. Their
+    // complete tensors still support normal phases, but not raw row offsets.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasNativeRows => Gguf != null || Sources == null ||
+        Sources.All(file => file.Name.EndsWith(".safetensors", StringComparison.Ordinal));
+
     public void Validate()
     {
-        if (!ValidName(Repository) || !ValidCommit(Commit)) throw new InvalidDataException("A pinned public repository is required.");
+        if (!HubLocation.Valid(Repository) || !ValidCommit(Commit)) throw new InvalidDataException("A pinned public repository is required.");
+        if (VocabularyBytes < 0 || ReadPolicy is not { MaxFiles: > 0, MaxHeaderBytes: > 0, MaxMetadataBytes: > 0 } ||
+            VocabularyBytes > ReadPolicy.MaxMetadataBytes ||
+            VocabularyDigest is { } digest && (digest.Length != 64 || !digest.All(char.IsAsciiHexDigit)) ||
+            Sources is { } sources && (sources.Length == 0 || sources.Length > ReadPolicy.MaxFiles ||
+                !sources.All(HubClient.IsCheckpointSource))) throw new InvalidDataException("Invalid checkpoint references.");
         Config.Validate();
+        if (SentencePiece != null && BytePairs != null || (SentencePiece != null || BytePairs != null) &&
+            (CompatibleTokenizer || Gguf != null))
+            throw new InvalidDataException("Multiple tokenizer sources.");
+        SentencePiece?.Validate(ReadPolicy.MaxMetadataBytes, VocabularyBytes);
+        BytePairs?.Validate(ReadPolicy.MaxMetadataBytes, VocabularyBytes);
+        if ((Config.Storage?.IsGguf == true) != (Gguf != null)) throw GgufHeader.Invalid();
+        Gguf?.Validate(this);
     }
+
+    internal bool IsWeightFile(string file) => Gguf != null ? Gguf.Find(file) != null : Sources is { } sources
+        ? sources.Any(f => f.Name == file)
+        : SafeTensorArchive.IsShardName(file);
 
     internal Uri File(string file)
     {
         Validate();
-        if (file is not ("config.json" or "generation_config.json" or "tokenizer.json" or "model.safetensors.index.json") &&
-            !SafeTensorArchive.IsShardName(file)) throw new InvalidDataException("Unsupported model file.");
-        return new($"https://huggingface.co/{Repository}/resolve/{Commit}/{file}");
+        if (file == "tokenizer.json" && CompatibleTokenizer) file = LocalVocabulary.Compatibility + file;
+        else if (file is not ("config.json" or "generation_config.json" or "tokenizer.json" or "model.safetensors.index.json"))
+        {
+            if (!IsWeightFile(file)) throw new InvalidDataException("Unsupported model file.");
+            if (Gguf != null) file = Gguf.Find(file)!.Remote;
+            else if (Sources != null) file = Sources.Single(s => s.Name == file).Remote;
+        }
+        return HubLocation.Parse(Repository).Resolve(Commit, file);
     }
 }
 
@@ -54,34 +90,31 @@ public sealed partial class HubClient : IDisposable
     internal HubClient(HttpMessageHandler handler) =>
         _client = new(handler) { Timeout = TimeSpan.FromSeconds(60) };
 
-    public async Task<HubRevision> ResolveAsync(string repository, string? revision, CancellationToken ct)
+    public async Task<HubRevision> ResolveAsync(string repository, string? revision, CancellationToken ct,
+        HubReadPolicy? policy = null)
     {
-        if (!HubRevision.ValidName(repository) || revision != null && !HubRevision.ValidCommit(revision))
-            throw new ArgumentException("Use owner/model and an optional full revision.");
-        var metadata = new Uri($"https://huggingface.co/api/models/{repository}/revision/{revision ?? "main"}");
-        using var document = JsonDocument.Parse(await ReadFileAsync(metadata, 2 * 1024 * 1024, ct));
-        var root = document.RootElement;
-        string commit = root.GetProperty("sha").GetString() ?? string.Empty;
-        if (!HubRevision.ValidCommit(commit) ||
-            revision != null && !string.Equals(revision, commit, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Unpinned model revision.");
-        var files = root.GetProperty("siblings").EnumerateArray().Select(e => e.GetProperty("rfilename").GetString())
-            .ToHashSet(StringComparer.Ordinal);
-        bool sharded = files.Contains("model.safetensors.index.json");
-        if (!files.Contains("tokenizer.json") || !files.Contains("config.json") ||
-            !sharded && !files.Contains("model.safetensors"))
-            throw new NotSupportedException("A public tokenizer.json, config.json and SafeTensors are required.");
-        var config = ReadFileAsync(new Uri($"https://huggingface.co/{repository}/resolve/{commit}/config.json"), 1048576, ct);
-        if (!files.Contains("generation_config.json"))
-            return new(repository, commit, sharded, DecoderConfig.Parse(await config));
-        var generation = ReadFileAsync(new Uri($"https://huggingface.co/{repository}/resolve/{commit}/generation_config.json"),
-            DecoderConfig.GenerationBytes, ct);
-        await Task.WhenAll(config, generation);
-        return new(repository, commit, sharded, DecoderConfig.Parse(await config).WithGenerationSettings(await generation));
+        policy ??= new();
+        var bundle = await InspectAsync(repository, revision, ct, policy);
+        return bundle.Decoder ?? throw new NotSupportedException("The selected model does not expose a distributed decoder.");
     }
 
     public Task<byte[]> TokenizerAsync(HubRevision model, CancellationToken ct) =>
-        ReadFileAsync(model.File("tokenizer.json"), 128 * 1024 * 1024, ct);
+        model.Gguf is { } source ? GgufTokenizerAsync(model, source, ct) :
+        model.BytePairs is { } pairs ? BytePairTokenizerAsync(model, pairs, ct) :
+        model.SentencePiece is { } pieces ? SentencePieceTokenizerAsync(model, pieces, ct) :
+            JsonTokenizerAsync(model, ct);
+
+    private async Task<byte[]> JsonTokenizerAsync(HubRevision model, CancellationToken ct)
+    {
+        var uri = model.File("tokenizer.json");
+        int size = checked((int)model.VocabularyBytes);
+        var data = await ReadFileAsync(uri, size > 0 ? size : model.ReadPolicy.MaxMetadataBytes, ct);
+        if (data.Length == 0 || size > 0 && data.Length != size ||
+            model.VocabularyDigest is { } digest &&
+            !Convert.ToHexString(SHA256.HashData(data)).Equals(digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The tokenizer differs from the selected repository snapshot.");
+        return data;
+    }
 
     public async Task<HubManifest> ReadManifestAsync(HubRevision model, StageDefinition stage, CancellationToken ct)
     {
@@ -89,11 +122,28 @@ public sealed partial class HubClient : IDisposable
         if (model.Config.Shape != stage.Config.Shape || stage.Config.ModelType != model.Config.ModelType)
             throw new InvalidDataException("Incompatible decoder configuration.");
         var expected = WeightLayout.ForStage(model.Config.Shape, stage.Layers, stage.Workload.ReturnToEmbedding).ToArray();
+        if (model.Gguf is { } source) return await GgufManifestAsync(model, stage, expected, source, ct);
+        if (model.Sources is { } sources)
+        {
+            var checkpoint = new PipelineBundle(model.Repository, model.Commit, "text-generation", model.Config.ModelType, "", sources);
+            var headers = await ReadHeadersAsync(checkpoint, model.ReadPolicy, ct, queryWidth: model.Config.Shape.QueryWidth);
+            var lengths = sources.ToDictionary(f => f.Name, f => f.Bytes, StringComparer.Ordinal);
+            var lookup = headers.ToDictionary(t => t.Name, StringComparer.Ordinal);
+            var weights = new List<HubWeight>(expected.Length);
+            foreach (var shape in expected)
+            {
+                if (!lookup.TryGetValue(shape.Name, out var item)) throw new InvalidDataException("Missing remote tensor.");
+                item.Validate(shape);
+                weights.Add(new(item, lengths[item.File]));
+            }
+            return Manifest(model, stage, weights);
+        }
+
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         if (model.Sharded)
         {
             using var index = JsonDocument.Parse(await ReadFileAsync(model.File("model.safetensors.index.json"),
-                SafeTensorArchive.MaxHeaderBytes, ct));
+                model.ReadPolicy.MaxMetadataBytes, ct));
             var map = index.RootElement.GetProperty("weight_map");
             foreach (var item in map.EnumerateObject())
             {
@@ -101,25 +151,27 @@ public sealed partial class HubClient : IDisposable
                 if (!SafeTensorArchive.IsShardName(file) || !files.TryAdd(item.Name, file))
                     throw new InvalidDataException("Invalid remote SafeTensors index.");
             }
+            JoinedProjections.ExpandIndex(files);
         }
         else foreach (var shape in expected) files.Add(shape.Name, "model.safetensors");
 
         var tensors = new List<HubWeight>(expected.Length);
         var needed = expected.GroupBy(e => files.TryGetValue(e.Name, out var file) ? file :
             throw new InvalidDataException("Tensor missing from SafeTensors index."), StringComparer.Ordinal).ToArray();
-        if (needed.Length > 8192) throw new InvalidDataException("Too many shards.");
+        if (needed.Length > model.ReadPolicy.MaxFiles) throw new InvalidDataException("Too many shards.");
         foreach (var group in needed)
         {
             var uri = model.File(group.Key);
             byte[] leading = new byte[8];
             long length = await ReadRangeAsync(uri, 0, leading, null, ct);
             var count = BinaryPrimitives.ReadInt64LittleEndian(leading);
-            if (count is < 2 or > SafeTensorArchive.MaxHeaderBytes || count + 8 > length)
+            if (count < 2 || count > model.ReadPolicy.MaxHeaderBytes || count > length - 8)
                 throw new InvalidDataException("Invalid SafeTensors metadata size.");
             var bytes = GC.AllocateUninitializedArray<byte>((int)count);
             await ReadRangeAsync(uri, 8, bytes, length, ct);
             var entries = new Dictionary<string, WeightSlice>(StringComparer.Ordinal);
             SafeTensorArchive.ParseHeader(entries, group.Key, bytes, length);
+            JoinedProjections.Expand(entries, model.Config.Shape.QueryWidth);
             foreach (var shape in group)
             {
                 if (!entries.TryGetValue(shape.Name, out var slice)) throw new InvalidDataException("Missing remote tensor.");
@@ -127,11 +179,14 @@ public sealed partial class HubClient : IDisposable
                 tensors.Add(new(slice, length));
             }
         }
-        return new(model, stage, tensors.OrderBy(t => t.Slice.File, StringComparer.Ordinal).ThenBy(t => t.Slice.Offset).ToArray());
+        return Manifest(model, stage, tensors);
     }
 
+    private static HubManifest Manifest(HubRevision model, StageDefinition stage, IEnumerable<HubWeight> weights) =>
+        new(model, stage, weights.OrderBy(t => t.Slice.File, StringComparer.Ordinal).ThenBy(t => t.Slice.Offset).ToArray());
+
     private async Task<long> ReadRangeAsync(Uri address, long offset, Memory<byte> bytes, long? expectedSize,
-        CancellationToken ct)
+        CancellationToken ct, Action<Uri>? resolved = null)
     {
         using var range = new RangeReader(this, address, offset, checked(offset + bytes.Length - 1), expectedSize, ct);
         while (!bytes.IsEmpty)
@@ -139,6 +194,7 @@ public sealed partial class HubClient : IDisposable
             int count = await range.ReadAsync(bytes);
             bytes = bytes[count..];
         }
+        if (range.EffectiveUri is { } location) resolved?.Invoke(location);
         return range.Size ?? throw new InvalidDataException("Missing total length.");
     }
 
@@ -193,7 +249,9 @@ public sealed partial class HubClient : IDisposable
         private CancellationTokenSource? _idle;
         private int _failures;
         private long _next = start;
+        internal long Position => _next;
         internal int Requests { get; private set; }
+        internal Uri? EffectiveUri => _response?.RequestMessage?.RequestUri;
         internal long? Size { get; private set; } = expectedSize;
 
         internal async ValueTask<int> ReadAsync(Memory<byte> buffer)

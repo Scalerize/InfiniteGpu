@@ -94,7 +94,7 @@ internal sealed partial class Requester
                 Usd(receipt.ChargedUsd) == 0 && Usd(receipt.ProviderUsd) == 0 && Usd(receipt.FeeUsd) == 0 &&
                 receipt.Lines.All(l => Usd(l.ChargedUsd) == 0 && Usd(l.ProviderUsd) == 0),
                 "personal work produced a charge or credit");
-            Console.WriteLine("PASS personal execution on three PCs with public sharing off, zero balance, no holds or ledger entries.");
+            Console.WriteLine($"PASS personal execution on {graph.Devices} local device(s) with public sharing off, zero balance, no holds or ledger entries.");
             return;
         }
         VerifyMeter(receipt, rates, leases, held);
@@ -124,7 +124,7 @@ internal sealed partial class Requester
         var partitions = jobs.Where(j => j.ExecutionSpec?.Partition != null)
             .ToDictionary(j => j.ExecutionSpec!.Partition!.PartitionKey, j => j.Id);
         var machines = graph.Nodes.GroupBy(n => n.Pc).ToArray();
-        Check(graph.Status == State.Completed && graph.TaskId == jobs[0].TaskId && graph.Devices == 3 &&
+        Check(graph.Status == State.Completed && graph.TaskId == jobs[0].TaskId && graph.Devices == leases.Values.Select(l => l.DeviceId).Distinct().Count() &&
             nodes.Keys.ToHashSet().SetEquals(leases.Keys) && machines.Length == graph.Devices &&
             machines.All(group => group.Key.StartsWith("PC ", StringComparison.Ordinal) &&
                 group.Select(n => leases[n.SubtaskId].DeviceId).Distinct().Count() == 1),

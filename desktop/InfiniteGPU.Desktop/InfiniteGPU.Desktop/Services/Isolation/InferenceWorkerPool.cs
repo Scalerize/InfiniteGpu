@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services.Isolation;
 
@@ -36,15 +37,10 @@ internal sealed class InferenceWorkerPool(ExecutionSettings settings) : IDisposa
         long input = settings.MaxInputMiB * mib;
         long local = settings.MaxArtifactMiB * 3 * mib + 3 * input;
         long host = Math.Min(WindowsWorkerJob.HostCeiling(), settings.SharingMemoryBytes);
-        long baseline = (accelerated ? 768 : 384) * mib;
-        long graph = Math.Min(reservationBytes > 0 ? Math.Min(local, reservationBytes) : local, host - baseline);
+        long graph = Math.Min(reservationBytes > 0 ? Math.Min(local, reservationBytes) : local,
+            OnnxMemory.GraphCapacity(host, accelerated));
         if (graph <= 0) throw new InsufficientMemoryException("Not enough local memory for the isolated ONNX runtime.");
-        // ORT, .NET and the accelerator driver allocate additional private buffers.
-        // Share a fixed native quota between adjacent small stages of one task.
-        // Each graph still has its exact, separately checked tensor/activation budget.
-        const long bucket = 64 * mib;
-        long native = graph + baseline + Math.Min(graph / 2, 1536 * mib);
-        long committed = Math.Min(host, (native + bucket - 1) / bucket * bucket);
+        long committed = OnnxMemory.Committed(graph, accelerated);
         return new(graph, (int)Math.Min(input, graph), committed);
     }
 

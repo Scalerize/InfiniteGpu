@@ -13,13 +13,16 @@ internal static class PrefixAttentionChecks
     internal static void Run(CancellationToken ct)
     {
         using var frozen = inference_mode();
-        foreach (var (precision, total, count, heads, kv, width) in new[]
+        foreach (var (precision, total, count, heads, kv, width, window) in new[]
         {
-            (4, 2048, 1024, 2, 1, 16),     // exact 8 MiB boundary
-            (4, 8192, 1031, 4, 2, 16),     // short first tile
-            (4, 16384, 1024, 2, 1, 16),    // eight complete tiles
-            (2, 8192, 1047, 2, 1, 32),     // BF16 mask
-            (4, 2097153, 3, 1, 1, 2)       // a single-row prefix needs no mask
+            (4, 2048, 1024, 2, 1, 16, 0),     // exact 8 MiB boundary
+            (4, 8192, 1031, 4, 2, 16, 0),     // short first tile
+            (4, 16384, 1024, 2, 1, 16, 0),    // eight complete tiles
+            (2, 8192, 1047, 2, 1, 32, 0),     // BF16 mask
+            (4, 987, 987, 4, 2, 16, 31),    // sliding prefill, no prefix
+            (4, 8192, 1031, 4, 2, 16, 513), // sliding attention tiled across a cached prefix
+            (4, 2097153, 3, 1, 1, 2, 37),
+            (4, 2097153, 3, 1, 1, 2, 0)       // a single-row prefix needs no mask
         })
         {
             using var storage = NewDisposeScope();
@@ -52,12 +55,13 @@ internal static class PrefixAttentionChecks
                         // Also build RoPE so the baseline includes the same trigonometric work.
                         _ = new RotaryTable(frequencies, q, 0, count);
                         var mask = full(new long[] { count, total }, float.NegativeInfinity, dtype: dtype).triu_(start + 1);
+                        if (window > 0) mask.add_(full_like(mask, float.NegativeInfinity).tril_(start - window));
                         expected = F.scaled_dot_product_attention(q, k, v, mask).reshape(heads, count, width)
                             .transpose(0, 1).reshape(count, heads * width).MoveToOuterDisposeScope();
                     }
                     else
                     {
-                        var table = new RotaryTable(frequencies, q, start, count);
+                        var table = new RotaryTable(frequencies, q, start, count, window: window);
                         rows = table.AttentionRows;
                         maskBytes = (table.Mask?.numel() ?? 0L) * precision;
                         got = DecoderBlock.Attend(q, k, v, table, shape, start, count, ct).MoveToOuterDisposeScope();
@@ -72,7 +76,7 @@ internal static class PrefixAttentionChecks
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 precision, total, count, heads, kv, width, rows, error,
-                referenceBytes = (long)total * count * precision, maskBytes,
+                window, referenceBytes = (long)total * count * precision, maskBytes,
                 referenceMs = result[0], tiledMs = result[1]
             }));
         }

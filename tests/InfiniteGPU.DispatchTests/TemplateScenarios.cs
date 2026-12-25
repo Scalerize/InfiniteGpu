@@ -22,7 +22,10 @@ internal sealed partial class DispatchScenarios
             OutputBindings = [new Entity.TaskOutputBinding { TensorName = "predictions", PayloadType = InferencePayloadType.Json }],
             FillBindingsViaApi = true, RequiredRamBytes = GiB, RequiredDiskBytes = GiB
         };
-        db.RequestTemplates.Add(TemplateStore.ConvertLegacy(legacy, null));
+        var draft = TemplateStore.ConvertLegacy(legacy, null);
+        draft.State = Entity.TemplateState.Draft;
+        draft.PublishedVersion = null;
+        db.RequestTemplates.Add(draft);
         await SaveAsync(db);
         await using var app = await StartHostAsync(new FakeGateway(), true);
         // This fixture has no blob service. The real cold lookup is exercised in --files.
@@ -51,11 +54,18 @@ internal sealed partial class DispatchScenarios
             var manage = $"/api/request-templates/{templateId}";
             var api = $"/v1/templates/{templateId}";
             var publish = new { keyId, version = 1, revision = 1 };
+            var payload = new { version = 1, inputs = new { samples = new[] { 1, 2, 3 } } };
+            database.Sql.Reset();
+            var denied = await Send(secret, api + "/runs", 404, payload, "fixed");
+            Require(database.Sql.Statements.Count(sql => sql.Contains("[RequestTemplates]")) == 1);
+            var message = denied.GetProperty("error").GetString();
+            Require(message != null && message.Contains("published with this API key"));
+            Require((await Send(secret, $"/v1/templates/{Guid.NewGuid()}", 404)).GetProperty("error").GetString() == message);
             await Send(user, manage + "/publish", 200, publish);
             await Send(user, manage + "/publish", 409, publish);
             await Send(user, "/api/request-templates", 200);
             await Send(user, manage, 200);
-            await Send(other, api, 404);
+            Require((await Send(other, api, 404)).GetProperty("error").GetString() == message);
             await Send(secret, api, 200);
             var rights = await Send(secret, "/v1/key", 200);
             Require(rights.GetProperty("templatesOnly").GetBoolean() && rights.GetProperty("synthetic").GetBoolean());
@@ -68,7 +78,6 @@ internal sealed partial class DispatchScenarios
             await Send(general, "/v1/models/inspect", 422, new { source = "onnx", model = Guid.NewGuid().ToString("D") });
             await Send(general, "/v1/uploads", 422, new { files = new[] { new { field = "model", model = true, extension = "exe" } } });
             await Send(secret, "/v1/completions", 403, new { prompt = "a" });
-            var payload = new { version = 1, inputs = new { samples = new[] { 1, 2, 3 } } };
             var quote = await Send(secret, api + "/quotes", 200, payload);
             Require(quote.GetProperty("maximumUsd").GetString() == "0.00008375");
             var body = new { payload.inputs, payload.version, quoteId = quote.GetProperty("quoteId").GetString() };

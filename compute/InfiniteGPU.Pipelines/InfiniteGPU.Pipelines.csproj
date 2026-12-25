@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.13.0.20260627" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="PureFlac" Version="1.0.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+    <PackageReference Include="TorchSharp" Version="0.107.0" />
+    <PackageReference Include="Tokenizers.HuggingFace" Version="3.23.1" />
+    <EmbeddedResource Include="Speech/Data/cmudict.dict.gz" />
+    <None Update="Speech/Data/CMUdict.txt" Link="Licenses/CMUdict.txt" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Node" />
+  </ItemGroup>
+</Project>

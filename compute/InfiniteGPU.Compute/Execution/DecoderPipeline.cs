@@ -8,19 +8,21 @@ public sealed record PredictedToken(int Id, float Score);
 public sealed record StepReport(int Version, double Loss, double GradientNorm, int Examples);
 public sealed record AdapterSnapshot(int Version, IReadOnlyList<byte[]> Stages);
 
-/// <summary>Coordinates opaque stages. Only activations, gradients and the selected token cross the data plane.</summary>
+/// <summary>Coordinates stage activations, sparse lookups, gradients and selected tokens.</summary>
 public sealed partial class DecoderPipeline : IAsyncDisposable
 {
     private readonly IDecoderStage[] _stages;
+    private readonly LookupRouting? _lookups;
     private readonly Workload _workload;
     private readonly DecoderConfig _config;
     private readonly SemaphoreSlim _slots;
     private readonly SemaphoreSlim[]? _stageCalls;
     private readonly int _prefillDepth;
+    private readonly int _contextBoundary;
     private int _version;
     private int _disposed;
     private volatile bool _requiresRestore;
-    private int ProjectionStage => _workload.ReturnToEmbedding ? 0 : _stages.Length - 1;
+    private int ProjectionStage => _stages[0].Definition.Projects ? 0 : _stages.Length - 1;
     public int Version => _version;
 
     public DecoderPipeline(IEnumerable<IDecoderStage> stages, int initialVersion = 0)
@@ -44,11 +46,13 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
             position = definition.Layers.End;
         }
         if (position != _config.NumHiddenLayers) throw new InvalidDataException("Incomplete decoder pipeline.");
-        _slots = new SemaphoreSlim(_workload.Training ? 1 : _workload.ConcurrentSequences);
+        _lookups = LookupRouting.Create(_stages);
+        _slots = new SemaphoreSlim(Math.Max(1, _workload.EvaluationSlots));
         // A queue serializes a stage within one batch. Separate callers sharing the same pipeline
         // must also respect the transport's one-request-at-a-time contract.
         if (!_workload.Training && _workload.ConcurrentSequences > 1)
             _stageCalls = Array.ConvertAll(_stages, _ => new SemaphoreSlim(1, 1));
+        _contextBoundary = ContextReplay.Boundary(_config.Shape, _workload);
         _prefillDepth = PrefillPlan(_config.Shape, _workload, _stages.Length).Depth;
     }
 
@@ -56,9 +60,10 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
+        _workload.RequireEvaluation();
         if (prompt.Length == 0 || maxTokens < 1 || (long)prompt.Length + maxTokens - 1 > _workload.ContextTokens)
             throw new ArgumentException("The prompt and requested output must fit the configured context.");
-        if (_prefillDepth > 1 && prompt.Length > _workload.ChunkTokens)
+        if (_contextBoundary != int.MaxValue || _config.Hybrid?.Feedback != null || _prefillDepth > 1 && prompt.Length > _workload.ChunkTokens)
         {
             await foreach (var item in GenerateBatchAsync([prompt], maxTokens, ct).ConfigureAwait(false))
                 yield return item.Token;
@@ -220,12 +225,14 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
     {
         var reply = await SendAsync(0, new(op, session, position, _version, ids,
             SkipProjection: skipProjection && _stages.Length == 1), ct);
+        var coordinates = reply.RotaryPositions;
+        var addresses = reply.LookupRows;
         for (int i = 1; i < _stages.Length; i++)
         {
-            if (reply.Activations?.Length != (long)ids.Length * _config.HiddenSize)
+            if (reply.Activations?.Length != (long)ids.Length * _config.StateWidth)
                 throw new InvalidDataException("Invalid intermediate activation length.");
             reply = await SendAsync(i, new(op, session, position, _version, Activations: reply.Activations,
-                SkipProjection: skipProjection && i == _stages.Length - 1), ct);
+                SkipProjection: skipProjection && i == _stages.Length - 1) { RotaryPositions = coordinates, LookupRows = _lookups?.Slice(i, ids.Length, addresses) }, ct);
         }
         return reply;
     }
@@ -250,6 +257,13 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         if (request.Op is not (DecoderOp.Release or DecoderOp.Abort) &&
             response.Version != request.Version + (request.Op == DecoderOp.Commit ? 1 : 0))
             throw new InvalidDataException("Incompatible peer checkpoint version.");
+        if (response.LookupRows != null && (i != 0 || _lookups == null ||
+            request.Op is not (DecoderOp.Decode or DecoderOp.Forward)))
+            throw new InvalidDataException("Unexpected lookup addresses from peer.");
+        bool grid = i == 0 && request.Op == DecoderOp.Decode && _stages.Length > 1 &&
+            _workload.LeaderMediaFileBytes > 0 && _config.Axes != null;
+        if (grid ? response.RotaryPositions?.Length != 3L * request.Tokens!.Length : response.RotaryPositions != null)
+            throw new InvalidDataException("Unexpected rotary coordinates in decoder response.");
         return response;
     }
 

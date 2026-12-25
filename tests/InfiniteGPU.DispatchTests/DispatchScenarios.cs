@@ -58,7 +58,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
     }
 
     private static HardwareCapabilitiesDto Hardware(int slots = 1, long available = 16 * GiB,
-        int protocol = 2, string execution = "cpu", double tops = 8, double latency = 25, bool language = false) => new()
+        int protocol = HardwareCapabilitiesDto.NativeDecoderProtocol, string execution = "cpu", double tops = 8, double latency = 25, bool language = false) => new()
     {
         ProtocolVersion = protocol, SupportsLanguage = language, ExecutionProvider = execution, TotalRamBytes = 16 * GiB,
         LanguageMemoryBytes = language ? 16 * GiB : 0, LanguageCacheBytes = language ? 30 * GiB : 0,
@@ -135,7 +135,9 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         Require(await registry.JoinAsync(Other, "a", "unknown", Hardware(execution: "magic"), _ct) is null);
         Require(await registry.JoinAsync(Other, "a", "invalid", Hardware(latency: double.NaN), _ct) is null);
         Require(await registry.JoinAsync(Other, "a", "invalid", Hardware(tops: double.PositiveInfinity), _ct) is null);
-        var first = await ConnectAsync(db, "shared");
+        var first = await ConnectAsync(db, "shared", hardware: Hardware(protocol: 2, language: true));
+        var legacy = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == first.Id, _ct);
+        Require(legacy.IsConnected && !legacy.SupportsLanguage && legacy.ProtocolVersion == 2);
         var other = await ConnectAsync(db, "shared", Other);
         Advance(1);
         var latest = await ConnectAsync(db, "shared");
@@ -161,7 +163,21 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         Require(await registry.DisconnectAsync(latest, _ct));
         Require(!await registry.DisconnectAsync(latest, _ct));
         Require(await registry.DisconnectAsync(other, _ct));
-        Console.WriteLine("OK registration, active identity, protocol, duplicate identifiers, superseded sessions and cache.");
+        const long maximum = (long)int.MaxValue << 20;
+        var large = Hardware(language: true) with
+        {
+            TotalRamBytes = 2048 * GiB, AvailableRamBytes = 2048 * GiB,
+            LanguageMemoryBytes = 2048 * GiB, LanguageCacheBytes = maximum
+        };
+        Require(await registry.JoinAsync(Other, "shared", "cache-overflow",
+            large with { LanguageCacheBytes = maximum + 1 }, _ct) is null);
+        Require(await registry.JoinAsync(Other, "shared", "memory-overflow",
+            large with { LanguageMemoryBytes = maximum + 1 }, _ct) is null);
+        var expanded = await ConnectAsync(db, "shared", Other, hardware: large);
+        var registered = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == expanded.Id, _ct);
+        Require(registered.LanguageMemoryBytes == large.LanguageMemoryBytes && registered.LanguageCacheBytes == maximum);
+        Require(await registry.DisconnectAsync(expanded, _ct));
+        Console.WriteLine("OK registration, active identity, protocol, budget representation, superseded sessions and cache.");
     }
 
     private async Task CompletionAsync()

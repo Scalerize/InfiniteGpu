@@ -30,6 +30,9 @@ internal static class PlanGraph
         var spec = JsonSerializer.Deserialize<CompileSpec>(compilerSpec, Json);
         if (spec is not { RunMode: "compile", Partitioning: { Enabled: true } options } ||
             options.MicroBatchCount != plan.MicroBatchCount ||
+            options.TargetStageMemoryBytes > 0 && plan.Stages.Any(s =>
+                s.EstimatedPeakMemoryBytes > options.TargetStageMemoryBytes ||
+                s.ModelSizeBytes > options.TargetStageMemoryBytes / 2) ||
             options.RequestedStageCount > 0 && options.RequestedStageCount != plan.Stages.Count)
             throw new ArgumentException("Submitted stages do not match the requested partitioning.");
 

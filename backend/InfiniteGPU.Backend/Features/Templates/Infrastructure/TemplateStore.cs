@@ -34,8 +34,9 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
 
     public async Task<Blueprint> ResolveAsync(string owner, Guid id, CancellationToken ct)
     {
-        if (scope.KeyId is not Guid key) throw new KeyNotFoundException();
-        var result = await Active(db, owner, id, key, ct) ?? throw new KeyNotFoundException();
+        // Keep unknown IDs and templates assigned to other keys indistinguishable.
+        if (scope.KeyId is not Guid key || await Active(db, owner, id, key, ct) is not { } result)
+            throw new AdmissionException(404, "Template unavailable. Check the template ID and make sure it is published with this API key.");
         scope.TemplateId = id;
         scope.TemplateQueueLimit = limits.Value.MaxQueuedPerTask;
         scope.Version = result.Version;

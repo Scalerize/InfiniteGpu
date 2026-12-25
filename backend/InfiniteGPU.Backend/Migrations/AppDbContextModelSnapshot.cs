@@ -13,11 +13,16 @@ namespace InfiniteGPU.Backend.Migrations
     [DbContext(typeof(AppDbContext))]
     partial class AppDbContextModelSnapshot : ModelSnapshot
     {
+        // If you encounter a merge conflict in the line below, it means you need to
+        // discard one of the migration branches and recreate its migrations on top of
+        // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
+        public override string LastMigrationId => "20261224220354_CooperativeMediaDecoder";
+
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.16")
+                .HasAnnotation("ProductVersion", "11.0.1")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -184,7 +189,7 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasDatabaseName("UserNameIndex")
                         .HasFilter("[NormalizedUserName] IS NOT NULL");
 
-                    b.ToTable("AspNetUsers", (string)null);
+                    b.ToTable("AspNetUsers");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Device", b =>
@@ -428,11 +433,11 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("DeviceId", "ExpiresAtUtc");
 
-                    b.HasIndex("SubtaskId", "AcquiredAtUtc", "ReleasedAtUtc", "Id")
+                    var index = b.HasIndex("SubtaskId", "AcquiredAtUtc", "ReleasedAtUtc", "Id")
                         .IsDescending(false, true, true, true)
                         .HasFilter("[ReleasedAtUtc] IS NOT NULL");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("SubtaskId", "AcquiredAtUtc", "ReleasedAtUtc", "Id"), new[] { "DeviceId", "ProviderUserId" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index, new[] { "DeviceId", "ProviderUserId" });
 
                     b.ToTable("ExecutionLeases");
                 });
@@ -451,6 +456,9 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("MediaDecoderJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("MicroBatchCount")
                         .HasColumnType("int");
@@ -563,10 +571,10 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsUnique()
                         .HasFilter("[InitialContactId] IS NOT NULL");
 
-                    b.HasIndex("NextAttemptUtc", "UserId")
+                    var index = b.HasIndex("NextAttemptUtc", "UserId")
                         .HasFilter("[NextAttemptUtc] IS NOT NULL");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("NextAttemptUtc", "UserId"), new[] { "Attempts", "ConsentUtc", "InitialContactId" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index, new[] { "Attempts", "ConsentUtc", "InitialContactId" });
 
                     b.ToTable("NewsletterRegistrations");
                 });
@@ -910,9 +918,9 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("TaskId");
 
-                    b.HasIndex("Status", "CompletedAt");
+                    var index = b.HasIndex("Status", "CompletedAt");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status", "CompletedAt"), new[] { "CostUsd" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index, new[] { "CostUsd" });
 
                     b.HasIndex("TaskId", "ClientRequestId")
                         .IsUnique()
@@ -925,9 +933,9 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsUnique()
                         .HasFilter("[ExecutionStageId] IS NOT NULL AND [BatchGroupId] IS NOT NULL AND [ReplacedById] IS NULL");
 
-                    b.HasIndex("TaskId", "CreatedAt", "Id");
+                    var index0 = b.HasIndex("TaskId", "CreatedAt", "Id");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TaskId", "CreatedAt", "Id"), new[] { "DurationSeconds", "Status" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index0, new[] { "DurationSeconds", "Status" });
 
                     b.HasIndex("Status", "RequiresReassignment", "CreatedAt", "Id")
                         .IsDescending(false, true, false, false);
@@ -1120,21 +1128,21 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("UserId");
 
-                    b.HasIndex("BillingKeyId", "CreatedAt")
+                    var index = b.HasIndex("BillingKeyId", "CreatedAt")
                         .HasFilter("[BillingKeyId] IS NOT NULL");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("BillingKeyId", "CreatedAt"), new[] { "Status", "EstimatedCost", "ChargedUsd", "TemplateId" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index, new[] { "Status", "EstimatedCost", "ChargedUsd", "TemplateId" });
 
-                    b.HasIndex("UserId", "Status");
+                    var index0 = b.HasIndex("UserId", "Status");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("UserId", "Status"), new[] { "EstimatedCost" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index0, new[] { "EstimatedCost" });
 
                     b.HasIndex("UserId", "CreatedAt", "Id");
 
-                    b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id")
+                    var index1 = b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id")
                         .HasFilter("[TemplateId] IS NOT NULL");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id"), new[] { "Status", "BillingKeyId" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index1, new[] { "Status", "BillingKeyId" });
 
                     b.ToTable("Tasks", t =>
                         {
@@ -1286,9 +1294,9 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("TaskId");
 
-                    b.HasIndex("RequestorUserId", "Status", "SettledAtUtc");
+                    var index = b.HasIndex("RequestorUserId", "Status", "SettledAtUtc");
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("RequestorUserId", "Status", "SettledAtUtc"), new[] { "Amount" });
+                    SqlServerIndexBuilderExtensions.IncludeProperties(index, new[] { "Amount" });
 
                     b.ToTable("Withdrawals");
                 });
@@ -1324,7 +1332,7 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("SessionId", "Name")
                         .IsUnique();
 
-                    b.ToTable("AcquisitionEvent", (string)null);
+                    b.ToTable("AcquisitionEvent");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionSession", b =>
@@ -1369,16 +1377,16 @@ namespace InfiniteGPU.Backend.Migrations
                         .IsUnique()
                         .HasFilter("[UserId] IS NOT NULL");
 
-                    b.ToTable("AcquisitionSession", (string)null);
+                    b.ToTable("AcquisitionSession");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Features.Acquisition.AcquisitionTouchpoint", b =>
                 {
-                    b.Property<long>("Id")
+                    var id = b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
 
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
                     b.Property<string>("Ad")
                         .HasMaxLength(32)
@@ -1407,7 +1415,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("SessionId", "ArrivedUtc");
 
-                    b.ToTable("AcquisitionTouchpoint", (string)null);
+                    b.ToTable("AcquisitionTouchpoint");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -1434,16 +1442,16 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasDatabaseName("RoleNameIndex")
                         .HasFilter("[NormalizedName] IS NOT NULL");
 
-                    b.ToTable("AspNetRoles", (string)null);
+                    b.ToTable("AspNetRoles");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
                 {
-                    b.Property<int>("Id")
+                    var id = b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int");
 
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
                     b.Property<string>("ClaimType")
                         .HasColumnType("nvarchar(max)");
@@ -1459,16 +1467,16 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("RoleId");
 
-                    b.ToTable("AspNetRoleClaims", (string)null);
+                    b.ToTable("AspNetRoleClaims");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserClaim<string>", b =>
                 {
-                    b.Property<int>("Id")
+                    var id = b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int");
 
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
                     b.Property<string>("ClaimType")
                         .HasColumnType("nvarchar(max)");
@@ -1484,7 +1492,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("AspNetUserClaims", (string)null);
+                    b.ToTable("AspNetUserClaims");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserLogin<string>", b =>
@@ -1506,7 +1514,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("AspNetUserLogins", (string)null);
+                    b.ToTable("AspNetUserLogins");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserRole<string>", b =>
@@ -1521,7 +1529,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasIndex("RoleId");
 
-                    b.ToTable("AspNetUserRoles", (string)null);
+                    b.ToTable("AspNetUserRoles");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserToken<string>", b =>
@@ -1540,7 +1548,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.HasKey("UserId", "LoginProvider", "Name");
 
-                    b.ToTable("AspNetUserTokens", (string)null);
+                    b.ToTable("AspNetUserTokens");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.ApiKey", b =>
@@ -1812,7 +1820,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                             b1.HasIndex("TaskId");
 
-                            b1.ToTable("TaskInferenceBindings", (string)null);
+                            b1.ToTable("TaskInferenceBindings");
 
                             b1.WithOwner()
                                 .HasForeignKey("TaskId");
@@ -1847,7 +1855,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                             b1.HasIndex("TaskId");
 
-                            b1.ToTable("TaskOutputBindings", (string)null);
+                            b1.ToTable("TaskOutputBindings");
 
                             b1.WithOwner()
                                 .HasForeignKey("TaskId");

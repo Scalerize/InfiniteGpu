@@ -18,7 +18,7 @@ import { displayMessage } from "../../../shared/utils/displayMessage";
 import { progressPercent } from "../taskActivity";
 import { ArtifactDownload } from "./ArtifactDownload";
 import { ArtifactPreview } from "./ArtifactPreview";
-import { CombinedOutputs } from "./CombinedOutputs";
+import { FinalResults } from "./FinalResults";
 import { TimelineEventsDialog } from "./TimelineEventsDialog";
 import { TaskSummary } from "./TaskSummary";
 import { Payload } from "./Payload";
@@ -131,8 +131,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
       badgeIcon={<Receipt className="h-3.5 w-3.5" />} badgeLabel="Subtasks"
       title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
       <TaskSummary task={task} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
-      {task.status === "Completed" && !task.fillBindingsViaApi &&
-        <CombinedOutputs key={task.id} taskId={task.id} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} />}
+      {task.status === "Completed" && <FinalResults key={task.id} taskId={task.id} />}
       {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} />}
       {plan.byId.size > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">

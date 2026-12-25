@@ -4,6 +4,7 @@ using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Tasks.Application;
+using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Backend.Features.Tasks.Handlers;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Contracts.Models;
@@ -20,6 +21,11 @@ public static class TaskEndpoints
     {
         services.AddMemoryCache();
         services.AddScoped<ITaskHistory, TaskReadStore>();
+        services.AddScoped<ITaskResultStore, TaskResultStore>();
+        services.AddScoped<TaskResultQuery>();
+        services.AddScoped<TaskResultDownload>();
+        AdapterExport.Register(services);
+        services.AddScoped<ITaskAdapterExport>(p => p.GetRequiredService<AdapterExport>());
         services.AddScoped<CreateTaskCommandHandler>();
         services.AddScoped<GenerateTaskUploadUrlCommandHandler>();
         services.AddScoped<CancelTaskCommandHandler>();
@@ -59,6 +65,11 @@ public static class TaskEndpoints
 
         group.MapGet("/{id:guid}", GetTaskByIdAsync)
             .WithName("GetTaskById");
+
+        group.MapGet("/{id:guid}/results", GetTaskResultsAsync)
+            .WithName("GetTaskResults").Produces<TaskResultFileDto[]>();
+        group.MapGet("/{id:guid}/results/{index:int:min(0)}", DownloadTaskResultAsync)
+            .WithName("DownloadTaskResult");
 
         group.MapGet("/{id:guid}/subtasks", GetTaskSubtasksAsync)
             .WithName("GetTaskSubtasks");
@@ -249,6 +260,56 @@ public static class TaskEndpoints
         if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
         var task = await history.FindAsync(owner, id, ct);
         return task == null ? Results.NotFound() : Results.Ok(task);
+    }
+
+    private static async Task<IResult> GetTaskResultsAsync(Guid id, HttpContext context,
+        ClaimsPrincipal principal, TaskResultQuery query, CancellationToken ct)
+    {
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        context.Response.Headers.CacheControl = "private, no-store";
+        try
+        {
+            var files = await query.ReadAsync(owner, id, ct);
+            return files.Length == 0 ? Results.NotFound() : Results.Ok(files);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+        {
+            return Results.Conflict(new { error = "Task results could not be verified." });
+        }
+    }
+
+    private static async Task<IResult> DownloadTaskResultAsync(Guid id, int index, HttpContext context,
+        ClaimsPrincipal principal, TaskResultDownload query, CancellationToken ct)
+    {
+        if (principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner) return Results.Unauthorized();
+        context.Response.Headers.CacheControl = "private, no-store";
+        var response = context.Response;
+        response.ContentType = "application/octet-stream";
+        response.Headers.ContentDisposition = "attachment; filename=\"adapter.safetensors\"";
+        response.Headers.XContentTypeOptions = "nosniff";
+        try
+        {
+            if (await query.WriteAsync(owner, id, index, response.Body, ct)) return Results.Empty;
+            response.Headers.Remove("Content-Disposition");
+            return Results.NotFound();
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or IOException or InvalidDataException or
+            System.Text.Json.JsonException or HttpRequestException or Azure.RequestFailedException or OperationCanceledException)
+        {
+            // Never append an error document or a success trailer to a partial checkpoint.
+            if (response.HasStarted || ct.IsCancellationRequested)
+            {
+                context.Abort();
+                return Results.Empty;
+            }
+            response.Headers.Remove("Content-Disposition");
+            return ex switch
+            {
+                KeyNotFoundException => Results.NotFound(),
+                InvalidDataException or System.Text.Json.JsonException => Results.Conflict(),
+                _ => Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+            };
+        }
     }
 
     private static async Task<IResult> GetTaskSubtasksAsync(Guid id, ClaimsPrincipal principal, ITaskHistory history,

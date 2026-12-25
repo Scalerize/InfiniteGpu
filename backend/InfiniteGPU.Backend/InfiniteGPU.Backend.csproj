@@ -10,6 +10,7 @@
     <Content Update="appsettings.Development.json;dotnet-tools.json" CopyToPublishDirectory="Never" />
     <InternalsVisibleTo Include="InfiniteGPU.ExecutionTests" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="11.0.1">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

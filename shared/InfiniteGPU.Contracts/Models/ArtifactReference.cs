@@ -11,6 +11,29 @@ public static class ArtifactReference
 {
     public const string Path = "/api/tasks/artifact";
 
+    // Keep data formats open-ended. A model must not turn a download into a runnable file.
+    public static string DownloadExtension(string extension)
+    {
+        if (extension.Length is < 1 or > 16 || !extension.All(char.IsAsciiLetterOrDigit)) return "bin";
+        return extension.ToLowerInvariant() switch
+        {
+            "ade" or "adp" or "apk" or "app" or "application" or "appx" or "appxbundle" or "asp" or "aspx" or
+            "bas" or "bat" or "chm" or "cmd" or "com" or "cpl" or "crt" or "diagcab" or "dll" or
+            "drv" or "exe" or "gadget" or "hlp" or "hta" or "htm" or "html" or "inf" or "ins" or
+            "isp" or "jar" or "jnlp" or "js" or "jse" or "lnk" or "mad" or "maf" or "mag" or
+            "mam" or "maq" or "mar" or "mas" or "mau" or "mav" or "maw" or "mda" or "mdb" or
+            "mde" or "mdt" or "mdw" or "mdz" or "mht" or "mhtml" or "mjs" or "msc" or "msh" or
+            "msh1" or "msh1xml" or "msh2" or "msh2xml" or "mshxml" or "msi" or "msix" or "msixbundle" or "msp" or
+            "mst" or "ocx" or "ops" or "pcd" or "pif" or "pl" or "prf" or "prg" or "ps1" or
+            "ps1xml" or "ps2" or "ps2xml" or "psc1" or "psc2" or "psd1" or "psm1" or "py" or "pyw" or
+            "reg" or "rdp" or "scf" or "scr" or "sct" or "sh" or "shb" or "shs" or "sys" or
+            "url" or "vb" or "vbe" or "vbs" or "vhd" or "vhdx" or "vsmacros" or "vsw" or "webpnp" or
+            "website" or "ws" or "wsc" or "wsf" or "wsh" or "xaml" or "xbap" or "xhtml" or "xla" or
+            "xlam" or "xll" => "bin",
+            var value => value
+        };
+    }
+
     public static string Create(Guid taskId, Guid subtaskId, TaskUploadFileType fileType, string inputName, string fileExtension) =>
         $"{Path}?taskId={taskId:D}&subtaskId={subtaskId:D}&fileType={(int)fileType}&inputName={Uri.EscapeDataString(inputName)}&fileExtension={Uri.EscapeDataString(fileExtension)}";
 

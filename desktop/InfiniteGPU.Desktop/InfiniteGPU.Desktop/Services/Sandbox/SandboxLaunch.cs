@@ -21,7 +21,7 @@ internal static class SandboxLaunch
 
     internal static (Process Child, SafeFileHandle Job) Start(WorkerProfile profile, WorkerImage image,
         IDictionary<string, string?> variables, long limit, AnonymousPipeServerStream input,
-        AnonymousPipeServerStream output, AnonymousPipeServerStream error)
+        AnonymousPipeServerStream output, AnonymousPipeServerStream error, bool decoder)
     {
         // The allow-list is independent of arbitrary handles another library might mark inheritable.
         var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(),
@@ -64,9 +64,9 @@ internal static class SandboxLaunch
                 .Select(x => x.Key + "=" + x.Value)) + '\0';
             env = Marshal.StringToHGlobalUni(block);
             var command = new StringBuilder("\"" + image.Executable + "\"" +
-                (image.IsPipeline ? " -I -B -u worker.py --pipe" : " --pipe"));
+                (image.IsPipeline ? decoder ? " --decoder" : " --pipeline" : " --pipe"));
             if (!CreateProcessW(image.Executable, command, IntPtr.Zero, IntPtr.Zero, true,
-                    StartSuspended | Unicode | Extended | NoWindow, env, image.DirectoryPath, ref startup, out instance))
+                    StartSuspended | Unicode | Extended | NoWindow, env, image.IsPipeline ? profile.Temporary : image.DirectoryPath, ref startup, out instance))
                 throw NativeError("Windows could not create the isolated worker.");
         }
         finally

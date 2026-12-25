@@ -310,7 +310,7 @@ namespace InfiniteGPU.Desktop.Services
                     var hardwareCapabilities = new HardwareCapabilitiesDto
                     {
                         Measurements = snapshot.Measurements(_preferences.Accelerators),
-                        ProtocolVersion = 2,
+                        ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol,
                         MinimumGrossHourly = _preferences.MinimumGrossHourly,
                         SupportsPipelines = AppContainerWorker.PipelinesAvailable,
                         PipelineRuntime = AppContainerWorker.PipelinesAvailable ? Compute.Hub.PipelineBundle.Runtime : null,
@@ -580,7 +580,7 @@ namespace InfiniteGPU.Desktop.Services
 
                 if (string.Equals(subtask.ExecutionSpec?.RunMode, "compile", StringComparison.OrdinalIgnoreCase))
                 {
-                    var compilation = await CompileAndSubmitPlanAsync(subtask, payload.LeaseId, authToken, cancellationToken).ConfigureAwait(false);
+                    var compilation = await CompileAndSubmitPlanAsync(subtask, payload.LeaseId, payload.CompilerCapacities, authToken, cancellationToken).ConfigureAwait(false);
                     await taskHub.SubmitResult(new SubmitResultDto
                     {
                         SubtaskId = subtask.Id,
@@ -687,7 +687,7 @@ namespace InfiniteGPU.Desktop.Services
                         allowGpu: subtask.ResourceRequirements?.RequiresGpu == true, verifiedHash: verifiedHash,
                         allowNpu: subtask.ResourceRequirements?.RequiresNpu == true,
                         requireAccelerator: subtask.ResourceRequirements is { RequiresGpu: true } or { RequiresNpu: true },
-                        memoryBudgetBytes: subtask.ResourceRequirements?.RamBytes ?? 0);
+                        memoryBudgetBytes: payload.GraphBytes ?? subtask.ResourceRequirements?.RamBytes ?? 0);
                     if (subtask.ResourceRequirements?.RequiresGpu == true && inferenceResult.Device != "gpu" ||
                         subtask.ResourceRequirements?.RequiresNpu == true && inferenceResult.Device != "npu")
                         throw new InvalidOperationException("The graph could not run on the reserved accelerator.");
@@ -805,7 +805,8 @@ namespace InfiniteGPU.Desktop.Services
             throw new OperationCanceledException();
         }
 
-        private async Task<(double Seconds, long Bytes)> CompileAndSubmitPlanAsync(SubtaskDto subtask, Guid leaseId, string authToken, CancellationToken cancellationToken)
+        private async Task<(double Seconds, long Bytes)> CompileAndSubmitPlanAsync(SubtaskDto subtask, Guid leaseId,
+            StageCapacityDto[]? capacities, string authToken, CancellationToken cancellationToken)
         {
             var modelUrl = subtask.OnnxModel?.ReadUri ?? subtask.ExecutionSpec?.OnnxModelUrl
                 ?? throw new InvalidOperationException("The compiler subtask has no model URL.");
@@ -816,7 +817,15 @@ namespace InfiniteGPU.Desktop.Services
             int requested = subtask.ExecutionSpec?.Partitioning?.RequestedStageCount ?? 0;
             int microBatches = subtask.ExecutionSpec?.Partitioning?.MicroBatchCount ?? 1;
             long start = Stopwatch.GetTimestamp();
-            var stages = _onnxModelCompilerService.CompileStages(modelBytes, inputs, target, requested, cancellationToken, microBatches);
+            if (capacities is not { Length: > 0 })
+            {
+                var snapshot = await _hardwareMetricsService.CollectAsync(cancellationToken).ConfigureAwait(false);
+                var safety = subtask.ResourceRequirements?.SafetyFactor ?? .8m;
+                capacities = [new(OnnxMemory.GraphCapacity((long)(SharedMemory(snapshot.Memory.AvailableGb) * safety), false),
+                    (long)(SharedDisk(snapshot.Storage.FreeGb) * safety))];
+            }
+            var stages = _onnxModelCompilerService.CompileStages(modelBytes, inputs, target, requested, cancellationToken,
+                microBatches, capacities);
             var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
             var uploaded = new List<ExecutionStageSubmissionDto>();
             var levelByIndex = new Dictionary<int, int>();
@@ -870,16 +879,21 @@ namespace InfiniteGPU.Desktop.Services
             return (seconds, modelBytes.LongLength);
         }
 
-        private async Task<UploadUrlResponse> RequestUploadUrlAsync(Guid taskId, Guid subtaskId, string name,
-            string extension, TaskUploadFileType fileType, string authToken, CancellationToken cancellationToken)
+        private Task<UploadUrlResponse> RequestUploadUrlAsync(Guid taskId, Guid subtaskId, string name,
+            string extension, TaskUploadFileType fileType, string authToken, CancellationToken cancellationToken) =>
+            RequestUploadUrlAsync(_httpClient, taskId, subtaskId, name, extension, fileType, authToken, cancellationToken, personal: false);
+
+        private static async Task<UploadUrlResponse> RequestUploadUrlAsync(HttpClient client, Guid taskId, Guid subtaskId,
+            string name, string extension, TaskUploadFileType fileType, string authToken, CancellationToken cancellationToken, bool personal)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_httpClient.BaseAddress!, "api/tasks/upload-url"));
+            var route = personal ? "api/personal/tasks/upload-url" : "api/tasks/upload-url";
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(client.BaseAddress!, route));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken);
             request.Content = JsonContent.Create(new
             {
                 taskId, subtaskId, inputName = name, fileExtension = extension, fileType
             }, options: SerializerOptions);
-            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadFromJsonAsync<UploadUrlResponse>(SerializerOptions, cancellationToken)
                 .ConfigureAwait(false) ?? throw new InvalidOperationException("Upload URL response was empty.");

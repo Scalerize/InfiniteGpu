@@ -39,7 +39,7 @@ internal sealed partial class Requester : IDisposable
         _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
         _artifacts = new ArtifactClient(_http, new ExecutionSettings
         {
-            LocalStoragePort = port, TransferSeconds = 30, MaxArtifactMiB = 48, MaxInputMiB = 16
+            LocalStoragePort = port, TransferSeconds = 30, MaxArtifactMiB = 128, MaxInputMiB = 16
         });
     }
 
@@ -120,7 +120,7 @@ internal sealed partial class Requester : IDisposable
 
     public async Task<FrontendProbe> RunAsync(ModelCase fixture, AppDbContext db,
         IReadOnlyDictionary<string, string> workerTokens, RateCard rates, FirstDownload download,
-        bool templateApi, CancellationToken ct)
+        bool templateApi, bool importMiniLm, CancellationToken ct)
     {
         Guid uploadId = Guid.NewGuid(), initialSubtaskId = Guid.NewGuid();
         var terminal = new TaskCompletionSource<TaskDto>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,11 +136,26 @@ internal sealed partial class Requester : IDisposable
 
         var quote = await QuoteAsync(rates, ct);
         long start = Stopwatch.GetTimestamp();
-        var modelUrl = await UploadAsync(uploadId, initialSubtaskId, TaskUploadFileType.Model, "model", "onnx",
+        string modelUrl;
+        if (importMiniLm)
+        {
+            var import = new GraphImport(uploadId, "Xenova/all-MiniLM-L6-v2", "751bff37182d3f1213fa05d7196b954e230abad9",
+                "onnx/model_quantized.onnx", 48, Personal);
+            var graph = await BackgroundWorkService.ImportGraphAsync(import, _http, _artifacts,
+                new OnnxParsingService(), 48, () => _token, ct);
+            if (!ArtifactReference.TryParse(graph.Model, out var address) || address.TaskId != uploadId ||
+                graph.Revision != import.Revision || graph.File != import.File ||
+                !graph.Signature.Inputs.Select(p => p.Name).ToHashSet().SetEquals(fixture.Files.Keys) ||
+                !graph.Signature.Outputs.Select(p => p.Name).ToHashSet().SetEquals(fixture.Expected.Keys))
+                throw new InvalidDataException("Incorrect imported graph or signature.");
+            initialSubtaskId = address.SubtaskId;
+            modelUrl = graph.Model;
+        }
+        else modelUrl = await UploadAsync(uploadId, initialSubtaskId, TaskUploadFileType.Model, "model", "onnx",
             fixture.Model, ct);
         var partitioning = new PartitioningOptionsDto
         {
-            Enabled = true, TargetStageMemoryBytes = 64L << 20, RequestedStageCount = ModelCase.Stages,
+            Enabled = true, TargetStageMemoryBytes = Personal ? 0 : fixture.TargetBytes, RequestedStageCount = ModelCase.Stages,
             MicroBatchCount = fixture.Batches
         };
         var api = templateApi ? await SubmitTemplateAsync(fixture, modelUrl, partitioning, quote, ct) : null;
@@ -174,12 +189,12 @@ internal sealed partial class Requester : IDisposable
             var completedIds = leases.Where(pair => pair.Value.ProviderUserId == user).Select(pair => pair.Key).ToHashSet();
             await VerifyProviderDashboardAsync(user, token, completedIds, ct);
         }
-        Console.WriteLine("PASS provider measurements, 24-hour totals and per-account history for three PCs.");
+        Console.WriteLine("PASS provider measurements, 24-hour totals and per-account history for three registered devices.");
         var final = jobs.Where(j => j.ExecutionSpec?.Partition?.IsTerminal == true)
             .OrderBy(j => j.ExecutionSpec!.Shard!.Index).ToArray();
         Check(final.Length == fixture.Batches && final.Select(j => j.ExecutionSpec!.Shard!.Index)
             .SequenceEqual(Enumerable.Range(0, fixture.Batches)), "missing or repeated terminal batches");
-        var probe = new FrontendProbe(taskId);
+        var probe = new FrontendProbe(taskId, fixture.Batches);
         var formerOwner = _outsiderToken ?? workerTokens[leases[final[0].Id].ProviderUserId];
         var receipt = await ReceiptAsync(taskId, ct);
         await VerifyDownloadsAsync(fixture, final, formerOwner, probe, ct);
@@ -235,8 +250,14 @@ internal sealed partial class Requester : IDisposable
         var runs = leases.Where(l => l.ExecutionStageId != null).ToArray();
         Check(leases.Length == jobs.Length && leases.All(l => l.ReleasedAtUtc.HasValue) &&
             leases.Select(l => l.SubtaskId).ToHashSet().SetEquals(jobs.Select(j => j.Id)), "unreleased or duplicate leases");
-        Check(runs.Select(l => l.ProviderUserId).ToHashSet().SetEquals(users) &&
-            runs.Select(l => l.DeviceId).Distinct().Count() == 3, "all three distinct providers must have run inference");
+        // DynamicQuantizeLinear requires the entire batch to share one set of scales. Only one
+        // stage is runnable at any time for that fixture. The three-PC tests use independent rows.
+        int devicesUsed = runs.Select(l => l.DeviceId).Distinct().Count();
+        if (fixture.Batches == 1)
+            Check(devicesUsed is >= 1 and <= 3 && runs.All(l => users.Contains(l.ProviderUserId)), "unexpected inference provider");
+        else
+            Check(runs.Select(l => l.ProviderUserId).ToHashSet().SetEquals(users) && devicesUsed == 3,
+                "all three distinct providers must have run inference");
         foreach (var stage in plan.Stages)
             Check(runs.Count(l => l.ExecutionStageId == stage.Id) == fixture.Batches,
                 "incomplete execution stage");
@@ -245,7 +266,7 @@ internal sealed partial class Requester : IDisposable
         var devices = runs.ToDictionary(l => l.SubtaskId, l => l.DeviceId);
         var coverage = inference.GroupBy(row => row.ExecutionSpec!.Shard!.Index).OrderBy(group => group.Key)
             .Select(group => group.Select(row => devices[row.Id]).Distinct().Count()).ToArray();
-        Check(coverage.Length == fixture.Batches && coverage.Max() >= 2, "no single input crossed provider processes");
+        Check(coverage.Length == fixture.Batches && (fixture.Batches == 1 || coverage.Max() >= 2), "no single input crossed provider processes");
         if (fixture.Name == "TinyStories")
             Check(coverage[0] >= 2 || coverage[^1] >= 2, "the example prompt did not cross provider processes");
         Console.WriteLine($"Distinct providers by microbatch: {string.Join(", ", coverage)}.");
@@ -270,7 +291,7 @@ internal sealed partial class Requester : IDisposable
                 if (devices[producer.Id] != devices[row.Id]) remote++;
             }
         }
-        Check(files > 0 && remote > 0 && links >= fixture.Batches * (ModelCase.Stages - 1), "missing IGT transfers");
+        Check(files > 0 && (fixture.Batches == 1 || remote > 0) && links >= fixture.Batches * (ModelCase.Stages - 1), "missing IGT transfers");
         Console.WriteLine($"{files} hashed IGT activations, {remote} of {links} dependencies crossed provider processes.");
         return leases.ToDictionary(l => l.SubtaskId);
     }

@@ -1,6 +1,9 @@
+import { API_BASE_URL } from "../../shared/utils/apiClient";
+import type { TaskDownload } from "./taskResults";
 import { DesktopBridge } from "../../shared/services/DesktopBridge";
 import { getAuthToken } from "../auth/stores/authStore";
-import { readArtifact, type ArtifactReference } from "./artifacts";
+import { readArtifact } from "./artifacts";
+import { downloadExtension } from "./downloadExtension";
 import { fileDestination } from "./fileDestination";
 import { resolveArtifact } from "./resolveArtifact";
 
@@ -59,46 +62,53 @@ async function saveNative(reference: string, update: (value: Transfer) => void):
   });
 }
 
-// The Windows App SDK 1.8 picker creates an empty file before the host's no-overwrite check.
-// Use the same WebView file handles as combined results for individual subtask outputs.
-async function saveOutput(reference: string, file: ArtifactReference, update: (value: Transfer) => void): Promise<Outcome> {
+// Ask for a destination while the click is still active, and commit only a complete transfer.
+interface TransferSource {
+  name: string;
+  extension: string;
+  reference?: string;
+  payload?: string;
+  path?: string;
+}
+
+async function saveOutput(file: TransferSource, update: (value: Transfer) => void): Promise<Outcome> {
   const owner = getAuthToken();
-  const name = file.inputName.slice(0, 72).replace(/[^a-z0-9_-]/gi, "_");
-  const allowed = /^(onnx|npy|npz|jsonl?|txt|csv|safetensors|bin|ckpt|igt|png|jpe?g|webp|mp4|wav)$/i;
-  const extension = allowed.test(file.fileExtension) ? file.fileExtension.toLowerCase() : "bin";
+  const name = file.name.slice(0, 96).replace(/[^a-z0-9_-]/gi, "_");
+  const extension = downloadExtension(file.extension);
+  const filename = `tensor-${name}.${extension}`;
   let target: FileSystemFileHandle | undefined;
   try {
-    target = await fileDestination(`tensor-${name}.${extension}`);
+    target = await fileDestination(filename);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return "canceled";
     throw error;
   }
   if (!owner || owner !== getAuthToken()) throw new Error(saveError);
-  if (!target) return saveInBrowser(reference);
-  if (!target.name.toLowerCase().endsWith("." + extension)) throw new Error(failures.invalid);
-  const initial = await target.getFile();
-  if (initial.size) throw new Error(failures.exists);
+  if (!target && file.reference) return saveInBrowser(file.reference);
+  if (target && !target.name.toLowerCase().endsWith("." + extension)) throw new Error(failures.invalid);
+  const initial = await target?.getFile();
+  if (initial?.size) throw new Error(failures.exists);
 
   const controller = new AbortController();
   const { signal } = controller;
   const cancel = () => controller.abort();
   try {
     update({ cancel });
-    const url = await resolveArtifact(reference, signal);
-    const response = await fetch(url, {
-      signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
-    });
+    const options = { signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store" } as const;
+    const response = file.payload != null ? new Response(file.payload) :
+      file.path ? await fetch(API_BASE_URL + file.path, { ...options, headers: { Authorization: `Bearer ${owner}` } }) :
+        await fetch(await resolveArtifact(file.reference!, signal), options);
     const length = response.headers.get("content-length");
     const total = length === null ? undefined : Number(length);
-    const limit = 2147483647;
-    if (response.status !== 200 || !response.body || (total !== undefined && (!total || total > limit)))
+    if (response.status !== 200 || !response.body ||
+      (total !== undefined && (!Number.isSafeInteger(total) || total < 0 || (total === 0 && file.payload == null))))
       throw new Error(saveError);
     let received = 0;
     let percent = -1;
     const progress = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, stream) {
         received += chunk.byteLength;
-        if (received > (total ?? limit)) throw new Error(saveError);
+        if (received > (total ?? Number.MAX_SAFE_INTEGER)) throw new Error(saveError);
         const next = total && Math.floor(100 * received / total);
         if (next !== undefined && next !== percent) {
           percent = next;
@@ -107,15 +117,29 @@ async function saveOutput(reference: string, file: ArtifactReference, update: (v
         stream.enqueue(chunk);
       },
       async flush() {
-        if (!received || (total !== undefined && received !== total) || owner !== getAuthToken())
+        if ((!received && file.payload == null) || (total !== undefined && received !== total) || owner !== getAuthToken())
           throw new Error(saveError);
-        const current = await target.getFile();
-        if (current.size || current.lastModified !== initial.lastModified) throw new Error(failures.exists);
+        if (target) {
+          const current = await target.getFile();
+          if (current.size || current.lastModified !== initial?.lastModified) throw new Error(failures.exists);
+        }
       },
     });
+    const stream = response.body.pipeThrough(progress);
+    if (!target) {
+      const blob = await new Response(stream).blob();
+      signal.throwIfAborted();
+      if (owner !== getAuthToken()) throw new Error(saveError);
+      const link = document.createElement("a");
+      link.download = filename;
+      link.href = URL.createObjectURL(blob);
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      return "browser";
+    }
     // pipeTo aborts the staged write on cancellation or failure and commits only after flush.
     const writer = await target.createWritable();
-    await response.body.pipeThrough(progress).pipeTo(writer, { signal });
+    await stream.pipeTo(writer, { signal });
     return "saved";
   } catch (error) {
     if (signal.aborted) return "canceled";
@@ -124,11 +148,25 @@ async function saveOutput(reference: string, file: ArtifactReference, update: (v
   }
 }
 
+export async function saveTaskResult({ taskId, index, file }: TaskDownload, update: (value: Transfer) => void): Promise<Outcome> {
+  if (file.fileUrl) {
+    const source = readArtifact(file.fileUrl);
+    if (!source || source.taskId !== taskId || ![2, 4].includes(source.fileType)) throw new Error(saveError);
+    if (!DesktopBridge.isAvailable()) return saveInBrowser(file.fileUrl);
+    return saveOutput({ name: file.name, extension: source.fileExtension, reference: file.fileUrl }, update);
+  }
+  if (file.payload != null)
+    return saveOutput({ name: file.name, extension: file.format, payload: file.payload }, update);
+  if (file.generated && Number.isSafeInteger(index) && index >= 0)
+    return saveOutput({ name: file.name, extension: file.format, path: `/api/tasks/${encodeURIComponent(taskId)}/results/${index}` }, update);
+  throw new Error(saveError);
+}
+
 export async function saveArtifact(reference: string, update: (value: Transfer) => void): Promise<Outcome> {
   const file = readArtifact(reference);
   if (file && DesktopBridge.isAvailable()) {
     // Output, plan stage and checkpoint shard. Models and input files keep their existing flow.
-    if (file.fileType >= 2) return saveOutput(reference, file, update);
+    if (file.fileType >= 2) return saveOutput({ reference, name: file.inputName, extension: file.fileExtension }, update);
     const info = await DesktopBridge.invoke<{ nativeFileSave?: boolean }>("app:getVersion").catch(() => null);
     if (info?.nativeFileSave) return saveNative(reference, update);
   }

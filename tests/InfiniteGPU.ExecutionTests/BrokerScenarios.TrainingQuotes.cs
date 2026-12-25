@@ -9,6 +9,7 @@ using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Compute.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -103,6 +104,9 @@ internal sealed partial class BrokerScenarios
         var job = group.Job;
         Require(job.TaskId == id && job.Epochs == LoRaEpochs && job.Layers.Length == 2 &&
             job.MaxTrainingSteps == (quoted ? LoRaLimit : limits.MaxTrainingSteps));
+        job.ValidatePurpose();
+        Require(job.Workload.TrainingOnly && job.Workload.EvaluationSlots == 0 &&
+            job.Workload.AttentionPageTokens == 0);
         await using var db = database.Open();
         var holds = Present(await CompletionReceipt(db, id, _ct));
         Require(holds is { Charged: null, Priced: true, Reserved: > 0 } &&
@@ -124,14 +128,20 @@ internal sealed partial class BrokerScenarios
                 InitialVersion: 0, TotalSteps: index == 0 ? actual : 0);
         }).ToArray();
         for (int i = 0; i < members.Length; i++) RunReports.CheckReady(members[i], ready[i]);
+        RejectReceipt(() => RunReports.CheckReady(members[0], ready[0] with { AssignedBytes = ready[0].AssignedBytes - 1 }));
+        RejectReceipt(() => RunReports.CheckReady(members[1], ready[1] with { AssignedBytes = ready[1].AssignedBytes + 1 }));
+        RejectReceipt(() => RunReports.CheckReady(members[0], ready[0] with { Tensors = ready[0].Tensors + 1 }));
         RejectReceipt(() => RunReports.CheckReady(members[0], ready[0] with { TotalSteps = LoRaEpochs - 1 }));
         RejectReceipt(() => RunReports.CheckReady(members[0], ready[0] with { TotalSteps = job.MaxTrainingSteps + 1 }));
         var (leader, peer, traffic) = LoRaReports(job, actual);
+        var files = actual == LoRaLimit ? AdapterFiles(job, ref leader, ref peer) : null;
         var reports = new[] { leader, peer };
         for (int i = 0; i < members.Length; i++) RunReports.Check(members[i], ready[i], reports[i], actual, 1);
         RejectReceipt(() => RunReports.Check(members[0], ready[0], leader with { Version = actual + 1 }, actual, 1));
         RejectReceipt(() => RunReports.Check(members[0], ready[0], leader with { Loss = double.NaN }, actual, 1));
         RejectReceipt(() => RunReports.Check(members[1], ready[1], peer with { AdapterBytes = 0 }, actual, 1));
+        RejectReceipt(() => RunReports.Check(members[1], ready[1], peer with { AdapterBytes = peer.AdapterBytes + 1 }, actual, 1));
+        RejectReceipt(() => RunReports.Check(members[0], ready[0], leader with { AdapterLayerHashes = [0] }, actual, 1));
         RejectReceipt(() => ExecutionRoom.ValidateGroup(job, actual, actual - 1, reports, [traffic]));
         RejectReceipt(() => ExecutionRoom.ValidateGroup(job, actual, actual,
             [leader, peer with { Version = actual - 1 }], [traffic]));
@@ -161,6 +171,7 @@ internal sealed partial class BrokerScenarios
             rates.Value.TrainingSecondsPerStep * (quoted ? actual : LoRaEpochs));
         if (quoted) Require((await SubmitAsync(request)).Id == id);
         Require(Present(await CompletionReceipt(db, id, _ct)).Charged == charge);
+        if (files != null) await VerifyAdapterExportAsync(store, group, members, files);
         Console.WriteLine(FormattableString.Invariant(
             $"PASS quoted={quoted}, actual steps={actual}, charged={charge}, ceiling={holds.Reserved}, 1 SQL cohort, 2 SQL receipt."));
         return charge;
@@ -175,12 +186,13 @@ internal sealed partial class BrokerScenarios
         long sent = (PeerLink.RequestBytes + PeerLink.SocketHeader) * calls + positions * (width + sizeof(int));
         long received = (PeerLink.ReplyBytes + PeerLink.SocketHeader) * calls + positions * width;
         var traffic = new PeerLink.Traffic(false, calls, sent + PeerLink.SocketHeader, received);
+        long Size(int index) => new AdapterCheckpoint(new(job.Model.Config, job.Workload, job.Layers[index])).Length;
         var leader = new WorkerResult(0, steps, TimeSpan.FromMilliseconds(200).Ticks, calls, sent, received,
-            positions, null, 2d, 1d, new string('a', 64), 1024, 0);
+            positions, null, 2d, 1d, new string('a', 64), Size(0), 0);
         var peer = leader with
         {
             Index = 1, SentBytes = received, ReceivedBytes = sent + PeerLink.SocketHeader,
-            InitialLoss = null, Loss = null, AdapterSha256 = new string('b', 64)
+            InitialLoss = null, Loss = null, AdapterSha256 = new string('b', 64), AdapterBytes = Size(1)
         };
         return (leader, peer, traffic);
     }

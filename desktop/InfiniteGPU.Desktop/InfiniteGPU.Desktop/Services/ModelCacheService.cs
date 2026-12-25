@@ -40,8 +40,12 @@ public sealed class ModelCacheService
     }
 
     public ModelCacheService(ExecutionSettings settings)
+#if INFINITEGPU_LOCAL_PREVIEW
+        : this(settings, Path.Combine(Constants.Constants.PreviewRoot, "OnnxCache", "v2")) { }
+#else
         : this(settings, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "InfiniteGPU", "OnnxCache", "v2")) { }
+#endif
 
     internal ModelCacheService(ExecutionSettings settings, string directory)
     {

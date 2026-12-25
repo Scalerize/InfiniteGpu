@@ -35,8 +35,9 @@ internal sealed class TrainingCorpus : IDisposable
 
     internal int Steps => _count == 0 ? throw new InvalidDataException("No usable training examples.") :
         checked(_job.Epochs * ((_count - 1) / _job.SequencesPerStep + 1));
+    internal long Positions => checked(_positions * _job.Epochs);
 
-    internal void Inline(string text, DecoderTokenizer tokenizer, CancellationToken ct)
+    internal void Inline(string text, IDecoderTokenizer tokenizer, CancellationToken ct)
     {
         foreach (var sample in TrainingText.Inline(text, _job.JsonLines))
         {
@@ -45,7 +46,7 @@ internal sealed class TrainingCorpus : IDisposable
         }
     }
 
-    internal async Task StreamAsync(Stream source, string digest, DecoderTokenizer tokenizer, CancellationToken ct)
+    internal async Task StreamAsync(Stream source, string digest, IDecoderTokenizer tokenizer, CancellationToken ct)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] chunk = GC.AllocateUninitializedArray<byte>(65536);
@@ -100,7 +101,7 @@ internal sealed class TrainingCorpus : IDisposable
         }
     }
 
-    private void Add(string text, DecoderTokenizer tokenizer)
+    private void Add(string text, IDecoderTokenizer tokenizer)
     {
         var ids = tokenizer.Encode(text);
         if (ids.Length < 2) throw new InvalidDataException("Each example needs at least two tokens.");

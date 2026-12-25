@@ -92,11 +92,12 @@ internal sealed class TrainingProcess : IDisposable
         SessionReused = false;
         try
         {
-            lifetime.CancelAfter(_transferTimeout);
+            var transfer = new WorkerDeadline(lifetime, _transferTimeout);
             using var interrupt = token.Register(static state => ((TrainingProcess)state!).Interrupt(), this);
 
             // The child checks the sandbox token and job before receiving any model or metadata.
             var ready = await ReadEventAsync(token).ConfigureAwait(false);
+            transfer.Check();
             if (ready.MaximumMinutes is not { } maximum || maximum is < 1 or > 10_080 ||
                 ready != new TrainingEvent(MaximumMinutes: maximum))
                 throw new InvalidDataException("Invalid training worker startup.");
@@ -104,13 +105,20 @@ internal sealed class TrainingProcess : IDisposable
             if (await ReadEventAsync(token).ConfigureAwait(false) != new TrainingEvent(Progress: 0))
                 throw new InvalidDataException("Missing training worker acknowledgment.");
 
+            transfer.Check();
             // Cooperative cancellation in ORT cannot interrupt a hung native operator. Enforce it in the parent too.
             acknowledged = true;
-            deadline.CancelAfter(TimeSpan.FromMinutes(maximum));
+            var operation = new WorkerDeadline(deadline, TimeSpan.FromMinutes(maximum));
             // A blocked pipe cannot occupy an entire training day. Give each shard its own
             // transfer budget without extending the overall native execution deadline.
-            await payload.SendAsync(_input, request, token, () => lifetime.CancelAfter(_transferTimeout))
-                .ConfigureAwait(false);
+            await payload.SendAsync(_input, request, token, () =>
+            {
+                operation.Check();
+                transfer.Check();
+                transfer = new WorkerDeadline(lifetime, _transferTimeout);
+            }).ConfigureAwait(false);
+            operation.Check();
+            transfer.Check();
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
 
             long start = Stopwatch.GetTimestamp();
@@ -118,6 +126,7 @@ internal sealed class TrainingProcess : IDisposable
             while (true)
             {
                 var response = await ReadEventAsync(token).ConfigureAwait(false);
+                operation.Check();
                 if (response.Progress is { } progress && progress > lastProgress && progress <= 90 &&
                     response == new TrainingEvent(Progress: progress))
                 {
@@ -131,7 +140,7 @@ internal sealed class TrainingProcess : IDisposable
                     response.CachedBaseSha256 is { } digest && !TrainingShardPlanner.IsDigest(digest))
                     throw new InvalidDataException("Invalid training worker response.");
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
-                lifetime.CancelAfter(_transferTimeout);
+                transfer = new WorkerDeadline(lifetime, _transferTimeout);
                 var result = await payload.ReceiveAsync(_output, request.Job, report, token).ConfigureAwait(false);
                 if (await ReadEventAsync(token).ConfigureAwait(false) != new TrainingEvent(Progress: 100))
                     throw new InvalidDataException("Missing training transfer confirmation.");
@@ -142,7 +151,8 @@ internal sealed class TrainingProcess : IDisposable
                     if (_process.ExitCode != 0) throw Error(null);
                 }
 
-                token.ThrowIfCancellationRequested();
+                operation.Check();
+                transfer.Check();
                 SessionReused = response.SessionReused;
                 CachedBaseSha256 = response.CachedBaseSha256;
                 completed = true;

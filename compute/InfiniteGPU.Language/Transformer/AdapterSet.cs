@@ -2,6 +2,10 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using InfiniteGPU.Compute.Execution;
+using InfiniteGPU.Compute.Models;
+using InfiniteGPU.Compute.Storage;
+using InfiniteGPU.Compute.Planning;
 using static TorchSharp.torch;
 using F = TorchSharp.torch.nn.functional;
 
@@ -17,16 +21,25 @@ internal sealed record LowRankProjection(Tensor A, Tensor B)
     }
 }
 
-/// <summary>Train low-rank query/value projections. Frozen base tensors are never written to a checkpoint.</summary>
-internal sealed class AdapterSet(int rank, Device device) : IDisposable
+/// <summary>Train only the low-rank projections. Frozen base tensors are never written to a checkpoint.</summary>
+internal sealed partial class AdapterSet(int rank, Device device) : IDisposable
 {
     private readonly SortedDictionary<string, Tensor> _parameters = new(StringComparer.Ordinal);
     private double _preparedNorm;
     private float _parameterBound = 1;
 
-    public LowRankProjection? Create(string name, int seed, int width, int rows)
+    internal bool Enabled => rank != 0;
+
+    internal (LowRankProjection?, LowRankProjection?) CreateLayer(TransformerShape shape, int layer)
     {
-        if (rank == 0) return null;
+        if (!Enabled) return (null, null);
+        var targets = AdapterLayout.Layer(shape, layer);
+        return (Create(targets.First, layer * 2), Create(targets.Second, layer * 2 + 1));
+    }
+
+    internal LowRankProjection Create(AdapterTarget target, int seed)
+    {
+        int width = target.Input, rows = target.Output;
         using var scope = NewDisposeScope();
         var values = new float[checked(rank * width)];
         var random = new Random(2317 + seed);
@@ -34,8 +47,8 @@ internal sealed class AdapterSet(int rank, Device device) : IDisposable
         for (var i = 0; i < values.Length; i++) values[i] = (2 * random.NextSingle() - 1) * bound;
         var a = tensor(values, device: device).view(rank, width).requires_grad_(true);
         var b = zeros(rows, rank, ScalarType.Float32, device, requires_grad: true);
-        _parameters.Add("base_model.model." + name + ".lora_A.weight", a.DetachFromDisposeScope());
-        _parameters.Add("base_model.model." + name + ".lora_B.weight", b.DetachFromDisposeScope());
+        _parameters.Add(target.CheckpointPrefix + "lora_A.weight", a.DetachFromDisposeScope());
+        _parameters.Add(target.CheckpointPrefix + "lora_B.weight", b.DetachFromDisposeScope());
         return new LowRankProjection(a, b);
     }
 
@@ -104,32 +117,24 @@ internal sealed class AdapterSet(int rank, Device device) : IDisposable
         _preparedNorm = 0;
     }
 
-    public byte[] Snapshot()
+    public byte[] Snapshot(StageDefinition stage)
     {
         using var disabled = no_grad();
-        var header = new Dictionary<string, object>(StringComparer.Ordinal);
-        int size = 0;
-        foreach (var (key, tensorValue) in _parameters)
-        {
-            int end = checked(size + (int)tensorValue.numel() * sizeof(float));
-            header.Add(key, new { dtype = "F32", shape = tensorValue.shape, data_offsets = new[] { size, end } });
-            size = end;
-        }
-        var encoded = JsonSerializer.SerializeToUtf8Bytes(header);
-        var headerLength = (encoded.Length + 7) & ~7;
-        var result = GC.AllocateUninitializedArray<byte>(checked(8 + headerLength + size));
-        BinaryPrimitives.WriteInt64LittleEndian(result, headerLength);
-        result.AsSpan(8, headerLength).Fill(0x20);
-        encoded.CopyTo(result, 8);
-        var offset = 8 + headerLength;
-        foreach (var parameter in _parameters.Values)
+        var layout = new AdapterCheckpoint(stage);
+        var result = layout.Allocate(out int offset);
+        if (layout.Matrices.Length != _parameters.Count) throw new InvalidDataException("Unexpected adapter factors.");
+        foreach (var matrix in layout.Matrices)
         {
             using var scope = NewDisposeScope();
+            var parameter = _parameters[matrix.Name];
+            if (parameter.size(0) != matrix.Rows || parameter.size(1) != matrix.Columns)
+                throw new InvalidDataException("Unexpected adapter dimensions.");
             var data = parameter.is_cpu() && parameter.is_contiguous()
                 ? parameter.bytes : parameter.detach().cpu().contiguous().bytes;
             data.CopyTo(result.AsSpan(offset));
             offset += data.Length;
         }
+        if (offset != result.Length) throw new InvalidDataException("Inconsistent adapter layout.");
         return result;
     }
 
@@ -138,7 +143,7 @@ internal sealed class AdapterSet(int rank, Device device) : IDisposable
         // Accept an exact, complete stage checkpoint, never a partial parameter update.
         if (bytes.Length < 10) throw new InvalidDataException("Missing adapter checkpoint.");
         var length = BinaryPrimitives.ReadInt64LittleEndian(bytes);
-        if (length is < 2 or > 16777216 || length > bytes.Length - 8)
+        if (length < 2 || length > bytes.Length - 8)
             throw new InvalidDataException("Invalid checkpoint header.");
         using var metadata = JsonDocument.Parse(bytes.AsMemory(8, (int)length));
         var payload = bytes.AsSpan(8 + (int)length);
@@ -157,21 +162,17 @@ internal sealed class AdapterSet(int rank, Device device) : IDisposable
             position = end;
         }
         if (position != payload.Length) throw new InvalidDataException("Checkpoint length mismatch.");
-        float bound = 0;
-        foreach (var x in MemoryMarshal.Cast<byte, float>(payload))
-        {
-            if (!float.IsFinite(x)) throw new InvalidDataException("Non-finite adapter parameter.");
-            bound = Math.Max(bound, Math.Abs(x));
-        }
+        float bound = Magnitude(payload);
         using var disabled = no_grad();
         int at = 0;
         foreach (var parameter in _parameters.Values)
         {
             using var scope = NewDisposeScope();
-            var native = empty(parameter.shape, ScalarType.Float32, CPU);
+            var native = parameter.is_cpu() && parameter.is_contiguous() ? parameter :
+                empty(parameter.shape, ScalarType.Float32, CPU);
             var span = native.bytes;
             payload.Slice(at, span.Length).CopyTo(span);
-            parameter.copy_(native);
+            if (!ReferenceEquals(native, parameter)) parameter.copy_(native);
             parameter.grad = null;
             at += span.Length;
         }

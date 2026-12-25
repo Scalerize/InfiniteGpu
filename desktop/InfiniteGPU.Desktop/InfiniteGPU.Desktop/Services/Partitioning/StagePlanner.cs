@@ -9,7 +9,7 @@ namespace InfiniteGPU.Desktop.Services.Partitioning;
 /// Contiguous topological intervals ensure an acyclic quotient graph even with residual connections.
 /// The dynamic program scores actual imported tensors once per destination, not once per graph edge.
 /// </summary>
-internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, CancellationToken token)
+internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, int requested, CancellationToken token)
 {
     internal const int MaxStages = 256;
     private const int MaxCuts = 1024;
@@ -18,25 +18,34 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
 
     public PartitionGraph Plan(long sourceBytes)
     {
-        if (budget <= 0) throw new ArgumentOutOfRangeException(nameof(budget));
         if (requested is < 0 or > MaxStages) throw new ArgumentOutOfRangeException(nameof(requested));
         int n = graph.Nodes.Length;
         _window.Measure(0, n);
+        long graphBytes = _window.WireBytes;
+        long compact = _window.RequiredFor(graphBytes);
         bool original = !graph.Weights.HasExternal && sourceBytes <= Array.MaxLength;
         if (original) _window.IncludeOriginalFeeds();
         long wholeSize = original ? sourceBytes : _window.WireBytes;
         long whole = _window.RequiredFor(wholeSize);
-        if (requested <= 1 && whole <= budget && wholeSize <= Array.MaxLength)
+        if (requested <= 1 && budget.Eligible(whole, wholeSize) > 0)
             return Build([0, n], whole, original);
+        if (requested <= 1 && original && n > 0 && budget.Eligible(compact, graphBytes) > 0)
+            return Build([0, n], whole, false);
         if (n == 0 || requested == 1) throw NoPlan();
         if (n < requested) throw NoPlan();
 
-        var cuts = Candidates();
-        if (cuts.Length <= requested) throw NoPlan();
+        int limit = requested == 0 ? MaxStages : requested;
+        if (graphBytes > limit * budget.WireCeiling) throw NoPlan();
+        bool pairs = requested <= 2 && n > 1 && graphBytes <= 2 * budget.WireCeiling;
+        var tail = pairs || n >= MaxCuts ? TerminalCosts() : [];
+        if (pairs && BestPair(tail) is > 0 and var cut) return Build([0, cut, n], whole, false);
+        if (requested == 2) throw NoPlan();
+
+        int[] allowed = Enumerable.Range(0, n + 1).Where(i => graph.CanCut[i]).ToArray();
+        if (allowed.Length <= requested) throw NoPlan();
+        int[] cuts = allowed.Length > MaxCuts ? Candidates(allowed, tail) : allowed;
         int width = requested == 0 ? 1 : requested + 1;
         var paths = new Path[checked(cuts.Length * width)];
-        var totalWork = Math.Max(1, graph.TotalWork);
-        var totalActivations = Math.Max(1, graph.ActivationVolume);
         for (int i = 0; i < cuts.Length - 1; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -54,12 +63,11 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
             for (int j = i + 1; j < cuts.Length; j++)
             {
                 if (!Advance(ref cursor, cuts[j])) break;
-                if (!_window.HasOutput || _window.Required > budget) continue;
+                if (!_window.HasOutput) continue;
+                int eligible = budget.Eligible(_window.Required, _window.WireBytes);
+                if (eligible == 0) continue;
 
-                // Dimensionless work variance term + proportion of available activation volume
-                // crossing the network. Cached model weights do not incur a per-run transfer.
-                double fraction = _window.Work / totalWork;
-                double cost = fraction * fraction + _window.FeedBytes / totalActivations;
+                double cost = Cost(eligible);
                 int minimum = requested == 0 ? 0 : Math.Max(firstDepth, requested - (cuts.Length - j));
                 for (int depth = minimum; depth <= lastDepth; depth++)
                 {
@@ -76,6 +84,12 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
 
         int last = cuts.Length - 1;
         int stages = paths[last * width + requested].Count;
+        if (cuts != allowed && (stages == 0 || requested == 0 && stages > 3))
+        {
+            int target = stages == 0 ? limit : stages - 1;
+            if (graphBytes <= target * budget.WireCeiling && Recover(allowed, tail, target) is { } path)
+                return Build(path, whole, false);
+        }
         if (stages == 0) throw NoPlan();
         var boundaries = new int[stages + 1];
         for (int depth = stages; depth > 0; depth--)
@@ -94,34 +108,33 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
             _window.Append(cursor++);
             // The final copy may shrink as later operators consume large intermediates.
             // Only the monotone lower bound is safe to use for early termination.
-            if (_window.WireBytes > Array.MaxLength || _window.MinimumRequired > budget)
+            if (_window.WireBytes > budget.WireCeiling || _window.MinimumRequired > budget.Ceiling)
                 return false;
         }
         if (end == graph.Nodes.Length) _window.Finish();
-        return _window.WireBytes <= Array.MaxLength && _window.MinimumRequired <= budget;
+        return _window.WireBytes <= budget.WireCeiling && _window.MinimumRequired <= budget.Ceiling;
     }
 
-    private int[] Candidates()
+    private int[] Candidates(int[] allowed, double[] tail)
     {
         int n = graph.Nodes.Length;
-        var allowed = new List<int>();
-        for (int i = 0; i <= n; i++)
-            if (graph.CanCut[i]) allowed.Add(i);
-        if (allowed.Count <= MaxCuts) return allowed.ToArray();
-
         // Bound path memory and the number of rescans on very large graphs. Retain capacity
         // anchors, roughly uniform opportunities, and the cheapest seam in each bucket.
         var anchors = new SortedSet<int> { 0, n };
+        int earliest = Array.FindIndex(tail, double.IsFinite);
+        if (earliest < 0) throw NoPlan();
+        anchors.Add(earliest);
+        anchors.Add(Array.FindLastIndex(tail, double.IsFinite));
         int cursor = 0;
         for (int i = 0; i < MaxStages && cursor < n; i++)
         {
             _window.Start(cursor);
             int best = cursor;
-            int start = allowed.BinarySearch(cursor);
-            for (int j = start + 1; j < allowed.Count; j++)
+            int start = Array.BinarySearch(allowed, cursor);
+            for (int j = start + 1; j < allowed.Length; j++)
             {
                 if (!Advance(ref cursor, allowed[j])) break;
-                if (_window.HasOutput && _window.Required <= budget) best = cursor;
+                if (_window.HasOutput && budget.Eligible(_window.Required, _window.WireBytes) > 0) best = cursor;
             }
             if (!anchors.Add(best)) break;
             cursor = best;
@@ -141,8 +154,8 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
         int bins = Math.Max(Math.Max(requested, 32), Math.Min((MaxCuts - MaxStages) / 2, 4_000_000 / n));
         for (int b = 0; b < bins; b++)
         {
-            int from = 1 + (int)((long)b * (allowed.Count - 2) / bins);
-            int until = 1 + (int)((long)(b + 1) * (allowed.Count - 2) / bins);
+            int from = 1 + (int)((long)b * (allowed.Length - 2) / bins);
+            int until = 1 + (int)((long)(b + 1) * (allowed.Length - 2) / bins);
             int best = allowed[from];
             for (int j = from + 1; j < until; j++)
                 if (crossing[allowed[j]] < crossing[best]) best = allowed[j];
@@ -229,6 +242,6 @@ internal sealed class StagePlanner(OnnxGraph graph, long budget, int requested, 
     }
 
     private InvalidOperationException NoPlan() => new(
-        $"No valid ONNX partition found under {budget} bytes per stage for " +
+        $"No valid ONNX partition found under {budget.Ceiling} bytes per stage for " +
         (requested == 0 ? $"up to {MaxStages} stages." : $"{requested} requested stages."));
 }

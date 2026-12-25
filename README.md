@@ -47,17 +47,21 @@ The previous ONNX `/api/inference` routes have been retired. Existing definition
 | Workload | How the work is divided | Execution and recovery |
 | --- | --- | --- |
 | Inference on your own PCs | Select **My PCs** to split a supported model across Windows PCs signed in to the same account. | There’s no compute charge. Public sharing can stay off, and requests wait for your PCs instead of switching to the paid network. |
-| Hugging Face pipelines | Independent examples can run on different PCs. The selected task determines the inputs and outputs, including text, images and audio. | The client checks the pinned model revision, supported formats and worker capacity. A model must fit on a single eligible PC for this execution path. |
-| Native language inference | Contiguous decoder layers on devices with enough RAM and cache space. The planner considers cached layers, bandwidth, latency and available workers. | Providers fetch assigned ranges of pinned public Safetensors files. Each stage keeps its own attention cache. Windows workers can offload suitable matrix operations to a DirectX GPU. |
-| Language training | LoRA updates on the query and value projections of supported dense models. The frozen base stays in place. | Forward activations and reverse gradients cross stage boundaries. A complete versioned checkpoint can resume with a different number of workers. |
+| Hugging Face pipelines | Split compatible encoders, image and video blocks, speech networks and decoders into consecutive stages. Distribute independent inputs, branches or windows when the operation permits it. | The host inspects a pinned revision, checks task-specific weights and stages only the ranges needed for each assignment. A PC can run several stages in sequence. |
+| Native language inference | Distribute contiguous decoder layers and split the prompt into chunks. The planner considers memory, scratch space, cached weights, measured links and available workers. | Stages retain attention caches or the recurrent state for the next chunk. Compatible decoders can stream frozen weights in phases, down to rows of supported matrices. Suitable matrix operations can run on a DirectX GPU. |
+| Language training | Train low-rank adapters on supported projections. The base weights stay frozen. The planner budgets for gradients, optimizer state, activation checkpoints and any weight replays. | Forward activations and reverse gradients cross stage boundaries. A complete versioned checkpoint can resume with a different number of workers. |
 | ONNX inference | Compatible graphs can be split into stages and batches. Input names, shapes, batch axes and output ordering are validated. | ONNX Runtime uses CPU, DirectML or compatible Windows ML hardware where supported. The Windows worker runs in an AppContainer. |
 | ONNX training | Training artifacts, input samples and labels are assigned to workers. Synchronous rounds wait for the required participants. | The coordinator validates the results before a reduced checkpoint advances the round. |
 
-The native language engine supports selected dense Llama and Qwen2 architectures. Model context, available devices and memory limit each plan. Default service limits include 24 stages, 32,768 context tokens and 4,096 generated tokens per call. A single stage, including its working memory, must fit on an eligible device. More devices can make a larger model feasible. Network latency can make a single short response slower.
+A Hugging Face repository needs a usable model description and the weights for the selected operation. The inspector binds tensor names, shapes, layouts, processors and configuration data to C# operators. Supported representations include SafeTensors, GGUF, plain PyTorch tensor dictionaries in ZIP and legacy streams, and compatible Flax and Keras checkpoints. Format support alone does not imply support for every architecture, quantization method or task. The worker does not import repository code or launch Python. For example, a causal decoder may use attention or a supported state-space recurrence. A signed 8-bit or FP8 checkpoint needs its corresponding scale layout. A data type on its own does not describe the computation. If the required graph or operation cannot be determined, inspection reports an error before scheduling.
+
+A model may exceed the combined memory of the participating PCs. The scheduler first looks for a plan that keeps weights available. Where supported, it can reuse a worker for later stages or load another part of a frozen weight file between operations. Replaying weights costs extra transfers and time. Each step still needs room for its smallest indivisible operation, live activations, caches and runtime. A single short response may be faster on one PC.
+
+The API's [server settings](backend/InfiniteGPU.Backend/appsettings.json) control task limits under `TaskLimits`. `Language:PlacementSearchSteps` and `TaskLimits:Pipelines:WindowSearchSteps` budget the search for faster assignments. `Language:AllowWeightPhases` enables the decoder fallback. `TaskLimits:Pipelines:LegacyProbeKiB` bounds extra bytes the catalog may read to combine nearby metadata requests in an old PyTorch stream. Set it to zero for exact reads. The worker verifies the pinned metadata and requests only assigned payloads, including shared parameters and any required replays.
 
 The API coordinates real-time sessions on one instance. SignalR delivers assignments. Direct WebRTC links can carry intermediate tensors when participants opt in. A bounded relay handles eligible fallback traffic. The service records task state in SQL Server and stores task files in Azure Blob Storage. Keep the API on one instance until connection routing, admission and in-memory session state are shared.
 
-**Data handling.** Use inputs and models that you may share with other computers. Providers can see their inputs, activations or gradients. The API records requests and results. Peers on direct connections can see each other's network addresses. ONNX workers use network-isolated AppContainers, while the separate language worker needs network and model-cache access and runs with a Windows Job memory ceiling. Reviewed model formats and process isolation do not make an untrusted provider a confidential computing environment.
+**Data handling.** Use inputs and models that you may share with other computers. Providers can see their inputs, activations or gradients. The API records requests and results. Peers on direct connections can see each other's network addresses. On Windows the host handles transfers and the model cache. The packaged ONNX, pipeline and language workers execute in network-isolated AppContainers with memory ceilings. Isolation on a provider's PC does not give the requester a confidential computing environment.
 
 ## Develop locally
 
@@ -81,6 +85,8 @@ Open [InfiniteGPU.sln](InfiniteGPU.sln) for all .NET projects, the frontend sour
 
 Start the [React frontend](frontend/README.md) in a second terminal and launch the x64 Debug target in the main solution or [InfiniteGPU.Desktop.slnx](desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.slnx). The WebView2 shell supplies the bridge for sign-in, device monitoring, file pickers and sharing. Model execution uses the worker binaries packaged alongside the shell.
 
+For a local Release preview, add `-p:InfiniteGpuLocalPreview=true` when publishing the desktop app. This selects the localhost endpoints and a separate instance key, WebView2 profile and model cache under `%LOCALAPPDATA%\InfiniteGPU.Desktop.LocalPreview`. Keep the flag off for distributed packages.
+
 ## Verify changes
 
 Run from the repository root. The integration suites use disposable SQL Server LocalDB catalogs. Stripe and mail delivery use test doubles in these suites.
@@ -90,6 +96,7 @@ dotnet build InfiniteGPU.Server.slnf -c Release
 # Full Windows solution, including desktop and test programs
 dotnet build InfiniteGPU.sln -c Release -p:Platform=x64
 dotnet test tests/InfiniteGPU.HubTests -c Release
+dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release -- --placement
 dotnet run --project tests/InfiniteGPU.Validation -c Release
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -- --stripe-mode

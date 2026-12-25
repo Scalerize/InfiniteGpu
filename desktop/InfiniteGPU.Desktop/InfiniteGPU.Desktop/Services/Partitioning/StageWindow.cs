@@ -8,7 +8,7 @@ namespace InfiniteGPU.Desktop.Services.Partitioning;
 /// for the session/run. An activation is live from its definition through its last consumer.
 /// Importantly, outputs are allocated before their operands can be freed.
 /// </summary>
-internal sealed class StageWindow(OnnxGraph graph)
+internal sealed partial class StageWindow(OnnxGraph graph)
 {
     private readonly int[] _seen = new int[graph.ValueCount];
     private int _epoch, _first;
@@ -31,6 +31,7 @@ internal sealed class StageWindow(OnnxGraph graph)
     public void Start(int first)
     {
         _epoch++;
+        _lifetimes = null;
         _first = first;
         _live = _pinned = _peak = _passThrough = TransferBytes = FeedBytes = 0;
         _outgoing = 0;

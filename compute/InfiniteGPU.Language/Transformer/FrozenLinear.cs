@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+using InfiniteGPU.Language.Numerics;
 using static TorchSharp.torch;
 using F = TorchSharp.torch.nn.functional;
 
@@ -31,8 +33,20 @@ internal static class FrozenLinear
         (!Avx512F.IsSupported || string.Equals(Environment.GetEnvironmentVariable("ONEDNN_MAX_CPU_ISA")
             ?? Environment.GetEnvironmentVariable("DNNL_MAX_CPU_ISA"), "AVX2", StringComparison.OrdinalIgnoreCase));
 
-    internal static Tensor Project(Tensor input, Tensor weight, Tensor? bias, IFrozenLinearDevice? device)
+    internal static Tensor Project(Tensor input, Tensor weight, Tensor? bias, IFrozenLinearDevice? device,
+        AdaptiveMatrix? optimizer = null, ProjectionTiming? timing = null)
     {
+        if (device == null && optimizer != null && timing == null)
+        {
+            if (!is_grad_enabled()) return optimizer.Linear(input, weight, bias);
+            if (optimizer.CanTrain(input, weight, bias))
+                return input.requires_grad
+                    ? InputDerivative.apply(input, new Projection(weight, bias, null, false, optimizer))
+                    : optimizer.Forward(input, weight, bias);
+        }
+        if (timing != null && device == null && input.requires_grad && !weight.requires_grad &&
+            bias?.requires_grad != true && input.is_cpu() && input.dtype == ScalarType.Float32)
+            return InputDerivative.apply(input, new Projection(weight, bias, null, false, Timing: timing));
         if (device is null && (!Avx2Only || !is_grad_enabled()) ||
             !input.is_cpu() || weight.requires_grad || bias?.requires_grad == true)
             return F.linear(input, weight, bias);
@@ -58,7 +72,8 @@ internal static class FrozenLinear
         result is not null && !result.IsInvalid && result.is_cpu() && result.dtype == input.dtype &&
         result.dim() == 2 && result.size(0) == input.size(0) && result.size(1) == columns;
 
-    private sealed record Projection(Tensor Weight, Tensor? Bias, IFrozenLinearDevice? Device, bool Blocked);
+    private sealed record Projection(Tensor Weight, Tensor? Bias, IFrozenLinearDevice? Device, bool Blocked,
+        AdaptiveMatrix? Optimizer = null, ProjectionTiming? Timing = null);
 
     private sealed class InputDerivative : autograd.SingleTensorFunction<InputDerivative>
     {
@@ -69,6 +84,8 @@ internal static class FrozenLinear
             // The stage owns immutable weight storage until all outstanding frames are released.
             var projection = (Projection)vars[1];
             ctx.save_data(nameof(Projection), projection);
+            if (projection.Optimizer is { } optimizer)
+                return optimizer.Forward((Tensor)vars[0], projection.Weight, projection.Bias);
             return Forward((Tensor)vars[0], projection.Weight, projection.Bias, projection.Device);
         }
 
@@ -77,6 +94,15 @@ internal static class FrozenLinear
             var projection = (Projection)ctx.get_data(nameof(Projection));
             var weight = projection.Weight;
             // TorchSharp requires an undefined derivative for the non-tensor options argument.
+            if (projection.Optimizer is { } optimizer)
+                return [optimizer.InputGradient(grad_output, weight), null!];
+            if (projection.Timing is { } timing)
+            {
+                var start = Stopwatch.GetTimestamp();
+                var result = grad_output.mm(weight);
+                timing.Observe(start);
+                return [result, null!];
+            }
             if (projection.Device is { } device && device.TryBackward(grad_output, weight, out var gradient)
                 && ValidOutput(gradient, grad_output, weight.size(1)))
                 return [gradient, null!];

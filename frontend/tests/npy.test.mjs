@@ -2,52 +2,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { assembleNpy } from "../src/features/requestor/npyAssembly.ts";
-import { batchOutputs, collectParts } from "../src/features/requestor/npyOutputs.ts";
-import { workLabel } from "../src/features/requestor/workResults.ts";
+import { verifyParts } from "../src/features/requestor/npyOutputs.ts";
 
-const taskId = crypto.randomUUID();
-const stageKey = "a".repeat(32) + ":2";
-const hash = data => createHash("sha256").update(data).digest("hex");
-function batch(index) {
-  const id = crypto.randomUUID();
-  return {
-    taskId, id, status: "Completed", partition: { isTerminal: true, partitionKey: `${stageKey}:${index}` },
-    executionSpec: { runMode: "inference", shard: { index, count: 3 } },
-    outputArtifacts: [{
-      tensorName: "logits", fileFormat: "npy", payloadType: "Binary", sha256: hash(String(index)),
-      fileUrl: `/api/tasks/artifact?taskId=${taskId}&subtaskId=${id}&fileType=2&inputName=logits&fileExtension=npy`,
-    }],
-  };
-}
+import { downloadExtension } from "../src/features/requestor/downloadExtension.ts";
 
-test("collects all terminal outputs by microbatch index across pages, ignoring IGT transfers", async () => {
-  const rows = [batch(2), batch(1), batch(0)];
-  const step = batch(0);
-  step.partition.isTerminal = false;
-  step.outputArtifacts[0].fileFormat = "igt";
-  assert.match(workLabel(step).detail, /IGT transfer/);
-  assert.deepEqual(batchOutputs(taskId, [step]), []);
-  const [output] = batchOutputs(taskId, rows);
-  assert.deepEqual(output, { taskId, name: "logits", count: 3, stageKey });
-  const parts = await collectParts(output, [rows[0], step], async skip => {
-    assert.equal(skip, 2);
-    return [rows[1], rows[2]];
-  });
-  assert.deepEqual(parts.map(p => p.sha256), [0, 1, 2].map(n => hash(String(n))));
+test("keeps unfamiliar data extensions while protecting executable downloads", () => {
+  for (const ext of ["flac", "avi", "ply", "gguf", "hdf5", "fits", "parquet", "newformat"])
+    assert.equal(downloadExtension(ext), ext);
+  for (const ext of ["", "file.exe", "ExE", "msi", "vbs", "bat", "js", "lnk", "xml/html", "ps1", "reg", "../wav"])
+    assert.equal(downloadExtension(ext), "bin");
 });
 
-test("refuses duplicate, missing, unsigned, swapped and cross-task outputs", async () => {
-  const first = batch(0);
-  const [output] = batchOutputs(taskId, [first]);
-  const swapped = batch(2);
-  swapped.outputArtifacts[0].fileUrl = first.outputArtifacts[0].fileUrl;
-  const unsigned = batch(2);
-  delete unsigned.outputArtifacts[0].sha256;
-  for (const candidate of [batch(1), unsigned, swapped, { ...batch(2), taskId: crypto.randomUUID() }]) {
-    await assert.rejects(collectParts(output, [first, batch(1), candidate], async () => []), /microbatches/);
+const hash = data => createHash("sha256").update(data).digest("hex");
+test("uses the manifest from the completed task and rejects unsafe batch downloads", () => {
+  const taskId = crypto.randomUUID();
+  const part = (index, task = taskId) => ({
+    reference: `/api/tasks/artifact?taskId=${task}&subtaskId=${crypto.randomUUID()}&fileType=2&inputName=logits&fileExtension=npy`,
+    sha256: hash(String(index)),
+  });
+  const a = part(0), b = part(1);
+  assert.doesNotThrow(() => verifyParts(taskId, "logits", [a, b]));
+  for (const files of [[a], [a, a], [a, { ...b, sha256: "" }], [a, part(1, crypto.randomUUID())],
+    [a, { ...b, reference: b.reference.replace("logits", "other") }],
+    [a, { ...b, reference: b.reference.replace("fileType=2", "fileType=0") }]]) {
+    assert.throws(() => verifyParts(taskId, "logits", files), /microbatch/);
   }
-  assert.deepEqual(batchOutputs(taskId, [unsigned]), []);
-  await assert.rejects(collectParts(output, [first], async () => [first]), /microbatches/);
 });
 
 function npy(body, dims, dtype = "<i8") {

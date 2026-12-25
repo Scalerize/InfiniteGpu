@@ -13,6 +13,8 @@ public sealed class ExecutionPlan
     public ExecutionPlanStatus Status { get; set; } = ExecutionPlanStatus.Compiling;
     [MaxLength(64)] public string SourceModelSha256 { get; set; } = string.Empty;
     public int MicroBatchCount { get; set; } = 1;
+    // A cooperative decoder follows the media stages. Never distribute its prompts to encoder workers.
+    public string? MediaDecoderJson { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAtUtc { get; set; }
     [ForeignKey(nameof(TaskId))] public Task Task { get; set; } = null!;

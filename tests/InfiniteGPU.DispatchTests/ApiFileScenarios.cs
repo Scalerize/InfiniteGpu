@@ -17,7 +17,7 @@ namespace InfiniteGPU.DispatchTests;
 
 internal sealed partial class DispatchScenarios
 {
-    internal async Task ApiFilesAsync(string script)
+    internal async Task ApiFilesAsync(string script, string? flac)
     {
         await SeedAsync();
         await using var db = database.Open();
@@ -49,7 +49,7 @@ internal sealed partial class DispatchScenarios
             await api.TemplateOnnxAsync();
             await api.VersionedOnnxAsync();
             await api.MigratedOnnxAsync();
-            await api.PipelinesAsync();
+            await api.PipelinesAsync(flac);
             await api.DesktopAsync();
             await api.PaginationAsync();
             await api.CooperativePaginationAsync();
@@ -61,7 +61,8 @@ internal sealed partial class DispatchScenarios
     private sealed partial class FileScenarios(HttpClient http, int port, WebApplication app, HubConnection worker,
         SqlTrace sql, CancellationToken ct)
     {
-        private readonly Channel<ExecutionRequestedDto> _work = Channel.CreateUnbounded<ExecutionRequestedDto>();
+        private sealed record Assignment(ExecutionRequestedDto Work, HubConnection Connection, string Identity);
+        private readonly Channel<Assignment> _work = Channel.CreateUnbounded<Assignment>();
         private readonly string _owner = Jwt(app, Requester);
         private readonly string _provider = Jwt(app, Provider);
         private readonly string _outsider = Jwt(app, Other);
@@ -79,16 +80,31 @@ internal sealed partial class DispatchScenarios
             (_, _sibling) = await IssueAsync(_owner, "Other key");
             (_, _foreign) = await IssueAsync(_outsider, "Other account");
             (_restrictedId, _restricted) = await IssueAsync(_owner, "Templates", true);
-            worker.On<ExecutionRequestedDto>("OnExecutionRequested", work => { _work.Writer.TryWrite(work); });
-            await worker.StartAsync(ct);
-            await worker.InvokeAsync("JoinAvailableTasks", Provider, "Provider", new HardwareCapabilitiesDto
+            await JoinAsync(worker, Provider, _provider);
+        }
+
+        private async Task JoinAsync(HubConnection connection, string user, string identity)
+        {
+            connection.On<ExecutionRequestedDto>("OnExecutionRequested", work =>
             {
-                ProtocolVersion = 2, SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime,
+                _work.Writer.TryWrite(new(work, connection, identity));
+            });
+            await connection.StartAsync(ct);
+            await RegisterProviderAsync(connection, user);
+        }
+
+        internal int DecoderLimitMiB { get; set; }
+        private Task RegisterProviderAsync(HubConnection connection, string user) =>
+            connection.InvokeAsync("JoinAvailableTasks", user, "Provider", new HardwareCapabilitiesDto
+            {
+                ProtocolVersion = DecoderLimitMiB > 0 ? HardwareCapabilitiesDto.NativeDecoderProtocol : 2,
+                SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = (long)DecoderLimitMiB << 20,
+                LanguageCacheBytes = DecoderLimitMiB > 0 ? 32 * GiB : 0, MemoryBandwidthGBps = 12,
+                SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime,
                 ExecutionProvider = "cpu", TotalRamBytes = 16 * GiB, AvailableRamBytes = 16 * GiB, CpuEstimatedTops = 8,
                 TotalDiskBytes = 128 * GiB, AvailableDiskBytes = 32 * GiB, MaxConcurrentTasks = 1,
                 NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = 25
             }, ct);
-        }
 
         private Task<JsonElement> GetAsync(string token, string path, int expected = 200) =>
             SendAsync(token, path, expected, null, null);
@@ -107,7 +123,16 @@ internal sealed partial class DispatchScenarios
             if (replay != null) request.Headers.Add("Idempotency-Key", replay);
             using var response = await http.SendAsync(request, ct);
             if ((int)response.StatusCode != expected)
-                throw new InvalidOperationException($"Unexpected {request.Method} {path.Split('?')[0]} HTTP {(int)response.StatusCode}, expected {expected}.");
+            {
+                string reason = "";
+                if (DecoderLimitMiB > 0 && path.EndsWith("/quotes", StringComparison.Ordinal) &&
+                    response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.UnprocessableEntity &&
+                    await response.Content.ReadFromJsonAsync<JsonElement>(ct) is { ValueKind: JsonValueKind.Object } error &&
+                    error.TryGetProperty("error", out var message) && message.ValueKind == JsonValueKind.String &&
+                    message.GetString() is { } text && !text.Contains(token, StringComparison.Ordinal))
+                    reason = " " + text;
+                throw new InvalidOperationException($"Unexpected {request.Method} {path.Split('?')[0]} HTTP {(int)response.StatusCode}, expected {expected}.{reason}");
+            }
             if (path.StartsWith("/v1/", StringComparison.Ordinal) && response.IsSuccessStatusCode)
                 Require(response.Headers.CacheControl is { NoStore: true, Private: true });
             string payload = await response.Content.ReadAsStringAsync(ct);
@@ -166,14 +191,17 @@ internal sealed partial class DispatchScenarios
             await DownloadAsync(grant.GetProperty("downloadUrl").GetString(), bytes);
         }
 
-        private async Task<ExecutionRequestedDto> ReceiveAsync(Guid taskId)
+        private async Task<ExecutionRequestedDto> ReceiveAsync(Guid taskId) => (await NextAsync(taskId)).Work;
+
+        private async Task<Assignment> NextAsync(Guid taskId)
         {
             await worker.InvokeAsync("BroadcastAvailableTasks", ct);
-            var work = await _work.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+            var assignment = await _work.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+            var work = assignment.Work;
             Require(work.Subtask.TaskId == taskId && work.LeaseId != Guid.Empty);
             Require(!work.Subtask.ParametersJson.Contains("sig=", StringComparison.OrdinalIgnoreCase));
-            await worker.InvokeAsync("ReportLeaseProgress", work.Subtask.Id, work.LeaseId, 20, ct);
-            return work;
+            await assignment.Connection.InvokeAsync("ReportLeaseProgress", work.Subtask.Id, work.LeaseId, 20, ct);
+            return assignment;
         }
 
         private async Task CompleteAsync<T>(ExecutionRequestedDto work, T[] outputs, bool tokens = false)

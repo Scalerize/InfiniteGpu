@@ -85,13 +85,18 @@ public sealed partial class DispatchStore
         });
     }
 
-    internal async Task<Completion> FinishCompletionAsync(Guid subtaskId, Guid taskId, CancellationToken ct)
+    internal async Task<Completion> FinishCompletionAsync(Guid subtaskId, Guid taskId, CancellationToken ct, Guid? pipelinePlan = null)
     {
         // A successor or training round created in the same transaction must be visible to the terminal check.
         await db.SaveChangesAsync(ct);
         if (!await DispatchQueries.HasIncomplete(db, taskId, ct))
         {
             var now = Now;
+            if (pipelinePlan.HasValue)
+                Expect(await db.ExecutionPlans.Where(p => p.Id == pipelinePlan.Value && p.TaskId == taskId &&
+                        p.Status == ExecutionPlanStatus.Running)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, ExecutionPlanStatus.Completed)
+                        .SetProperty(p => p.CompletedAtUtc, now), ct));
             await SettleMeteredAsync(taskId, now, ct);
             Expect(await db.Tasks.Where(t => t.Id == taskId && t.Status != TaskState.Failed)
                 .ExecuteUpdateAsync(setters => setters

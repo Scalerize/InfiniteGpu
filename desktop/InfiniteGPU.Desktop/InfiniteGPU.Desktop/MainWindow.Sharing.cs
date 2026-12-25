@@ -19,7 +19,8 @@ public sealed partial class MainWindow
         {
             ["signedIn"] = status.SignedIn, ["enabled"] = status.Enabled, ["generation"] = status.Generation,
             ["connected"] = status.Enabled && _backgroundWorkService.IsConnected,
-            ["direct"] = current.Direct, ["completedLastHour"] = status.LastHour,
+            ["direct"] = current.Direct, ["firstSetup"] = current.FirstSetup,
+            ["completedLastHour"] = status.LastHour,
             ["ramGiB"] = current.RamGiB, ["cacheGiB"] = current.CacheGiB, ["threads"] = current.Threads,
             ["accelerators"] = current.Accelerators, ["minimumGrossHourly"] = current.MinimumGrossHourly,
             ["configured"] = _backgroundWorkService.SharingAccountReady,

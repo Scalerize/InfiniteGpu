@@ -82,7 +82,7 @@ internal sealed partial class BrokerScenarios
         Require(await session.TryConnectAsync(0, 1, _ct) == null);
     }
 
-    private async Task BeginAsync(Session session, Group group)
+    private async Task BeginAsync(Session session, Group group, int? positions = null)
     {
         for (int i = 0; i < session.Controls.Count; i++)
         {
@@ -90,7 +90,10 @@ internal sealed partial class BrokerScenarios
             var tensors = WeightLayout.ForStage(group.Job.Model.Config.Shape, assignment.Definition.Layers,
                 group.Job.Workload.ReturnToEmbedding).ToArray();
             var ready = new WorkerReady(tensors.Sum(t => t.Elements * 4), 0, tensors.Length, 8L << 20, i + 1,
-                0, i == 0 ? group.Job.MaxNewTokens * group.Job.SequenceCount : 0);
+                0, i == 0 ? group.Job.MaxNewTokens * group.Job.SequenceCount : 0)
+            {
+                InputPositions = i == 0 ? positions ?? group.Job.SequenceCount : 0
+            };
             await session.Controls[i].SendJsonAsync(MessageKind.Ready, ready, _ct);
         }
         foreach (var control in session.Controls) (await control.ReceiveAsync(0, _ct)).Ensure(MessageKind.Begin);

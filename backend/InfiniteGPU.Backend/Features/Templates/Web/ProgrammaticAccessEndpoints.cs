@@ -1,3 +1,4 @@
+using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Backend.Features.Tasks.Application;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -27,8 +28,13 @@ public static partial class ProgrammaticAccess
 
     public static void AddProgrammaticAccess(this IServiceCollection services, IConfiguration config)
     {
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<PipelineLimits>>().Value.HubPolicy);
         services.AddOptions<PipelineLimits>().Bind(config.GetSection("TaskLimits:Pipelines"))
             .ValidateDataAnnotations()
+            .Validate(p => p.PinnedComponents != null && p.PinnedComponents.All(c =>
+                !string.IsNullOrWhiteSpace(c.Key) && InfiniteGPU.Compute.Hub.ComponentSource.Valid(c.Value)),
+                "Pin each component to owner/model@commit/file.safetensors or owner/model@commit/config.json.")
+            .Validate(p => p.MeshResolution != 1, "A mesh needs at least two samples per axis.")
             .Validate(p => p.MinSampleRateHz <= p.MaxSampleRateHz, "Invalid pipeline sample rate range.")
             .ValidateOnStart();
         services.AddScoped<TaskEvidence>();
@@ -41,6 +47,8 @@ public static partial class ProgrammaticAccess
         services.AddOptions<PipelineMetadataOptions>().BindConfiguration("PipelineMetadata")
             .ValidateDataAnnotations().ValidateOnStart();
         services.AddSingleton<PipelineMetadataCache>();
+        services.AddSingleton<PipelineCheckpointHeaders>(provider =>
+            provider.GetRequiredService<PipelineMetadataCache>().CheckpointHeaders);
         services.AddScoped<Quotes>();
         services.AddScoped<TrainingPrices>();
         services.AddScoped<ITrainingPrices>(sp => sp.GetRequiredService<TrainingPrices>());
@@ -49,6 +57,8 @@ public static partial class ProgrammaticAccess
         services.AddScoped<IModelRunWriter, ModelRunWriter>();
         services.AddScoped<IRunHistory, RunHistory>();
         services.AddScoped<IModelCatalogReader, ModelCatalogReader>();
+        services.AddScoped<IPipelineCapacityReader, PipelineCapacityReader>();
+        services.AddSingleton<IActivationLinkBudget, ActivationLinkBudget>();
         services.AddScoped<ModelInspector>();
         services.AddScoped<ManageTemplates>();
         services.AddScoped<ModelInputs>();

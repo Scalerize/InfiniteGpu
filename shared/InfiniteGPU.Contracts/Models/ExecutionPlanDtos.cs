@@ -12,6 +12,7 @@ public enum ExecutionPlanStatus
 public sealed class PartitioningOptionsDto
 {
     public bool Enabled { get; init; }
+    /// <summary>Zero uses the capacity of the eligible PCs. A positive value imposes an additional ceiling.</summary>
     public long TargetStageMemoryBytes { get; init; }
     /// <summary>Zero selects a feasible partition count automatically.</summary>
     public int RequestedStageCount { get; init; }

@@ -17,6 +17,8 @@ public sealed record WorkerConnection(Guid Id, string ProviderId, string Connect
 public sealed class WorkerRegistry(
     AppDbContext db, DispatchStore store, IOptions<DispatchOptions> options)
 {
+    // Each native process receives its ceiling as a signed 32-bit number of MiB.
+    private const long MaximumNodeBytes = (long)int.MaxValue << 20;
     private readonly DispatchOptions _limits = options.Value;
 
     private sealed record Registration(Guid? ExistingId);
@@ -40,8 +42,9 @@ public sealed class WorkerRegistry(
             capabilities.ProtocolVersion < 2 || capabilities.AvailableRamBytes <= 0 ||
             capabilities.TotalRamBytes < capabilities.AvailableRamBytes ||
             !ValidMetric(capabilities.MemoryBandwidthGBps) || capabilities.MemoryBandwidthGBps > 10000 ||
-            capabilities.SupportsLanguage && (capabilities.LanguageMemoryBytes is < 134217728 or > 1099511627776 ||
-                capabilities.LanguageCacheBytes is < 1048576 or > 4398046511104) ||
+            capabilities.SupportsPipelines && capabilities.LanguageMemoryBytes is < 0 or > MaximumNodeBytes ||
+            capabilities.SupportsLanguage && (capabilities.LanguageMemoryBytes is < 134217728 or > MaximumNodeBytes ||
+                capabilities.LanguageCacheBytes is < 1048576 or > MaximumNodeBytes) ||
             capabilities.ExecutionProvider?.ToLowerInvariant() is not ("cpu" or "gpu" or "npu") ||
             !ValidMetric(capabilities.CpuEstimatedTops) || !ValidMetric(capabilities.GpuEstimatedTops) ||
             !ValidMetric(capabilities.NpuEstimatedTops) || !ValidMetric(capabilities.NetworkDownloadMbps) ||
@@ -51,6 +54,11 @@ public sealed class WorkerRegistry(
             capabilities.GpuName?.Length > 256 || capabilities.GpuVendor?.Length > 128 ||
             capabilities.NpuName?.Length > 256 || !ValidMeasurements(capabilities.Measurements) ||
             capabilities.MaxConcurrentTasks < 1) return null;
+
+        // Older desktops can keep serving their other workloads during a rolling update.
+        // They would otherwise ignore streamed placements and allocate the full checkpoint.
+        if (capabilities.SupportsLanguage && capabilities.ProtocolVersion < HardwareCapabilitiesDto.NativeDecoderProtocol)
+            capabilities = capabilities with { SupportsLanguage = false };
 
         var now = store.Now;
         var worker = Describe(providerId, identifier, connectionId, capabilities, now);
@@ -175,7 +183,8 @@ public sealed class WorkerRegistry(
             ProviderUserId = provider, DeviceIdentifier = identifier, LastConnectionId = connection,
             LastConnectedAtUtc = now, LastSeenAtUtc = now, IsConnected = true, ProtocolVersion = input.ProtocolVersion,
             SupportsLanguage = input.SupportsLanguage,
-            LanguageMemoryBytes = input.SupportsLanguage ? Math.Min(input.TotalRamBytes, input.LanguageMemoryBytes) : 0,
+            LanguageMemoryBytes = input.SupportsLanguage || input.SupportsPipelines
+                ? Math.Min(input.TotalRamBytes, input.LanguageMemoryBytes) : 0,
             PersonalOnly = input.PersonalOnly, MinimumGrossHourly = input.MinimumGrossHourly, SupportsPipelines = input.SupportsPipelines,
             PipelineRuntime = input.PipelineRuntime,
             LanguageCacheBytes = input.SupportsLanguage ? input.LanguageCacheBytes : 0,

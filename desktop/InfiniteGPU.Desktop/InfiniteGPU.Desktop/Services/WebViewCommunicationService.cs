@@ -475,7 +475,8 @@ namespace InfiniteGPU.Desktop.Services
             };
 
             return new Promise((resolve, reject) => {
-                const timer = setTimeout(() => {
+                // A model transfer is cancellable and may outlast a normal bridge call.
+                const timer = methodName === "runtime:importOnnx" ? undefined : setTimeout(() => {
                     if (pendingRequests.delete(requestId))
                         reject(new Error("The desktop action timed out."));
                 }, 120000);

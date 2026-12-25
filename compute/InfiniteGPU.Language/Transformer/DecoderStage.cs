@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
+using InfiniteGPU.Language.Numerics;
 using InfiniteGPU.Compute.Planning;
 using TorchSharp;
 using static TorchSharp.torch;
@@ -11,38 +12,113 @@ namespace InfiniteGPU.Language.Transformer;
 public sealed partial class DecoderStage : IDecoderStage
 {
     private readonly StageWeights _weights;
+    private readonly AdaptiveMatrix? _matrix;
+    internal AdaptiveMatrix? Matrix => _matrix;
+    internal FusionPolicy AttentionFusion { get; }
+    internal FusionPolicy FeedForwardFusion { get; }
     private readonly DecoderBlock[] _blocks;
+    private readonly ResidualMixer? _finalMixer;
+    private readonly LayerLookups? _lookups;
+    private readonly SelectiveStateBlock[]? _stateBlocks;
+    private readonly GatedDecoder? _gated;
+    private readonly HybridStack? _hybrid;
+    private IDecoderMedia? _media;
+    private IDecoderFeedback? _feedback;
     private readonly AdapterSet _adapters;
     private readonly TransformerShape _shape;
     private readonly Device _device;
+    private readonly string? _scratchDirectory;
+    private readonly AttentionWorkspace? _attentionWorkspace;
     private readonly IFrozenLinearDevice? _deviceExtension;
     private readonly Dictionary<Guid, SequenceState> _sequences = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Guid? _training;
     private bool _disposed;
     private int _version;
+    private readonly RotaryFactors? _factorTables;
     private float[]? _rotaryFrequencies;
+    private float[]? _extendedFrequencies;
+    private float[]? _slidingFrequencies;
 
     public StageDefinition Definition { get; }
     public int MappedFiles => _weights.MappingCount;
 
+    internal void AttachMedia(IDecoderMedia media)
+    {
+        if (!Definition.First || Definition.Workload.LeaderMediaFileBytes == 0 || _media != null || _sequences.Count > 0)
+            throw new InvalidOperationException("Expected a fresh media decoder leader.");
+        _media = media;
+    }
+
+    internal ICodebookWeights AttachFeedback(IDecoderFeedback feedback)
+    {
+        if (!Definition.First || _shape.Hybrid?.Feedback == null || _feedback != null || _sequences.Count > 0)
+            throw new InvalidOperationException("Expected a fresh codebook decoder leader.");
+        _feedback = feedback;
+        return _weights;
+    }
+
     public DecoderStage(StageDefinition definition, IWeights weights, long budgetBytes, Device? device = null,
-        CancellationToken ct = default, IFrozenLinearDevice? deviceExtension = null)
+        CancellationToken ct = default, IFrozenLinearDevice? deviceExtension = null, string? scratchDirectory = null)
     {
         definition.Validate(budgetBytes);
         Definition = definition;
         _shape = definition.Config.Shape;
+        _groupLayers = PipelinePlanner.CheckpointLayers(_shape, definition.Workload, definition.Layers);
         _device = device ?? CPU;
+        _scratchDirectory = scratchDirectory;
+        if (definition.Workload.AttentionPageTokens > 0) _attentionWorkspace = new(_shape, definition.Workload);
         _deviceExtension = deviceExtension;
-        _weights = new StageWeights(weights, definition, _device, ct);
+        _factorTables = RotaryWeights.Read(_shape, weights);
+        _weights = new StageWeights(weights, definition, _device, ct, deviceExtension != null);
+        AttentionFusion = _weights.GroupPolicy(_shape.Width, _shape.ProjectedQueryWidth, _shape.KeyValueWidth, _shape.KeyValueWidth);
+        FeedForwardFusion = _weights.GroupPolicy(_shape.Width, _shape.Expansion, _shape.Expansion);
         _adapters = new AdapterSet(definition.Workload.AdapterRank, _device);
+        if (definition.Workload is { MatrixWorkspaceBytes: > 0, WeightBytes: 4 } work &&
+            deviceExtension == null && _device.type == DeviceType.CPU)
+            _matrix = new(work.MatrixWorkspaceBytes, work.MatrixRelativeTolerance);
         try
         {
+            if (_shape.CrossAttention != null)
+            {
+                _conditional = new(definition, _weights, _matrix, _deviceExtension);
+                _blocks = [];
+                return;
+            }
+            if (_shape.StateSpace != null)
+            {
+                IGatedWeights source = new HybridStageWeights(_weights, _shape, _matrix, _deviceExtension);
+                if (_adapters.Enabled) source = new AdaptedWeights(source, _shape, definition.Layers, _adapters);
+                _stateBlocks = Enumerable.Range(definition.Layers.Start, definition.Layers.Count)
+                    .Select(i => new SelectiveStateBlock(source, _shape, i, _weights.Gradient, _weights.StateSegment)).ToArray();
+                _blocks = [];
+                return;
+            }
+            if (_shape.Hybrid != null || definition.Config.Gated != null)
+            {
+                IGatedWeights source = _shape.Hybrid != null
+                    ? new HybridStageWeights(_weights, _shape, _matrix, _deviceExtension) : _weights;
+                if (_adapters.Enabled) source = new AdaptedWeights(source, _shape, definition.Layers, _adapters);
+                if (_shape.Hybrid is { } hybrid) _hybrid = new(source, hybrid.Prefix, hybrid.Geometry);
+                else _gated = new(source, definition.Config.Gated!);
+                _blocks = [];
+                return;
+            }
+            if (_shape.Delta?.Streams is { } streams)
+            {
+                if (definition.Last)
+                    _finalMixer = new(_weights, _shape.LayerRoot + "hyper_connection_mixer.",
+                        _shape.Width, streams.Count, _shape.Epsilon);
+                if (streams.Lexical != null)
+                    _lookups = new(streams.Lexical, _shape, definition, _weights);
+            }
             _blocks = Enumerable.Range(definition.Layers.Start, definition.Layers.Count)
-                .Select(i => new DecoderBlock(_weights, _shape, i, _adapters, _deviceExtension)).ToArray();
+                .Select(i => new DecoderBlock(_weights, _shape, i, _adapters, AttentionFusion, FeedForwardFusion,
+                    _matrix, _deviceExtension, indexedRows: !definition.First)).ToArray();
         }
         catch
         {
+            _matrix?.Dispose();
             _weights.Dispose();
             _adapters.Dispose();
             throw;
@@ -60,18 +136,44 @@ public sealed partial class DecoderStage : IDecoderStage
         finally { _gate.Release(); }
     }
 
+    /// <summary>Used only on the private, disposable calculation channel. A failed import
+    /// leaves the stage unavailable. No network request can issue this operation.</summary>
+    public void TransferCheckpoint(Stream pipe, int version, bool restore, CancellationToken ct)
+    {
+        _gate.Wait(ct);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (version < 0 || _sequences.Count != 0 || _training.HasValue || Definition.Workload.AdapterRank == 0 ||
+                !restore && (!Definition.Workload.Training || version != _version))
+                throw new InvalidOperationException("Checkpoint transfer requires an idle adapter stage.");
+            _adapters.Transfer(Definition, pipe, restore, ct);
+            if (restore) _version = version;
+        }
+        finally { _gate.Release(); }
+    }
+
     private DecoderReply Run(DecoderRequest request, CancellationToken ct)
     {
         if (request.Session == Guid.Empty) throw new ArgumentException("Session id is required.");
         request.ValidatePacking();
+        if (request.LookupRows != null && (Definition.First || _lookups == null))
+            throw new InvalidDataException("Unexpected remote lookup addresses.");
         if (request.Op == DecoderOp.Release)
         {
-            if (_sequences.Remove(request.Session, out var state)) state.Dispose();
+            ReleaseSequence(request.Session);
+            _source?.Release(request.Session);
+            _media?.Release(request.Session);
+            _feedback?.Release(request.Session);
             return new(_version);
         }
         if (request.Op == DecoderOp.Abort)
         {
-            if (_training == request.Session) DiscardTraining();
+            if (_training == request.Session)
+            {
+                DiscardTraining();
+                _matrix?.ClearCache();
+            }
             return new(_version);
         }
         if (request.Op == DecoderOp.Restore)
@@ -85,25 +187,121 @@ public sealed partial class DecoderStage : IDecoderStage
         if (request.Version != _version) throw new InvalidOperationException("Model version mismatch.");
 
         using var scope = NewDisposeScope();
-        if (request.Op is DecoderOp.Decode or DecoderOp.Project)
+        if (request.Op is DecoderOp.Decode or DecoderOp.Project or DecoderOp.Source)
         {
+            Definition.Workload.RequireEvaluation();
             if (_training.HasValue) throw new InvalidOperationException("Training transaction is pending.");
             // A trainable stage may lazily materialize weights during a validation pass.
             // Keep those tensors usable by the next autograd graph.
             using var disabled = Definition.Workload.Training ? no_grad() : inference_mode();
-            return request.Op == DecoderOp.Project ? Project(request) : Decode(request, ct);
+            if (request.Op == DecoderOp.Source) return Source(request, ct);
+            return request.Op == DecoderOp.Project ? Project(request, ct) : Decode(request, ct);
         }
         if (!Definition.Workload.Training || _sequences.Count > 0)
             throw new InvalidOperationException("Expected an idle trainable stage.");
         if (request.Op == DecoderOp.Snapshot && !_training.HasValue)
-            return new(_version, Checkpoint: _adapters.Snapshot());
+            return new(_version, Checkpoint: _adapters.Snapshot(Definition));
 
-        return Train(request, ct);
+        // Autograd state belongs to the calling thread, not to the stage. A packed
+        // pipeline can resume on a thread whose caller disabled gradient tracking.
+        // Run the entire synchronous command in training mode and restore that
+        // thread even if a cancellation interrupts a forward or backward pass.
+        using var recording = is_inference_mode_enabled() ? inference_mode(false) : null;
+        using var gradients = enable_grad(true);
+        _matrix?.BeginTrainingPass();
+        if (_weights.Gradient is not { } step) return Train(request, ct);
+        step.Cancellation = ct;
+        try
+        {
+            var reply = Train(request, ct);
+            step.Check();
+            return reply;
+        }
+        catch
+        {
+            // A missing gradient can be a consequence of an intercepted native
+            // callback failure. Surface its original cause to the host.
+            step.Check();
+            throw;
+        }
+        finally { step.Reset(); }
     }
 
-    private Tensor Projection => _weights[_shape.Tied ? WeightLayout.Embedding : WeightLayout.Output];
+    private string Head => _shape.Hybrid?.Head ?? (_shape.Tied ? WeightLayout.Tokens(_shape) : _shape.HeadName);
 
-    private DecoderReply Decode(DecoderRequest request, CancellationToken ct)
+    private Tensor FinalNorm(Tensor hidden, CancellationToken ct) => _finalMixer != null
+        ? _finalMixer.Finish(hidden, ct)
+        : _shape.StateSpace is { } state
+        ? DecoderBlock.Normalize(hidden.to_type(_weights[state.Normalization].dtype), _weights[state.Normalization], _shape.Epsilon)
+        : _conditional?.FinalNorm(hidden) ?? _hybrid?.FinalNorm(hidden) ?? _gated?.FinalNorm(hidden) ?? (_shape.Absolute is { } layout
+        ? nn.functional.layer_norm(hidden, [(long)_shape.Width], _weights[layout.Norm + "weight"],
+            _weights[layout.Norm + "bias"], _shape.Epsilon)
+        : DecoderBlock.Normalize(hidden, _weights[_shape.LayerRoot + "norm.weight"], _shape.Epsilon));
+
+    // Only the local multimodal adapter can replace embeddings. A remote peer supplies ordinary token IDs.
+    internal DecoderReply PrefillPrompt(Guid session, int[] tokens, int placeholder, Tensor? media, CancellationToken ct,
+        RotaryGridMap? coordinates = null)
+    {
+        _gate.Wait(ct);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (session == Guid.Empty || !Definition.First || !Definition.Last || Definition.Workload.Training ||
+                _training.HasValue || _sequences.ContainsKey(session))
+                throw new InvalidOperationException("Expected a fresh local inference session.");
+            if (tokens.Length == 0 || tokens.Length > Definition.Workload.ContextTokens)
+                throw new InvalidDataException("Invalid prompt length.");
+            if (media is not null && (media.ndim != 2 || media.size(1) != _shape.Width ||
+                    tokens.Count(id => id == placeholder) != media.size(0)))
+                throw new InvalidDataException("Media tokens do not match projected patches.");
+            using var guard = inference_mode();
+            int offset = 0, patch = 0;
+            try
+            {
+                DecoderReply reply;
+                do
+                {
+                    ct.ThrowIfCancellationRequested();
+                    using var scope = NewDisposeScope();
+                    int count = Math.Min(tokens.Length - offset, Definition.Workload.ChunkTokens);
+                    var ids = count == tokens.Length ? tokens : tokens.AsSpan(offset, count).ToArray();
+                    var request = new DecoderRequest(DecoderOp.Decode, session, offset, Tokens: ids,
+                        SkipProjection: offset + count < tokens.Length);
+                    Tensor? embeddings = null;
+                    if (media is not null && Array.IndexOf(ids, placeholder) >= 0)
+                    {
+                        embeddings = LoadInput(request, out _, ct);
+                        var rows = Enumerable.Range(0, count).Where(i => ids[i] == placeholder).Select(i => (long)i).ToArray();
+                        var slice = media.narrow(0, patch, rows.Length).to(embeddings.dtype, _device);
+                        embeddings.index_copy_(0, tensor(rows, device: _device), slice);
+                        patch += rows.Length;
+                    }
+                    reply = Decode(request, ct, embeddings, coordinates);
+                    offset += count;
+                } while (offset < tokens.Length);
+                return reply;
+            }
+            catch
+            {
+                ReleaseSequence(session);
+                throw;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    private void ReleaseSequence(Guid session)
+    {
+        if (!_sequences.Remove(session, out var state)) return;
+        try { state.Dispose(); }
+        finally
+        {
+            if (Definition.Workload.Training && _sequences.Count == 0) _attentionWorkspace?.Clear();
+        }
+    }
+
+    private DecoderReply Decode(DecoderRequest request, CancellationToken ct, Tensor? embedded = null,
+        RotaryGridMap? localCoordinates = null)
     {
         int context = Definition.Workload.ContextTokens;
         if (request.Position < 0 || request.Position >= context)
@@ -112,49 +310,85 @@ public sealed partial class DecoderStage : IDecoderStage
         {
             if (state.Length != request.Position) throw new InvalidOperationException("Out-of-order decoder chunk.");
         }
-        else if (request.Position != 0 || _sequences.Count >= Definition.Workload.ConcurrentSequences)
+        else if (request.Position != 0 || _sequences.Count >= Definition.Workload.EvaluationSlots)
             throw new InvalidOperationException("Sequence is unavailable or capacity is exhausted.");
+        if (_shape.CrossAttention is { } source && (state == null || state.SourceRows <= 0 ||
+            !source.VariableRows && state.SourceRows != source.SourceRows))
+            throw new InvalidDataException("Incomplete encoder activation.");
 
         // Reject stale offsets before reading any embedding rows or copying a hidden state.
-        var input = LoadInput(request, out var count);
+        int count = embedded is null ? 0 : checked((int)embedded.size(0));
+        var input = embedded ?? LoadInput(request, out count, ct);
         if (request.Position > context - count) throw new InvalidDataException("Context size exceeded.");
+        if (_shape.CrossAttention is { } conditional && count > 1 && request.Position + count > conditional.PrefixTokens)
+            throw new InvalidDataException("Only a conditional prefix may contain multiple target rows.");
+        var threshold = _shape.Scaling is { Adaptive: true } scaling ? scaling.OriginalContext : int.MaxValue;
+        bool extended = request.ExtendedContext || request.Position + count > threshold;
+        if (extended && threshold >= context || state != null && state.ExtendedContext != extended)
+            throw new InvalidDataException("A frequency change requires a fresh attention cache.");
         if (state == null)
         {
-            state = new SequenceState(_shape, Definition.Layers, context);
+            state = new SequenceState(_shape, Definition.Layers, Definition.Workload, _scratchDirectory, _attentionWorkspace)
+                { Coordinates = localCoordinates ?? _media?.Coordinates, ExtendedContext = extended };
             _sequences.Add(request.Session, state);
         }
         try
         {
-            var result = Transform(input, count, request.Position, state, ct);
+            if (_conditional != null && Definition.Projects && request.Tokens != null)
+            {
+                state.Restrictions ??= new(Definition.Config.Generation!, null, context);
+                foreach (int id in request.Tokens) state.Restrictions.Observe(id);
+            }
+            var positions = state.Coordinates?.Read(request.Position, count) ?? request.RotaryPositions;
+            bool expected = state.Coordinates != null || Definition.Workload.PositionBytes(_shape) != 0;
+            if (positions == null ? expected : !expected || _shape.Axes == null || positions.Length != 3L * count)
+                throw new InvalidDataException("Unexpected rotary coordinates for this decoder.");
+            if (positions != null && !Definition.First)
+                for (int i = 0; i < positions.Length; i++)
+                    if ((uint)positions[i] > request.Position + i / 3)
+                        throw new InvalidDataException("Rotary coordinate exceeds its cache offset.");
+            var result = Transform(input, count, request.Position, state, ct, coordinates: positions,
+                lookups: _lookups?.Receive(request, count) ?? default);
             ct.ThrowIfCancellationRequested();
             state.Length += count;
-            if (!Definition.Last) return new(_version, Export(result));
+            if (!Definition.Last)
+                return new(_version, Export(result))
+                {
+                    RotaryPositions = Definition.First ? positions : null,
+                    LookupRows = _lookups?.Send(request, state, ct)
+                };
             if (request.SkipProjection) return new(_version);
-            var last = DecoderBlock.Normalize(result.narrow(0, count - 1, 1),
-                _weights[WeightLayout.Normalization], _shape.Epsilon);
-            return Definition.Projects ? SelectToken(last) : new(_version, Export(last));
+            var last = FinalNorm(result.narrow(0, count - 1, 1), ct);
+            return Definition.Projects && _shape.Hybrid?.Feedback == null ? SelectToken(last, ct, state) : new(_version, Export(last));
         }
         catch
         {
             // Some layers may have appended a partial chunk. The transport may already be gone,
             // so release local state here as well as accepting a later idempotent Release.
-            _sequences.Remove(request.Session);
-            state.Dispose();
+            ReleaseSequence(request.Session);
             throw;
         }
     }
 
-    private DecoderReply Project(DecoderRequest request)
+    private DecoderReply Project(DecoderRequest request, CancellationToken ct)
     {
-        if (!Definition.Projects || Definition.Last || !_sequences.TryGetValue(request.Session, out var state)
+        if (!Definition.Projects || Definition.Last && _feedback == null || !_sequences.TryGetValue(request.Session, out var state)
             || request.Position != state.Length)
             throw new InvalidOperationException("Invalid output projection.");
-        return SelectToken(Import(request.Activations, 1));
+        var input = Import(request.Activations, 1);
+        return _feedback == null ? SelectToken(input, ct, state) : new(_version, TokenId: _feedback.Project(request, input, ct));
     }
 
-    private DecoderReply SelectToken(Tensor features)
+    private (double Multiplier, double Cap)? OutputScale =>
+        _gated?.OutputScale ?? (_shape.Residuals?.FinalCap is { } cap ? (1, cap) : null);
+
+    private DecoderReply SelectToken(Tensor features, CancellationToken ct = default, SequenceState? state = null)
     {
-        var (maximum, index) = FrozenLinear.Project(features, Projection, null, _deviceExtension).view(-1).max(0);
+        var scores = _gated?.Scores(features, ct) ??
+            ScoreCap.Apply(_weights.Projection(Head).Project(features, null, ct, null, _deviceExtension), OutputScale);
+        if (_conditional != null) return ConditionalToken(scores, state!);
+        MediaTextScores.Apply(scores, _shape.Hybrid, Definition.Workload.LeaderMediaFileBytes > 0);
+        var (maximum, index) = scores.view(-1).max(0);
         var best = checked((int)index.item<long>());
         var score = maximum.to_type(ScalarType.Float32).item<float>();
         if (!float.IsFinite(score)) throw new ArithmeticException("Invalid token score.");
@@ -162,23 +396,95 @@ public sealed partial class DecoderStage : IDecoderStage
     }
 
     private Tensor Transform(Tensor input, int count, int position, SequenceState? sequence, CancellationToken ct,
-        int[]? lengths = null)
+        int[]? lengths = null, LayerRange? group = null, int[]? coordinates = null, LookupBatch lookups = default)
     {
-        _rotaryFrequencies ??= RotaryTable.Frequencies(_shape);
-        var rotation = new RotaryTable(_rotaryFrequencies, input, position, count, lengths);
+        var layers = group ?? Definition.Layers;
+        if (_conditional != null) return _conditional.Transform(input, count, position, sequence!, ct);
+        if (lengths != null && (_stateBlocks != null || _shape.Delta is { Streams: not null } or { Index: not null } ||
+            _shape.Delta is { } delta &&
+                delta.Pattern.AsSpan(Definition.Layers.Start, Definition.Layers.Count).Contains('r') ||
+            _shape.Scaling is { Adaptive: true } banded && lengths.Max() > banded.OriginalContext))
+        {
+            // Recurrent state and the choice of frequency table belong to each sequence.
+            using var scope = NewDisposeScope();
+            var segments = input.split(Array.ConvertAll(lengths, n => (long)n), 0);
+            int offset = 0;
+            for (int i = 0; i < lengths.Length; i++)
+            {
+                segments[i] = Transform(segments[i], lengths[i], 0, null, ct, group: layers,
+                    lookups: lookups with { Start = offset });
+                offset += lengths[i];
+            }
+            return cat(segments, 0).MoveToOuterDisposeScope();
+        }
+        if (_stateBlocks != null)
+        {
+            var current = input;
+            for (int layer = layers.Start; layer < layers.End; layer++)
+            {
+                ct.ThrowIfCancellationRequested();
+                int index = layer - Definition.Layers.Start;
+                var next = _stateBlocks[index].Forward(current, sequence?.Cache[index], ct);
+                if (layer > layers.Start) current.Dispose();
+                current = next;
+            }
+            return layers.End == _shape.Layers && sequence == null ? FinalNorm(current, ct) : current;
+        }
+        if (_hybrid != null || _gated != null)
+        {
+            var transformed = _hybrid != null
+                ? _hybrid.Transform(input, layers, position, sequence?.Hybrid, ct, lengths: lengths)
+                : _gated!.Transform(input, layers, position, sequence?.Cache, ct, lengths);
+            return layers.End == _shape.Layers && sequence == null ? FinalNorm(transformed, ct) : transformed;
+        }
+        bool extended = sequence?.ExtendedContext ??
+            (_shape.Scaling is { Adaptive: true } scaling && count > scaling.OriginalContext);
+        var frequencies = extended
+            ? _extendedFrequencies ??= RotaryTable.Frequencies(_shape, true, _factorTables)
+            : _rotaryFrequencies ??= _shape.Absolute == null ? RotaryTable.Frequencies(_shape, false, _factorTables) : [];
+        if (_shape.Residuals is { } residual && _shape.SlidingWindow > 0)
+            _slidingFrequencies ??= RotaryTable.Frequencies(_shape with
+                { Theta = residual.LocalTheta, Scaling = residual.LocalScaling });
+        RotaryTable? full = null, sliding = null;
+        var scale = _shape.Scaling?.AttentionScale ?? 1;
+        bool paged = Definition.Workload.AttentionPageTokens > 0 && sequence != null;
         var hidden = input;
-        for (var i = 0; i < _blocks.Length; i++)
+        if (layers.Start == 0 && _shape.Delta?.Streams is { } streams) hidden = input.repeat(1, streams.Count);
+        if (layers.Start == 0 && _shape.Absolute is { } layout)
+        {
+            if (lengths == null) hidden = _weights.AddPositions(input, layout.Positions, position, ct);
+            else
+            {
+                var ids = new int[count];
+                int index = 0;
+                foreach (int length in lengths)
+                    for (int j = 0; j < length; j++) ids[index++] = j;
+                var positions = _weights.Lookup(layout.Positions, ids, ct) ??
+                    _weights[layout.Positions].index_select(0, TokenTensor(ids));
+                hidden = input + positions;
+            }
+        }
+        for (var layer = layers.Start; layer < layers.End; layer++)
         {
             ct.ThrowIfCancellationRequested();
-            var next = _blocks[i].Forward(hidden, rotation, sequence?.Cache[i], position, count, ct);
-            if (i > 0) hidden.Dispose();
+            int i = layer - Definition.Layers.Start;
+            int window = _shape.WindowFor(layer);
+            var rotation = _shape.Delta?.Recurrent(layer) == true ? null : window > 0
+                ? sliding ??= new RotaryTable(_slidingFrequencies ?? frequencies, input, position, count, lengths, window,
+                    _slidingFrequencies == null ? scale : _shape.Residuals?.LocalScaling?.AttentionScale ?? 1,
+                    cachedPrefix: Math.Min(position, window - 1), paged: paged, coordinates: coordinates, axes: _shape.Axes)
+                : full ??= new RotaryTable(frequencies, input, position, count, lengths, 0, scale, paged: paged,
+                    coordinates: coordinates, axes: _shape.Axes);
+            var next = _blocks[i].Forward(hidden, rotation, sequence?.Cache[i], position, count, ct,
+                lookups.ForLayer(layer, count));
+            if (layer > layers.Start) hidden.Dispose();
             hidden = next;
         }
-        return Definition.Last && sequence == null
-            ? DecoderBlock.Normalize(hidden, _weights[WeightLayout.Normalization], _shape.Epsilon) : hidden;
+        return layers.End == _shape.Layers && sequence == null
+            ? FinalNorm(hidden, ct) : hidden;
     }
 
-    private Tensor LoadInput(DecoderRequest request, out int count)
+    private Tensor LoadInput(DecoderRequest request, out int count, CancellationToken ct = default)
     {
         if (Definition.First)
         {
@@ -186,12 +492,25 @@ public sealed partial class DecoderStage : IDecoderStage
                 throw new InvalidDataException("First stage requires token ids.");
             ValidateTokens(ids);
             count = ids.Length;
-            return _weights.InputRows(ids) ?? _weights[WeightLayout.Embedding].index_select(0, TokenTensor(ids));
+            if (_shape.Hybrid?.Feedback != null)
+            {
+                if (_feedback == null) throw new InvalidOperationException("Missing codebook predictor.");
+                if (_feedback.Input(request, ct) is { } next) return next;
+            }
+            var input = _weights.InputRows(ids, ct) ?? _weights[WeightLayout.Tokens(_shape)].index_select(0, TokenTensor(ids));
+            input = _gated?.NormalizeEmbedding(input) ?? input;
+            if (_shape.Residuals is { } residual) input.mul_(residual.EmbeddingScale);
+            if (Definition.Workload.LeaderMediaFileBytes > 0 && _conditional == null)
+            {
+                if (_media == null) throw new InvalidOperationException("Missing projected media source.");
+                _media.Apply(request, input, ct);
+            }
+            return input;
         }
         if (request.Tokens is not null || request.Activations is not { Length: > 0 } data)
             throw new InvalidDataException("Expected hidden states.");
-        count = data.Length / _shape.Width;
-        return Import(data, count);
+        count = data.Length / _shape.StateWidth;
+        return Import(data, count, _shape.StateWidth);
     }
 
     private void ValidateTokens(int[] ids)
@@ -208,16 +527,19 @@ public sealed partial class DecoderStage : IDecoderStage
         return _device.type == DeviceType.CPU ? native : native.to(_device);
     }
 
-    private Tensor Import(float[]? data, int count)
+    private Tensor Import(float[]? data, int count) => Import(data, count, _shape.Width);
+
+    private Tensor Import(float[]? data, int count, int width)
     {
         if (data is null || count <= 0 || count > Definition.Workload.ChunkTokens ||
-            data.Length != (long)count * _shape.Width || data.Any(x => !float.IsFinite(x)))
+            data.Length != (long)count * width || data.Any(x => !float.IsFinite(x)))
             throw new InvalidDataException("Invalid or non-finite hidden state.");
         // The sender can reuse its array as soon as the reply arrives. Copy once into owned native
         // memory so an outstanding backward graph never pins or aliases the incoming buffer.
-        var native = empty(count, _shape.Width, ScalarType.Float32, CPU);
+        var native = empty(count, width, ScalarType.Float32, CPU);
         data.AsSpan().CopyTo(MemoryMarshal.Cast<byte, float>(native.bytes));
-        var dtype = Definition.Workload.WeightBytes == 4 ? ScalarType.Float32 : ScalarType.BFloat16;
+        var dtype = Definition.Workload.WeightBytes == 4 || _shape.StateSpace?.FloatResidual == true
+            ? ScalarType.Float32 : ScalarType.BFloat16;
         return _device.type == DeviceType.CPU && dtype == ScalarType.Float32 ? native : native.to(dtype, _device);
     }
 
@@ -241,7 +563,9 @@ public sealed partial class DecoderStage : IDecoderStage
             DiscardTraining();
             foreach (var state in _sequences.Values) state.Dispose();
             _sequences.Clear();
+            _attentionWorkspace?.Dispose();
             _adapters.Dispose();
+            _matrix?.Dispose();
             _weights.Dispose();
         }
         finally { _gate.Release(); }

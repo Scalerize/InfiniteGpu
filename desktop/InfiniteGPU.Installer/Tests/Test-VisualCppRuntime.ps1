@@ -92,7 +92,7 @@ function Assert-VisualCppConditions([string]$Path, [bool]$AppLocal) {
 
 try {
     $previous = @()
-    foreach ($version in '1.1.1.0', '1.1.2.0', '1.1.3.0') {
+    foreach ($version in '1.1.1.0', '1.1.2.0', '1.1.3.0', '1.2.6.0') {
         $local = [version]$version -ge [version]'1.1.2.0'
         $directory = Join-Path $testRoot $version
         $build = Join-Path $directory 'artifacts'
@@ -131,6 +131,11 @@ try {
         Invoke-VisualCppFixture $make
         Invoke-VisualCppFixture $verify
         Assert-VisualCppConditions $msi $local
+        if ($version -eq '1.2.6.0') {
+            $legacy = [IO.Directory]::CreateDirectory((Join-Path $publish 'Pipelines'))
+            [IO.File]::WriteAllText((Join-Path $legacy.FullName 'stale.txt'), 'legacy')
+            Invoke-VisualCppFixture $verify 'legacy pipeline runtime'
+        }
         if ($version -eq '1.1.2.0') {
             $another = @($builder, 'build', '--source', $publish, '--output', (Join-Path $directory 'rejected'))
             foreach ($name in 'msvcp140.dll','Training\msvcp140_1.dll','Language\vcruntime140.dll',

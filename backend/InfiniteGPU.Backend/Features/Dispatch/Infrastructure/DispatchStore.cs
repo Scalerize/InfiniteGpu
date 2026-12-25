@@ -2,8 +2,10 @@ using System.Data;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Language.Domain;
+using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Task = System.Threading.Tasks.Task;
@@ -13,10 +15,12 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
 /// <summary>All writes share a scoped context with plan/training handlers and a single retryable transaction.</summary>
 public sealed partial class DispatchStore(
-    AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> options, IOptions<LanguageOptions> sessions)
+    AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> options, IOptions<LanguageOptions> sessions,
+    RecentRoutes? routes = null, PipelineCheckpointHeaders? checkpointHeaders = null)
 {
     private readonly DispatchOptions _limits = options.Value;
-    private readonly int _maxSessions = sessions.Value.MaxSessions;
+    private readonly LanguageOptions _language = sessions.Value;
+    private int MaxSessions => _language.MaxSessions;
     internal DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

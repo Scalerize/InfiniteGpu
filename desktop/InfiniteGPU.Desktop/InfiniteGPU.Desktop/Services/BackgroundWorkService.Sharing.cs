@@ -45,9 +45,15 @@ public sealed partial class BackgroundWorkService
             if (!response.IsSuccessStatusCode) return;
             var account = await response.Content.ReadFromJsonAsync<VerifiedIdentity>(lifetime.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(account?.Account)) return;
+#if INFINITEGPU_LOCAL_PREVIEW
+            // The preview can move from one build directory to the next without
+            // overwriting the public installation or resetting the user's choices.
+            var root = Constants.Constants.PreviewRoot;
+#else
             var root = _httpClient.BaseAddress!.IsLoopback
                 ? Path.Combine(AppContext.BaseDirectory, "LocalDevelopment")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfiniteGPU");
+#endif
             var device = await _deviceIdentifierService.GetOrCreateIdentifierAsync(lifetime.Token).ConfigureAwait(false);
             _preferencesFile = new SharingPreferencesFile(root, _httpClient.BaseAddress!.AbsoluteUri, account.Account, device);
             var saved = _preferencesFile.Read();

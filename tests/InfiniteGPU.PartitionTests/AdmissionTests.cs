@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using InfiniteGPU.Contracts.Models;
 using Microsoft.ML.OnnxRuntime;
 using Onnx;
 using InfiniteGPU.Desktop.Services;
@@ -10,6 +11,21 @@ namespace InfiniteGPU.PartitionTests;
 
 public sealed class AdmissionTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CapacityInvertsEveryProcessBucketAndNeverLosesAByteAtTheBoundary(bool accelerator)
+    {
+        const long bucket = 64L << 20;
+        for (long edge = 0; edge <= 128L << 30; edge += bucket)
+        foreach (long bytes in new[] { edge, edge + 1, edge + bucket - 1 })
+        {
+            long graph = OnnxMemory.GraphCapacity(bytes, accelerator);
+            if (graph > 0) Assert.True(OnnxMemory.Committed(graph, accelerator) <= bytes);
+            Assert.True(OnnxMemory.Committed(graph + 1, accelerator) > bytes);
+        }
+    }
+
     [Fact]
     public void BudgetCoversModelFeedsLiveResultAndManagedCopy()
     {
@@ -20,7 +36,8 @@ public sealed class AdmissionTests
         var exact = Assert.Single(Compiler.Compile(model, feeds, minimum));
         Assert.Same(model, exact.ModelBytes);
         Assert.Equal(minimum, exact.EstimatedMemoryBytes);
-        Assert.Throws<ArgumentOutOfRangeException>(() => Compiler.Compile(model, feeds, 0));
+        Assert.Single(Compiler.Compile(model, feeds, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Compiler.Compile(model, feeds, -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => Compiler.Compile(model, feeds, minimum, 257));
         Assert.Throws<InvalidOperationException>(() => Compiler.Compile(model, feeds, minimum, 2));
         Assert.ThrowsAny<OperationCanceledException>(() =>
@@ -41,6 +58,32 @@ public sealed class AdmissionTests
         Assert.Single(Compiler.Compile(model, feeds, budget * 2));
         Assert.Equal(2, Compiler.Compile(model, feeds, budget * 2, 2).Count);
         Inference.Compare(model, automatic, feeds);
+    }
+
+    [Fact]
+    public void AutomaticPlacementUsesActualCapacitiesAndKeepsMemoryAndDiskPaired()
+    {
+        var model = Weighted().ToByteArray();
+        NamedOnnxValue[] data = [Input("input", new float[32], 1, 32)];
+        const int small = 9700;
+        long disk = StageCapacityDto.RequiredDisk(model.Length);
+        StageCapacityDto large = new(2 * small, disk);
+        StageCapacityDto constrained = new(small, disk);
+        StageCapacityDto noSpace = new(2 * small, disk - 1);
+        StageCapacityDto noMemory = new(8192, disk);
+
+        CompiledOnnxStage[] Split(long ceiling, params StageCapacityDto[] pcs) =>
+            Compiler.CompileStages(model, data, ceiling, capacities: pcs).ToArray();
+
+        Assert.Single(Split(0, large, constrained));
+        Assert.Equal(2, Split(small, large, constrained).Length);
+        Assert.Equal(2, Split(0, constrained, noMemory).Length);
+        var plan = Split(0, noSpace, constrained);
+        Assert.Equal(2, plan.Length);
+        Assert.All(plan, stage => Assert.InRange(stage.EstimatedMemoryBytes, 1, small));
+        Inference.Compare(model, plan, data);
+        Assert.Throws<InvalidOperationException>(() => Split(0, noMemory, noSpace));
+        Assert.Throws<InvalidOperationException>(() => Split(8192, large));
     }
 
     [Fact]

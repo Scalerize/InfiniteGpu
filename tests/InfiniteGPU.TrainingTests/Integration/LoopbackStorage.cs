@@ -19,17 +19,23 @@ internal sealed class LoopbackStorage
     private readonly ConcurrentDictionary<string, byte[]> _files = new(StringComparer.Ordinal);
     private readonly StorageSharedKeyCredential _credential = new(Account, Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)));
     public int Count => _files.Count;
-    public Uri? Host { get; set; }
+    private long _rangeBytes;
+    private long _wholeBytes;
+    public long RangeBytes => Interlocked.Read(ref _rangeBytes);
+    public long WholeBytes => Interlocked.Read(ref _wholeBytes);
+    private WebApplication? _application;
 
     public BlobServiceClient CreateClient()
     {
-        if (Host is not { IsLoopback: true }) throw new InvalidOperationException("Local storage only.");
+        if (!Uri.TryCreate(_application?.Urls.SingleOrDefault(), UriKind.Absolute, out var host) || !host.IsLoopback || host.Port == 0)
+            throw new InvalidOperationException("Local storage only.");
         var options = new BlobClientOptions { Retry = { MaxRetries = 0 } };
-        return new BlobServiceClient(new Uri(Host, Account), _credential, options);
+        return new BlobServiceClient(new Uri(host, Account), _credential, options);
     }
 
     public void Map(WebApplication app)
     {
+        _application = app;
         app.MapMethods($"/{Account}/{{**name}}", ["GET", "HEAD", "PUT"], ServeAsync);
     }
 
@@ -66,10 +72,17 @@ internal sealed class LoopbackStorage
         }
 
         if (!_files.TryGetValue(name, out var contents)) return Results.NotFound();
+        if (request.Method == "GET")
+        {
+            if (System.Net.Http.Headers.RangeHeaderValue.TryParse(request.Headers.Range, out var range) &&
+                range.Ranges.Single() is { From: { } from, To: { } to } && to < contents.LongLength && from <= to)
+                Interlocked.Add(ref _rangeBytes, to - from + 1);
+            else Interlocked.Add(ref _wholeBytes, contents.LongLength);
+        }
         context.Response.ContentLength = contents.Length;
         headers["x-ms-blob-type"] = "BlockBlob";
         return request.Method == "HEAD"
             ? Results.Ok()
-            : Results.Bytes(contents, "application/octet-stream");
+            : Results.Bytes(contents, "application/octet-stream", enableRangeProcessing: true);
     }
 }

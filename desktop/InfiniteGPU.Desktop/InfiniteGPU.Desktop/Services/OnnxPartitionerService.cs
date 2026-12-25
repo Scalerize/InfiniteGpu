@@ -42,7 +42,6 @@ public class PartitionGraph
 
 public class OnnxPartitionerService
 {
-    private const long DefaultMemoryBytes = 3L * 1024 * 1024 * 1024;
     private readonly OnnxSizeService _size;
 
     public OnnxPartitionerService(OnnxParsingService parsingService, OnnxSizeService sizeService)
@@ -61,10 +60,10 @@ public class OnnxPartitionerService
     }
 
     /// <summary>Only suggest a split if the largest micro-batch including all fixed weights fits.</summary>
-    public InputPartition? PartitionInput(ModelProto model, List<NamedOnnxValue> inputs, long memoryThresholdBytes = DefaultMemoryBytes)
+    public InputPartition? PartitionInput(ModelProto model, List<NamedOnnxValue> inputs, long memoryThresholdBytes = 0)
     {
         ArgumentNullException.ThrowIfNull(model);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryThresholdBytes);
+        memoryThresholdBytes = new StageBudget(memoryThresholdBytes).Ceiling;
         if (inputs is null || inputs.Count == 0) return null;
         var feeds = TensorLayout.ReadInputs(inputs);
         if (_size.Estimate(model, feeds) <= memoryThresholdBytes) return null;
@@ -106,27 +105,26 @@ public class OnnxPartitionerService
         };
     }
 
-    public PartitionGraph PartitionModel(ModelProto model, List<NamedOnnxValue> inputs, long availableMemoryBytes = DefaultMemoryBytes) =>
+    public PartitionGraph PartitionModel(ModelProto model, List<NamedOnnxValue> inputs, long availableMemoryBytes = 0) =>
         PartitionModel(model, inputs, availableMemoryBytes, 0);
 
     public PartitionGraph PartitionModel(ModelProto model, IReadOnlyList<NamedOnnxValue> inputs, long availableMemoryBytes,
         int requestedStageCount, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(model);
-        return Plan(model, TensorLayout.ReadInputs(inputs), availableMemoryBytes, requestedStageCount,
+        return Plan(model, TensorLayout.ReadInputs(inputs), new StageBudget(availableMemoryBytes), requestedStageCount,
             new OnnxWeights(null), model.CalculateSize(), cancellationToken);
     }
 
     internal PartitionGraph Plan(ModelProto model, IReadOnlyDictionary<string, TensorLayout> inputs,
-        long availableMemoryBytes, int requestedStageCount, OnnxWeights weights, long sourceBytes, CancellationToken token,
+        StageBudget budget, int requestedStageCount, OnnxWeights weights, long sourceBytes, CancellationToken token,
         int microBatchCount = 1)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(availableMemoryBytes);
         if (requestedStageCount is < 0 or > StagePlanner.MaxStages)
             throw new ArgumentOutOfRangeException(nameof(requestedStageCount));
         if (microBatchCount != 1) inputs = MicroBatches.Largest(model, inputs, microBatchCount);
         var graph = new OnnxGraph(model, inputs, weights, token);
         if (microBatchCount > 1) MicroBatches.Validate(graph, inputs.First().Value.Dimensions[0]);
-        return new StagePlanner(graph, availableMemoryBytes, requestedStageCount, token).Plan(sourceBytes);
+        return new StagePlanner(graph, budget, requestedStageCount, token).Plan(sourceBytes);
     }
 }

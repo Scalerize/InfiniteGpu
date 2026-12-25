@@ -19,8 +19,8 @@ internal static class WindowsWorkerJob
     internal static long HostCeiling()
     {
         long physical = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        long cap = Environment.Is64BitProcess ? 32 * 1024 * MiB : 1536 * MiB;
-        return physical <= 0 ? Math.Min(cap, 2048 * MiB) : Math.Min(cap, physical / 2);
+        if (physical <= 0) throw new InsufficientMemoryException("Cannot determine the worker's physical memory.");
+        return Environment.Is64BitProcess ? physical / 2 : Math.Min(1536 * MiB, physical / 2);
     }
 
     internal static SafeFileHandle Attach(SafeProcessHandle child, long limit)
@@ -56,7 +56,7 @@ internal static class WindowsWorkerJob
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (!QueryInformationJobObject(IntPtr.Zero, ExtendedLimitInformation, out var info, Marshal.SizeOf<Extended>(), IntPtr.Zero) ||
             (info.Basic.Limits & Flags) != Flags || info.Basic.MaxProcesses != 1 || info.Memory == 0)
-            throw new InvalidOperationException("The ONNX runtime must be launched inside its bounded job.");
+            throw new InvalidOperationException("The worker must be launched inside its bounded job.");
         return checked((long)info.Memory);
     }
 

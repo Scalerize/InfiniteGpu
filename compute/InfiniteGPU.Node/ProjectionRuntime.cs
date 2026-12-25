@@ -22,7 +22,7 @@ internal sealed class ProjectionRuntime(IFrozenLinearDevice device, Func<Project
 
     internal static ProjectionRuntime? Open(ComputeOptions options, DecoderConfig model, Workload job, long stageBytes)
     {
-        if (options.ProjectionDevice is "cpu" or "cuda") return null;
+        if (options.ProjectionDevice is "cpu" or "cuda" || job.StreamWeights) return null;
         bool automatic = options.ProjectionDevice == "auto";
 #if DIRECTX
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))

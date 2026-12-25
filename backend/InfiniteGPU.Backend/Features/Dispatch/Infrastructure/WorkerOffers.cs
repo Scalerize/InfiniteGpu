@@ -1,0 +1,86 @@
+using System.Runtime.CompilerServices;
+using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
+using InfiniteGPU.Compute.Hub;
+using Microsoft.EntityFrameworkCore;
+using Hardware = InfiniteGPU.Contracts.Models.HardwareCapabilitiesDto;
+
+namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+
+/// <summary>One snapshot for the whole plan. The dispatch transaction still checks each actual reservation.</summary>
+internal static class WorkerOffers
+{
+    internal enum Engine { Onnx, Pipeline, Language, WaitingLanguage }
+
+    internal sealed record Request(Engine Engine, string Owner, bool Personal, decimal? Hourly, string Checkpoint);
+
+    internal sealed record Offer(Guid Id, string Owner, bool PersonalOnly, decimal MinimumHourly,
+        long Ram, long Video, long Disk, long ProcessLimit, double? Bandwidth, double? Network, double? Latency,
+        double? Tops, bool Gpu, bool Npu, string? Provider, long CacheLimit, string? Cached)
+    {
+        internal Language.Domain.WorkerProfile LanguageProfile() =>
+            new(Id, Ram, Disk, ProcessLimit, CacheLimit, Bandwidth, Network, Latency, Cached);
+    }
+
+    // Keep filters and reservations consistent with DispatchQueries.Candidates. Compilers release their
+    // own slots before the graph runs. All other reservations must remain charged to their respective PCs.
+    private static readonly Func<AppDbContext, Guid[], Guid[], string, bool, decimal?, string, DateTime, Engine, IAsyncEnumerable<Offer>>
+        Offers = EF.CompileAsyncQuery((AppDbContext context, Guid[] devices, Guid[] compilers, string owner, bool personal,
+            decimal? hourly, string checkpoint, DateTime since, Engine engine) =>
+            (from d in context.Devices.TagWith("Dispatch.Offers").AsNoTracking()
+             where devices.Contains(d.Id) && d.IsConnected && d.LastConnectionId != null && d.Provider.IsActive &&
+                   d.ProtocolVersion >= 2 && d.CapabilitiesMeasuredAtUtc >= since &&
+                   (engine != Engine.Pipeline || d.SupportsPipelines && d.PipelineRuntime == PipelineBundle.Runtime) &&
+                   (engine != Engine.Language && engine != Engine.WaitingLanguage ||
+                    d.SupportsLanguage && d.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
+                    d.LanguageMemoryBytes > 0 && d.LanguageCacheBytes > 0) &&
+                   (engine == Engine.Onnx || engine == Engine.WaitingLanguage || (personal ? d.ProviderUserId == owner :
+                       !d.PersonalOnly && d.ProviderUserId != owner && (hourly == null || d.MinimumGrossHourly <= hourly)))
+             join usage in context.Subtasks
+                 .Where(s => s.DeviceId != null && devices.Contains(s.DeviceId.Value) && !compilers.Contains(s.Id) &&
+                     (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing))
+                 .GroupBy(s => s.DeviceId)
+                 .Select(g => new
+                 {
+                     Device = g.Key,
+                     Active = g.Count(),
+                     Sessions = g.Count(s => s.Cooperative),
+                     Ram = g.Sum(s => Math.Ceiling(s.RequiredRamBytes /
+                         (s.ResourceSafetyFactor >= .5m ? (double)s.ResourceSafetyFactor : .5d))),
+                     Video = g.Sum(s => Math.Ceiling(s.RequiredVideoMemoryBytes /
+                         (s.ResourceSafetyFactor >= .5m ? (double)s.ResourceSafetyFactor : .5d))),
+                     Disk = g.Sum(s => Math.Ceiling(s.RequiredDiskBytes /
+                         (s.ResourceSafetyFactor >= .5m ? (double)s.ResourceSafetyFactor : .5d)))
+                 }) on d.Id equals usage.Device into usageGroup
+             from used in usageGroup.DefaultIfEmpty()
+             let ram = d.AvailableRamBytes - ((long?)used.Ram ?? 0)
+             let video = d.AvailableVideoMemoryBytes - ((long?)used.Video ?? 0)
+             let disk = d.AvailableDiskBytes - ((long?)used.Disk ?? 0)
+             where ((int?)used.Active ?? 0) < d.MaxConcurrentTasks && ram > 0 && disk > 0 &&
+                   (engine != Engine.Language && engine != Engine.WaitingLanguage || ((int?)used.Sessions ?? 0) == 0)
+             select new Offer(d.Id, d.ProviderUserId, d.PersonalOnly, d.MinimumGrossHourly,
+                 ram, video, disk, d.LanguageMemoryBytes, d.MemoryBandwidthGBps, d.NetworkMbps,
+                 d.NetworkLatencyMs, d.ComputeTops, d.HasGpu, d.HasNpu, d.ExecutionProvider,
+                 d.LanguageCacheBytes, engine == Engine.Onnx || engine == Engine.WaitingLanguage ? null : engine == Engine.Language ?
+                     d.CachedModels.Where(m => m.ModelUrl.StartsWith(checkpoint))
+                         .OrderByDescending(m => m.LastAccessedAtUtc).ThenBy(m => m.ModelUrl)
+                         .Select(m => m.ModelUrl).FirstOrDefault() :
+                     d.CachedModels.Any(m => m.ModelUrl == checkpoint) ? checkpoint : null)).Take(PageSize));
+
+    private const int PageSize = 512;
+
+    internal static async IAsyncEnumerable<Offer> ReadAsync(AppDbContext db, DateTime since,
+        Guid[] compilers, Request selection,
+        [EnumeratorCancellation] CancellationToken ct, Guid[]? candidates = null)
+    {
+        // The device list occurs twice. Keep both lists and the bounded dispatch batch below 2100 SQL parameters.
+        IEnumerable<Guid> devices = candidates is null ? LiveWorkers.Identifiers() : candidates;
+        foreach (var page in devices.Chunk(PageSize))
+        {
+            await foreach (var item in Offers(db, page, compilers, selection.Owner, selection.Personal,
+                selection.Hourly, selection.Checkpoint, since, selection.Engine)
+                .WithCancellation(ct))
+                yield return item;
+        }
+    }
+}

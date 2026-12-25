@@ -11,6 +11,7 @@
   --cold: #67e8f9;
   --cta: #4357f5;
   --gap: clamp(20px, 5vw, 60px);
+  --inset: calc(var(--outer) + var(--gap));
   --section-gap: clamp(48px, 6.6vw, 84px);
   color-scheme: dark;
   color: var(--txt);
@@ -119,7 +120,7 @@
   gap: 12px;
 }
 .public .w-head {
-  padding: 18px var(--gap);
+  padding: 18px var(--inset);
   border-bottom: 1px solid #1e2949;
   display: flex;
   align-items: center;
@@ -174,8 +175,14 @@
   grid-template-columns: 1.01fr 1fr;
   align-items: center;
   gap: 18px;
-  padding: 54px calc(var(--gap) * 0.85) 66px var(--gap);
-  background: radial-gradient(ellipse 52% 85% at 75% 55%, #111f54 1%, #080f2b 59%, #020617 100%);
+  padding: 54px calc(var(--outer) + var(--gap) * 0.85) 66px var(--inset);
+}
+.public .w-hero,
+main.docs-column > div:has(> .crumbs) {
+  background: radial-gradient(
+    ellipse calc(var(--grid-width) * 0.52) 85% at calc(50% + var(--grid-width) * 0.25) 55%,
+    #111f54 1%, #080f2b 59%, #020617 100%
+  );
 }
 .public .w-lead {
   display: grid;
@@ -206,7 +213,7 @@
   display: grid;
   min-height: calc(100svh - 12rem);
   place-items: center;
-  padding: clamp(44px, 8vh, 128px) var(--gap);
+  padding: clamp(44px, 8vh, 128px) var(--inset);
   background: radial-gradient(ellipse at 50% 25%, #101e4c, var(--night) 68%);
 }
 .public .missing-page .w-lead {
@@ -305,7 +312,7 @@
   color: var(--txt);
 }
 .public .w-api {
-  padding: var(--section-gap) var(--gap);
+  padding: var(--section-gap) var(--inset);
   background: linear-gradient(180deg, #09112a 0%, #060b1e 95%);
   border-top: 1px solid var(--line);
   display: grid;
@@ -666,17 +673,23 @@
 
 /* Page structure and responsive layout, shared with the developer guide. */
 html {
+  --page-max: 1220px;
+  --page-width: min(100%, var(--page-max));
+  --outer: calc((100% - var(--page-width)) / 2);
+  --grid-width: min(100cqi, var(--page-max));
   background: #020617;
 }
-.docs-header {
+.docs-header,
+.public > :is(header, main, footer, .w-api) {
   container-type: inline-size;
-  width: min(100%, 1220px);
-  margin-inline: auto;
 }
-.docs-column {
-  width: min(100%, 1220px);
+div.docs-column {
+  width: var(--page-width);
   margin-inline: auto;
   padding-inline: clamp(20px, 5vw, 60px);
+}
+main.docs-column > div {
+  padding-inline: calc(var(--outer) + clamp(20px, 5vw, 60px));
 }
 .crumbs ol {
   display: flex;
@@ -721,15 +734,6 @@ html {
 .public #w-fields > label textarea {
   font-weight: 400;
 }
-.public > :is(header, main, footer, .w-api),
-.public > main > section {
-  container-type: inline-size;
-  width: min(100%, 1220px);
-  margin-inline: auto;
-}
-.public > main > section {
-  container-type: normal;
-}
 .public .skip {
   position: absolute;
   top: -200px;
@@ -763,14 +767,14 @@ html {
   letter-spacing: -0.015em;
 }
 .public .band {
-  padding: var(--section-gap) var(--gap);
+  padding: var(--section-gap) var(--inset);
   border-top: 1px solid var(--line);
 }
 .public .pair {
   display: grid;
   grid-template-columns: 1fr 1.15fr;
   align-items: start;
-  gap: clamp(20px, 6cqi, 78px);
+  gap: max(20px, var(--grid-width) * 0.06);
 }
 .public .band p {
   margin-top: 16px;
@@ -820,7 +824,7 @@ html {
 .public .steps {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: clamp(20px, 4.4cqi, 56px);
+  gap: max(20px, var(--grid-width) * 0.044);
   margin-top: 36px;
 }
 .public .steps h3 {
@@ -894,7 +898,7 @@ html {
   margin-block: 4px 0;
 }
 .public .faq details > div {
-  padding: 0 clamp(0px, 2cqi, 32px) 24px 0;
+  padding: 0 calc(var(--grid-width) * 0.02) 24px 0;
 }
 .public .faq p:first-child {
   margin-top: 0;
@@ -910,10 +914,8 @@ html {
   min-height: 42px;
 }
 .public.site-footer {
-  width: min(100%, 1220px);
-  margin-inline: auto;
   border-top: 1px solid var(--line);
-  padding: 30px var(--gap) 36px;
+  padding: 30px var(--inset) 36px;
   color: var(--faint);
 }
 .site-footer nav {
@@ -1110,6 +1112,7 @@ html {
 @container (max-width:370px) {
   .public .w-head, .public .band, .public .w-api, .public .w-hero {
     --gap: 16px;
+    --inset: var(--gap);
   }
   .public .w-actions a.w-line,
   .public .w-actions a.w-primary {

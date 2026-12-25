@@ -3,12 +3,13 @@ using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using Microsoft.EntityFrameworkCore;
+using Hardware = InfiniteGPU.Contracts.Models.HardwareCapabilitiesDto;
 using TaskEntity = InfiniteGPU.Backend.Data.Entities.Task;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
-internal sealed record DispatchRow(Subtask Work, TaskEntity Parent, int Siblings)
+internal sealed record DispatchRow(Subtask Work, TaskEntity Parent, int Siblings, long? GraphBytes)
 {
     public Subtask Attach()
     {
@@ -65,9 +66,14 @@ internal static class DispatchQueries
                          ? s.Task.UserId == d.ProviderUserId
                          : !d.PersonalOnly && s.Task.UserId != d.ProviderUserId && s.Task.User.Balance > 0 &&
                              (d.MinimumGrossHourly <= 0 || s.Task.ReferenceHourly >= d.MinimumGrossHourly)) &&
-                     (!s.Pipeline || d.SupportsPipelines && d.PipelineRuntime == Compute.Hub.PipelineBundle.Runtime) &&
+                     (!s.Pipeline || d.SupportsPipelines && d.PipelineRuntime == Compute.Hub.PipelineBundle.Runtime &&
+                         (d.LanguageMemoryBytes == 0 || s.RequiredRamBytes <= d.LanguageMemoryBytes)) &&
                      (s.PreviousDeviceId == null || s.PreviousDeviceId != d.Id || s.ReassignmentRequestedAtUtc <= retryBefore) &&
-                     (!s.Cooperative || d.SupportsLanguage && s.ShardCount > 0 && s.ShardCount <= cooperativeLimit &&
+                     // A priced job without a layer cache key has only a placeholder. Run the placement
+                     // search against the live cohort before granting any of those ranks.
+                     (!s.Cooperative || d.SupportsLanguage && d.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
+                         s.ShardCount > 0 && s.ShardCount <= cooperativeLimit &&
+                          (s.OnnxModelBlobUri != null || s.Task.PricingJson == null) &&
                           s.RequiredRamBytes <= d.LanguageMemoryBytes && s.RequiredDiskBytes <= d.LanguageCacheBytes &&
                           !d.Subtasks.Any(activeJob => activeJob.Cooperative &&
                               (activeJob.Status == SubtaskStatus.Assigned || activeJob.Status == SubtaskStatus.Executing))) &&
@@ -111,8 +117,12 @@ internal static class DispatchQueries
             {
                 Id = s.TaskId, UserId = s.Task.UserId, Name = s.Task.Name, Type = s.Task.Type, Personal = s.Task.Personal,
                 CreatedAt = s.Task.CreatedAt, Status = s.Task.Status, EstimatedCost = s.Task.EstimatedCost,
+                RequiresGpu = s.Task.RequiresGpu, RequiresNpu = s.Task.RequiresNpu, ReferenceHourly = s.Task.ReferenceHourly,
+                RequiredComputeTops = s.Task.RequiredComputeTops, RequiredNetworkMbps = s.Task.RequiredNetworkMbps,
                 FillBindingsViaApi = s.Task.FillBindingsViaApi, CompletionPercent = s.Task.CompletionPercent
-            }, s.Task.Subtasks.Count())));
+            }, s.Task.Subtasks.Count(), s.ExecutionStage == null || s.Pipeline ? null :
+                (long?)(s.ExecutionStage.EstimatedPeakMemoryBytes > s.ExecutionStage.ModelSizeBytes * 2 ?
+                    s.ExecutionStage.EstimatedPeakMemoryBytes : s.ExecutionStage.ModelSizeBytes * 2))));
 
     private static readonly Expression<Func<ExecutionLease, LeaseSnapshot>> LeaseFields =
         l => new LeaseSnapshot(l.Subtask.TaskId, l.Subtask.Task.UserId, l.Subtask.Task.Type,
@@ -125,7 +135,8 @@ internal static class DispatchQueries
             new WorkerLease(l.SubtaskId, l.Id, l.DeviceId,
                 l.ProviderUserId, l.Device.LastConnectionId), l.Subtask.Task.PricingJson != null,
             l.Device.TotalVideoMemoryBytes, l.Subtask.ExecutionStage == null ? 0 : l.Subtask.ExecutionStage.ModelSizeBytes,
-            l.Subtask.RequiredRamBytes, l.Subtask.RequiredVideoMemoryBytes);
+            l.Subtask.RequiredRamBytes, l.Subtask.RequiredVideoMemoryBytes, l.Subtask.Pipeline,
+            l.Subtask.ExecutionStage != null && !l.Subtask.ExecutionStage.IsTerminal);
 
     internal static readonly Func<AppDbContext, Guid, Guid, Guid, string, string?, CancellationToken,
         Task<LeaseSnapshot?>> Lease =
@@ -144,7 +155,8 @@ internal static class DispatchQueries
     internal static readonly Func<AppDbContext, Guid[], IAsyncEnumerable<LeaseSnapshot>> Group =
         EF.CompileAsyncQuery((AppDbContext db, Guid[] ids) => db.ExecutionLeases.AsNoTracking()
             .Where(l => ids.Contains(l.Id) && l.Subtask.Cooperative && l.Device.IsConnected &&
-                l.Device.SupportsLanguage && l.Device.LastConnectionId != null && l.Device.Provider.IsActive &&
+                l.Device.SupportsLanguage && l.Device.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
+                l.Device.LastConnectionId != null && l.Device.Provider.IsActive &&
                 l.Device.ProviderUserId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
                 l.Subtask.AssignedProviderId == l.ProviderUserId &&
                 (l.Subtask.Status != SubtaskStatus.Completed || l.ReleasedAtUtc == l.Subtask.CompletedAt) &&

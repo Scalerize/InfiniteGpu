@@ -13,7 +13,9 @@ internal static class SharingChecks
         {
             SharingPreferencesFile Open(string user = "A", string pc = "PC", string api = "demo") =>
                 new(dir.FullName, api, user, pc);
-            Verify(!Open().Read().Enabled);
+            Verify(Open().Read() is { FirstSetup: true, Direct: false, Enabled: false });
+            Open().Write(new(Direct: false, Enabled: true));
+            Verify(Open().Read() is { FirstSetup: false, Direct: false, Enabled: true });
             var custom = new SharingPreferences(6, 48, 3, false, true, .01m, true);
             Open().Write(custom);
             Verify(Open().Read() == custom && !Open("B").Read().Enabled && !Open(pc: "B").Read().Enabled &&

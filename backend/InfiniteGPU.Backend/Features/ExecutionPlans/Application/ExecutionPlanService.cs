@@ -144,9 +144,9 @@ public sealed class ExecutionPlanService(AppDbContext db, TimeProvider? time = n
                 shard = new { index = batch, count = plan.Batches, fraction = 1m / plan.Batches },
                 sliceInputs = slice.Count != 0, sliceInputNames = slice
             }, PlanGraph.Json),
-            RequiredRamBytes = Math.Max(checked(stage.Size * 2), stage.Peak),
+            RequiredRamBytes = OnnxMemory.Committed(Math.Max(checked(stage.Size * 2), stage.Peak), plan.Gpu || plan.Npu),
             RequiredVideoMemoryBytes = plan.Gpu ? stage.Peak : 0,
-            RequiredDiskBytes = Math.Max(checked(stage.Size * 2), 64L * 1024 * 1024),
+            RequiredDiskBytes = StageCapacityDto.RequiredDisk(stage.Size),
             RequiredComputeTops = plan.Tops, RequiredNetworkMbps = plan.Mbps,
             RequiresGpu = plan.Gpu, RequiresNpu = plan.Npu, ResourceSafetyFactor = plan.Safety
         };

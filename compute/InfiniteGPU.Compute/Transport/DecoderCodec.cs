@@ -9,8 +9,15 @@ namespace InfiniteGPU.Compute.Transport;
 public static class DecoderCodec
 {
     private const int HeaderSize = 48;
+    public static long CheckpointFrameBytes(long bytes) => checked(HeaderSize + bytes);
     private const byte SkipProjection = 1;
     private const byte PackedBFloat = 2;
+    private const byte RotaryGrid = 4;
+    private const byte ExtendedContext = 8;
+    private const byte Lookup = 16;
+
+    private static ReadOnlySpan<byte> SideData(byte[]? checkpoint, int[]? positions)
+        => positions == null ? checkpoint : MemoryMarshal.AsBytes(positions.AsSpan());
 
     public static byte[] Encode(DecoderRequest request, bool compact = false) => Encode(request, compact, false).Buffer;
     public static byte[] Encode(DecoderReply reply, float workMilliseconds = 0, bool compact = false)
@@ -51,9 +58,11 @@ public static class DecoderCodec
         request.ValidatePacking();
         if (request.SkipProjection && request.Op != DecoderOp.Decode) throw new InvalidDataException("Invalid projection flag.");
         bool packed = compact && ActivationCodec.CanPack(request.Activations);
-        int tokenBytes = checked((request.Tokens?.Length ?? 0) * sizeof(int));
+        var addresses = request.LookupRows ?? request.Tokens;
+        int tokenBytes = checked((addresses?.Length ?? 0) * sizeof(int));
         int activationBytes = checked((request.Activations?.Length ?? 0) * (packed ? 2 : 4));
-        int checkpointBytes = request.Checkpoint?.Length ?? 0;
+        var side = SideData(request.Checkpoint, request.RotaryPositions);
+        int checkpointBytes = side.Length;
         var segments = request.SequenceLengths?.Length ?? 0;
         var packet = new Packet(checked(HeaderSize + tokenBytes + activationBytes + checkpointBytes + segments * sizeof(int)), rent);
         var body = packet.Buffer;
@@ -63,11 +72,13 @@ public static class DecoderCodec
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(21), request.Position);
         BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(25), request.StepSize);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(33), (ushort)segments);
-        body[35] = (byte)((request.SkipProjection ? SkipProjection : 0) | (packed ? PackedBFloat : 0));
+        body[35] = (byte)((request.SkipProjection ? SkipProjection : 0) | (packed ? PackedBFloat : 0) |
+            (request.RotaryPositions == null ? 0 : RotaryGrid) | (request.ExtendedContext ? ExtendedContext : 0) |
+            (request.LookupRows == null ? 0 : Lookup));
         WriteLengths(body, tokenBytes, activationBytes, checkpointBytes);
-        MemoryMarshal.AsBytes(request.Tokens.AsSpan()).CopyTo(body.AsSpan(HeaderSize));
+        MemoryMarshal.AsBytes(addresses.AsSpan()).CopyTo(body.AsSpan(HeaderSize));
         ActivationCodec.Write(request.Activations, body.AsSpan(HeaderSize + tokenBytes, activationBytes), packed);
-        request.Checkpoint.AsSpan().CopyTo(body.AsSpan(HeaderSize + tokenBytes + activationBytes));
+        side.CopyTo(body.AsSpan(HeaderSize + tokenBytes + activationBytes));
         MemoryMarshal.AsBytes(request.SequenceLengths.AsSpan())
             .CopyTo(body.AsSpan(HeaderSize + tokenBytes + activationBytes + checkpointBytes));
         return packet;
@@ -78,15 +89,23 @@ public static class DecoderCodec
         var (ids, floats, bytes, segments, packed) = Lengths(body, decodedLimit);
         var op = (DecoderOp)body[0];
         bool skip = (body[35] & SkipProjection) != 0;
-        if (!Enum.IsDefined(op) || skip && op != DecoderOp.Decode)
+        bool grid = (body[35] & RotaryGrid) != 0;
+        bool lookup = (body[35] & Lookup) != 0;
+        if (!Enum.IsDefined(op) || skip && op != DecoderOp.Decode || grid && (op != DecoderOp.Decode || ids != 0 && !lookup))
             throw new InvalidDataException("Unknown operation or projection flag.");
+        var addresses = ids == 0 ? null : MemoryMarshal.Cast<byte, int>(body.Slice(HeaderSize, ids)).ToArray();
         var request = new DecoderRequest(op, new Guid(body.Slice(1, 16)), BinaryPrimitives.ReadInt32LittleEndian(body[21..]),
             BinaryPrimitives.ReadInt32LittleEndian(body[17..]),
-            ids == 0 ? null : MemoryMarshal.Cast<byte, int>(body.Slice(HeaderSize, ids)).ToArray(),
+            lookup ? null : addresses,
             ActivationCodec.Read(body.Slice(HeaderSize + ids, floats), packed),
             BinaryPrimitives.ReadDoubleLittleEndian(body[25..]),
-            bytes == 0 ? null : body.Slice(HeaderSize + ids + floats, bytes).ToArray(),
-            segments == 0 ? null : MemoryMarshal.Cast<byte, int>(body[^segments..]).ToArray(), skip);
+            bytes == 0 || grid ? null : body.Slice(HeaderSize + ids + floats, bytes).ToArray(),
+            segments == 0 ? null : MemoryMarshal.Cast<byte, int>(body[^segments..]).ToArray(), skip)
+        {
+            RotaryPositions = grid ? MemoryMarshal.Cast<byte, int>(body[^bytes..]).ToArray() : null,
+            LookupRows = lookup ? addresses : null,
+            ExtendedContext = (body[35] & ExtendedContext) != 0
+        };
         request.ValidatePacking();
         return request;
     }
@@ -96,8 +115,14 @@ public static class DecoderCodec
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Little endian is required.");
         bool packed = compact && ActivationCodec.CanPack(reply.Activations);
         int floats = checked((reply.Activations?.Length ?? 0) * (packed ? 2 : 4));
-        int bytes = reply.Checkpoint?.Length ?? 0;
-        var packet = new Packet(checked(HeaderSize + floats + bytes), rent);
+        DecoderRequest.ValidatePositions(reply.RotaryPositions, reply.Activations, reply.Checkpoint);
+        var side = SideData(reply.Checkpoint, reply.RotaryPositions);
+        int bytes = side.Length;
+        if (reply.LookupRows != null && (reply.LookupRows.Length == 0 || reply.Activations is not { Length: > 0 } ||
+            reply.Checkpoint != null))
+            throw new InvalidDataException("Unexpected lookup addresses in reply.");
+        int ids = checked((reply.LookupRows?.Length ?? 0) * sizeof(int));
+        var packet = new Packet(checked(HeaderSize + ids + floats + bytes), rent);
         var body = packet.Buffer;
         BinaryPrimitives.WriteInt32LittleEndian(body, reply.Version);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(4), reply.TokenId);
@@ -106,10 +131,12 @@ public static class DecoderCodec
         BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(20), reply.SquaredNorm);
         BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(28), workMilliseconds);
         body.AsSpan(32, 3).Clear();
-        body[35] = packed ? PackedBFloat : (byte)0;
-        WriteLengths(body, 0, floats, bytes);
-        ActivationCodec.Write(reply.Activations, body.AsSpan(HeaderSize, floats), packed);
-        reply.Checkpoint.AsSpan().CopyTo(body.AsSpan(HeaderSize + floats));
+        body[35] = (byte)((packed ? PackedBFloat : 0) | (reply.RotaryPositions == null ? 0 : RotaryGrid) |
+            (reply.LookupRows == null ? 0 : Lookup));
+        WriteLengths(body, ids, floats, bytes);
+        MemoryMarshal.AsBytes(reply.LookupRows.AsSpan()).CopyTo(body.AsSpan(HeaderSize));
+        ActivationCodec.Write(reply.Activations, body.AsSpan(HeaderSize + ids, floats), packed);
+        side.CopyTo(body.AsSpan(HeaderSize + ids + floats));
         return packet;
     }
 
@@ -119,13 +146,20 @@ public static class DecoderCodec
     {
         var (ids, floats, bytes, segments, packed) = Lengths(body, decodedLimit);
         workMilliseconds = BinaryPrimitives.ReadSingleLittleEndian(body[28..]);
-        if (ids != 0 || segments != 0 || (body[35] & SkipProjection) != 0)
+        if (ids != 0 && (body[35] & Lookup) == 0 || segments != 0 || (body[35] & (SkipProjection | ExtendedContext)) != 0)
             throw new InvalidDataException("Unexpected token payload in reply.");
-        return new(BinaryPrimitives.ReadInt32LittleEndian(body),
-            ActivationCodec.Read(body.Slice(HeaderSize, floats), packed),
+        bool grid = (body[35] & RotaryGrid) != 0;
+        var reply = new DecoderReply(BinaryPrimitives.ReadInt32LittleEndian(body),
+            ActivationCodec.Read(body.Slice(HeaderSize + ids, floats), packed),
             BinaryPrimitives.ReadInt32LittleEndian(body[4..]), BinaryPrimitives.ReadSingleLittleEndian(body[8..]),
             BinaryPrimitives.ReadDoubleLittleEndian(body[12..]), BinaryPrimitives.ReadDoubleLittleEndian(body[20..]),
-            bytes == 0 ? null : body[^bytes..].ToArray());
+            bytes == 0 || grid ? null : body[^bytes..].ToArray())
+        {
+            RotaryPositions = grid ? MemoryMarshal.Cast<byte, int>(body[^bytes..]).ToArray() : null,
+            LookupRows = ids == 0 ? null : MemoryMarshal.Cast<byte, int>(body.Slice(HeaderSize, ids)).ToArray()
+        };
+        DecoderRequest.ValidatePositions(reply.RotaryPositions, reply.Activations, reply.Checkpoint);
+        return reply;
     }
 
     private static void WriteLengths(Span<byte> body, int ids, int floats, int bytes)
@@ -143,7 +177,9 @@ public static class DecoderCodec
         int bytes = BinaryPrimitives.ReadInt32LittleEndian(body[44..]);
         var segments = BinaryPrimitives.ReadUInt16LittleEndian(body[33..]) * sizeof(int);
         bool packed = (body[35] & PackedBFloat) != 0;
-        if ((body[35] & ~(SkipProjection | PackedBFloat)) != 0 || packed && floats == 0 ||
+        if ((body[35] & ~(SkipProjection | PackedBFloat | RotaryGrid | ExtendedContext | Lookup)) != 0 || packed && floats == 0 ||
+            (body[35] & Lookup) != 0 && (ids <= 0 || floats <= 0 || bytes != 0 && (body[35] & RotaryGrid) == 0) ||
+            (body[35] & RotaryGrid) != 0 && (bytes <= 0 || bytes % 12 != 0 || floats == 0 || segments != 0) ||
             (long)body.Length + (packed ? floats : 0) > decodedLimit ||
             ids < 0 || floats < 0 || bytes < 0 || ids % 4 != 0 || floats % (packed ? 2 : 4) != 0 ||
             segments > DecoderRequest.MaxPackedSequences * sizeof(int) ||

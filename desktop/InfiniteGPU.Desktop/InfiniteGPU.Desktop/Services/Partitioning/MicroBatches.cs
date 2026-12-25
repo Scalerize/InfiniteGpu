@@ -64,7 +64,8 @@ internal static class MicroBatches
         foreach (var node in graph.Nodes)
         {
             var op = graph.Model.Graph.Node[node.SourceIndex];
-            if (op.Domain is not ("" or "ai.onnx") || op.OpType.StartsWith("Random", StringComparison.Ordinal)
+            bool microsoftAttention = op.Domain == "com.microsoft" && op.OpType == "MultiHeadAttention";
+            if (!microsoftAttention && op.Domain is not ("" or "ai.onnx") || op.OpType.StartsWith("Random", StringComparison.Ordinal)
                 || op.OpType is "Dropout" or "Bernoulli" or "Multinomial" or "If" or "Loop" or "Scan")
                 throw Unsupported();
 
@@ -117,6 +118,23 @@ internal static class MicroBatches
         }
         switch (op.OpType)
         {
+            case "MultiHeadAttention" when op.Domain == "com.microsoft":
+            {
+                // ONNX Runtime projects each batch row independently. Key padding and attention
+                // bias may share the same leading axis. Beam indirection is not a row-local operation.
+                var row = new Flow(Kind.Data, 0);
+                if (a != row || inRank is not (3 or 5) || rank is not (3 or 4) ||
+                    Attr("num_heads", 0) <= 0 || op.Input.Count > 8) throw Unsupported();
+                if (Has(1) && (Input(1) != row || Rank(1) is not (3 or 4 or 5)) ||
+                    Has(2) && (Input(2) != row || Rank(2) is not (3 or 4))) throw Unsupported();
+                if (Has(3) && (Input(3).Kind != Kind.Independent || Rank(3) != 1)) throw Unsupported();
+                if (Has(4) && (Input(4) != row || Rank(4) is < 1 or > 3)) throw Unsupported();
+                if (Has(5) && (Rank(5) != 4 || Input(5) != row &&
+                    (Input(5).Kind != Kind.Independent || Edge(5).Layout.Dimensions[0] != 1))) throw Unsupported();
+                for (int i = 6; i < 8; i++)
+                    if (Has(i) && (Input(i) != row || Rank(i) != 4)) throw Unsupported();
+                return row;
+            }
             case "Range":
                 if (a.Kind != Kind.Independent || Input(1) != new Flow(Kind.Length, 0) ||
                     Input(2).Kind != Kind.Independent || Edge(0).Layout.Integers is not [0] ||

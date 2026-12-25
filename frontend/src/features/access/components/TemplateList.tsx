@@ -16,7 +16,7 @@ import { TemplateDetailsDialog } from "./TemplateDetailsDialog";
 import { TemplateStateDialog } from "./TemplateStateDialog";
 
 type Operation = { type: "wizard"; editing?: TemplateDetails } | { type: "view"; item: Template } |
-  { type: "change"; item: Template; action: PublishChange["action"] };
+  { type: "change"; item: Template; action: PublishChange["action"]; version?: number };
 
 export function TemplateList() {
   const templates = useTemplates();
@@ -75,7 +75,9 @@ export function TemplateList() {
     </ListPanel>
     {dialog?.type === "wizard" && <NewTaskRequestDialog open template editing={dialog.editing} onDismiss={close} />}
     {dialog?.type === "view" && <TemplateDetailsDialog item={dialog.item} onDismiss={close}
+      onPublish={({ template, version }) => open({ type: "change", item: template, action: "publish", version })}
       onEdit={editing => open({ type: "wizard", editing })} />}
-    {dialog?.type === "change" && <TemplateStateDialog item={dialog.item} action={dialog.action} onDismiss={close} />}
+    {dialog?.type === "change" && <TemplateStateDialog item={dialog.item} action={dialog.action}
+      initialVersion={dialog.version} onDismiss={close} />}
   </section>;
 }

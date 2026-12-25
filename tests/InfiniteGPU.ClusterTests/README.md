@@ -13,6 +13,17 @@ dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --online-hf $w
 
 The standard run checks the next token, cache reuse, a three-worker LoRA run, resumption on four workers and inference from the checkpoint on two workers. Omitting `--direct` exercises the broker relay. Separate runs with `--dataset-only`, `--bad-digest` or `--batch` cover large JSONL uploads, integrity failures and ordered batches. Use a separate test directory for each simultaneous run.
 
+## Tight disk budgets
+
+The `--phases` check constrains both providers to 126 MiB of weight storage each. Together they cannot keep the complete 269,030,016-byte checkpoint. The check requires a two-worker plan within both quotas and the same two predicted tokens as the ordinary run. It reports cumulative weight downloads including repeat transfers. The caches can evict weights during this check, so use a separate directory.
+
+```powershell
+$small = Join-Path $env:LOCALAPPDATA 'InfiniteGPU/LocalClusterPhases'
+dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --online-hf $worker $small --direct --phases
+```
+
+The `--late` scenario requests two participants before the second provider comes online. It checks that the waiting task is reassigned to both providers when sufficient capacity appears.
+
 ## OpenAI SDK and token accounting
 
 Install Python in addition to the tools above. The Python process receives a synthetic local key on standard input and validates the loopback destination before making a request. No OpenAI service account is required.

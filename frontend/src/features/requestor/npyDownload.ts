@@ -1,9 +1,7 @@
 import { getAuthToken } from "../auth/stores/authStore";
-import { getTaskSubtasks } from "./api";
 import { fileDestination } from "./fileDestination";
-import { collectParts, type BatchOutput, type BatchPart } from "./npyOutputs";
+import { verifyParts, type BatchPart } from "./npyOutputs";
 import { resolveArtifact } from "./resolveArtifact";
-import type { SubtaskDto } from "./types";
 
 type Message = { type: "request"; index: number } | { type: "done"; blob?: Blob } | { type: "error"; message: string };
 
@@ -50,15 +48,15 @@ function assemble(parts: BatchPart[], target: FileSystemFileHandle | undefined, 
   });
 }
 
-export async function downloadNpy(output: BatchOutput, rows: SubtaskDto[], signal: AbortSignal,
+export async function downloadNpy(taskId: string, name: string, parts: BatchPart[], signal: AbortSignal,
   progress: (index: number) => void) {
+  verifyParts(taskId, name, parts);
   const owner = getAuthToken();
-  const filename = `result-${output.name.replace(/[^\w.-]+/g, "_").slice(0, 100)}.npy`;
+  const filename = `result-${name.replace(/[^\w.-]+/g, "_").slice(0, 100)}.npy`;
   // Browsers require a direct user gesture for the save dialog, before any network call.
   const target = await fileDestination(filename);
   signal.throwIfAborted();
   if (!owner || getAuthToken() !== owner) throw new Error("Sign in again to download these results.");
-  const parts = await collectParts(output, rows, skip => getTaskSubtasks(output.taskId, signal, skip));
   const blob = await assemble(parts, target, signal, index => {
     if (getAuthToken() !== owner) throw new Error("The current session changed.");
     progress(index);

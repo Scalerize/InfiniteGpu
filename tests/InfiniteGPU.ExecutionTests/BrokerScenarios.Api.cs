@@ -15,6 +15,8 @@ using InfiniteGPU.Backend.Features.OpenAI.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Models;
+using InfiniteGPU.Compute.Planning;
 using Microsoft.AspNetCore.Builder;
 
 namespace InfiniteGPU.ExecutionTests;
@@ -34,20 +36,49 @@ internal sealed partial class BrokerScenarios
     private Guid[] _devices = [Guid.NewGuid(), Guid.NewGuid()];
 
     // Pinned metadata exercises the real model parser and planner. Never issue an external request.
-    private sealed class SyntheticHub : HttpMessageHandler
+    private sealed class SyntheticHub(Task? wait = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        internal int RepositoryReads;
+        private const string Checkpoint = "model.safetensors";
+        private static readonly TransformerShape Shape = new(2, 64, 96, 4, 2, 16, 1024, 512, false, false, 10000, 1e-5);
+        private static readonly WeightSlice[] Weights = WeightLayout.ForStage(Shape, new(0, Shape.Layers), false)
+            .Select(t => new WeightSlice(t.Name, Checkpoint, 0, t.Elements * 4, "F32", t.Dimensions)).ToArray();
+        private static readonly byte[] Header = HubClient.CompactHeader(Weights);
+        private static readonly long Length = Header.Length + Weights.Sum(t => t.Length);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath.StartsWith("/api/models/", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref RepositoryReads);
+                if (wait != null) await wait.WaitAsync(ct);
+            }
+            return await RespondAsync(request);
+        }
+
+        private static Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request)
         {
             var uri = Present(request.RequestUri);
             Require(uri is { Scheme: "https", Host: "huggingface.co" } && request.Method == HttpMethod.Get);
             foreach (var model in CompletionModel.All)
             {
-                if (uri.AbsolutePath == $"/api/models/{model.Id}/revision/{model.Revision}")
-                    return Reply(new { sha = model.Revision, siblings = new[]
+                if (uri.AbsolutePath == $"/api/models/{model.Id}/revision/{model.Revision}" ||
+                    uri.AbsolutePath == $"/api/models/{model.Id}/revision/main")
+                    return Reply(new
                     {
-                        new { rfilename = "model.safetensors" }, new { rfilename = "tokenizer.json" },
-                        new { rfilename = "config.json" }, new { rfilename = "generation_config.json" }
-                    } });
+                        sha = model.Revision,
+                        siblings = new[] { Checkpoint, "tokenizer.json", "config.json", "generation_config.json" }
+                            .Select(name => new { rfilename = name, size = name == Checkpoint ? Length : 256 })
+                    });
+                if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/{Checkpoint}")
+                {
+                    var range = request.Headers.Range!.Ranges.Single();
+                    int start = (int)range.From!.Value, end = (int)range.To!.Value;
+                    Require(start >= 0 && end < Header.Length, "Admission must only inspect the tensor header.");
+                    var content = new ByteArrayContent(Header, start, end - start + 1);
+                    content.Headers.ContentRange = new(start, end, Length);
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content });
+                }
                 if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/generation_config.json")
                     return Reply(new { eos_token_id = new[] { 44, 43 }, max_length = 1, do_sample = true });
                 if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/config.json")
@@ -104,7 +135,6 @@ internal sealed partial class BrokerScenarios
     {
         var limits = Limits(maxSessions: sessions);
         limits.MaxNewTokens = 64;
-        limits.FallbackWorkerMiB = 2048;
         limits.ChunkTokens = 128;
         limits.MaxPromptBytes = 131072;
         limits.MaxContext = 512;
@@ -116,8 +146,33 @@ internal sealed partial class BrokerScenarios
         return limits;
     }
 
+    internal static async Task CatalogAsync()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new SyntheticHub(release.Task);
+        using var hub = new HubClient(source);
+        using var catalog = new ModelCatalog(hub, Options.Create(CompletionLimits()));
+        var model = CompletionModel.All.First();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var selection = catalog.InspectAsync(model.Id, null, timeout.Token);
+        var batch = Enumerable.Range(0, 64).Select(i =>
+            catalog.ResolveAsync(model.Id, i % 2 == 0 ? model.Revision : null, timeout.Token)).ToArray();
+        using var early = new CancellationTokenSource();
+        var cancelled = catalog.ResolveAsync(model.Id, model.Revision, early.Token);
+        early.Cancel();
+        try { await cancelled; throw new InvalidOperationException("The queued lookup ignored cancellation."); }
+        catch (OperationCanceledException) when (early.IsCancellationRequested) { }
+        release.SetResult();
+        var bundle = await selection;
+        var entries = await Task.WhenAll(batch);
+        Require(source.RepositoryReads == 1 && bundle.Index == null && bundle.Files.All(f => f.Content == null) &&
+            entries.All(v => ReferenceEquals(v, bundle.Decoder)));
+        Console.WriteLine("PASS 64 concurrent latest and pinned requests shared one metadata lookup, no weight data, one cancelled waiter.");
+    }
+
     internal async Task RunCompletionsAsync()
     {
+        await CatalogAsync();
         await SeedApiAsync();
         var limits = CompletionLimits();
         await using var app = await HostAsync(limits, completions: true);
@@ -170,8 +225,15 @@ internal sealed partial class BrokerScenarios
                 Id = _devices[i], ProviderUserId = worker, DeviceIdentifier = $"native-api-{i}", LastConnectionId = $"api-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 12L << 30, AvailableDiskBytes = 16L << 30,
                 LanguageMemoryBytes = 4L << 30, LanguageCacheBytes = 8L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = 2, IsConnected = true,
+                SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol, IsConnected = true,
                 CapabilitiesMeasuredAtUtc = database.Clock.GetUtcNow().UtcDateTime
+            });
+            LiveWorkers.Register(new WorkerConnection(_devices[i], worker, $"api-{i}")
+            {
+                Capabilities = new HardwareCapabilitiesDto
+                {
+                    SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol
+                }
             });
         }
         await db.SaveChangesAsync(_ct);

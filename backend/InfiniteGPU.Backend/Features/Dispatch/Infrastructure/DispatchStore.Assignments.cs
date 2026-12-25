@@ -4,6 +4,7 @@ using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Hardware = InfiniteGPU.Contracts.Models.HardwareCapabilitiesDto;
 using ExecutionLease = InfiniteGPU.Backend.Data.Entities.ExecutionLease;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
@@ -27,12 +28,12 @@ public sealed partial class DispatchStore
 
         var retryBefore = Now.AddSeconds(-_limits.SweepSeconds);
         var maxPairs = take * _limits.CandidateWindow;
-        var cooperativeLimit = providerId.Length == 0 && _maxSessions > 0 ? Math.Min(take, devices.Length) : 0;
+        var cooperativeLimit = providerId.Length == 0 && MaxSessions > 0 ? Math.Min(take, devices.Length) : 0;
         var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
             db, devices, subtaskId, providerId, retryBefore,
             _limits.CandidateWindow, maxPairs, cooperativeLimit), ct);
         var freeSessions = pairs.Any(p => p.Cooperative)
-            ? _maxSessions - await DispatchQueries.ReservedSessions(db, _maxSessions, ct) : 0;
+            ? MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct) : 0;
         var selected = MatchPlanner.Select(pairs, take, freeSessions);
         if (selected.Count == 0 && pairs.Any(p => p.Cooperative))
         {
@@ -40,6 +41,21 @@ public sealed partial class DispatchStore
             pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
                 db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0), ct);
             selected = MatchPlanner.Select(pairs, take);
+        }
+        if (selected.Count == 0 && cooperativeLimit > 0 && LiveWorkers.SupportsLanguage(devices))
+        {
+            var changed = await RepartitionAsync(devices, cooperativeLimit, retryBefore, ct);
+            if (changed is { } taskId)
+            {
+                // Capacity reports can race with the new cut. Grant every stage through the ordinary
+                // eligibility checks, or roll back the provisional topology with this transaction.
+                var remaining = MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct);
+                if (remaining <= 0) return null;
+                pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
+                    db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, cooperativeLimit), ct);
+                selected = MatchPlanner.Select(pairs.Where(p => p.TaskId == taskId).ToArray(), take, remaining);
+                if (selected.Count == 0) return null;
+            }
         }
         if (selected.Count == 0) return [];
 
@@ -97,13 +113,20 @@ public sealed partial class DispatchStore
         var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, reservations.Keys.ToArray()), ct);
         Expect(rows.Count, selected.Count);
         var byJob = selected.ToDictionary(p => p.Id);
+        var budgets = await CompilerCapacitiesAsync(rows, now, ct);
         return rows.Select(row =>
         {
             var job = row.Attach();
             // These are detached notification snapshots. Deliver the private prompt and stop
             // strings once, to the leader after the WebSocket lease is checked again.
             if (job.Cooperative) job.Params = "{}";
-            return new Assignment(job, row.Siblings, reservations[job.Id].Id, byJob[job.Id].ConnectionId);
+            else if (job.Pipeline && job.OnnxModelBlobUri is { } uri && checkpointHeaders?.Invoke(uri) is { } headers)
+                job.Params = AttachCheckpointHeaders(job.Params, uri, headers);
+            return new Assignment(job, row.Siblings, reservations[job.Id].Id, byJob[job.Id].ConnectionId)
+            {
+                CompilerCapacities = budgets?.GetValueOrDefault(job.Id),
+                GraphBytes = row.GraphBytes
+            };
         }).ToArray();
     }
 
@@ -129,7 +152,7 @@ public sealed partial class DispatchStore
                       where device.IsConnected && device.ProtocolVersion >= 2 && device.Provider.IsActive &&
                           device.ProviderUserId == profile.ProviderId && device.CapabilitiesMeasuredAtUtc == profile.MeasuredAt &&
                           EF.Functions.Collate(device.LastConnectionId!, "Latin1_General_100_BIN2") == profile.ConnectionId &&
-                          (!profile.Language || device.SupportsLanguage)
+                          (!profile.Language || device.SupportsLanguage && device.ProtocolVersion >= Hardware.NativeDecoderProtocol)
                       select device;
         Expect(await current.ExecuteUpdateAsync(setters => setters.SetProperty(d => d.LastSeenAtUtc, now), ct), profiles.Length);
     }

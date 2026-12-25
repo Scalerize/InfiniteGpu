@@ -1,6 +1,12 @@
 using System.Net;
 using InfiniteGPU.Desktop.Services;
 
+if (args is ["--media-files"])
+{
+    await ArtifactChecks.MediaAsync(default);
+    return;
+}
+
 SignupLinkChecks.Run();
 if (args is ["--signup"]) return;
 

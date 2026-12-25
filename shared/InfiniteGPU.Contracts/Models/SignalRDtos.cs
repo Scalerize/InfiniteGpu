@@ -12,8 +12,18 @@ public sealed class SubtaskProgressUpdateDto
     // Backend uses DateTime.UtcNow. DTO has DateTime? LastHeartbeatAtUtc.
 }
 
+/// <summary>Usable resources on a single worker, after reservations and safety margins. No device ID is shared.</summary>
+public sealed record StageCapacityDto(long MemoryBytes, long DiskBytes)
+{
+    public static long RequiredDisk(long modelBytes) => Math.Max(checked(modelBytes * 2), 64L << 20);
+}
+
 public sealed class ExecutionRequestedDto
 {
+    /// <summary>Only sent to the worker compiling an ONNX graph.</summary>
+    public StageCapacityDto[]? CompilerCapacities { get; init; }
+    /// <summary>Tensor budget of a compiled stage, excluding the native process overhead.</summary>
+    public long? GraphBytes { get; init; }
     public bool Personal { get; init; }
 
     /// <summary>Identifies one device reservation. Only the assigned worker receives it.</summary>

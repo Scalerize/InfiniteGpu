@@ -19,7 +19,10 @@ using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 
 if (args.Length < 3 || args[0] != "--online-hf")
     throw new ArgumentException("Opt in with --online-hf <path to InfiniteGPU.Node executable> <test cache directory> [--direct]");
-using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+// Public Hub transfers dominate a cold integration run, especially with several independent providers.
+var duration = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_CLUSTER_TEST_MINUTES"), out int minutes)
+    && minutes > 0 ? minutes : 10;
+using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(duration));
 var ct = limit.Token;
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("TestHost/limits.json", optional: false).Build();
@@ -51,7 +54,7 @@ try
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
     var storage = new LoopbackStorage();
-    var identity = new LoopbackIdentity();
+    var identity = new LoopbackIdentity(duration + 1);
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
     {
         identity.Configure(services);
@@ -75,11 +78,20 @@ try
         app.MapTaskEndpoints();
         storage.Map(app);
     });
-    storage.Host = host.BaseAddress;
     await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], args[2], args.Contains("--direct"), ct);
     await scenario.RunAsync(requester, providerIds, args.Contains("--dataset-only"), args.Contains("--bad-digest"),
         args.Contains("--batch"), python, secret, args.Contains("--chat"),
-        args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"));
+        args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"), args.Contains("--late"),
+        args.Contains("--paged"), args.Contains("--phases"));
+    if (args.Skip(3).All(a => a == "--direct"))
+    {
+        // Re-cut the same 30-layer SmolLM2 adapter 3 → 4 for training and 4 → 2 for
+        // inference. Every logical factor is read exactly once on each resume.
+        const long dataBytes = 30L * 4 * (576 + 576 + 576 + 192) * sizeof(float);
+        if (storage.WholeBytes != 0 || storage.RangeBytes != dataBytes * 2)
+            throw new InvalidDataException($"Adapter reads: {storage.WholeBytes} whole, {storage.RangeBytes} ranges.");
+        Console.WriteLine($"PASS 2 repartitions, {storage.RangeBytes} adapter bytes, no unassigned factors.");
+    }
     if (python != null) await SdkLedger.VerifyAsync(db, requester, args.Contains("--chat") ? 4 : 2, ct);
     Console.WriteLine($"PASS cluster HTTP, JWT, SignalR, native participants. {storage.Count} isolated artifacts.");
 }

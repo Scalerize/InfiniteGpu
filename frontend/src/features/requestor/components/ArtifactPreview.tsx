@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Headphones, ImageIcon } from "lucide-react";
+import { Headphones, ImageIcon, Play } from "lucide-react";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { readArtifact } from "../artifacts";
 import { resolveArtifact } from "../resolveArtifact";
@@ -66,14 +66,18 @@ function Player({ reference, label, checksum, audio }: Props & { audio: boolean 
     <img alt={label} src={source} className="mx-auto max-h-[60dvh] object-contain" onError={() => setFailed(true)} />;
 }
 
-export function ArtifactPreview(props: Props) {
+export function ArtifactPreview({ action, ...props }: Props & { action?: boolean }) {
   const [open, setOpen] = useState(false);
   const file = readArtifact(props.reference);
   if (!file || file.fileType !== 2 || !["wav", "png"].includes(file.fileExtension)) return null;
   const audio = file.fileExtension === "wav";
+  const Icon = audio ? action ? Play : Headphones : ImageIcon;
+  const style = action
+    ? "inline-flex h-10 items-center gap-2 rounded-lg border border-indigo-200 bg-white/70 px-3 text-sm font-medium text-indigo-700 hover:bg-white focus-visible:outline-2 focus-visible:outline-indigo-500 dark:border-indigo-300/25 dark:bg-transparent dark:text-indigo-200 dark:hover:bg-indigo-400/15"
+    : `!text-xs ${textButton}`;
   return <>
-    <button className={`!text-xs ${textButton}`} type="button" onClick={() => setOpen(true)}>
-      {audio ? <Headphones size={14}/> : <ImageIcon size={14}/>} {audio ? "Listen" : "Preview"}
+    <button className={style} type="button" onClick={() => setOpen(true)}>
+      <Icon size={action ? 16 : 14} /> {audio ? "Listen" : "Preview"}
     </button>
     {open && <DialogShell open managedFocus title={props.label} badgeLabel={audio ? "Audio" : "Image"}
       closeLabel="Close preview" onDismiss={() => setOpen(false)} containerClassName="!max-w-2xl">

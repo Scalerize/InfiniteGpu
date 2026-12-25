@@ -4,8 +4,23 @@ using System.Net.Sockets;
 using System.Text;
 using InfiniteGPU.Desktop.Services;
 
-if (args is ["--pipeline", var checkpointFolder, var taskName])
+if (args is ["--pipeline-replay", var exportFolder, .. var replayOptions])
 {
+    await PipelineReplay.RunAsync(exportFolder, replayOptions);
+    return;
+}
+
+if (args is ["--pipeline-stage", var stageFolder, var activationFolder, var limitMiB])
+{
+    await PipelineStageCheck.RunAsync(stageFolder, activationFolder, long.Parse(limitMiB));
+    return;
+}
+
+if (args is ["--pipeline", var checkpointFolder, var taskName, .. var extra])
+{
+    if (extra.Length > 0 && (extra.Length != 1 || taskName != "text-to-audio" ||
+        !string.Equals(Path.GetExtension(extra[0]), ".wav", StringComparison.OrdinalIgnoreCase)))
+        throw new ArgumentException("Only a new WAV path is allowed for the speech fixture.");
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
     using var worker = AppContainerWorker.StartPipeline(4L << 30);
     var ct = timeout.Token;
@@ -19,7 +34,14 @@ if (args is ["--pipeline", var checkpointFolder, var taskName])
     }
     var payload = System.Text.Json.JsonSerializer.Serialize(new
     {
-        threads = 2, pipeline = taskName, inputs = new { text = "Hello, welcome to the test.", other = "Hello, welcome to the test." }
+        threads = 2,
+        parameters = new
+        {
+            pipeline = new { model = "test/model", revision = new string('a', 40), pipeline = taskName,
+                modelBytes = model.GetFiles().Sum(f => f.Length), inputs = Array.Empty<string>(), outputs = Array.Empty<string>(),
+                maxNewTokens = 16, runtime = "dotnet-pipelines-v1" },
+            inputs = new { text = "Hello, welcome to the test.", other = "Hello, welcome to the test." }
+        }
     });
     try
     {
@@ -32,7 +54,18 @@ if (args is ["--pipeline", var checkpointFolder, var taskName])
         using var entry = System.Text.Json.JsonDocument.Parse(result);
         Ensure(entry.RootElement.GetProperty("ok").GetBoolean(), "pipeline");
         if (taskName == "sentence-similarity") Ensure(entry.RootElement.GetProperty("json").GetProperty("score").GetDouble() > .99, "model");
-        if (taskName == "text-to-audio") Ensure(entry.RootElement.GetProperty("binary").GetBytesFromBase64().Length > 4096, "WAV");
+        if (taskName == "text-to-audio")
+        {
+            var bytes = await File.ReadAllBytesAsync(Path.Combine(worker.TempDirectory, "result.bin"), ct);
+            Ensure(entry.RootElement.GetProperty("format").GetString() == "wav" && bytes.Length > 4096 &&
+                bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8), "WAV");
+            if (extra is [var path])
+            {
+                await using var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+                await target.WriteAsync(bytes, ct);
+                Console.WriteLine($"{bytes.Length} bytes {Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))}");
+            }
+        }
         Console.WriteLine($"PASS offline {taskName} in AppContainer. {result.Length} response bytes.");
     }
     catch (IOException)

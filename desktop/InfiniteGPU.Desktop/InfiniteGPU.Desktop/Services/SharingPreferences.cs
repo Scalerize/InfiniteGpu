@@ -10,6 +10,10 @@ internal sealed record SharingPreferences(int RamGiB = 4, int CacheGiB = 32, int
     bool Accelerators = true, bool Direct = false, decimal MinimumGrossHourly = 0,
     bool Enabled = false, [property: System.Text.Json.Serialization.JsonRequired] int ConsentVersion = 2)
 {
+    // Only the dialog uses this hint. A personal worker has no direct
+    // connection permission until the user actually saves that preference.
+    internal bool FirstSetup { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool IsValid => ConsentVersion == 2 && RamGiB is >= 1 and <= 1024 &&
         CacheGiB is >= 1 and <= 4096 && Threads is >= 1 and <= 1024 && MinimumGrossHourly is >= 0 and <= 1000;
@@ -67,7 +71,7 @@ internal sealed class SharingPreferencesFile
                 return value;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
-        return new();
+        return new() { FirstSetup = true };
     }
 
     internal void Write(SharingPreferences preferences)

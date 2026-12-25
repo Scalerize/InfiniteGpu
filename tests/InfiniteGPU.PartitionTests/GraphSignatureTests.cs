@@ -12,6 +12,17 @@ namespace InfiniteGPU.PartitionTests;
 public sealed class GraphSignatureTests
 {
     [Fact]
+    public void StandaloneImportRefusesExternalWeightsBeforeUpload()
+    {
+        var model = Model();
+        var weight = new TensorProto { Name = "x", DataLocation = TensorProto.Types.DataLocation.External };
+        weight.ExternalData.Add(new StringStringEntryProto { Key = "location", Value = "model.onnx_data" });
+        model.Graph.Initializer.Add(weight);
+        using var stream = new MemoryStream(model.ToByteArray());
+        Assert.Throws<NotSupportedException>(() => new OnnxSignatureReader(stream, default, selfContained: true).Read());
+    }
+
+    [Fact]
     public void ReadsOnlyMetadataAndExcludesDenseAndSparseOverridableInitializers()
     {
         var model = Model();

@@ -1,0 +1,36 @@
+using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Pipelines.Runtime;
+using static TorchSharp.torch;
+
+namespace InfiniteGPU.Pipelines.Vision;
+
+/// <summary>Dense and grouped image projections with optional inference batch normalization.</summary>
+internal static class ImageConvolution
+{
+    internal static Tensor Apply(ModelWeights weights, Tensor input, string main, string? norm, int stride = 1,
+        int dilation = 1, int groups = 1, ImagePadding padding = ImagePadding.Centered, double epsilon = 1e-5)
+    {
+        using var scope = NewDisposeScope();
+        var kernel = weights[main + ".weight"];
+        long pad = kernel.size(-1) / 2 * dilation;
+        if (padding != ImagePadding.Centered && stride > 1 && pad > 0)
+        {
+            long Need(long size) => padding == ImagePadding.EndBiased ? 2 * pad - 1 :
+                Math.Max(0, 2 * pad - (size - 1) % stride);
+            long h = Need(input.size(2)), w = Need(input.size(3));
+            if (h != 2 * pad || w != 2 * pad)
+            {
+                input = nn.functional.pad(input, new long[] { w / 2, w - w / 2, h / 2, h - h / 2 });
+                pad = 0;
+            }
+        }
+        var result = nn.functional.conv2d(input, kernel, weights.Optional(main + ".bias"),
+            [stride, stride], [pad, pad], [dilation, dilation], groups);
+        if (norm != null) result = Normalize(weights, result, norm, epsilon);
+        return result.MoveToOuterDisposeScope();
+    }
+
+    internal static Tensor Normalize(ModelWeights weights, Tensor input, string norm, double epsilon = 1e-5) =>
+        nn.functional.batch_norm(input, weights[norm + ".running_mean"], weights[norm + ".running_var"],
+            weights[norm + ".weight"], weights[norm + ".bias"], training: false, eps: epsilon);
+}

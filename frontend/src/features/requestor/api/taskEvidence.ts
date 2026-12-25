@@ -1,4 +1,8 @@
 import { apiRequest } from "../../../shared/utils/apiClient";
+import type { TaskResultFile } from "../taskResults";
+
+export const getTaskResults = (taskId: string, signal: AbortSignal) =>
+  apiRequest<TaskResultFile[]>(`/api/tasks/${encodeURIComponent(taskId)}/results`, { signal });
 
 export interface ExecutionNode {
   subtaskId: string;

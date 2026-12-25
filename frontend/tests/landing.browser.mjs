@@ -11,10 +11,10 @@ const resources = new Map();
 for (const [file, type] of Object.entries({
   "privacy-policy.html": "text/html", "terms-of-use.html": "text/html",
   "providers.html": "text/html", "requesters.html": "text/html",
-  "network.js": "text/javascript", "acquisition-1.2.4.js": "text/javascript",
+  "network.js": "text/javascript", "acquisition-1.2.6.js": "text/javascript",
   "index.html": "text/html", "404.html": "text/html", "public-inference-api.html": "text/html",
   "site.css": "text/css", "logo-blue.png": "image/png", "logo-blue.svg": "image/svg+xml",
-  "site-1.2.4.css": "text/css",
+  "site-1.2.6.css": "text/css",
   "favicon.ico": "image/x-icon", "infinitegpu.png": "image/png",
   "robots.txt": "text/plain", "sitemap.xml": "application/xml",
   "playground.js": "text/javascript", "examples.js": "text/javascript",
@@ -800,7 +800,7 @@ async function run(suffix, width, height) {
     await page.getByText(/^Earn test credits when/).waitFor();
     assert.doesNotMatch(await page.locator("#earnings").innerText(), /electricity costs|no cash value/i);
     assert.equal(await banner.isVisible(), true);
-    assert.match(await banner.innerText(), /link ad clicks to app signups and activity/);
+    assert.match(await banner.innerText(), /Optional cookies help us measure site usage and ad performance/);
     assert.equal((await accept.boundingBox()).width, (await decline.boundingBox()).width);
     assert.equal(await banner.getByRole("link").getAttribute("href"), "/privacy-policy.html#cookies");
     assert.equal(await page.evaluate(() => localStorage.length), 0);

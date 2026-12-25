@@ -8,7 +8,7 @@ using Microsoft.IdentityModel.Tokens;
 namespace InfiniteGPU.TrainingTests.Integration;
 
 /// <summary>Ephemeral test credentials scoped to this loopback host, independent of production configuration.</summary>
-internal sealed class LoopbackIdentity
+internal sealed class LoopbackIdentity(int lifetimeMinutes = 4)
 {
     private const string Issuer = "training-integration-tests";
     private const string Audience = "training-api-loopback";
@@ -37,7 +37,7 @@ internal sealed class LoopbackIdentity
     public string Issue(string user)
     {
         var token = new JwtSecurityToken(Issuer, Audience, [new Claim(ClaimTypes.NameIdentifier, user)],
-            expires: DateTime.UtcNow.AddMinutes(4), signingCredentials: new SigningCredentials(_key, SecurityAlgorithms.HmacSha256));
+            expires: DateTime.UtcNow.AddMinutes(lifetimeMinutes), signingCredentials: new SigningCredentials(_key, SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 }

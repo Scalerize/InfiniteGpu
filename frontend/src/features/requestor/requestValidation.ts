@@ -30,8 +30,10 @@ const integer = (value: string, min: number, max: number) =>
 
 function validateModel(text: LanguageDraft) {
   const name = text.model.trim();
-  if (!/^[a-z0-9][\w.-]{0,95}\/[a-z0-9][\w.-]{0,95}$/i.test(name) ||
-      name.includes("..") || name.includes("--") || /\.git$/i.test(name))
+  const [owner, model, ...folder] = name.split("/");
+  if (!owner || !model || ![owner, model].every(part => /^[a-z0-9][\w.-]{0,95}$/i.test(part)) ||
+      [owner, model].some(part => part.includes("..") || part.includes("--")) || /\.git$/i.test(model) ||
+      folder.some(part => !/^[\w.-]+$/.test(part) || part === "." || part === ".."))
     return "Enter the Hugging Face model ID in owner/model format.";
   if (text.revision.trim() && !/^[\da-f]{40}$/i.test(text.revision.trim()))
     return "Enter a full 40-character commit hash, or leave the revision blank.";
@@ -103,8 +105,8 @@ function validateTraining(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
 
 function validatePartition(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
   if (!partitioning(onnx)) return;
-  if (!integer(onnx.stageMiB, 64, Math.floor(Number.MAX_SAFE_INTEGER / 1048576)))
-    return "Allow at least 64 MiB per stage.";
+  if (!integer(onnx.stageMiB, 0, Math.floor(Number.MAX_SAFE_INTEGER / 1048576)))
+    return "Enter a whole number of MiB or leave memory blank for automatic placement.";
   if (!integer(onnx.stageCount, 0, limits.maxStages)) return `Choose up to ${limits.maxStages} stages, or leave the field blank for automatic placement.`;
   if (!integer(onnx.microBatches, 1, limits.maxMicroBatches)) return `Choose between 1 and ${number(limits.maxMicroBatches)} microbatches.`;
   if (Number(onnx.stageCount) * Number(onnx.microBatches) > limits.maxStageRuns)
@@ -147,7 +149,7 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
   const training = mode === "training";
   if (step === 1) {
     if (draft.name.length > 256) return "Shorten the name to 256 characters.";
-    if (source === "onnx" && !training && !onnx.model && draft.inference.storedModel && onnx.fillBindingsViaApi) return;
+    if (source === "onnx" && !training && !onnx.model && draft.inference.storedModel && (onnx.fillBindingsViaApi || draft.inference.graphFile)) return;
     return source === "language" ? validateModel(language) : validateOnnxModel(onnx, mode, limits.onnx);
   }
   if (source === "language") return validateLanguage(language, mode, limits.language);

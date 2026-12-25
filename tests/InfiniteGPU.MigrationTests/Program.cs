@@ -17,6 +17,7 @@ if (args.Length != 0) throw new ArgumentException("Expected no arguments or --sc
 await PreserveAsync(false, ct);
 await PreserveAsync(true, ct);
 await PreserveTemplatesAsync(ct);
+await PreservePersonalAsync(ct);
 await ConflictScenarios.RunAsync(script, ct);
 Console.WriteLine("All migration scenarios passed. Only disposable SQL Server LocalDB catalogues were used.");
 
@@ -50,6 +51,37 @@ async Task PreserveAsync(bool august, CancellationToken cancellation)
         "password verified, API key and balances preserved, indexes and repeat runs checked.");
 }
 
+async Task PreservePersonalAsync(CancellationToken cancellation)
+{
+    await using var db = new LocalCatalog();
+    await db.CreateAsync(cancellation);
+    await MigrateAsync(db, August, cancellation);
+    var seed = new Seed();
+    await seed.LoadAsync(db, true, cancellation);
+    await MigrateAsync(db, Personal, cancellation);
+    await CheckHistoryAsync(db, 12, 17, cancellation);
+    var before = await DataSnapshot.ReadAsync(db, cancellation);
+    await ApplyScriptAsync(db, script, cancellation);
+    var after = await DataSnapshot.ReadAsync(db, cancellation);
+    before.Validate(after);
+    Require(after.Tables == before.Tables && after.Rows == before.Rows &&
+        after.Cells == before.Cells + before.RowCount("ExecutionPlans"));
+    await Checks.ReleaseAsync(db, cancellation);
+    await using var connection = await db.ConnectAsync(cancellation);
+    await using var command = connection.CreateCommand();
+    command.CommandText = """
+        UPDATE TOP (1) dbo.ExecutionPlans
+        SET MediaDecoderJson = N'{"data":"' + REPLICATE(CAST(N'λ' AS nvarchar(max)), 5000) + N'"}';
+        """;
+    Require(await command.ExecuteNonQueryAsync(cancellation) == 1);
+    var active = await DataSnapshot.ReadAsync(db, cancellation);
+    await ApplyScriptAsync(db, script, cancellation);
+    await MigrateAsync(db, Release, cancellation);
+    active.Validate(await DataSnapshot.ReadAsync(db, cancellation), exact: true);
+    await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);
+    Console.WriteLine($"OK {Personal} -> {Release}. Existing plans and active decoder preserved on replay.");
+}
+
 async Task PreserveTemplatesAsync(CancellationToken cancellation)
 {
     await using var db = new LocalCatalog();
@@ -64,8 +96,8 @@ async Task PreserveTemplatesAsync(CancellationToken cancellation)
     await ApplyScriptAsync(db, script, cancellation);
     var after = await DataSnapshot.ReadAsync(db, cancellation);
     before.Validate(after);
-    var targetFlags = before.RowCount("Tasks") + before.RowCount("Devices");
-    Require(after.Tables == before.Tables + 4 && after.Cells == before.Cells + targetFlags && after.Rows == before.Rows);
+    var addedCells = before.RowCount("Tasks") + before.RowCount("Devices") + before.RowCount("ExecutionPlans");
+    Require(after.Tables == before.Tables + 4 && after.Cells == before.Cells + addedCells && after.Rows == before.Rows);
     await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);
     await seed.CheckCredentialsAsync(db, cancellation);
     await Checks.ReleaseAsync(db, cancellation);

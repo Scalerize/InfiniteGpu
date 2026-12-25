@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 
-public sealed class TaskArtifactStorage : IDisposable
+public sealed partial class TaskArtifactStorage : IDisposable
 {
     private readonly BlobContainerClient _container;
     private readonly SemaphoreSlim _setup = new(1, 1);
@@ -97,11 +97,7 @@ public sealed class TaskArtifactStorage : IDisposable
         if (file is { } download)
         {
             string name = new(download.InputName.Take(72).Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray());
-            string extension = download.FileExtension.ToLowerInvariant() switch
-            {
-                "exe" or "cmd" or "bat" or "msi" or "ps1" or "vbs" or "js" or "html" or "hta" or "lnk" or "scr" => "bin",
-                var safe => safe
-            };
+            string extension = ArtifactReference.DownloadExtension(download.FileExtension);
             sas.ContentType = "application/octet-stream";
             sas.ContentDisposition = $"attachment; filename=\"tensor-{name}.{extension}\"";
             sas.CacheControl = "private, no-store";

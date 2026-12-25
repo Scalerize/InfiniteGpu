@@ -43,6 +43,7 @@ internal sealed class StageProbe(IDecoderStage inner, PipelineProbe probe) : IDe
 {
     private int _running;
     internal Func<DecoderRequest, CancellationToken, Task>? Before { get; set; }
+    internal bool DisableGradients { get; set; }
     public StageDefinition Definition => inner.Definition;
 
     public async ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken cancellationToken)
@@ -53,6 +54,18 @@ internal sealed class StageProbe(IDecoderStage inner, PipelineProbe probe) : IDe
         try
         {
             if (Before is { } hook) await hook(request, cancellationToken);
+            if (DisableGradients && request.Op is DecoderOp.Forward or DecoderOp.Backward or DecoderOp.Loss)
+            {
+                // This probe wraps the in-process stage, which is idle and executes
+                // synchronously. A thread-local no-grad scope must never cross await.
+                using var disabled = TorchSharp.torch.no_grad();
+                var call = inner.RunAsync(request, cancellationToken);
+                if (!call.IsCompleted) throw new InvalidOperationException("Expected a synchronous local stage.");
+                var reply = call.GetAwaiter().GetResult();
+                if (TorchSharp.torch.is_grad_enabled())
+                    throw new InvalidOperationException("Training leaked its gradient mode to the caller.");
+                return reply;
+            }
             return await inner.RunAsync(request, cancellationToken);
         }
         finally

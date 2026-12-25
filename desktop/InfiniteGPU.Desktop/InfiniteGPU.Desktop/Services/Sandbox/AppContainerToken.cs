@@ -36,7 +36,7 @@ internal static class AppContainerToken
                     throw new InvalidOperationException("The worker is not running inside a Windows AppContainer.");
                 Read(TokenCapabilities);
                 if (Marshal.ReadInt32(buffer) != 0)
-                    throw new InvalidOperationException("The ONNX worker must not have additional capabilities.");
+                    throw new InvalidOperationException("The worker must not have additional capabilities.");
                 Read(TokenAppContainerSid);
                 var sid = Marshal.ReadIntPtr(buffer);
                 if (sid == IntPtr.Zero || expected != null && !new SecurityIdentifier(sid).Equals(expected))

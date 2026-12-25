@@ -10,13 +10,57 @@ internal sealed record InspectModel(string Model, string? Revision = null, strin
 internal interface IModelCatalogReader
 {
     Task<PipelineBundle> ReadAsync(string model, string? revision, CancellationToken ct);
-    Task<bool> SupportsNativeAsync(PipelineBundle bundle, CancellationToken ct);
 }
 
 internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceEstimator resources,
     Microsoft.Extensions.Options.IOptions<PipelineLimits> options,
-    Microsoft.Extensions.Options.IOptions<Language.Domain.LanguageOptions> language)
+    Microsoft.Extensions.Options.IOptions<Language.Domain.LanguageOptions> language, IPipelineCapacityReader capacity,
+    RunContext scope, Language.Application.LanguageTaskHandler languages, IActivationLinkBudget links)
 {
+    internal async Task<PipelineSchedule> PlanAsync(string owner, Guid task, TemplateDefinition definition, ModelSignature signature,
+        BoundInputs inputs, Func<PipelineRuntimeLimits, decimal> estimateHourly, CancellationToken ct)
+    {
+        if (definition.Pipeline == "image-text-to-text" && signature.Pipeline == "text-generation")
+            definition = definition with { Pipeline = signature.Pipeline };
+        var bundle = await catalog.ReadAsync(signature.Model, signature.Revision, ct);
+        var selected = bundle.ForTask(signature.Pipeline ?? bundle.Tag, definition.MaxNewTokens);
+        var (policy, budget) = MediaPlanning.Prepare(definition, selected, inputs, options.Value);
+        decimal hourly = scope.Quote?.ConservativeHourly ?? estimateHourly(policy);
+        var offers = await capacity.ReadAsync(owner, scope.Personal, hourly, bundle.CacheKey, ct);
+        if (budget != null)
+        {
+            // A single resident stage avoids a media upload and an additional process launch.
+            PipelineSchedule? local = null;
+            if (definition.WorkerCount <= 1 && definition.Partitioning is not { Enabled: true, RequestedStageCount: > 1 })
+            {
+                try
+                {
+                    local = PipelineSchedule.Create(definition, inputs, selected, policy, offers);
+                    if (local.Stages is [{ StreamFromBytes: 0 }]) return local;
+                }
+                catch (AdmissionException error) when (error.Status is 422 or 503)
+                {
+                    // The text loop may fit across a cohort even if no device can hold its complete state.
+                }
+            }
+            var decoder = await languages.PlaceMediaAsync(task, owner, hourly, budget, ct);
+            if (decoder != null)
+            {
+                try
+                {
+                    var plan = PipelineSchedule.Create(definition, inputs, selected, policy, offers, decoder);
+                    if (MediaPlanning.FitsControl(decoder, inputs, plan.MaxWindows, links)) return plan;
+                }
+                catch (AdmissionException error) when (error.Status is 422 or 503)
+                {
+                    // An additional encoder cut can exceed a configured stage or activation budget.
+                }
+            }
+            if (local != null) return local;
+        }
+        return PipelineSchedule.Create(definition, inputs, selected, policy, offers);
+    }
+
     internal async Task<ModelSignature> InspectAsync(string owner, InspectModel request, CancellationToken ct)
     {
         if (request.Source == "onnx")
@@ -33,40 +77,61 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             return signature;
         }
         if (request.Source is not (null or "huggingface" or "language" or "pipeline") ||
-            !HubRevision.ValidName(request.Model) || request.Revision != null && !HubRevision.ValidCommit(request.Revision) ||
+            !HubLocation.Valid(request.Model) || request.Revision != null && !HubRevision.ValidCommit(request.Revision) ||
             request.Pipeline?.Length > 80) throw new ArgumentException("Use owner/model and an optional full commit.");
         var bundle = await catalog.ReadAsync(request.Model, request.Revision, ct);
         var task = (request.Pipeline ?? bundle.Tag) switch
         {
             "text-to-speech" => "text-to-audio",
+            "video-to-text" => "video-text-to-text",
+            "video-classification" when bundle.Supports("zero-shot-video-classification") && !bundle.Supports("video-classification") => "zero-shot-video-classification",
             "vqa" => "visual-question-answering",
             "ner" => "token-classification",
             "sentiment-analysis" => "text-classification",
-            "audio-classification" when bundle.Architecture == "clap" => "zero-shot-audio-classification",
+            "audio-classification" when bundle.Supports("zero-shot-audio-classification") && !bundle.Supports("audio-classification") => "zero-shot-audio-classification",
             "image-to-text" or "image-text-to-text" => "image-text-to-text",
             "translation" or "summarization" => "text2text-generation",
             var other => other
         };
-        bool distributed = task == "text-generation" && bundle.Architecture is "llama" or "qwen2" &&
-            request.Source != "pipeline" && await catalog.SupportsNativeAsync(bundle, ct);
-        if (!distributed && !PipelineCatalog.Supports(task, bundle.Architecture))
-            throw new NotSupportedException("The selected task and architecture have no compatible built-in adapter.");
+        if (request.Pipeline == null && !bundle.Supports(task) && bundle.Program is { Tasks.Length: > 0 } verified)
+            task = verified.Tasks[0];
+        bool distributed = task == "text-generation" && bundle.Decoder != null;
+        if (task == "automatic-speech-recognition" && bundle.Network?.Waveform?.MissingCtcVocabulary == true)
+            throw new NotSupportedException(Compute.Models.CtcVocabulary.Missing);
+        if (!bundle.Supports(task))
+            throw new NotSupportedException(Compute.Models.TensorProgram.WrongTask);
         ModelField text = new("text", "text");
         ModelField prompt = new("prompt", "text");
         ModelField image = new("image", "image", "png,jpg,jpeg,webp");
-        ModelField audio = new("audio", "audio", "wav");
+        ModelField audio = new("audio", "audio", "wav,flac");
+        ModelField video = new("video", "binary", "mp4,webm,mov,mkv,avi");
         ModelField labels = new("labels", "json");
         ModelField question = new("question", "text");
         ModelField json = new("result", "json");
         (ModelField[] inputs, ModelField output) mapping = task switch
         {
             "text-generation" => ([prompt], text),
+            "text-to-image" => ([prompt], new ModelField("image", "image", "png")),
+            "image-to-3d" => ([image], new ModelField("geometry", "binary", "ply")),
+            "image-to-image" => ([image, prompt], new ModelField("image", "image", "png")),
+            "text-to-video" => ([prompt], new ModelField("video", "binary", "mp4")),
+            "image-to-video" when bundle.Supports("text-to-video") =>
+                ([image, prompt with { Optional = true }], new ModelField("video", "binary", "mp4")),
+            "image-to-video" => ([image], new ModelField("video", "binary", "mp4")),
             "text2text-generation" => ([text], text),
+            "audio-text-to-text" => ([audio, prompt], text),
+            "automatic-speech-recognition" when bundle.Network?.Hybrid != null =>
+                ([audio, prompt with { Optional = true }], text),
+            "automatic-speech-recognition" when bundle.Network?.SpeechLanguages is { Length: > 1 } =>
+                ([audio, new ModelField("language", "text", Optional: true)], text),
             "automatic-speech-recognition" => ([audio], text),
-            "audio-classification" => ([audio], json),
+            "audio-classification" or "audio-feature-extraction" => ([audio], json),
+            "video-text-to-text" => ([video, prompt with { Optional = true }], text),
+            "video-classification" or "video-feature-extraction" => ([video], json),
+            "zero-shot-video-classification" => ([video, labels], json),
             "zero-shot-audio-classification" => ([audio, labels], json),
             "text-to-audio" => ([text], new ModelField("audio", "audio", "wav")),
-            "image-text-to-text" => ([image with { Optional = bundle.Architecture.StartsWith("qwen", StringComparison.Ordinal) },
+            "image-text-to-text" => ([image with { Optional = bundle.Network?.Hybrid == null && bundle.Supports("text-generation") },
                 prompt with { Optional = true }], text),
             "image-classification" or "image-feature-extraction" or "object-detection" => ([image], json),
             "image-segmentation" or "depth-estimation" => ([image], new ModelField("image", "image", "png")),
@@ -84,7 +149,20 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
                 ? field with { MaxBytes = language.Value.MaxPromptBytes }
                 : options.Value.Apply(task, field)).ToArray(), [mapping.output],
             bundle.Revision, task, bundle.Bytes, bundle.License, bundle.Architecture,
-            distributed ? "native" : PipelineBundle.Runtime, distributed);
+            distributed ? "native" : PipelineBundle.Runtime, distributed || bundle.Layout is { Blocks.Length: > 1 });
+    }
+
+    // The catalog marks an image optional only when the checkpoint can also run
+    // text generation. Keep the published fields and output contract for mixed lots.
+    internal static ModelSignature ForInputs(ModelSignature signature, BoundInputs inputs)
+    {
+        if (signature.Pipeline != "image-text-to-text" || inputs.Items.Length == 0 ||
+            signature.Inputs.Length != 2 || !signature.Inputs.Any(f => f is { Name: "image", Kind: "image", Optional: true }) ||
+            signature.Inputs.FirstOrDefault(f => f is { Name: "prompt", Kind: "text" }) is not { } prompt ||
+            inputs.Items.Any(row => row.Count != 1 || !row.TryGetValue("prompt", out var value) ||
+                value.ValueKind != System.Text.Json.JsonValueKind.String))
+            return signature;
+        return signature with { Pipeline = "text-generation", Inputs = [prompt with { Optional = false }] };
     }
 
     internal static void ValidateFields(ModelField[]? inputs, ModelField[]? outputs)

@@ -7,15 +7,24 @@ using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 
-internal sealed class DispatchWorker(
+internal sealed partial class DispatchWorker(
     IServiceScopeFactory scopes, DispatchWakeup wakeup, TimeProvider clock, IOptions<DispatchOptions> options,
-    IHubContext<TaskHub, ITaskHubClient> hub, ILogger<DispatchWorker> logger) : BackgroundService
+    IHubContext<TaskHub, ITaskHubClient> hub, IHostApplicationLifetime lifetime, ILogger<DispatchWorker> logger) : BackgroundService
 {
     private static readonly ActivitySource ActivitySource = new("InfiniteGPU.Dispatch");
     private readonly DispatchOptions _limits = options.Value;
 
+    [LoggerMessage(7111, LogLevel.Error, "Dispatch cycle ended with {ExceptionType}, durable leases will be recovered")]
+    private static partial void DispatchCycleFailed(ILogger logger, string exceptionType);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!lifetime.ApplicationStarted.IsCancellationRequested)
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = lifetime.ApplicationStarted.Register(() => ready.TrySetResult());
+            await ready.Task.WaitAsync(stoppingToken);
+        }
         var next = clock.GetUtcNow();
         var interval = TimeSpan.FromSeconds(_limits.SweepSeconds);
         while (!stoppingToken.IsCancellationRequested)
@@ -49,8 +58,7 @@ internal sealed class DispatchWorker(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                logger.LogError(new EventId(7111, "DispatchCycleFailed"),
-                    "Dispatch cycle ended with {ExceptionType}, durable leases will be recovered", ex.GetType().Name);
+                DispatchCycleFailed(logger, ex.GetType().Name);
                 next = clock.GetUtcNow() + interval;
                 await Task.Delay(interval, clock, stoppingToken);
             }

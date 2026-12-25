@@ -20,11 +20,14 @@ namespace InfiniteGPU.Backend.Features.Language.Application;
 public sealed class InsufficientFundsException : Exception;
 internal sealed class LanguageReplayConflict() : InvalidOperationException("Task ID belongs to another request.");
 
-public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, ModelCatalog catalog, DispatchWakeup wakeup,
+public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore store, ModelCatalog catalog, DispatchWakeup wakeup,
     TaskArtifactStorage storage, RecentRoutes routes,
     IOptions<LanguageOptions> options, ILogger<LanguageTaskHandler> logger)
 {
     private readonly LanguageOptions _limits = options.Value;
+
+    [LoggerMessage(4706, LogLevel.Information, "Created model task {TaskId} for {Stages} workers. Queued {Queued}, reserved bytes {Memory}")]
+    private static partial void ModelTaskCreated(ILogger logger, Guid taskId, int stages, bool queued, long memory);
 
     public async Task<LanguagePlanDto> PreviewAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
     {
@@ -73,8 +76,7 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
         {
             var job = await store.InsertAsync(owner, request, prepared, ct, submissionSha256);
             wakeup.Signal();
-            logger.LogInformation("Created model task {TaskId} for {Stages} workers. Queued {Queued}, reserved bytes {Memory}",
-                job.Id, prepared.Job.Layers.Length, prepared.Plan.Queued, job.RequiredRamBytes);
+            ModelTaskCreated(logger, job.Id, prepared.Job.Layers.Length, prepared.Plan.Queued, job.RequiredRamBytes);
             var result = TaskHub.BuildTaskDto(job);
             result.ModelUrl = job.OnnxModelBlobUri!;
             return (result, false);
@@ -109,6 +111,26 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
             throw new LanguageReplayConflict();
         return new TaskDto { Id = saved.Id, Name = saved.Name, ModelUrl = saved.Model!, Type = saved.Type,
             CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count, Personal = saved.Personal };
+    }
+
+    private async Task<WorkerOffer[]> OffersAsync(HubRevision model, string owner, decimal? hourly, CancellationToken ct)
+    {
+        var prefix = LanguageStageDto.CachePrefix(model.Repository, model.Commit);
+        var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct, hourly);
+        return profiles.Select(p => p.ToOffer(prefix, model.Config.NumHiddenLayers))
+            .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
+    }
+
+    private PlacementOptions Routing(int tokens, int sequences) =>
+        new(_limits.MaxWorkers, tokens, _limits.BandwidthWeight, _limits.LatencyWeight,
+            routes.Any ? routes.Find : null, sequences, _limits.PlacementSearchSteps);
+
+    internal async Task<MediaDecoder?> PlaceMediaAsync(Guid task, string owner, decimal hourly, MediaBudget budget,
+        CancellationToken ct)
+    {
+        var offers = await OffersAsync(budget.Model, owner, hourly, ct);
+        var routing = Routing(budget.PromptTokens, budget.DecoderSequences);
+        return MediaDecoder.Place(task, budget, _limits, offers, routing, routes.Any ? routes.Direct : null, ct);
     }
 
     private async Task<PreparedJob> PrepareAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
@@ -162,13 +184,8 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
         var model = await catalog.ResolveAsync(request.Model, request.Revision, ct);
         var config = model.Config;
         var shape = config.Shape;
-        bool nativeBfloat16 = (config.Dtype ?? config.TorchDtype) == "bfloat16";
-        if (!nativeBfloat16 && request.Precision == "bfloat16")
-            throw new ArgumentException("BF16 execution requires BF16 source weights.");
-        long baseBytes = checked((shape.BlockElements * shape.Layers +
-            shape.EmbeddingElements * (shape.Tied ? 1 : 2) + shape.Width) * config.SourceWeightBytes);
-        int weightBytes = request.Precision == "bfloat16" ||
-            request.Precision == "auto" && nativeBfloat16 && baseBytes >= _limits.PreferNativeBfloat16MiB * 1048576L ? 2 : 4;
+        bool nativeBfloat16 = DecoderWorkload.NativeBfloat16(config);
+        int weightBytes = DecoderWorkload.Precision(config, request.Precision, _limits);
         int rank = training ? request.AdapterRank : 0;
         if (request.ResumeFromTaskId is { } previous)
         {
@@ -190,81 +207,38 @@ public sealed class LanguageTaskHandler(AppDbContext db, LanguageStore store, Mo
         // its true context limit after tokenization, even when the request omitted a token cap.
         if (context > shape.Context || request.WorkerCount > shape.Layers)
             throw new ArgumentException("The model cannot support that context or layer count.");
-        int chunk = Math.Min(Math.Min(context, _limits.ChunkTokens), (_limits.FrameBytes - 2048) / sizeof(float) / shape.Width);
-        if (chunk <= 0) throw new ArgumentException("One activation exceeds the configured frame limit.");
         int concurrency = training ? Math.Min(request.SequencesPerStep, _limits.TrainingConcurrency)
             : Math.Min(sequenceCount, _limits.InferenceConcurrency);
-        var work = new Workload(context, chunk, ConcurrentSequences: concurrency, AdapterRank: rank, WeightBytes: weightBytes,
-            ReturnToEmbedding: shape.Tied, Frames: training ? request.Epochs : request.MaxNewTokens,
-            SourceWeightBytes: config.SourceWeightBytes, InferenceOnly: !training && rank > 0,
-            LeaderScratchBytes: TrainingText.ScratchBytes(request.DatasetBytes));
-        var prefix = LanguageStageDto.CachePrefix(model.Repository, model.Commit);
-        var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct);
-        var offers = profiles.Select(p => ToOffer(p, prefix, shape.Layers))
-            .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToList();
-        var online = offers.Count;
+        var work = DecoderWorkload.Create(model, _limits, context, concurrency, weightBytes,
+            training ? request.Epochs : request.MaxNewTokens, rank, training, TrainingText.ScratchBytes(request.DatasetBytes));
+        var offers = await OffersAsync(model, owner, null, ct);
+        int online = offers.Length;
         // Tokenization remains on the leader. This approximation affects ordering only, never admission or billing.
         var sourceBytes = request.DatasetBytes > 0 ? request.DatasetBytes : inputBytes;
         var inputTokens = (int)Math.Clamp((sourceBytes + 2L) / 3, 1, training ? int.MaxValue : context);
-        var routing = new PlacementOptions(_limits.MaxWorkers, inputTokens, _limits.BandwidthWeight, _limits.LatencyWeight,
-            routes.Any ? routes.Find : null, sequenceCount);
-        PipelinePlacement? placement = null;
-        if (online > 0 && request.WorkerCount <= online)
-        {
-            while (true)
-            {
-                try { placement = PipelinePlanner.Plan(shape, work, offers, request.WorkerCount, routing); break; }
-                catch (InvalidOperationException)
-                {
-                    if (work.ConcurrentSequences == 1)
-                    {
-                        if (!nativeBfloat16 || work.WeightBytes == 2 || request.Precision != "auto" ||
-                            request.ResumeFromTaskId.HasValue) break;
-                        work = work with { WeightBytes = 2, ConcurrentSequences = concurrency };
-                        continue;
-                    }
-                    // Smaller pipelines keep identical SGD batch semantics and use less activation memory.
-                    work = work with { ConcurrentSequences = work.ConcurrentSequences - 1 };
-                }
-            }
-        }
-        var queued = placement == null;
-        if (queued)
-        {
-            work = work with { ConcurrentSequences = 1 };
-            int target = request.WorkerCount > 0 ? request.WorkerCount : Math.Min(_limits.MaxWorkers, shape.Layers);
-            long capacity = _limits.FallbackWorkerMiB * 1048576L;
-            var fallback = Enumerable.Range(0, target).Select(i =>
-                new WorkerOffer($"queued-{i}", capacity, 8e9, 6.25e6, 0.05, false)).ToArray();
-            placement = PipelinePlanner.Plan(shape, work, fallback, request.WorkerCount, routing with { ObservedLink = null });
-        }
-        var parts = placement!.Stages.ToArray();
-        var stages = parts.Select((p, index) => new LanguageStageDto(model.Repository, model.Commit, index,
-            parts.Length, p.Layers.Start, p.Layers.Count, shape.Layers, p.PeakBytes,
-            PipelinePlanner.DiskBytes(shape, work, p.Layers), rank)).ToArray();
+        var routing = Routing(inputTokens, sequenceCount);
+        bool allowBfloat16 = nativeBfloat16 && request.Precision == "auto" && request.ResumeFromTaskId == null;
+        var fit = DecoderPlacement.Fit(model, work, offers, request.WorkerCount, routing, allowBfloat16,
+            _limits, routes.Any ? routes.Direct : null, ct);
+        bool queued = fit.Placement == null;
+        // Keep the accepted request separate from the current cut. A worker can leave or
+        // change its budget between this preview and the atomic grant of the entire cohort.
+        var deferred = new DeferredPlacement(inputTokens, allowBfloat16, request.WorkerCount, queued,
+            !queued && fit.Workload != work ? work : null);
+        if (!queued) work = fit.Workload;
+        var parts = fit.Placement?.Stages.ToArray() ??
+            PipelinePlanner.WaitingStages(shape, work, offers, Math.Max(1, request.WorkerCount), _limits.MaxWorkers);
+        var stages = LanguageStages.Describe(model, work, parts, offers);
         var plan = new LanguagePlanDto(model.Repository, model.Commit, queued, online, context,
-            stages.Sum(s => s.DiskBytes) - work.LeaderScratchBytes, stages, request.SequencesPerStep,
-            work.ConcurrentSequences, chunk, work.LeaderScratchBytes, sequenceCount,
+            parts.Sum(p => PipelinePlanner.StoredBytes(shape, work, p.Layers)), stages, request.SequencesPerStep,
+            work.ConcurrentSequences, work.ChunkTokens,
+            checked(work.LeaderScratchBytes + PipelinePlanner.AttentionFileBytes(shape, work, new(0, shape.Layers))), sequenceCount,
             work.WeightBytes == 2 ? "bfloat16" : "float32");
         var job = new ClusterJob(request.TaskId, model, work, parts.Select(p => p.Layers).ToArray(),
             training ? 0 : request.MaxNewTokens, training ? request.Epochs : 0, training ? request.LearningRate : 0,
             training ? request.MaxTrainingSteps ?? _limits.MaxTrainingSteps : _limits.MaxTrainingSteps,
             _limits.FrameBytes, request.ResumeFromTaskId.HasValue,
             request.SequencesPerStep, request.JsonLines, request.DatasetBytes, sequenceCount);
-        return new(plan, job, parts.Select(p => Guid.TryParse(p.Worker, out var guid) ? guid : (Guid?)null).ToArray());
-    }
-
-    private static WorkerOffer ToOffer(WorkerProfile worker, string prefix, int layers)
-    {
-        LayerRange? cached = null;
-        if (worker.Cached is { } key && key.StartsWith(prefix, StringComparison.Ordinal) &&
-            key[prefix.Length..].Split('-') is [var first, var size] && int.TryParse(first, out var start) &&
-            int.TryParse(size, out var count) && start >= 0 && count > 0 && count <= layers && start <= layers - count)
-            cached = new LayerRange(start, count);
-        return new WorkerOffer(worker.Id.ToString("N"), Math.Min(worker.MemoryLimit, (long)(worker.Ram * 0.8m)),
-            Math.Clamp(worker.MemoryBandwidth ?? 8, 0.1, 10000) * 1e9,
-            Math.Clamp(worker.Link ?? 20, 0.01, 100000) * 125000,
-            Math.Clamp(worker.Latency ?? 50, 0, 10000) / 1000, false, cached,
-            Math.Min(worker.CacheLimit, (long)(worker.Disk * 0.8m)));
+        return new(plan, job, WorkerProfile.Preferred(parts), deferred);
     }
 }

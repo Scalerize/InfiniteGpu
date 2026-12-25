@@ -11,8 +11,9 @@ internal static partial class MigrationChain
     internal const string Templates = "20261222094434_UsefulWorkAndRequestTemplates";
     internal const string Newsletter = "20261222133602_NewsletterRegistrations";
     internal const string Acquisition = "20261223093557_AcquisitionAttribution";
-    internal const string Release = "20261223155537_PersonalExecution";
-    internal const int ReleaseCount = 17;
+    internal const string Personal = "20261223155537_PersonalExecution";
+    internal const string Release = "20261224220354_CooperativeMediaDecoder";
+    internal const int ReleaseCount = 18;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -22,14 +23,18 @@ internal static partial class MigrationChain
         var assembly = offline.GetService<IMigrationsAssembly>();
         var ids = assembly.Migrations.Keys.ToArray();
         Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
-            ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition && ids[16] == Release);
+            ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition &&
+            ids[16] == Personal && ids[17] == Release);
         var changes = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
-        var upgrade = changes[^5];
-        var templates = changes[^4];
-        var newsletter = changes[^3];
-        var acquisition = changes[^2];
-        var personal = changes[^1];
+        var upgrade = changes[^6];
+        var templates = changes[^5];
+        var newsletter = changes[^4];
+        var acquisition = changes[^3];
+        var personal = changes[^2];
+        Require(changes[^1].UpOperations is [
+            AddColumnOperation { Table: "ExecutionPlans", Name: "MediaDecoderJson", ColumnType: "nvarchar(max)",
+                IsNullable: true, DefaultValue: null, DefaultValueSql: null, ComputedColumnSql: null }]);
         Require(personal.UpOperations is [
             AddColumnOperation { Table: "Devices", Name: "PersonalOnly", DefaultValue: false, IsNullable: false },
             AddColumnOperation { Table: "Tasks", Name: "Personal", DefaultValue: false, IsNullable: false },
@@ -72,7 +77,8 @@ internal static partial class MigrationChain
         var script = migrator.GenerateScript(Deployed, Release, MigrationsSqlGenerationOptions.Idempotent);
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
-        foreach (var (from, to) in new[] { (Release, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
+        foreach (var (from, to) in new[]
+            { (Release, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
         {
             try
             {

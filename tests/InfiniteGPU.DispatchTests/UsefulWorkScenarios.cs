@@ -161,6 +161,23 @@ internal sealed partial class DispatchScenarios
         static Line Charge(FrozenPrice quote, Meter meter) =>
             UsefulWork.Settle(quote, [new Contribution(Guid.NewGuid(), meter)])[0];
 
+        foreach (var phase in new[] { "inference", "training", "training-aggregate", "pipeline-stage", "language" })
+        {
+            foreach (long ticks in new long[] { 1, 9, 10, 10_800_000, 10_800_001, 6_047_999_999_999 })
+            {
+                double seconds = TimeSpan.FromTicks(ticks).TotalSeconds;
+                var meter = Meter.Capture(new ExecutionMetricsDto
+                {
+                    ComputeSeconds = seconds, DurationSeconds = seconds, WorkingBytes = GiB
+                }, "cpu", capacity, 0, phase == "language", phase, 1);
+                Require(meter.ActiveSeconds == ticks / (decimal)TimeSpan.TicksPerSecond);
+            }
+        }
+        Require(Meter.Capture(new ExecutionMetricsDto
+        {
+            DurationSeconds = 1.08, ComputeSeconds = double.BitIncrement(1.08), WorkingBytes = GiB
+        }, "cpu", capacity, 0, false, "training", 1).ActiveSeconds == 0);
+
         var falseSharing = Capture("cpu", GiB, 3 * GiB, true);
         Require(falseSharing is { Shared: false, VideoBytes: 0, Input: 0, Output: 0 });
         Require(Charge(card.Compute(1, capacity, 0, false, false), falseSharing)

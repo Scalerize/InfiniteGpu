@@ -2,14 +2,27 @@ using System.Text;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Compute.Speech;
 using Microsoft.Extensions.Options;
+using InfiniteGPU.Backend.Features.Templates.Domain;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
 internal sealed record InputSlot(string Field, string Extension, int? Version = null);
 internal sealed record UploadSlot(string Field, string Extension, bool Model = false);
 internal sealed record UploadRequest(UploadSlot[] Files);
-internal sealed record BoundInputs(Dictionary<string, JsonElement>[] Items, long MaxBinaryBytes);
+internal sealed record BoundInputs(Dictionary<string, JsonElement>[] Items, long MaxBinaryBytes, int SourcePixels = 0)
+{
+    public SourceResolution[] Resolutions { get; init; } = [];
+    public WaveHeader[] Waves { get; init; } = [];
+    public int CompressedAudioFrames { get; init; }
+}
+
+internal readonly record struct InputMeasurement(long Bytes, SourceResolution Resolution = default, WaveHeader Wave = default,
+    bool InvalidAudio = false)
+{
+    internal int Pixels => Resolution.Pixels;
+}
 
 internal sealed record Source(Guid Group, string Artifact);
 internal sealed record FileRow(Guid Id, string Field, string Artifact);
@@ -25,7 +38,7 @@ internal interface IModelUploads
 {
     Task<Source?> FindModelAsync(Guid key, Guid id, CancellationToken ct);
     IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids);
-    Task<long> SizeAsync(ArtifactAddress address, string owner, CancellationToken ct);
+    Task<InputMeasurement> MeasureAsync(ArtifactAddress address, string owner, int headerBytes, CancellationToken ct);
     Task<UploadTicket> StageAsync(string owner, Guid key, ArtifactAddress address, int version, CancellationToken ct);
     Task SaveAsync(CancellationToken ct);
 }
@@ -231,22 +244,48 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                 throw new AdmissionException(422, "Upload assigned to another field.");
             positions[n] = position;
         }
-        var lengths = new long[files.Count];
+        var measurements = new InputMeasurement[files.Count];
+        var headerBytes = definition.Source == "pipeline" ? pipelines.Value.MediaProbeKiB << 10 : 0;
         await Parallel.ForEachAsync(Enumerable.Range(0, files.Count),
             new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 }, async (index, token) =>
             {
                 var file = files[index];
-                var bytes = await storage.SizeAsync(file.Address, owner, token);
-                if (bytes > file.Limit) throw new AdmissionException(413, "File size exceeds the input limit.");
-                lengths[index] = bytes;
+                var info = await storage.MeasureAsync(file.Address, owner, headerBytes, token);
+                if (info.Bytes > file.Limit) throw new AdmissionException(413, "File size exceeds the input limit.");
+                if (info.InvalidAudio)
+                    throw new AdmissionException(422, "Invalid audio file. Supply a complete WAV or FLAC recording matching the upload format.");
+                if (info.Pixels > pipelines.Value.MaxImagePixels)
+                    throw new AdmissionException(422, "The image or video frame exceeds the configured pixel limit.");
+                measurements[index] = info;
             });
+        int pixels = 0;
+        var resolutions = new HashSet<SourceResolution>();
+        // Preserve the input order, including repeated uploads, for per-item decoder windows.
+        var waves = new List<WaveHeader>();
+        int compressedFrames = 0;
         var totals = new long[items.Length];
         for (int n = 0; n < binaries.Count; ++n)
         {
             var slot = binaries[n];
-            totals[slot.Index] += lengths[positions[n]];
+            var info = measurements[positions[n]];
+            totals[slot.Index] = checked(totals[slot.Index] + info.Bytes);
+            if (slot.Field.Name == "audio")
+            {
+                waves.Add(info.Wave);
+                if (files[positions[n]].Address.FileExtension.Equals("flac", StringComparison.OrdinalIgnoreCase))
+                    compressedFrames = Math.Max(compressedFrames, info.Wave.Frames > 0 ? info.Wave.Frames : Array.MaxLength);
+            }
+            if (headerBytes > 0 && slot.Field.Name is "image" or "video")
+            {
+                pixels = Math.Max(pixels, info.Pixels == 0 ? pipelines.Value.MaxImagePixels : info.Pixels);
+                resolutions.Add(info.Resolution);
+            }
             items[slot.Index][slot.Field.Name] = files[positions[n]].Value;
         }
-        return new BoundInputs(items, totals.Max());
+        return new BoundInputs(items, totals.Max(), pixels)
+        {
+            Resolutions = resolutions.Contains(default) ? [] : [.. resolutions],
+            Waves = [.. waves], CompressedAudioFrames = compressedFrames
+        };
     }
 }

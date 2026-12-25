@@ -18,7 +18,8 @@ internal sealed record LeaseSnapshot(
     DateTime Expiry, string? ProviderType, long Ram, bool Gpu, bool Npu, int ShardCount, int ShardIndex,
     Guid? StageId, string Spec, string Parameters, SubtaskStatus Status, byte[] Version, int Attempts,
     string? PreviousResult, bool Cooperative, Guid? GroupId, bool RequiresGpu, bool RequiresNpu, WorkerLease Lease,
-    bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes)
+    bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes,
+    bool Pipeline = false, bool Intermediate = false)
 {
     public bool Active(DateTime now) => Released is null && Expiry > now &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;
@@ -69,6 +70,12 @@ internal static class CompletionPolicy
                         return false;
                     expected = size;
                 }
+                if (output.TryGetProperty("bytes", out var artifactSize) && artifactSize.ValueKind != JsonValueKind.Null)
+                {
+                    if (artifactSize.ValueKind != JsonValueKind.Number || !artifactSize.TryGetInt64(out long n) || n < 1 ||
+                        expected.HasValue && expected.Value != n) return false;
+                    expected = n;
+                }
                 (artifacts ??= []).Add(new ProviderArtifact(address, expected));
             }
             files = artifacts?.ToArray() ?? [];
@@ -117,7 +124,12 @@ internal static class CompletionPolicy
             };
             if (device is null) return null;
             using var result = JsonDocument.Parse(json);
-            if (!ValidOutputs(work, subtaskId, mode, result.RootElement.GetProperty("outputs"))) return null;
+            var outputs = result.RootElement.GetProperty("outputs");
+            if (work.Cooperative && work.Intermediate && work.ShardIndex == 0)
+            {
+                if (!ValidCodes(work, subtaskId, spec.RootElement, outputs)) return null;
+            }
+            else if (!ValidOutputs(work, subtaskId, mode, outputs)) return null;
             if (work.Metered)
             {
                 decimal effort = 1;
@@ -125,6 +137,11 @@ internal static class CompletionPolicy
                 {
                     if (device != "cpu" || !ValidPipeline(work, metrics, result.RootElement.GetProperty("outputs")))
                         return null;
+                    if (work.StageId.HasValue)
+                    {
+                        mode = "pipeline-stage";
+                        effort = Math.Max(1L, work.StageSize);
+                    }
                 }
                 else if (work.Cooperative)
                 {
@@ -132,6 +149,12 @@ internal static class CompletionPolicy
                         !stage.TryGetProperty("layerCount", out var count) || !count.TryGetInt32(out var layers) || layers < 1)
                         return null;
                     effort = layers;
+                    if (work.StageId.HasValue)
+                    {
+                        if (!spec.RootElement.TryGetProperty("mediaEffort", out var value) ||
+                            !value.TryGetInt64(out long bytes) || bytes <= 0) return null;
+                        effort = bytes;
+                    }
                 }
                 else if (work.StageId.HasValue) effort = Math.Max(1, work.StageSize);
                 else if (mode == "training" && (work.GroupId.HasValue ||
@@ -238,12 +261,42 @@ internal static class CompletionPolicy
     private static bool ValidPipeline(LeaseSnapshot work, ExecutionMetricsDto metrics, JsonElement outputs)
     {
         var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, Json);
-        if (parameters is null || outputs.GetArrayLength() != parameters.Pipeline.Outputs.Length) return false;
+        if (parameters is null) return false;
+        int total = outputs.GetArrayLength();
+        if (total != parameters.Pipeline.Outputs.Length && parameters.Partition is not { Index: 0, MaxWindows: > 1 })
+            return false;
+        if (parameters.Partition is { } partition)
+        {
+            if (!work.Pipeline || work.StageId == null || work.GroupId == null ||
+                (uint)partition.Index >= (uint)partition.Stages.Length) return false;
+            bool next = partition.Index + 1 < partition.Stages.Length;
+            bool passage = parameters.Passage != null;
+            if (next || passage)
+            {
+                var policy = parameters.Pipeline.Limits ?? new PipelineRuntimeLimits();
+                long remaining = (long)(next ? policy.MaxActivationMiB : policy.MaxOutputMiB) << 20;
+                int maximum = next && partition.Index == 0 && partition.Stages.Length >= 3 && !passage
+                    ? Math.Min(partition.MaxWindows, policy.MaxParallelWindows) : 1;
+                if (total < 1 || total > maximum || metrics.InputUnits != 0 || metrics.OutputUnits != 0) return false;
+                for (int i = 0; i < total; i++)
+                {
+                    var boundary = outputs[i];
+                    if (Field(boundary, "tensorName") != (next ? PipelinePartition.OutputName(i, total) : "audio") ||
+                        Field(boundary, "payloadType") != "Binary" || Field(boundary, "fileUrl") == null ||
+                        Field(boundary, "format") != (next ? "igpa" : "wav") ||
+                        Field(boundary, "sha256") is not { Length: 64 } hash || !hash.All(char.IsAsciiHexDigit) ||
+                        !boundary.TryGetProperty("bytes", out var size) || size.ValueKind != JsonValueKind.Number ||
+                        !size.TryGetInt64(out long bytes) || bytes <= 0 || bytes > remaining) return false;
+                    remaining -= bytes;
+                }
+                return true;
+            }
+        }
         foreach (var target in parameters.Pipeline.Outputs)
         {
             var output = outputs.EnumerateArray().FirstOrDefault(v => Field(v, "tensorName") == target.Name);
             if (output.ValueKind != JsonValueKind.Object) return false;
-            if (target.Kind is "audio" or "image")
+            if (target.Kind is "audio" or "image" or "binary")
             {
                 if (Field(output, "format") != target.Format || Field(output, "fileUrl") == null ||
                     Field(output, "payloadType") != "Binary") return false;
@@ -260,8 +313,30 @@ internal static class CompletionPolicy
         }
         if (Templates.Application.ModelRuns.UsesTokenPricing(parameters.Pipeline.Pipeline))
         {
-            if (metrics.InputUnits < 1 || metrics.InputUnits > Templates.Application.ModelRuns.PromptLimit(parameters.Inputs) ||
+            if (metrics.InputUnits < 1 || metrics.InputUnits >
+                Templates.Application.ModelRuns.PromptLimit(parameters.Inputs, parameters.Pipeline.Limits) ||
                 metrics.OutputUnits < 1 || metrics.OutputUnits > parameters.Pipeline.MaxNewTokens) return false;
+        }
+        return true;
+    }
+
+    private static bool ValidCodes(LeaseSnapshot work, Guid id, JsonElement spec, JsonElement outputs)
+    {
+        if (work.Type != TaskType.Inference || outputs.ValueKind != JsonValueKind.Array ||
+            !spec.TryGetProperty("codebookFiles", out var n) || n.ValueKind != JsonValueKind.Number ||
+            !n.TryGetInt32(out int count) || count < 1 || outputs.GetArrayLength() - 1 != count ||
+            Field(outputs[0], "tensorName") != "stage" ||
+            !ValidLanguageOutput(work, id, outputs[0], "stage", Field(outputs[0], "fileUrl"))) return false;
+        for (int i = 0; i < count; ++i)
+        {
+            var value = outputs[i + 1];
+            string name = PipelinePartition.OutputName(i, count);
+            if (Field(value, "tensorName") != name || Field(value, "payloadType") != "Binary" ||
+                Field(value, "format") != "igpa" || Field(value, "sha256") is not { Length: 64 } hash ||
+                !hash.All(char.IsAsciiHexDigit) || !value.TryGetProperty("bytes", out var size) ||
+                size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out long bytes) || bytes <= 0 ||
+                !ArtifactReference.IsFor(Field(value, "fileUrl"), work.TaskId, id, TaskUploadFileType.Output, name, "igpa"))
+                return false;
         }
         return true;
     }

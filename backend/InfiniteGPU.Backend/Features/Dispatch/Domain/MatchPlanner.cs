@@ -121,8 +121,10 @@ internal static class MatchPlanner
         }
     }
 
-    private static (bool, int, int, double, double, double, long, Guid) Rank(Candidate pair, Reservation reserved)
-        => (pair.BatchGroupId is not { } batch || !reserved.Batches.Contains(batch),
+    // Parallel windows should keep spreading after every PC has one. A one-stage pipeline
+    // has no execution plan, so its independent rows use the task itself as the batch.
+    private static (int, int, int, double, double, double, long, Guid) Rank(Candidate pair, Reservation reserved)
+        => (-reserved.Load(pair),
             pair.CachePreference, -(pair.Active + reserved.Count), SpeedScore(pair), pair.Mbps,
             -pair.Latency, pair.AvailableRam - reserved.Ram, pair.DeviceId);
 
@@ -144,7 +146,11 @@ internal static class MatchPlanner
         public long Ram { get; private set; }
         private long Video { get; set; }
         private long Disk { get; set; }
-        public HashSet<Guid> Batches { get; } = [];
+        private readonly Dictionary<Guid, int> _batches = [];
+
+        private static Guid? Batch(Candidate job) => job.BatchGroupId ?? (job.ShardCount > 1 ? job.TaskId : null);
+
+        public int Load(Candidate job) => Batch(job) is { } batch ? _batches.GetValueOrDefault(batch) : 0;
 
         public bool Fits(Candidate job) =>
             Count < job.Slots && !(job.Cooperative && _languageBusy) &&
@@ -159,7 +165,7 @@ internal static class MatchPlanner
             Ram += (long)decimal.Ceiling(job.Ram / job.Safety);
             Video += (long)decimal.Ceiling(job.Video / job.Safety);
             Disk += (long)decimal.Ceiling(job.Disk / job.Safety);
-            if (job.BatchGroupId is { } batch) Batches.Add(batch);
+            if (Batch(job) is { } batch) _batches[batch] = _batches.GetValueOrDefault(batch) + 1;
         }
     }
 }

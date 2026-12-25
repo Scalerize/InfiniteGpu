@@ -32,7 +32,10 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     private bool _gpu;
     private bool _tightGpu;
     private bool _longContext;
+    private bool _paged;
+    private bool _phases;
     private bool _resume;
+    private int _cacheMiB = 2048;
 
     private static void Check(bool value, string name)
     {
@@ -54,13 +57,23 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     }
 
     public async Task RunAsync(string owner, string[] users, bool datasetOnly, bool badDigest, bool batch,
-        string? python, string secret, bool chat, bool gpu, bool tightGpu)
+        string? python, string secret, bool chat, bool gpu, bool tightGpu, bool late, bool paged, bool phases)
     {
         _owner = owner;
         _gpu = gpu;
         _tightGpu = tightGpu;
         _longContext = python != null && chat;
-        _resume = python == null && !datasetOnly && !badDigest && !batch;
+        _paged = paged;
+        _phases = phases;
+        if (late) _cacheMiB = 192;
+        if (phases)
+        {
+            users = users[..2];
+            _cacheMiB = 126;
+        }
+        _resume = python == null && !datasetOnly && !badDigest && !batch && !late && !phases;
+        LanguageTaskRequest? waiting = null;
+        LanguagePlanDto? queuedPlan = null;
         var anonymous = await _http.PostAsJsonAsync("/api/tasks/language/lease", new LanguageTicketRequest(Guid.NewGuid(), Guid.NewGuid()), ct);
         Check(anonymous.StatusCode == HttpStatusCode.Unauthorized, "private tickets");
         foreach (var user in users.Prepend(owner))
@@ -75,12 +88,29 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             });
             hub.On<TaskDto>("TaskCompleted", task => { if (user == owner) _closed[task.Id] = 1; });
             await hub.StartAsync(ct);
-            if (user == owner) continue;
+            if (user == owner)
+            {
+                if (late)
+                {
+                    // A single late arrival can now process several weight groups
+                    // in succession. Explicitly require the two independent owners.
+                    waiting = Job(2, TaskType.Inference,
+                        "\"Water freezes at zero degrees\"\n\"The capital of France is\"") with
+                        { Precision = "float32", JsonLines = true };
+                    queuedPlan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", waiting);
+                    Check(queuedPlan.Queued && queuedPlan.WorkersOnline == 0 && queuedPlan.Stages.Count == 2 &&
+                        queuedPlan.Stages.Sum(p => p.LayerCount) == 30, "no fake device before connection");
+                    var pending = await ApiAsync<TaskDto>("/api/tasks/language", waiting);
+                    Check(pending.Id == waiting.TaskId && pending.SubtasksCount == 2, "pending cohort");
+                    Console.WriteLine("Queued with no workers, awaiting both participants.");
+                }
+                continue;
+            }
             var hardware = new HardwareCapabilitiesDto
             {
-                ProtocolVersion = 2, SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
+                ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol, SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
                 TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = 1024 * MiB, MaxConcurrentTasks = 1,
-                LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = 2048 * MiB, MemoryBandwidthGBps = 12,
+                LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = _cacheMiB * MiB, MemoryBandwidthGBps = 12,
                 TotalDiskBytes = 64 * 1024 * MiB, AvailableDiskBytes = 8192 * MiB, NetworkDownloadMbps = 120,
                 NetworkUploadMbps = 30, NetworkLatencyMs = 20
             };
@@ -88,6 +118,17 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             var inventory = CreateProvider(user).CachedModels(ct);
             await hub.InvokeAsync("ReportCachedModels", inventory, ct);
             Console.WriteLine($"INVENTORY {user} restored {inventory.Count} revision(s).");
+        }
+
+        if (waiting != null && queuedPlan != null)
+        {
+            var sameTask = await ApiAsync<TaskDto>("/api/tasks/language", waiting);
+            Check(sameTask.Id == waiting.TaskId, "pending replay");
+            var result = await CompleteAsync(waiting, queuedPlan, sameTask, Stopwatch.StartNew());
+            Check(JsonSerializer.Deserialize<string[]>(result.Text!)!.SequenceEqual(
+                [" Celsius, but", " the capital of"]), "preserved prompt and sequence order");
+            Console.WriteLine("PASS late arrivals repartitioned an untouched FP32 request and preserved both items.");
+            return;
         }
 
         if (python != null)
@@ -102,6 +143,39 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             Prompt = prompt, MaxNewTokens = 3, WorkerCount = workers, Epochs = 4, AdapterRank = 4,
             LearningRate = 0.1, ContextTokens = 128, ResumeFromTaskId = resume
         };
+        if (phases)
+        {
+            var task = Job(2, TaskType.Inference, "Water freezes at zero degrees") with
+                { Precision = "float32", MaxNewTokens = 2 };
+            var plan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", task);
+            Check(!plan.Queued && plan.Stages.Count == 2 && plan.TotalModelBytes > 2 * _cacheMiB * MiB &&
+                plan.Stages.All(s => s.DiskBytes <= _cacheMiB * MiB), "two real volumes below total model size");
+            var result = await ExecuteAsync(task);
+            Check(result.Text == " Celsius," && result.Transferred > 0, "prediction after reloading the weight phases");
+            Console.WriteLine($"PASS {plan.TotalModelBytes} logical bytes, two {_cacheMiB} MiB volumes, " +
+                $"{result.Transferred} cumulative transferred bytes, two predicted tokens.");
+            return;
+        }
+        if (paged)
+        {
+            string story = string.Concat(Enumerable.Repeat("The river runs through an ancient town. ", 238));
+            string[] prompts = ["Water freezes at zero degrees", story + "The capital of France is"];
+            var input = string.Join('\n', prompts.Select(p => JsonSerializer.Serialize(p)));
+            var task = Job(2, TaskType.Inference, input) with
+                { Precision = "float32", ContextTokens = 8192, JsonLines = true };
+            var plan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", task);
+            long history = 2L * 30 * 192 * sizeof(float) * task.ContextTokens * 2;
+            Check(plan.ConcurrentSequences == 2 && plan.SequenceCount == 2 && plan.ScratchBytes == history &&
+                plan.TotalModelBytes + history > 2 * WorkerMiB(users[0]) * MiB &&
+                plan.Stages.Sum(s => s.DiskBytes) > plan.TotalModelBytes + history,
+                "paged history and model costs are disjoint");
+            var result = await ExecuteAsync(task);
+            var outputs = JsonSerializer.Deserialize<string[]>(result.Text!)!;
+            Check(outputs.Length == 2 && outputs[0] == " Celsius, but" && !string.IsNullOrEmpty(outputs[1]),
+                "paged history kept prompt order");
+            Console.WriteLine($"PASS {plan.TotalModelBytes} weight bytes, {history} paged bytes, 2 simultaneous prompts.");
+            return;
+        }
         if (batch)
         {
             var input = string.Join("\r\n", "\"The capital of France is\"", "{\"text\":\"Water freezes at zero degrees\"}",
@@ -179,7 +253,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         long offered = users.Max(AdvertisedBytes);
         Check(alone.Stages.Count == 1 && alone.Queued == (alone.Stages[0].PeakBytes > offered),
             "single-device eligibility follows advertised memory");
-        Check(alone.Queued == !_tightGpu, "only the 768 MiB offer fits the whole FP32 model");
+        Check(!alone.Queued, "a streamed single-device inference fits when full FP32 residency does not");
         Console.WriteLine($"Single FP32 stage {alone.Stages[0].PeakBytes / (double)MiB:F1} MiB, " +
             $"largest advertised budget {offered / MiB} MiB, queued {alone.Queued}.");
         var initial = await ExecuteAsync(first);
@@ -205,6 +279,10 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
 
     private async Task<Output> ExecuteAsync(LanguageTaskRequest job)
     {
+        // The real desktop renews capacity. A cold Hub download may outlive availability of the idle peers.
+        var capacity = new AvailableCapacityDto(1024 * MiB, 0, 8192 * MiB, 120, 30, 20);
+        foreach (var (provider, hub) in _hubs)
+            if (provider != _owner) await hub.InvokeAsync("ReportCapacity", capacity, ct);
         var time = Stopwatch.StartNew();
         var plan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", job);
         var peaks = string.Join("/", plan.Stages.Select(p => $"{p.PeakBytes / (double)MiB:F1}"));
@@ -215,17 +293,35 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         var created = await ApiAsync<TaskDto>("/api/tasks/language", job);
         var duplicate = await ApiAsync<TaskDto>("/api/tasks/language", job);
         Check(created.Id == job.TaskId && duplicate.Id == created.Id, "idempotent submit");
+        return await CompleteAsync(job, plan, created, time);
+    }
+
+    private async Task<Output> CompleteAsync(LanguageTaskRequest job, LanguagePlanDto plan, TaskDto created, Stopwatch time)
+    {
+        int count = Math.Max(1, job.WorkerCount);
         var workers = new List<(string User, ExecutionRequestedDto Grant)>();
-        for (int i = 0; i < job.WorkerCount; i++)
+        for (int i = 0; i < count; i++)
         {
             var work = await _grants.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(35), ct);
             Check(work.Grant.Subtask.TaskId == job.TaskId && work.Grant.Subtask.ExecutionSpec?.Language != null, "assignment");
+            var stage = work.Grant.Subtask.ExecutionSpec!.Language!;
+            if (job.WorkerCount == 0 && i == 0)
+            {
+                count = stage.Count;
+                Check(count >= 2 && count < _hubs.Count, "late arrival group fits the actual devices");
+            }
+            Check(stage.Count == count && stage.PeakBytes <= AdvertisedBytes(work.User), "memory per participant");
+            Check(stage.DiskBytes <= _cacheMiB * MiB, "storage per participant");
             workers.Add(work);
         }
         Check(workers.DistinctBy(w => w.User).Count() == workers.Count, "distinct providers");
+        var layers = workers.Select(w => w.Grant.Subtask.ExecutionSpec!.Language!).OrderBy(s => s.Index).ToArray();
+        Check(layers.Sum(s => s.LayerCount) == 30, "no missing layer");
+        Console.WriteLine($"Assigned {count} workers, layers {string.Join("/", layers.Select(s => s.LayerCount))}, " +
+            $"MiB {string.Join("/", layers.Select(s => s.PeakBytes / MiB))}.");
         var receipts = await Task.WhenAll(workers.Select(w => RunWorkerAsync(w.User, w.Grant)));
-        Check(receipts.DistinctBy(r => r.ProcessId).Count() == job.WorkerCount, "separate processes");
-        if (_gpu && job.Type == TaskType.Train && job.WorkerCount == _hubs.Count - 1)
+        Check(receipts.DistinctBy(r => r.ProcessId).Count() == count, "separate processes");
+        if (_gpu && job.Type == TaskType.Train && count == _hubs.Count - 1)
             Check(receipts.Sum(r => r.GpuBackwardCalls) > 0, "native GPU gradients");
         Check(receipts.Sum(r => r.Bytes) == 269030016 && receipts.Select(r => r.Positions).Distinct().Count() == 1, "full coverage");
         if (direct) Check(receipts.Sum(r => r.DirectLinks) == (workers.Count - 1) * 2, "direct transfer");
@@ -246,6 +342,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             var usage = report.GetProperty("usage");
             var generated = usage.GetProperty("generatedTokens").Deserialize<int[]>()!;
             var reasons = usage.GetProperty("finishReasons").Deserialize<string[]>()!;
+            if (_paged) Check(usage.GetProperty("promptTokens").GetInt32() > 1800, "complete long prompt");
             Check(generated.Length == plan.SequenceCount &&
                 usage.GetProperty("promptTokens").GetInt32() + generated.Sum() - generated.Length ==
                 report.GetProperty("tokenCount").GetInt32(), "exact generated and prompt counters");
@@ -263,6 +360,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
 
     private int WorkerMiB(string user)
     {
+        if (_paged) return 336;
         if (_gpu && user == "local-provider-1") return 768;
         if (_tightGpu) return 216;
         // Chat reserves 4096 continuation tokens. Replaying FP32 adapters across just two
@@ -285,9 +383,10 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
 
     private LanguageNodeClient CreateProvider(string user) => new(_http, new LanguageNodeSettings
         {
-            Enabled = true, MemoryMiB = WorkerMiB(user), CacheMiB = 2048, Threads = 1, ContextTokens = 32768,
+            Enabled = true, MemoryMiB = WorkerMiB(user), CacheMiB = _cacheMiB, Threads = 1, ContextTokens = 32768,
             ProjectionDevice = _gpu && user == "local-provider-1" ? "directx" : "cpu", DirectXMiB = 128,
-            MaxSeconds = 240, DirectConnections = direct
+            MaxSeconds = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_CLUSTER_TEST_MINUTES"), out int minutes)
+                && minutes > 0 ? checked(minutes * 60) : 240, DirectConnections = direct
         }, executable, "infinitegpu.blob.core.windows.net", Path.Combine(cache, user), true);
 
     private async Task<LanguageNodeReceipt> RunWorkerAsync(string user, ExecutionRequestedDto grant)
@@ -329,7 +428,10 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             }
             var inventory = node.CachedModels(ct);
             var prefix = LanguageStageDto.CachePrefix(stage.Model, stage.Revision);
-            Check(inventory.Any(k => k.StartsWith(prefix, StringComparison.Ordinal)), "current model in inventory");
+            if (_phases)
+                Check(!inventory.Contains(LanguageStageDto.CacheKey(stage.Model, stage.Revision, 0, 30)),
+                    "never advertise the complete model on an undersized volume");
+            else Check(inventory.Any(k => k.StartsWith(prefix, StringComparison.Ordinal)), "current model in inventory");
             await hub.InvokeAsync("ReportCachedModels", inventory, ct);
             return result;
         }

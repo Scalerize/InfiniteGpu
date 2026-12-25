@@ -1,14 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Speech;
+using FeatureMatrixFile = InfiniteGPU.Compute.Models.FeatureMatrixFile;
+using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services;
@@ -25,68 +32,95 @@ public sealed partial class BackgroundWorkService
             ?? throw new InvalidDataException("A model signature is required.");
         var spec = job.Pipeline;
         var limits = spec.Limits ?? new PipelineRuntimeLimits();
-        System.ComponentModel.DataAnnotations.Validator.ValidateObject(limits,
-            new System.ComponentModel.DataAnnotations.ValidationContext(limits), validateAllProperties: true);
-        int maxOutputBytes = limits.MaxOutputMiB << 20;
-        using var hub = new HubClient();
-        var bundle = await hub.InspectAsync(spec.Model, spec.Revision, ct).ConfigureAwait(false);
-        var ram = subtask.ResourceRequirements?.RamBytes ?? 0;
-        if (spec.Runtime is not (PipelineBundle.Runtime or PipelineBundle.PreviousRuntime)
-            || !PipelineCatalog.Supports(spec.Pipeline, bundle.Architecture)
-            || bundle.Revision != spec.Revision || bundle.Bytes != spec.ModelBytes || bundle.RequiredRam > ram
-            || ram > _language.MemoryBytes || spec.Outputs.Length != 1)
+        Validator.ValidateObject(limits, new ValidationContext(limits), validateAllProperties: true);
+        long ram = subtask.ResourceRequirements?.RamBytes ?? 0;
+        if (spec.Runtime != PipelineBundle.Runtime || ram <= 0 || ram > _language.MemoryBytes || spec.Outputs.Length != 1)
             throw new InvalidDataException("The selected model does not match the lease or local limits.");
         ct.ThrowIfCancellationRequested();
-        using var worker = AppContainerWorker.StartPipeline(_language.MemoryBytes);
+        using var worker = AppContainerWorker.StartPipeline(ram);
         using var kill = ct.Register(worker.Stop);
         // Keep private data out of logs even if a dependency emits a stack trace.
         var discard = worker.Error.CopyToAsync(Stream.Null, ct);
         var root = worker.TempDirectory;
-        string model = Directory.CreateDirectory(Path.Combine(root, "model")).FullName;
         await heartbeat.ReportAsync(10, ct);
-        var start = Stopwatch.GetTimestamp();
-        await Parallel.ForEachAsync(bundle.Files,
-            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
-            async (file, token) => await hub.DownloadAsync(bundle, file, Path.Combine(model, file.Name), token));
-        _transfers.Record(false, bundle.Bytes, Stopwatch.GetElapsedTime(start));
-        foreach (var field in spec.Inputs)
+        if (job.Assembly is { } parts)
         {
-            if (field.Kind is not ("image" or "audio") || !job.Inputs.TryGetValue(field.Name, out var value)) continue;
-            var reference = value.GetString();
-            if (!ArtifactReference.TryParse(reference, out var file) || file.FileType != TaskUploadFileType.Input ||
-                file.InputName != field.Name) throw new InvalidDataException("Unexpected file input.");
-            var bytes = await _artifacts.DownloadAsync(reference!, auth, ct).ConfigureAwait(false);
-            if (bytes.LongLength == 0 || bytes.LongLength > (field.MaxBytes ?? 32L << 20))
-                throw new InvalidDataException("File input exceeds size limit.");
-            await File.WriteAllBytesAsync(Path.Combine(root, "input." + field.Kind), bytes, ct);
-            job.Inputs[field.Name] = JsonSerializer.SerializeToElement(true);
+            if (job.Partition != null || parts.Length == 0 || spec.Pipeline != "text-to-audio" ||
+                parts.Sum(p => checked(p.Bytes - PcmWave.HeaderSize)) + PcmWave.HeaderSize > (long)limits.MaxOutputMiB << 20)
+                throw new InvalidDataException("Unexpected passage assembly.");
+            await Parallel.ForEachAsync(Enumerable.Range(0, parts.Length),
+                new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
+                async (i, token) => await DownloadBoundaryAsync(parts[i], subtask.TaskId, "audio", "wav",
+                    Path.Combine(root, $"input.{i}.wav"), (long)limits.MaxOutputMiB << 20, auth, token));
+        }
+        else
+        {
+            await StagePipelineAsync(job, root, limits, ram, ct);
+            if (job.Partition?.Join is { } inputs)
+            {
+                long limit = (long)limits.MaxActivationMiB << 20;
+                if (inputs.Sum(p => p.Bytes) > limit) throw new InvalidDataException("Activation group exceeds its limit.");
+                await Parallel.ForEachAsync(Enumerable.Range(0, inputs.Length),
+                    new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
+                    async (i, token) => await DownloadBoundaryAsync(inputs[i], subtask.TaskId, "activation", "igpa",
+                        Path.Combine(root, $"input.{i}.activation"), limit, auth, token));
+            }
+            else if (job.Partition?.Input is { } previous)
+            {
+                string name = job.Partition is { Index: 1, Window: { } branch }
+                    ? PipelinePartition.OutputName(branch.Index, branch.Count) : "activation";
+                await DownloadBoundaryAsync(previous, subtask.TaskId, name, "igpa", Path.Combine(root, "input.activation"),
+                    (long)limits.MaxActivationMiB << 20, auth, ct);
+            }
+            else await StageMediaAsync(job, root, auth, ct);
         }
         await heartbeat.ReportAsync(50, ct);
-        var request = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            threads = _language.Threads, spec.Pipeline, job.Inputs, spec.MaxNewTokens, limits
-        }, SerializerOptions);
-        if (request.Length >= 64 << 20) throw new InvalidDataException("Model inputs are too large.");
-        start = Stopwatch.GetTimestamp();
+        if (spec.CheckpointHeaders != null) job = job with { Pipeline = spec with { CheckpointHeaders = null } };
+        var request = JsonSerializer.SerializeToUtf8Bytes(new { threads = _language.Threads, parameters = job }, SerializerOptions);
+        if (request.LongLength > (long)limits.MaxRequestMiB << 20) throw new InvalidDataException("Request exceeds server policy.");
+        var start = Stopwatch.GetTimestamp();
         await worker.Input.WriteAsync(request, ct);
         await worker.Input.WriteAsync("\n"u8.ToArray(), ct);
         await worker.Input.FlushAsync(ct);
-        using var response = await ReadPipelineResponseAsync(worker.Output, maxOutputBytes, ct);
+        using var response = await ReadPipelineResponseAsync(worker.Output, limits.MaxOutputMiB << 20, ct);
         await worker.Process.WaitForExitAsync(ct);
         await discard;
         var elapsed = Stopwatch.GetElapsedTime(start).TotalSeconds;
         var result = response.RootElement;
         if (worker.Process.ExitCode != 0 || !result.GetProperty("ok").GetBoolean())
-            throw new InvalidDataException("The offline model could not produce a result.");
+        {
+            string? code = result.TryGetProperty("error", out var error) ? error.GetString() : null;
+            throw new InvalidDataException(code switch
+            {
+                "unsupported_model" => "Unsupported model configuration in the offline C# runtime.",
+                "memory_budget" => "Insufficient memory for this model stage.",
+                "invalid_pipeline_input" => "Invalid model input, weights or configured pipeline limits.",
+                _ => "The offline model could not produce a result."
+            });
+        }
         double active = result.GetProperty("seconds").GetDouble();
         if (!double.IsFinite(active) || active < 0 || active > elapsed)
             throw new InvalidDataException("Invalid inference duration.");
-        var working = Math.Min(ram, worker.PeakBytes);
+        long working = worker.PeakBytes;
         await heartbeat.ReportAsync(90, ct);
-        var output = await PipelineOutputAsync(subtask, spec.Outputs[0], result, maxOutputBytes, auth, ct).ConfigureAwait(false);
+        bool boundary = job.Partition is { } p && p.Index + 1 < p.Stages.Length;
+        int count = result.TryGetProperty("windows", out var windows) ? windows.GetInt32() : 1;
+        int maximum = job.Partition is { Index: 0, Stages.Length: >= 3 } split ? split.MaxWindows : 1;
+        if (count < 1 || count > maximum) throw new InvalidDataException("Invalid parallel outputs.");
+        var outputs = new PipelineOutput[count];
+        long outputLimit = (long)(boundary ? limits.MaxActivationMiB : limits.MaxOutputMiB) << 20;
+        if (count > 1 && Enumerable.Range(0, count).Sum(i => new FileInfo(Path.Combine(root, $"result.{i}.bin")).Length) > outputLimit)
+            throw new InvalidDataException("Combined activations exceed their limit.");
+        await Parallel.ForEachAsync(Enumerable.Range(0, count),
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 }, async (i, token) =>
+            {
+                var target = boundary ? new ModelField(PipelinePartition.OutputName(i, count), "binary", "igpa") : spec.Outputs[0];
+                outputs[i] = await PipelineOutputAsync(subtask, target, result, root, outputLimit, auth, token,
+                    count == 1 ? null : i, FeatureMatrixFile.Supports(spec.Pipeline));
+            });
         return new SubmitResultDto
         {
-            SubtaskId = subtask.Id, LeaseId = leaseId, CompletedAtUtc = DateTimeOffset.UtcNow, Outputs = new[] { output },
+            SubtaskId = subtask.Id, LeaseId = leaseId, CompletedAtUtc = DateTimeOffset.UtcNow, Outputs = outputs,
             Metrics = new ExecutionMetricsDto
             {
                 Device = "cpu", ComputeSeconds = active, DurationSeconds = active, WorkingBytes = working,
@@ -97,61 +131,144 @@ public sealed partial class BackgroundWorkService
         };
     }
 
+    private async Task StagePipelineAsync(PipelineParameters job, string root, PipelineRuntimeLimits limits, long ram,
+        CancellationToken ct)
+    {
+        var spec = job.Pipeline;
+        var policy = new HubReadPolicy(limits.MaxHeaderMiB << 20, limits.MaxMetadataMiB << 20, limits.MaxHubFiles,
+            limits.PinnedComponents).ForWorker(spec.CheckpointHeaders);
+        int? plannedBlocks = null;
+        if (job.Partition is { } assignment)
+        {
+            int cursor = 0;
+            foreach (var span in assignment.Stages)
+            {
+                if (span.First != cursor || span.Count < 1) throw new InvalidDataException("Invalid stage order.");
+                cursor = checked(cursor + span.Count);
+            }
+            plannedBlocks = cursor;
+        }
+        using var hub = new HubClient();
+        var bundle = (await hub.InspectAsync(spec.Model, spec.Revision, ct, policy))
+            .ForAssignment(spec.Pipeline, spec.MaxNewTokens, plannedBlocks);
+        if (!bundle.Supports(spec.Pipeline) || bundle.Revision != spec.Revision ||
+            bundle.Bytes != spec.ModelBytes || bundle.Network == null)
+            throw new InvalidDataException("Model no longer matches pinned revision.");
+        var network = bundle.Network;
+        var range = new LayerRange(0, network.Blocks);
+        if (job.Partition is { } partition)
+        {
+            if ((uint)partition.Index >= (uint)partition.Stages.Length ||
+                partition.MaxWindows < 1 || partition.MaxWindows > limits.MaxParallelWindows ||
+                partition.MaxWindows > 1 && (!network.IndependentWindows(spec.Pipeline) || partition.Stages.Length < 3) ||
+                partition.Window is { } window && (window.Index < 0 || window.Index >= window.Count ||
+                    window.Count > partition.MaxWindows || partition.Index == 0 || partition.Index == partition.Stages.Length - 1) ||
+                partition.Join is { } join && (partition.Input != null || partition.Window != null ||
+                    partition.Index != partition.Stages.Length - 1 || join.Length < 2 || join.Length > partition.MaxWindows) ||
+                (partition.Index == 0) != (partition.Input == null && partition.Join == null))
+                throw new InvalidDataException("Invalid partition index or activation.");
+            var stage = partition.Stages[partition.Index];
+            if (plannedBlocks != network.Blocks || stage.MemoryBytes != ram)
+                throw new InvalidDataException("Stage and memory reservation differ.");
+            range = new LayerRange(stage.First, stage.Count);
+        }
+        string model = Directory.CreateDirectory(Path.Combine(root, "model")).FullName;
+        long start = Stopwatch.GetTimestamp();
+        long bytes = await TensorCache.StagePipelineAsync(_language.CacheDirectory, _language.CacheBytes,
+            bundle, range, model, token => hub.MaterializeAsync(bundle, range, policy, model, token), ct);
+        if (bytes == 0) return;
+        _transfers.Record(false, bytes, Stopwatch.GetElapsedTime(start));
+    }
+
+    private Task DownloadBoundaryAsync(PipelineActivation part, Guid taskId, string name, string format,
+        string path, long limit, string auth, CancellationToken ct)
+    {
+        if (!ArtifactReference.TryParse(part.FileUrl, out var file) || file.TaskId != taskId ||
+            file.FileType != TaskUploadFileType.Output || file.InputName != name || file.FileExtension != format ||
+            part.Sha256.Length != 64 || !part.Sha256.All(char.IsAsciiHexDigit) || part.Bytes < 1 || part.Bytes > limit)
+            throw new InvalidDataException("Unexpected intermediate artifact.");
+        return _artifacts.DownloadVerifiedAsync(part, path, auth, ct);
+    }
+
+    private async Task StageMediaAsync(PipelineParameters job, string root, string auth, CancellationToken ct)
+    {
+        foreach (var field in job.Pipeline.Inputs)
+        {
+            string kind = field.Kind == "binary" && field.Name == "video" ? "video" : field.Kind;
+            if (kind is not ("image" or "audio" or "video") || !job.Inputs.TryGetValue(field.Name, out var value)) continue;
+            var reference = value.GetString();
+            if (!ArtifactReference.TryParse(reference, out var file) || file.FileType != TaskUploadFileType.Input ||
+                file.InputName != field.Name) throw new InvalidDataException("Unexpected file input.");
+            await _artifacts.DownloadMediaAsync(reference!, Path.Combine(root, "input." + kind), field.MaxBytes,
+                auth, ct).ConfigureAwait(false);
+            job.Inputs[field.Name] = JsonSerializer.SerializeToElement(true);
+        }
+    }
+
     private static async Task<JsonDocument> ReadPipelineResponseAsync(Stream stream, int maxOutputBytes, CancellationToken ct)
     {
-        // The worker wraps binary results as base64 in a JSON envelope.
-        long maxResponseBytes = Math.Max(46L << 20, 4L * ((maxOutputBytes + 2) / 3) + 4096);
         using var output = new MemoryStream();
         var block = new byte[65536];
         while (true)
         {
             int length = await stream.ReadAsync(block, ct);
             if (length == 0) break;
-            if (output.Length + length > maxResponseBytes + 2)
+            if (output.Length + length > (long)maxOutputBytes + 4096)
                 throw new InvalidDataException("Pipeline response exceeds output limit.");
             output.Write(block, 0, length);
         }
+        if (output.Length == 0) throw new InvalidDataException("The model worker exited without a result.");
         return JsonDocument.Parse(output.GetBuffer().AsMemory(0, checked((int)output.Length)));
     }
 
     private sealed record PipelineOutput(string TensorName, string PayloadType,
-        string? Payload = null, string? FileUrl = null, string? Format = null);
+        string? Payload = null, string? FileUrl = null, string? Format = null, string? Sha256 = null, long? Bytes = null);
 
     private async Task<PipelineOutput> PipelineOutputAsync(SubtaskDto subtask, ModelField target, JsonElement result,
-        int maxOutputBytes, string auth, CancellationToken ct)
+        string directory, long maxOutputBytes, string auth, CancellationToken ct, int? part = null, bool matrixOutput = false)
     {
-        var tensorName = target.Name;
         if (target.Kind == "text")
-            return new PipelineOutput(tensorName, "Text", result.GetProperty("text").GetString()
+            return new PipelineOutput(target.Name, "Text", result.GetProperty("text").GetString()
                 ?? throw new InvalidDataException("Missing text output."));
-        byte[] bytes;
+        var path = Path.Combine(directory, part.HasValue ? $"result.{part}.bin" : "result.bin");
         string format;
+        bool featureFile = matrixOutput && target.Kind == "json" && !result.TryGetProperty("json", out _) &&
+            result.TryGetProperty("format", out var encoding) && encoding.GetString() == "json";
         if (target.Kind == "json")
         {
-            var json = result.GetProperty("json").GetRawText();
-            if (JsonSerializer.SerializeToUtf8Bytes(json).Length < 240000)
-                return new PipelineOutput(tensorName, "Json", json);
-            bytes = Encoding.UTF8.GetBytes(json);
+            if (!featureFile)
+            {
+                var json = result.GetProperty("json").GetRawText();
+                if (JsonSerializer.SerializeToUtf8Bytes(json).Length < FeatureMatrixFile.InlineBytes)
+                    return new PipelineOutput(target.Name, "Json", json);
+                await File.WriteAllTextAsync(path, json, new UTF8Encoding(false), ct);
+            }
             format = "json";
         }
         else
         {
             format = result.GetProperty("format").GetString() ?? "";
-            if (format is not ("wav" or "png") || format != target.Format)
+            if (format is not ("wav" or "png" or "igpa" or "mp4" or "avi" or "ply") || format != target.Format)
                 throw new InvalidDataException("Unexpected output format.");
-            bytes = result.GetProperty("binary").GetBytesFromBase64();
         }
-        if (bytes.Length == 0 || bytes.Length > maxOutputBytes) throw new InvalidDataException("Unexpected output size.");
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Unexpected output link.");
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, true);
+        long length = file.Length;
+        if (length == 0 || length > maxOutputBytes) throw new InvalidDataException("Unexpected output size.");
+        string sha256 = featureFile ? (await FeatureMatrixFile.InspectAsync(file, maxOutputBytes, ct)).Sha256
+            : Convert.ToHexString(await SHA256.HashDataAsync(file, ct));
+        file.Position = 0;
         var upload = await RequestUploadUrlAsync(subtask.TaskId, subtask.Id, target.Name, format,
             TaskUploadFileType.Output, auth, ct).ConfigureAwait(false);
-        using var content = new ByteArrayContent(bytes);
+        using var content = new StreamContent(file);
         content.Headers.ContentType = new MediaTypeHeaderValue(format switch
-        { "wav" => "audio/wav", "png" => "image/png", _ => "application/json" });
+        { "wav" => "audio/wav", "png" => "image/png", "json" => "application/json", "mp4" => "video/mp4", "avi" => "video/x-msvideo", _ => "application/octet-stream" });
         content.Headers.Add("x-ms-blob-type", "BlockBlob");
         var start = Stopwatch.GetTimestamp();
         using var reply = await _httpClient.PutAsync(upload.UploadUri, content, ct);
         reply.EnsureSuccessStatusCode();
-        _transfers.Record(true, bytes.LongLength, Stopwatch.GetElapsedTime(start));
-        return new PipelineOutput(tensorName, "Binary", FileUrl: upload.BlobUri, Format: format);
+        _transfers.Record(true, length, Stopwatch.GetElapsedTime(start));
+        return new PipelineOutput(target.Name, "Binary", FileUrl: upload.BlobUri, Format: format, Sha256: sha256, Bytes: length);
     }
 }

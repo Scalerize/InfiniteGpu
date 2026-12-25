@@ -2,7 +2,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
+using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Inference;
+using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Desktop.Services.Partitioning;
 
 namespace InfiniteGPU.OnnxClusterTests;
 
@@ -11,6 +14,8 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
 {
     internal sealed record Reference(int[] Shape, float[] Values);
     internal const int Stages = 3;
+    internal long TargetBytes => Budget(Model);
+    private static long Budget(byte[] model) => Math.Max(64L << 20, 2 * model.LongLength);
 
     internal static ModelCase TinyStories(string directory)
     {
@@ -37,6 +42,64 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
         return Build("TinyStories", model, feeds.ToArray(), batches: rows);
     }
 
+    internal static ModelCase MiniLm(string directory)
+    {
+        var model = ReadVerified(Path.Combine(directory, "minilm.onnx"),
+            "afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1");
+        // DynamicQuantizeLinear uses a range calculated over the entire input tensor.
+        return Build("MiniLM", model,
+        [
+            Input("input_ids", new long[] { 101, 7592, 2088, 999, 102, 101, 7592, 2045, 1012, 102 }, 2, 5),
+            Input("attention_mask", Enumerable.Repeat(1L, 10).ToArray(), 2, 5),
+            Input("token_type_ids", new long[10], 2, 5)
+        ], batches: 1);
+    }
+
+    internal static async Task<ModelCase> ExternalMiniLmAsync(string directory, CancellationToken ct)
+    {
+        const string repository = "onnx-community/all-MiniLM-L6-v2-ONNX";
+        const string revision = "aff7a1dc4e8a1ea593e6ea21e95c22ef0a25966f";
+        const long maximum = 128L << 20;
+        const string digest = "b08d1c99d9c9004e7a4a6cf8dd5d15c88cadde88fbf43ebf958cf4c0f489eb45";
+        var cache = Path.Combine(directory, "external-minilm.onnx");
+        if (File.Exists(cache)) return ExternalInputs(ReadVerified(cache, digest));
+        var scratch = Directory.CreateTempSubdirectory("InfiniteGPU-External-");
+        try
+        {
+            using var hub = new HubClient();
+            var source = Path.Combine(scratch.FullName, "graph.onnx");
+            var graph = await hub.DownloadGraphAsync(repository, revision, "onnx/model.onnx", source, maximum, ct);
+            if (graph.Digest != "2f019cf6217537cc4bfc7f5192f21dea1e18445177edaab0bc6163a813e5c7a1")
+                throw new InvalidDataException("Unexpected MiniLM graph digest.");
+            var model = await OnnxPackage.PrepareAsync(hub, graph, source, scratch.FullName, maximum, ct);
+            using (var weights = File.OpenRead(Path.Combine(scratch.FullName, "graph-0.weights")))
+                if (Convert.ToHexStringLower(await SHA256.HashDataAsync(weights, ct)) !=
+                    "60c758432aa596c30a122942dfe594c457d4d713f890926f1c5f920bd496c8de")
+                    throw new InvalidDataException("Unexpected MiniLM weights digest.");
+            var payload = await File.ReadAllBytesAsync(model.Path, ct);
+            var signature = new OnnxSignatureReader(new MemoryStream(payload), ct, true).Read();
+            if (signature.Inputs.Count != 3 || signature.Outputs.Count != 1)
+                throw new InvalidDataException("Incomplete graph after weight resolution.");
+            Console.WriteLine($"PASS {graph.Bytes} graph bytes and 90261504 external bytes to {payload.Length} ONNX bytes. " +
+                Convert.ToHexStringLower(SHA256.HashData(payload)));
+            TensorCodec.Verify(payload, digest);
+            if (Directory.Exists(directory)) File.Copy(model.Path, cache, overwrite: false);
+            return ExternalInputs(payload);
+        }
+        finally { scratch.Delete(recursive: true); }
+    }
+
+    private static ModelCase ExternalInputs(byte[] payload) => Build("ExternalMiniLM", payload,
+    [
+        Input("input_ids", new long[]
+        {
+            101, 7592, 2088, 999, 102, 101, 7592, 2045, 1012, 102,
+            101, 1045, 2572, 2182, 102, 101, 2023, 2003, 1037, 102
+        }, 4, 5),
+        Input("attention_mask", Enumerable.Repeat(1L, 20).ToArray(), 4, 5),
+        Input("token_type_ids", new long[20], 4, 5)
+    ], batches: 4);
+
     internal static ModelCase Bert(string directory)
     {
         // optimum-intel-internal-testing/tiny-random-bert at 8301186e0724d418a8d4f5eb17011c9226f5b766.
@@ -57,7 +120,7 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
     private static byte[] ReadVerified(string path, string digest)
     {
         var file = new FileInfo(path);
-        if (!file.Exists || file.Length is <= 0 or > 32 * 1048576 ||
+        if (!file.Exists || file.Length is <= 0 or > 128 * 1048576 ||
             (file.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Expected a pinned local model in the offline fixtures directory.");
         byte[] model = File.ReadAllBytes(path);
@@ -70,6 +133,10 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
 
     private static ModelCase Build(string name, byte[] model, NamedOnnxValue[] inputs, int batches)
     {
+        var parser = new OnnxParsingService();
+        var compiler = new OnnxModelCompilerService(parser, new OnnxPartitionerService(parser, new OnnxSizeService()));
+        int partitionCount = compiler.CompileStages(model, inputs, Budget(model), Stages, microBatchCount: batches).Count();
+        if (partitionCount != Stages) throw new InvalidDataException("Unexpected ONNX stage count.");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var input in inputs)
         {

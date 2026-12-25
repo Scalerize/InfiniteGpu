@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
@@ -15,7 +16,7 @@ public sealed partial class TensorCache
     // enter this catalogue. The actual tensor names and digests stay in the existing .index.
     private sealed record ProviderModel(string Repository, string Commit, TransformerShape Shape, int WeightBytes);
     private const int InventoryLimit = 64;
-    private const int InventoryFileLimit = 4096;
+    private const int InventoryFileLimit = ClusterProtocol.ControlBytes;
     private const int ModelIndexLimit = 16 << 20;
     private const int InventoryReadLimit = 32 << 20;
 
@@ -76,10 +77,11 @@ public sealed partial class TensorCache
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    if (profile.Length is <= 0 or > InventoryFileLimit) continue;
+                    if (profile.Length is <= 0 or > InventoryFileLimit || profile.Length > budget) continue;
+                    budget -= profile.Length;
                     var model = ReadFile<ProviderModel>(profile, InventoryFileLimit);
                     if (model is not { Shape: not null, WeightBytes: 2 or 4 } ||
-                        !HubRevision.ValidName(model.Repository) || !HubRevision.ValidCommit(model.Commit)) continue;
+                        !HubLocation.Valid(model.Repository) || !HubRevision.ValidCommit(model.Commit)) continue;
                     string key = ModelKey(model.Repository, model.Commit);
                     if (key != Path.GetFileNameWithoutExtension(profile.Name)) continue;
                     model.Shape.Validate();
@@ -130,7 +132,7 @@ public sealed partial class TensorCache
             long bytes = 0;
             foreach (var tensor in WeightLayout.ForStage(model.Shape, new(layer, 1), model.Shape.Tied))
             {
-                long expected = checked(tensor.Elements * model.WeightBytes);
+                long expected = tensor.StorageBytes(model.WeightBytes);
                 if (!digests.TryGetValue(tensor.Name, out var digest) || !WeightDescriptor.ValidKey(digest) ||
                     !tensors.TryGetValue(digest, out long length) || length != expected)
                 {

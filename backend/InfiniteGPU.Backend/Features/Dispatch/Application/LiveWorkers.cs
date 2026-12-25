@@ -47,6 +47,17 @@ internal static class LiveWorkers
         get { lock (Gate) return Connections.Values.Count(worker => worker.Capabilities?.PersonalOnly != true); }
     }
 
+    internal static bool SupportsLanguage(Guid[] devices)
+    {
+        lock (Gate)
+        {
+            foreach (var id in devices)
+                if (Connections.TryGetValue(id, out var worker) && worker.Capabilities?.SupportsLanguage == true)
+                    return true;
+            return false;
+        }
+    }
+
     public static HashSet<Guid> Identifiers()
     {
         lock (Gate) return Connections.Keys.ToHashSet();

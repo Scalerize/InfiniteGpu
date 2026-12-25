@@ -22,6 +22,8 @@ internal sealed class PackageSource : IPackageSource
             throw new DirectoryNotFoundException("The publication must be a physical directory.");
         var paths = ReadFiles(directory).Select(file => Path.GetRelativePath(root, file))
             .OrderBy(file => file, WindowsNames).ToArray();
+        if (paths.Any(path => path.StartsWith(@"Pipelines\", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("A legacy pipeline runtime was found. Publish the .NET workers into a clean folder.");
         if (paths.Length > 32767 || paths.Distinct(WindowsNames).Count() != paths.Length)
             throw new InvalidDataException("Too many files or conflicting Windows paths.");
         var executables = paths.Where(p => WindowsNames.Equals(p, Product.Executable)

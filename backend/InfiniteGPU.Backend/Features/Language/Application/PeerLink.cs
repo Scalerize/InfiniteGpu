@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Cluster;
-using InfiniteGPU.Compute.Execution;
+using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Compute.Transport;
 
 namespace InfiniteGPU.Backend.Features.Language.Application;
@@ -9,11 +9,11 @@ namespace InfiniteGPU.Backend.Features.Language.Application;
 /// <summary>One receiver and one sender per direction. No queuing of tensor bodies on the app service.</summary>
 internal sealed class PeerLink
 {
-    internal const int SocketHeader = 12;
+    internal const int SocketHeader = RelayTraffic.SocketHeader;
     internal const int DirectHeader = 13;
     internal const int DirectPacket = 16384;
-    internal static readonly int RequestBytes = DecoderCodec.Encode(new DecoderRequest(DecoderOp.Release, Guid.Empty)).Length;
-    internal static readonly int ReplyBytes = DecoderCodec.Encode(new DecoderReply()).Length;
+    internal static readonly int RequestBytes = RelayTraffic.RequestBytes;
+    internal static readonly int ReplyBytes = RelayTraffic.ReplyBytes;
     private const int SdpBytes = 65536;
     internal sealed record Traffic(bool Direct, int Exchanges, long ToWorker, long ToLeader,
         long SetupToWorker = 0, long SetupToLeader = 0);
@@ -28,16 +28,19 @@ internal sealed class PeerLink
     private readonly TaskCompletionSource<IMessageChannel>[] _ends =
         [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _direct = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly int[] _taken = new int[2];
     internal PeerLink() => Connected = Task.WhenAll(_ends[0].Task, _ends[1].Task);
     internal bool TryReserve(bool leader) => Interlocked.CompareExchange(ref _taken[leader ? 0 : 1], 1, 0) == 0;
     internal bool Established => _ends[0].Task.IsCompletedSuccessfully && _ends[1].Task.IsCompletedSuccessfully;
     internal Task Connected { get; }
+    internal Task<bool> Negotiated => _direct.Task;
     internal Task Closed => _closed.Task;
     internal Traffic? Receipt { get; private set; }
 
     internal async Task AttachAsync(bool leader, IMessageChannel channel, Guid job, int target,
-        int idleSeconds, long maximumCalls, Func<int> frameAllowance, Action<int> charge, CancellationToken ct)
+        int idleSeconds, long maximumCalls, Func<int> frameAllowance, Action<int> charge, Task relayReady,
+        CancellationToken ct)
     {
         if (!_ends[leader ? 0 : 1].TrySetResult(channel)) throw new InvalidOperationException("Duplicate link.");
         if (!leader)
@@ -58,10 +61,13 @@ internal sealed class PeerLink
                 if (await NegotiateAsync(channel, peer, job, target, handshake.Token))
                 {
                     Receipt = new Traffic(true, 0, 0, 0);
+                    _direct.TrySetResult(true);
                     return;
                 }
             }
 
+            _direct.TrySetResult(false);
+            await relayReady.WaitAsync(ct);
             // The wire protocol is ordered request/reply. Never start another request until this
             // response has been forwarded. Charge every relayed frame including its wire prefix.
             long setupWorker = peer.SentBytes, setupLeader = channel.SentBytes;

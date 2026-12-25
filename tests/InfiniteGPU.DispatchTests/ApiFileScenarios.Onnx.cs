@@ -194,7 +194,7 @@ internal sealed partial class DispatchScenarios
             var definition = Onnx(model) with
             {
                 MaxItems = 1,
-                Partitioning = new PartitioningOptionsDto { Enabled = true, TargetStageMemoryBytes = GiB, RequestedStageCount = 2 }
+                Partitioning = new PartitioningOptionsDto { Enabled = true, TargetStageMemoryBytes = 0, RequestedStageCount = 2 }
             };
             await PostAsync(_outsider, "/api/request-templates", 422, new { name = "Other", definition });
             var template = await PublishAsync("Partitioned model", definition);
@@ -209,6 +209,9 @@ internal sealed partial class DispatchScenarios
                 new { inputs, version = 1, quoteId = quote.GetProperty("quoteId") }, "compiler");
             var taskId = ticket.GetProperty("taskId").GetGuid();
             var compiler = await ReceiveAsync(taskId);
+            Require(compiler.Subtask.ExecutionSpec?.Partitioning?.TargetStageMemoryBytes == 0);
+            Require(compiler.CompilerCapacities is { Length: > 0 } &&
+                compiler.CompilerCapacities.Any(pc => pc.MemoryBytes >= GiB && pc.DiskBytes >= StageCapacityDto.RequiredDisk(Model.Length)));
             await ReadAsProviderAsync(model, Model);
             var stages = new List<ExecutionStageSubmissionDto>();
             for (int i = 0; i < Stages.Length; i++)
@@ -231,6 +234,8 @@ internal sealed partial class DispatchScenarios
             await CompleteAsync(compiler, Array.Empty<JsonElement>());
             var root = await ReceiveAsync(taskId);
             await ReadAsProviderAsync(stages[0].ModelBlobUri, Stages[0]);
+            Require(root.CompilerCapacities == null && root.GraphBytes == GiB);
+            Require(root.Subtask.ResourceRequirements!.RamBytes == OnnxMemory.Committed(GiB, false));
             await ReadAsProviderAsync(Binding(root), Tensor(7));
             byte[] hidden = [.. "IGT1"u8, 1, 0, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, .. BitConverter.GetBytes(7f)];
             await BinaryResultAsync(root, "h", "igt", hidden);

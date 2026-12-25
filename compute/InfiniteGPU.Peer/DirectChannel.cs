@@ -11,6 +11,8 @@ namespace InfiniteGPU.Peer;
 internal sealed class DirectChannel : IMessageChannel
 {
     internal const int PacketLimit = 16384;
+    internal const int MessageCredit = 2;
+    internal int FrameLimit => _maximum;
     private const int Header = 13;
     private const uint Magic = 0x01475049;
     private const byte EndAck = 0xFE;
@@ -19,7 +21,7 @@ internal sealed class DirectChannel : IMessageChannel
     private readonly int _maximum;
     private readonly TimeSpan _timeout;
     private readonly Channel<Message> _incoming = Channel.CreateBounded<Message>(
-        new BoundedChannelOptions(2) { SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false });
+        new BoundedChannelOptions(MessageCredit) { SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false });
     private readonly TaskCompletionSource _ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();

@@ -9,6 +9,8 @@ public sealed class DispatchOptions
     [Range(1, 32)] public int MaxAttempts { get; set; }
     [Range(1, 32)] public int MaxParallelPerDevice { get; set; }
     [Range(1, 128)] public int BatchSize { get; set; }
+    [Range(1, int.MaxValue)] public int OfferLimit { get; set; } = 128;
+    [Range(1, 1440)] public int MaxProfileAgeMinutes { get; set; } = 10;
     [Range(1, 256)] public int CandidateWindow { get; set; }
     [Range(1, 250)] public int PageSize { get; set; }
     [Range(1, 256)] public int CacheEntries { get; set; }

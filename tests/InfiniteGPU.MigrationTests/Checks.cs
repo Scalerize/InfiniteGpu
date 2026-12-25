@@ -18,6 +18,11 @@ internal static class Checks
                 THROW 51502, 'Legacy work acquired cooperative flags.', 1;
             IF EXISTS (SELECT 1 FROM dbo.ExecutionPlans WHERE CompilerLeaseId IS NOT NULL OR SubmissionSha256 IS NOT NULL)
                 THROW 51503, 'Legacy plans changed owners.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.ExecutionPlans')
+                AND name = N'MediaDecoderJson' AND is_nullable = 1 AND max_length = -1 AND TYPE_NAME(user_type_id) = N'nvarchar')
+                THROW 51523, 'Missing nullable media decoder definition.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.ExecutionPlans WHERE MediaDecoderJson IS NOT NULL)
+                THROW 51524, 'A historical plan acquired a media decoder.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Payments WHERE RefundedAmount <> 0)
                 THROW 51504, 'Legacy payment refund was invented.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Settlements WHERE FundingTransferId IS NOT NULL OR ConnectedAccountId IS NOT NULL

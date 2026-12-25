@@ -10,7 +10,7 @@ internal sealed class PipelineMetadataOptions
 {
     [Range(2, 2048)] public int Capacity { get; set; } = 128;
     [Range(1, 32)] public int ConcurrentLookups { get; set; } = 4;
-    [Range(1, 300)] public int LookupSeconds { get; set; } = 45;
+    [Range(1, 300)] public int LookupSeconds { get; set; } = 180;
     [Range(1, 60)] public int LatestMinutes { get; set; } = 5;
     [Range(1, 1440)] public int PinnedMinutes { get; set; } = 60;
 }
@@ -29,6 +29,17 @@ internal sealed class PipelineMetadataCache(IOptions<PipelineMetadataOptions> op
 
     internal bool TryGet(string model, string? revision, [NotNullWhen(true)] out PipelineBundle? value) =>
         _entries.TryGetValue((model, revision), out value) && value != null;
+
+    internal IReadOnlyDictionary<string, byte[]>? CheckpointHeaders(string uri)
+    {
+        const string prefix = "https://huggingface.co/", marker = "/tree/", suffix = "#pipeline";
+        if (!uri.StartsWith(prefix, StringComparison.Ordinal) || !uri.EndsWith(suffix, StringComparison.Ordinal))
+            return null;
+        int split = uri.LastIndexOf(marker, StringComparison.Ordinal);
+        if (split <= prefix.Length || split + marker.Length >= uri.Length - suffix.Length) return null;
+        string model = uri[prefix.Length..split], revision = uri[(split + marker.Length)..^suffix.Length];
+        return TryGet(model, revision, out var bundle) && bundle.CacheKey == uri ? bundle.CheckpointHeaders() : null;
+    }
 
     internal void Remember(string model, string? revision, PipelineBundle bundle)
     {

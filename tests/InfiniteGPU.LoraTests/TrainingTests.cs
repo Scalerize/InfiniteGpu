@@ -5,7 +5,7 @@ using TorchSharp;
 
 namespace InfiniteGPU.LoraTests;
 
-internal static class TrainingTests
+internal static partial class TrainingTests
 {
     private static readonly int[][] Inputs =
     [
@@ -21,7 +21,14 @@ internal static class TrainingTests
         await VerifyWeightsAsync(tied: true, projectFirst: true, ct);
         await VerifyWeightsAsync(tied: true, projectFirst: false, ct);
         await VerifyWeightsAsync(tied: false, projectFirst: false, ct);
+        await VerifyStreamingAsync(ct);
+        await VerifyActivationCheckpointsAsync(ct);
+        await VerifyPagedEvaluationAsync(ct);
+        await VerifyTrainingOnlyAsync(ct);
+        await VerifyLocalAdapterAsync(ct);
+        await VerifyAdjacentAsync(ct);
         await VerifyPackingAsync(ct);
+        await VerifySelectiveStatesAsync(ct);
         await VerifyRecoveryAsync(ct);
         await VerifyDrainAndRestoreAsync(ct);
         await VerifyProtocolAsync(ct);
@@ -95,6 +102,63 @@ internal static class TrainingTests
                 tied, projectFirst, count, window, report, analyticError, error, finalError,
                 probe.Peak, probe.Mixed, probe.Frames, probe.PackedSequences, restored.Id
             }, JsonSerializerOptions.Web));
+        }
+    }
+
+    private static async Task VerifyStreamingAsync(CancellationToken ct)
+    {
+        foreach (var (tied, projectFirst, absolute) in new[]
+            { (true, true, false), (true, false, false), (false, false, false), (true, true, true) })
+        {
+            // The vocabulary spans two conversion tiles. Place targets on both sides of that boundary.
+            // The absolute variant has only a packed transposed QKV matrix, including in row mode.
+            using var model = new ModelFixture(tied, vocabulary: 49013, absolute: absolute);
+            int[][] batch = [[1, 2, 44021, 4], [49001, 7, 9], [2, 4, 48519, 3, 1, 2, 1, 17], [2, 9, 1]];
+            await using var whole = model.Open(1, 1, projectFirst).Pipeline;
+            await using var split = model.Open(3, 2, projectFirst, stream: true).Pipeline;
+            double maximum = 0;
+            for (int step = 0; step < 3; step++)
+            {
+                var a = await whole.TrainBatchAsync(batch, Rate, 1, ct);
+                var b = await split.TrainBatchAsync(batch, Rate, 1, ct);
+                Require(a.Version == b.Version && a.Examples == b.Examples && a.GradientNorm > 0);
+                Require(Math.Abs(a.Loss - b.Loss) < 1e-5 && Math.Abs(a.GradientNorm - b.GradientNorm) < 1e-5);
+                maximum = Math.Max(maximum, AdapterWeights.Compare(AdapterWeights.Read(await whole.SnapshotAsync(ct)),
+                    AdapterWeights.Read(await split.SnapshotAsync(ct)), 2e-6));
+            }
+            await using var inference = model.Open(3, 2, projectFirst, inferenceOnly: true, stream: true).Pipeline;
+            await inference.RestoreAsync(await split.SnapshotAsync(ct), ct);
+            var expected = await PredictAsync(whole, ct);
+            var evaluated = await PredictAsync(inference, ct);
+            Require(expected.Id == evaluated.Id && Math.Abs(expected.Score - evaluated.Score) < 1e-5);
+            Console.WriteLine($"PASS streamed LoRA tied={tied} projectFirst={projectFirst} absolute={absolute} max error={maximum:E3}");
+        }
+    }
+
+    private static async Task VerifyAdjacentAsync(CancellationToken ct)
+    {
+        using var dense = new ModelFixture(true);
+        using var paired = new ModelFixture(true, adjacent: true);
+        foreach (bool stream in new[] { false, true })
+        {
+            await using var reference = dense.Open(1, 1, true).Pipeline;
+            await using var split = paired.Open(3, 2, true, stream: stream).Pipeline;
+            double error = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                var a = await reference.TrainBatchAsync(Inputs, Rate, 1, ct);
+                var b = await split.TrainBatchAsync(Inputs, Rate, 1, ct);
+                Require(Math.Abs(a.Loss - b.Loss) < 1e-5 && Math.Abs(a.GradientNorm - b.GradientNorm) < 1e-5);
+                error = Math.Max(error, AdapterWeights.Compare(AdapterWeights.Read(await reference.SnapshotAsync(ct)),
+                    AdapterWeights.Read(await split.SnapshotAsync(ct)), 2e-6));
+            }
+            // An exported adapter remains in the source model's row order.
+            await using var restored = dense.Open(3, 2, true, inferenceOnly: true).Pipeline;
+            await restored.RestoreAsync(await split.SnapshotAsync(ct), ct);
+            var expected = await PredictAsync(restored, ct);
+            var actual = await PredictAsync(split, ct);
+            Require(actual.Id == expected.Id && Math.Abs(actual.Score - expected.Score) < 1e-5);
+            Console.WriteLine($"PASS GGML adjacent pairs → HF LoRA stream={stream} max error={error:E3}");
         }
     }
 

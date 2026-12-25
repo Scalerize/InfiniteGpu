@@ -10,8 +10,14 @@
     <DefineConstants>$(DefineConstants);DIRECTX</DefineConstants>
     <IncludeDirectX>true</IncludeDirectX>
   </PropertyGroup>
+  <PropertyGroup>
+    <IsolationServices>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</IsolationServices>
+  </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(IsolationServices)/Sandbox/*.cs;$(IsolationServices)/WorkerEnvironment.cs;$(IsolationServices)/Inference/Safety/WindowsWorkerJob.cs"
+             Link="Isolation/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="InfiniteGPU.LoraTests" />
+    <ProjectReference Include="../InfiniteGPU.Pipelines/InfiniteGPU.Pipelines.csproj" />
     <ProjectReference Include="../InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
     <ProjectReference Include="../InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
     <ProjectReference Include="../InfiniteGPU.DirectX/InfiniteGPU.DirectX.csproj" Condition="'$(IncludeDirectX)' == 'true'" />

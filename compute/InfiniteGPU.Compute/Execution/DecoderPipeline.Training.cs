@@ -99,6 +99,7 @@ public sealed partial class DecoderPipeline
         var window = last == 0 ? 1 : Math.Min(sequences.Count, _workload.ConcurrentSequences);
         var packingLimit = SelectPackingLimit(sequences, tokens, window, ct);
         var active = new Dictionary<int, Supervision>(window);
+        var lookups = _lookups == null ? null : new LookupRouting.Pending(_lookups);
         var stages = Array.ConvertAll(_stages, _ => new StageQueue());
         var running = new List<Task<Transfer>>(Math.Min(window, stages.Length));
         var cursor = 0;
@@ -142,13 +143,14 @@ public sealed partial class DecoderPipeline
                 {
                     if (index < last)
                     {
-                        CheckShape(data, count);
+                        CheckShape(data, count, _config.StateWidth);
                         stages[index + 1].Add(new(DecoderOp.Forward, session, micro, _version,
-                            Activations: data, SequenceLengths: supervision.Lengths));
+                            Activations: data, SequenceLengths: supervision.Lengths)
+                            { LookupRows = lookups?.Forward(index + 1, session, micro, count, reply) });
                     }
                     else
                     {
-                        if (ProjectionStage != last) CheckShape(data, count);
+                        if (ProjectionStage != last) CheckShape(data, count, _config.HiddenSize);
                         var weight = count == tokens ? 0 : (double)count / tokens;
                         stages[ProjectionStage].Add(new(DecoderOp.Loss, session, micro, _version,
                             supervision.Targets, data, weight));
@@ -167,7 +169,7 @@ public sealed partial class DecoderPipeline
                 }
                 if (previous >= 0)
                 {
-                    CheckShape(data, count);
+                    CheckShape(data, count, previous == last ? _config.HiddenSize : _config.StateWidth);
                     stages[previous].Add(new(DecoderOp.Backward, session, micro, _version, Activations: data));
                 }
                 else
@@ -194,9 +196,9 @@ public sealed partial class DecoderPipeline
             return new(index, request.Position, request.Op, reply);
         }
 
-        void CheckShape(float[]? data, int length)
+        static void CheckShape(float[]? data, int length, int width)
         {
-            if (data?.Length != (long)length * _config.HiddenSize)
+            if (data?.Length != (long)length * width)
                 throw new InvalidDataException("Invalid training activation or gradient length.");
         }
     }

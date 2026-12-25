@@ -94,13 +94,14 @@ internal sealed class InferenceProcess : IDisposable
         TimeSpan limit, CancellationToken ct, InferenceBudget? replacement = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        lifetime.CancelAfter(limit);
+        var deadline = new WorkerDeadline(lifetime, limit);
         // Closing the only job handle interrupts native calls and blocked pipe operations.
         using var registration = lifetime.Token.Register(static process => ((InferenceProcess)process!).Stop(), this);
         try
         {
             var result = await Task.Run(() =>
             {
+                deadline.Check();
                 if (replacement is { } updated)
                 {
                     if (!_ready || updated.ProcessBytes != _budget.ProcessBytes) throw InferenceProtocol.Invalid();
@@ -123,7 +124,7 @@ internal sealed class InferenceProcess : IDisposable
                 InferenceTensorsPipe.WriteInputs(_commands, inputs, _budget.TensorBytes);
                 return InferenceTensorsPipe.ReadResult(_responses, _device, _budget.TensorBytes);
             }, lifetime.Token).ConfigureAwait(false);
-            lifetime.Token.ThrowIfCancellationRequested();
+            deadline.Check();
             return result with { WorkingBytes = WorkingSet };
         }
         catch (Exception error) when (lifetime.IsCancellationRequested && error is not OutOfMemoryException)

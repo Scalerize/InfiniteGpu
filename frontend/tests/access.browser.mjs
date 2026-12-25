@@ -95,12 +95,26 @@ async function templates() {
   assert.equal(def.maxCostUsd, 0.015);
   assert.equal(def.inputs[1].fixed, "Describe this item in ten words.");
   assert.equal(state.creates.length, 0);
-  await click("Publish v1");
+  await click("Details");
+  const publication = dialog.getByRole("note").filter({ hasText: "You can copy the command now." });
+  await button("Publish v1", publication).waitFor();
+  const draftCommand = await dialog.locator("pre").textContent();
+  assert.match(draftCommand, /--request POST/);
+  assert.ok(draftCommand.includes(`/v1/templates/${t.id}/runs`));
+  assert.ok(await button("Copy cURL", dialog).isEnabled());
+  await shot("template-draft");
+  await checkMobile("template-draft");
+  await click("Publish v1", publication);
+  await dialog.getByRole("combobox", { name: "API key" }).waitFor();
+  assert.equal(t.state, "Draft");
   await click("Publish v1", dialog);
   await hidden();
   await page.getByText("Published v1").waitFor();
   await click("Details");
   await dialog.getByText("Copy cURL").waitFor();
+  assert.equal(await publication.count(), 0);
+  assert.equal(await dialog.locator("pre").textContent(), draftCommand);
+  assert.match(await dialog.innerText(), /Product catalogue/);
   assert.match(await dialog.locator("pre").textContent(), /UPLOAD_ID/);
   assert.doesNotMatch(await dialog.locator("pre").textContent(), /ten words|offline-synthetic/);
   await shot("template-detail");
@@ -122,12 +136,21 @@ async function templates() {
   await click("Pause template", dialog);
   await hidden();
   await page.getByText("Paused v2").waitFor();
+  await click("Details");
+  await button("Publish v2", dialog).waitFor();
+  assert.ok(await button("Copy cURL", dialog).isEnabled());
+  await click("Previous version", dialog);
+  await click("Publish v1", dialog);
+  assert.equal(await dialog.getByLabel("Version to publish").inputValue(), "1");
+  await click("Cancel", dialog);
+  await hidden();
   await click("Publish v2");
   await click("Publish v2", dialog);
   await hidden();
 
   await click("New template");
   await dialog.getByLabel("Template name").fill("Fraud score");
+  await dialog.getByText("ONNX file", { exact: true }).click();
   await dialog.getByLabel("ONNX model").setInputFiles(file("graph.onnx"));
   await click("Next");
   await dialog.getByText("Execution settings").click();
@@ -192,18 +215,26 @@ async function modalities() {
   await dialog.getByLabel("Name", { exact: true }).fill("Voice test");
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Text to audio");
+  await dialog.getByLabel("Hugging Face model ID").fill("example/weights-only");
   state.rejectModel = true;
   await click("Next");
-  await dialog.getByText("No compatible adapter.").waitFor();
+  await dialog.getByText(/weights without a model description/).waitFor();
+  await dialog.getByLabel("Hugging Face model ID").waitFor();
+  assert.equal(await dialog.getByText("Maximum charge").count(), 0);
+  await shot("missing-model-description");
   state.rejectModel = false;
+  await click("Text to audio");
   await click("Next");
   await dialog.getByLabel("Text", { exact: true }).fill("Good morning.");
+  await dialog.getByText("Distribute this model").click();
+  await dialog.getByLabel("Parallel passages").fill("3");
   await shot("audio-input");
   await click("Next");
   await dialog.getByText("Maximum charge").waitFor();
   await click("Request execution");
   await hidden();
   assert.equal(state.creates.at(-1).run.inputs.text, "Good morning.");
+  assert.equal(state.creates.at(-1).definition.workerCount, 3);
   assert.equal(state.creates.at(-1).definition.outputs[0].format, "wav");
   const task = state.tasks[0];
   const id = crypto.randomUUID();
@@ -272,12 +303,57 @@ async function modalities() {
   assert.ok(!state.allRequests.includes("/api/auth/api-key"));
 }
 
+async function importGraph() {
+  const start = async (auto = false) => {
+    await click("New request");
+    await chooseNetwork(dialog);
+    await dialog.getByText("Hugging Face", { exact: true }).click();
+    await dialog.getByLabel("Hugging Face model ID").fill("Xenova/all-MiniLM-L6-v2");
+    if (auto) {
+      state.graphOnly = true;
+      await click("Next");
+      await click("Use ONNX inputs");
+      state.graphOnly = false;
+      assert.ok(await dialog.getByLabel("Import an ONNX export").isChecked());
+    } else {
+      await dialog.getByText("Model revision", { exact: true }).click();
+      await dialog.getByLabel("Import an ONNX export").check();
+    }
+    await dialog.getByLabel("ONNX path (optional)").fill("onnx/model_quantized.onnx");
+  };
+  await start(true);
+  await checkMobile("hub-onnx");
+  await page.evaluate(() => { window.fixtureRuntime.holdImport = true; });
+  await click("Next");
+  await page.waitForFunction(() => window.fixtureRuntime.graph != null);
+  await click("Cancel", dialog);
+  await hidden();
+  await page.waitForFunction(() => window.fixtureRuntime.importCanceled);
+  await start();
+  await click("Next");
+  await dialog.locator('input[value="input_ids"]').waitFor();
+  const request = await page.evaluate(() => window.fixtureRuntime.graph);
+  assert.equal(request.personal, false);
+  assert.equal(request.repository, "Xenova/all-MiniLM-L6-v2");
+  assert.equal(request.file, "onnx/model_quantized.onnx");
+  await click("Previous", dialog);
+  await dialog.getByText("onnx/model_quantized.onnx", { exact: true }).waitFor();
+  await click("Next");
+  await dialog.locator('input[value="input_ids"]').waitFor();
+  await click("Cancel", dialog);
+  await hidden();
+}
+
 async function guidedInputs() {
   const prior = state.quotes.length;
   await click("New request");
   await chooseNetwork(dialog);
-  await dialog.getByText("Hugging Face", { exact: true }).click();
-  await click("Qwen4");
+  const sources = dialog.getByRole("group", { name: "Model source" });
+  assert.deepEqual(await sources.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)), ["language", "onnx"]);
+  assert.ok(await sources.getByRole("radio", { name: "Hugging Face" }).isChecked());
+  await click("Qwen4", dialog);
+  assert.equal(await dialog.getByLabel("Hugging Face model ID").inputValue(), "Qwen/Qwen4-35B-A3B");
+  await shot("qwen4-model-source");
   await click("Next");
   await dialog.getByText("201 GiB of RAM").waitFor();
   await dialog.getByText("133 GiB of disk").waitFor();
@@ -343,6 +419,8 @@ try {
     await modalities();
     console.log("Image-to-text, text-to-audio, similarity, validation and private uploads passed.");
     await guidedInputs();
+    await importGraph();
+    console.log("ONNX Hub path, import cancellation, tensor signature and navigation passed.");
     console.log("Qwen prompt or image, PC capacity, document word boxes and zero-shot labels passed.");
   }
   await checkLoadingThemes({ page, state, shot });

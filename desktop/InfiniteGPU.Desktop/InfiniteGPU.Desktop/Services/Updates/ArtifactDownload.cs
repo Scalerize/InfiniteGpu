@@ -19,12 +19,7 @@ internal sealed record ArtifactDownload(ArtifactAddress Reference, string Sugges
     internal static ArtifactDownload? Parse(string? address)
     {
         if (!ArtifactReference.TryParse(address, out var item)) return null;
-        string extension = item.FileExtension.ToLowerInvariant() switch
-        {
-            "onnx" or "npy" or "npz" or "json" or "jsonl" or "txt" or "csv" or "safetensors" or
-            "bin" or "ckpt" or "igt" or "png" or "jpg" or "jpeg" or "webp" or "mp4" or "wav" => "." + item.FileExtension.ToLowerInvariant(),
-            _ => ".bin"
-        };
+        string extension = "." + ArtifactReference.DownloadExtension(item.FileExtension);
         string name = new(item.InputName.Take(72).Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray());
         return new(item, "tensor-" + name + extension, extension);
     }
@@ -78,7 +73,7 @@ internal sealed record ArtifactDownload(ArtifactAddress Reference, string Sugges
         bool scanned = false;
         try
         {
-            await VerifiedDownload.SaveAsync(client, policy, source, candidate, int.MaxValue, null, null,
+            await VerifiedDownload.SaveAsync(client, policy, source, candidate, new DriveInfo(Path.GetPathRoot(candidate)!).AvailableFreeSpace, null, null,
                 (received, total) =>
                 {
                     if (received == 0) throw new InvalidDataException("This task file is empty.");

@@ -137,6 +137,7 @@ internal sealed partial class DispatchScenarios
         var worker = await ConnectAsync(db, "reconnecting");
         var job = await OneAsync(db);
         var lease = await AcceptAsync(service, job, worker);
+        await AddPendingDecoderAsync(job.TaskId);
         Require(await registry.DisconnectAsync(worker, _ct));
         Require(await service.UpdateProgressAsync(lease, 10, _ct) is null);
         Advance(1);
@@ -170,6 +171,7 @@ internal sealed partial class DispatchScenarios
         Require((await restarted.RecoverExpiredAsync(_ct)).Count == 1);
         Require(await service.AcceptSubtaskAsync(job.Id, Provider, next.Id, _ct) is null);
 
+        Require(await TestQueries.Plan(db, job.TaskId, _ct) is { HasDecoder: true, Finished: false });
         for (var attempt = 3; attempt <= _limits.MaxAttempts; ++attempt)
         {
             Advance(_limits.SweepSeconds + 1);
@@ -180,6 +182,7 @@ internal sealed partial class DispatchScenarios
         }
         var failed = await TestQueries.State(db, job.Id, _ct);
         Require(failed.Leases == _limits.MaxAttempts);
+        await CheckStoppedPlanAsync(job.TaskId);
         Require(failed is { Parent: TaskState.Failed, Status: SubtaskStatus.Failed, Earnings: 0, Debits: 0,
             LiveLeases: 0, Retry: false });
         Require((await restarted.RecoverExpiredAsync(_ct)).Count == 0);
@@ -199,7 +202,25 @@ internal sealed partial class DispatchScenarios
         var restoredCommands = database.Sql.Statements.Length;
         Require(restored.Count == _limits.BatchSize && restored.All(f => f.WasReassigned));
         Require(commands == restoredCommands);
+        await AddPendingDecoderAsync(interrupted.Id);
+        Require(!await service.CancelTaskAsync(interrupted.Id, Other, _ct));
+        Require(await TestQueries.Plan(db, interrupted.Id, _ct) is { HasDecoder: true, Finished: false });
         Require(await service.CancelTaskAsync(interrupted.Id, Requester, _ct));
+        await CheckStoppedPlanAsync(interrupted.Id);
         Console.WriteLine($"OK reconnect, expiry, retry ceiling, legacy jobs and cold restart ({commands} SQL for 1 and {_limits.BatchSize} jobs).");
+
+        async Task AddPendingDecoderAsync(Guid task)
+        {
+            db.ExecutionPlans.Add(new Entity.ExecutionPlan
+            {
+                TaskId = task, Status = ExecutionPlanStatus.Running, SourceModelSha256 = new string('b', 64),
+                MediaDecoderJson = """{"prompts":["private"]}"""
+            });
+            await SaveAsync(db);
+        }
+
+        async Task CheckStoppedPlanAsync(Guid task) =>
+            Require(await TestQueries.Plan(db, task, _ct) is
+                { Status: ExecutionPlanStatus.Failed, HasDecoder: false, Finished: true });
     }
 }

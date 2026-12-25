@@ -25,10 +25,12 @@ internal sealed class ExecutionRoom
     private readonly TimeProvider _clock;
     private readonly CancellationTokenSource _stop;
     private readonly PeerLink[] _links;
+    private readonly CodebookTransfers? _codes;
     private readonly TaskCompletionSource<WorkerReady>[] _ready;
     private readonly TaskCompletionSource<WorkerResult>[] _reports;
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _relayReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource[] _closed;
     private readonly int[] _taken;
@@ -76,10 +78,10 @@ internal sealed class ExecutionRoom
         Lifetime = _stop.Token;
         _remaining = limits.MaxRelayMiB * 1048576L;
         var job = members[0].Assignment.Job;
+        if (job.Model.Config.Hybrid?.Feedback != null) _codes = new(job);
         // The planner reserves 2 KiB for the operation and segment headers around one FP32 chunk.
         // Do not allocate a model-wide frame on a link assigned a much smaller chunk.
-        _relayFrameBytes = (int)Math.Min(job.FrameLimit,
-            checked(2048L + (long)job.Workload.ChunkTokens * job.Model.Config.HiddenSize * sizeof(float)));
+        _relayFrameBytes = (int)Math.Min(job.FrameLimit, job.MaximumFrameBytes());
         _links = members.Select(_ => new PeerLink()).ToArray();
         _ready = members.Select(_ => new TaskCompletionSource<WorkerReady>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
         _reports = members.Select(_ => new TaskCompletionSource<WorkerResult>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -132,6 +134,14 @@ internal sealed class ExecutionRoom
             // ticket issuance. The broker still enforces a deadline if neither side opens its socket.
             await Task.WhenAll(links.Select(l => l.Connected))
                 .WaitAsync(TimeSpan.FromSeconds(_limits.IdleSeconds), _clock, Lifetime);
+            // All ICE negotiations run concurrently. No activation enters the relay until
+            // the minimum traffic for the actual indirect routes fits the task allowance.
+            var direct = await Task.WhenAll(links.Select(l => l.Negotiated)).WaitAsync(Lifetime);
+            using (var routes = _services.CreateScope())
+                routes.ServiceProvider.GetRequiredService<RecentRoutes>().Observe(Members, direct);
+            if (!RelayTraffic.Minimum(job, ready[0]).Fits(direct, _remaining))
+                throw new IOException("The required input exceeds this job's relay allocation.");
+            _relayReady.TrySetResult();
             var reports = await Task.WhenAll(_reports.Select(r => r.Task)).WaitAsync(Lifetime);
             await Task.WhenAll(links.Select(l => l.Closed)).WaitAsync(TimeSpan.FromSeconds(2), Lifetime);
             ValidateGroup(job, ready[0].TotalSteps, _lastProgress, reports, Array.ConvertAll(links,
@@ -144,13 +154,13 @@ internal sealed class ExecutionRoom
             // Build all receipts at exactly one timestamp for idempotent retries.
             var now = _clock.GetUtcNow().UtcDateTime;
             var participants = Members.Select((member, i) => (member.Lease,
-                RunReports.Create(member, ready[i], reports[i], now))).ToArray();
+                RunReports.Create(member, ready[i], reports[i], now, i == 0 ? _codes?.Receipts : null))).ToArray();
             await using var scope = _services.CreateAsyncScope();
             var dispatcher = scope.ServiceProvider.GetRequiredService<TaskAssignmentService>();
             if (!await dispatcher.CompleteGroupAsync(participants, Lifetime))
                 throw new InvalidOperationException("The reservation expired or could not be settled.");
             _committed = true;
-            _completions?.EndAttempt(JobId, terminal: true);
+            if (_codes == null) _completions?.EndAttempt(JobId, terminal: true);
             _accepted.TrySetResult();
             scope.ServiceProvider.GetRequiredService<RecentRoutes>().Remember(Members, reports[0].Paths);
             _log.LogInformation("Model task {TaskId} committed on {Workers} workers, {Direct} direct links, {Bytes} relay bytes",
@@ -187,6 +197,20 @@ internal sealed class ExecutionRoom
         }
     }
 
+    private async Task SaveCodesAsync(ReservedMember member, IMessageChannel channel, CodebookTransfers pending,
+        CancellationToken ct)
+    {
+        var file = pending.Next(member.Lease.SubtaskId);
+        await using var scope = _services.CreateAsyncScope();
+        var storage = scope.ServiceProvider.GetRequiredService<TaskArtifactStorage>();
+        var grant = await storage.UploadAsync(file, member.Owner, member.Lease.LeaseId, ct);
+        await channel.SendJsonAsync(MessageKind.Upload, new UploadTarget(grant.Uri.AbsoluteUri, file.ToString()), ct);
+        var receipt = (await channel.ReceiveAsync(ClusterProtocol.ReportBytes, ct)).Read<CodebookReceipt>(MessageKind.Codes);
+        pending.Record(receipt);
+        await storage.ConfirmAsync(file, member.Owner, member.Lease.LeaseId, receipt.Bytes, ct);
+        await channel.SendAsync(MessageKind.CodesAccepted, default, ct);
+    }
+
     private async Task WatchAsync(CancellationToken ct)
     {
         var next = _firstExpiry;
@@ -220,7 +244,7 @@ internal sealed class ExecutionRoom
                 // Disposing one half of a completed duplex relay aborts its HTTP request. The room
                 // outlives that transport until every control connection acknowledges completion.
                 await _links[worker].AttachAsync(index == 0, channel, JobId, worker, _limits.IdleSeconds,
-                    _maximumCalls, FrameAllowance, Charge, Lifetime);
+                    _maximumCalls, FrameAllowance, Charge, _relayReady.Task, Lifetime);
                 return;
             }
             if (_clock.GetUtcNow().UtcDateTime >= ExpiresUtc) throw new TimeoutException();
@@ -252,7 +276,19 @@ internal sealed class ExecutionRoom
             if (assignment.StartupSeconds + skew > 86400) await _connected.Task.WaitAsync(ct);
             else assignment = assignment with { StartupSeconds = assignment.StartupSeconds + skew };
         }
-        await channel.SendJsonAsync(MessageKind.Assignment, assignment, ct);
+        await channel.SendAsync(MessageKind.Assignment, ControlPayload.Encode(assignment), ct);
+        if (index == 0 && assignment.Job.Workload.LeaderMediaFileBytes > 0)
+        {
+            await using var scope = _services.CreateAsyncScope();
+            var storage = scope.ServiceProvider.GetRequiredService<TaskArtifactStorage>();
+            var media = ProjectedMedia.Validate(member);
+            for (int i = 0; i < media.Items.Length; i++)
+            {
+                (await channel.ReceiveAsync(0, ct)).Ensure(MessageKind.GetMedia);
+                var prompt = ProjectedMedia.Sign(member, media.Layout, media.Items[i], storage);
+                await channel.SendAsync(MessageKind.Media, ControlPayload.Encode(prompt), ct);
+            }
+        }
         if (index == 0 && member.Assignment.Job.DatasetBytes > 0)
         {
             (await channel.ReceiveAsync(0, ct)).Ensure(MessageKind.GetDataset);
@@ -302,12 +338,20 @@ internal sealed class ExecutionRoom
                 continue;
             }
 
+            if (message.Kind == MessageKind.SaveCodes && message.Body.Length == 0 &&
+                index == 0 && _codes != null && !uploaded)
+            {
+                await SaveCodesAsync(member, channel, _codes, ct);
+                continue;
+            }
+
             var result = message.Read<WorkerResult>(MessageKind.Completed);
             if (index == 0 ? _links.Skip(1).Any(l => !l.Established) : !_links[index].Established)
                 throw new InvalidDataException("Missing peer.");
             if (uploaded != (member.Assignment.Job.Epochs > 0)) throw new InvalidDataException("Missing adapter upload.");
             var work = (await _ready[0].Task).TotalSteps;
             RunReports.Check(member, ready, result, work, Stopwatch.GetElapsedTime(_beginTimestamp).TotalSeconds);
+            if (index == 0) _codes?.Check(result);
             if (index == 0 && result.Text != null && !member.Assignment.Job.JsonLines &&
                 (!result.Text.StartsWith(_prefix, StringComparison.Ordinal) ||
                     member.Assignment.Stop?.Any(s => result.Text.Contains(s, StringComparison.Ordinal)) == true))
@@ -328,8 +372,7 @@ internal sealed class ExecutionRoom
 
     private static long CallLimit(ClusterJob job, int work) => job.Epochs > 0
         ? checked(2L * work * (job.SequencesPerStep + 1))
-        : checked((long)job.SequenceCount *
-            (Chunks(job.Workload.ContextTokens, job.Workload.ChunkTokens) + job.MaxNewTokens));
+        : job.MaximumGenerationCalls();
 
     private static long Chunks(long positions, int chunk) => 1 + (positions - 1) / chunk;
 
@@ -373,27 +416,32 @@ internal sealed class ExecutionRoom
         // position even if a particular BF16 packet needs the full FP32 representation.
         bool last = peer.Index == job.Layers.Length - 1;
         long positions = peer.TokenCount;
-        long inputs = positions;
-        long outputs = last ? leader.Calls - peer.Calls : positions;
-        long targetBytes = 0, packedBytes = 0;
+        var config = job.Model.Config;
+        long states = checked(positions * config.StateWidth);
+        long inputs = checked(states + job.SourcePositions() * config.HiddenSize);
+        long outputs = last ? checked((long)(leader.Calls - peer.Calls) * config.HiddenSize) : states;
+        // A projected rotary grid sends an exact time, row and column for every position.
+        // This payload is independent of BF16 compression and is never echoed by a follower.
+        int addresses = DecoderPayload.AddressesPerRow(config.Delta?.Streams?.Lexical, job.Layers[peer.Index]);
+        long sideBytes = checked(positions * (job.Workload.PositionBytes(config.Shape) + (long)addresses * sizeof(int)));
+        long packedBytes = 0;
         if (job.Epochs > 0)
         {
             // A projection on the last stage receives target IDs. Other stages exchange both
             // forward activations and backward gradients. Only packed forwards add segment lengths.
-            if (last && !job.Workload.ReturnToEmbedding) targetBytes = positions * sizeof(int);
-            else inputs *= 2;
+            if (last && !job.Workload.ReturnToEmbedding) sideBytes = checked(sideBytes + positions * sizeof(int));
+            else inputs = checked(inputs + (last ? positions * config.HiddenSize : states));
             outputs = inputs;
             packedBytes = Math.Min(positions, (long)work * job.SequencesPerStep) * sizeof(int);
         }
         var finish = link.Direct ? PeerLink.DirectHeader : PeerLink.SocketHeader;
-        Check(peer.ReceivedBytes - link.SetupToWorker - finish, PeerLink.RequestBytes, inputs, targetBytes, packedBytes);
+        Check(peer.ReceivedBytes - link.SetupToWorker - finish, PeerLink.RequestBytes, inputs, sideBytes, packedBytes);
         Check(peer.SentBytes - link.SetupToLeader, PeerLink.ReplyBytes, outputs, 0, 0);
 
-        void Check(long bytes, int header, long rows, long extra, long optional)
+        void Check(long bytes, int header, long elements, long extra, long optional)
         {
             long calls = peer.Calls;
-            long elements = checked(rows * job.Model.Config.HiddenSize);
-            long fixedBytes = calls * header + extra;
+            long fixedBytes = checked(calls * header + extra);
             long low = checked(fixedBytes + elements * job.Workload.WeightBytes);
             long high = Math.Min(calls * job.FrameLimit, checked(fixedBytes + elements * sizeof(float) + optional));
             if (link.Direct)
@@ -426,24 +474,22 @@ internal sealed class ExecutionRoom
             return;
         }
 
-        // Per sequence, calls = prompt chunks + generated tokens (including one release).
+        // A frequency switch may require one additional release and prefill per sequence.
         // EOS may finish a sequence before its requested token limit.
-        int sequences = job.SequenceCount;
-        if (sequences < 1 || work != (long)job.MaxNewTokens * sequences || job.JsonLines && progress != work)
+        int sequences = job.DecoderSequences;
+        if (sequences < 1 || work != job.MaximumOutputSteps() || job.JsonLines && progress != work)
             throw new InvalidDataException("Incomplete prompt batch.");
-        if (leader.Usage is { PromptTokensBySequence: { } prompts } receipt)
+        if (leader.Usage is { PromptTokensBySequence: not null } receipt)
         {
-            // Every prompt chunk is a forward call, each continuation consumes all tokens
-            // except the final one, and one Release closes the sequence on every stage.
-            long generated = receipt.GeneratedTokens.Sum(n => (long)n);
-            if (prompts.Length != sequences || receipt.GeneratedTokens.Length != sequences ||
-                prompts.Sum(n => (long)n) != receipt.PromptTokens || generated < sequences || generated > work ||
-                !job.JsonLines && generated != progress || receipt.PromptTokens + generated - sequences != positions ||
-                prompts.Sum(n => Chunks(n, job.Workload.ChunkTokens)) + generated != calls ||
-                leader.Calls != calls + (projected ? generated : 0))
+            var physical = GenerationWork.Measure(job, receipt);
+            if (physical.Generated < sequences || physical.Generated > work ||
+                !job.JsonLines && physical.Generated != progress || physical.Positions != positions ||
+                physical.Calls != calls || leader.Calls != calls + (projected ? physical.Generated + job.Source().ExtraProjections : 0))
                 throw new InvalidDataException("Unexpected calls after a sequence ended.");
             return;
         }
+        if (job.SourceWindows > 0)
+            throw new InvalidDataException("Missing encoder window usage.");
         long largestPrompt = job.Workload.ContextTokens - job.MaxNewTokens + 1L;
         long minimum = Math.Max(job.JsonLines ? sequences : progress, positions + (long)sequences - sequences * largestPrompt);
         long maximum = Math.Min(positions, work);
@@ -505,7 +551,7 @@ internal sealed class ExecutionRoom
             report.Version != checked(ready.InitialVersion + (training ? report.Completed : 0)) ||
             (training ? report.Phase != "training" || report.Text != null ||
                 !RunReports.ValidLoss(report.Loss) || !RunReports.ValidLoss(report.GradientNorm) :
-                report.Phase != "inference" || report.Text?.Length > 16384 || job.JsonLines && report.Text != null ||
+                report.Phase != "inference" || report.Text?.Length > 16384 || (job.JsonLines || _codes != null) && report.Text != null ||
                 report.Loss.HasValue || report.GradientNorm.HasValue))
             throw new InvalidDataException("Invalid progress report.");
         _lastProgress = report.Completed;

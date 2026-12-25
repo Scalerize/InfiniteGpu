@@ -8,12 +8,13 @@ using Onnx;
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
 /// <summary>Read only graph signatures and weight names. A multi-GB raw_data field costs a single seek.</summary>
-internal sealed class OnnxSignatureReader(Stream source, CancellationToken token)
+internal sealed partial class OnnxSignatureReader(Stream source, CancellationToken token, bool selfContained = false)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly HashSet<string> _weights = new(StringComparer.Ordinal);
     private readonly List<OnnxPort> _inputs = [];
     private readonly List<OnnxPort> _outputs = [];
+    private long LengthPosition { get; set; }
     private int _fieldsRemaining = 4_000_000;
     private int _nameBytesRemaining = 8 * 1024 * 1024;
 
@@ -75,6 +76,8 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
         while (NextMessage(end, out int field, out long next))
         {
             if (field == TensorProto.NameFieldNumber) name = ReadName(next);
+            if (selfContained && field == TensorProto.ExternalDataFieldNumber)
+                throw new NotSupportedException("This ONNX graph requires external weights.");
             Skip(next);
         }
         return name;
@@ -189,6 +192,7 @@ internal sealed class OnnxSignatureReader(Stream source, CancellationToken token
                     Skip(source.Position + 8);
                     break;
                 case 2:
+                    LengthPosition = source.Position;
                     ulong size = Varint(end);
                     if (size > (ulong)(end - source.Position)) throw Invalid();
                     number = (int)(tag >> 3);

@@ -1,0 +1,30 @@
+using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Dispatch;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+using InfiniteGPU.Backend.Features.Templates.Application;
+using InfiniteGPU.Compute.Planning;
+using Microsoft.Extensions.Options;
+
+namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
+
+internal sealed class PipelineCapacityReader(AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> limits)
+    : IPipelineCapacityReader
+{
+    public async Task<PipelineDevice[]> ReadAsync(string owner, bool personal, decimal hourly, string checkpoint,
+        CancellationToken ct)
+    {
+        var policy = limits.Value;
+        var since = clock.GetUtcNow().UtcDateTime.AddMinutes(-policy.MaxProfileAgeMinutes);
+        var result = new List<PipelineDevice>();
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Pipeline, owner, personal, hourly, checkpoint);
+        await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
+        {
+            long ram = (long)(item.Ram * PipelineSchedule.Safety);
+            if (item.ProcessLimit > 0) ram = Math.Min(ram, item.ProcessLimit);
+            result.Add(new(item.Id, ram, (long)(item.Disk * PipelineSchedule.Safety), item.Bandwidth ?? 8,
+                item.Network ?? 20, item.Latency ?? 50, item.Cached != null));
+        }
+        return result.OrderByDescending(x => x.MemoryBytes).ThenByDescending(x => x.DiskBytes)
+            .ThenBy(x => x.Id).Take(policy.OfferLimit).ToArray();
+    }
+}

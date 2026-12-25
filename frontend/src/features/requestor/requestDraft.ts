@@ -81,6 +81,7 @@ export interface RequestDraft {
     signature?: InspectedModel;
     values: Record<string, FieldValue>;
     storedModel?: string;
+    graphFile?: string;
     savedDefinition?: TemplateDefinition;
     maxItems: string;
     ceiling: string;
@@ -108,7 +109,7 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
     target: "network",
     limits: defaultTaskLimits,
     mode,
-    source: adapter ? "language" : "onnx",
+    source: "language",
     inference: { pipeline: "", values: {}, maxItems: "1", ceiling: "", keyId: "" },
     language: {
       model: adapter?.model ?? "HuggingFaceTB/SmolLM2-135M",
@@ -133,7 +134,7 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
       requiresNpu: false,
       partition: false,
       stageCount: "",
-      stageMiB: "2048",
+      stageMiB: "",
       microBatches: "1",
       workerCount: "1",
       epochs: "1",

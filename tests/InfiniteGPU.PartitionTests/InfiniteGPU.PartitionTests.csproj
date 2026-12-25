@@ -22,6 +22,8 @@
     <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
     <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture*.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup Condition="'$(EnableDirectML)' == 'true'">
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />

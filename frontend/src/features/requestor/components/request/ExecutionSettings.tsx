@@ -44,14 +44,14 @@ export function ExecutionSettings({ limits, mode, value, onChange, samples }: Se
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label="Stages" min={0} max={limits.maxStages} placeholder="Automatic"
                 value={value.stageCount} onChange={stageCount => update({ stageCount })} />
-              <Field label="Memory per stage (MiB)" min={64}
+              <Field label="Memory per stage (MiB)" min={0} placeholder="Automatic"
                 value={value.stageMiB} onChange={stageMiB => update({ stageMiB })} />
               <Field label="Microbatches" min={1} max={limits.maxMicroBatches}
                 value={value.microBatches} onChange={microBatches => update({ microBatches })} />
             </div>
             <p className={hintStyle}>
-              Automatic placement uses as few stages as memory allows. Split a batch only when its rows are independent.
-              One small input usually runs faster on one device.
+              Leave memory blank to fit each stage to the available devices. Enter a value to set an upper limit.
+              Split a batch only when its rows are independent.
             </p>
           </>}
         </>

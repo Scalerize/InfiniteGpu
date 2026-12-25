@@ -5,8 +5,15 @@ internal sealed record Snapshot(
     int Progress, bool Retry, DateTime? Due, string? Result, int Activities,
     int LiveLeases, int Leases, int Earnings, int Debits, decimal Credit, decimal Debit);
 
+internal sealed record PlanLifecycle(ExecutionPlanStatus Status, bool HasDecoder, bool Finished);
+
 internal static class TestQueries
 {
+    internal static readonly Func<AppDbContext, Guid, CancellationToken, Task<PlanLifecycle>> Plan =
+        EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken ct) =>
+            db.ExecutionPlans.AsNoTracking().Where(p => p.TaskId == id)
+                .Select(p => new PlanLifecycle(p.Status, p.MediaDecoderJson != null, p.CompletedAtUtc.HasValue)).Single());
+
     internal static readonly Func<AppDbContext, Guid, CancellationToken, Task<Snapshot>> State =
         EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken ct) =>
             db.Subtasks.AsNoTracking().Where(s => s.Id == id)

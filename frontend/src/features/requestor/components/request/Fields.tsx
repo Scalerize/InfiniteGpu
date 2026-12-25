@@ -37,12 +37,13 @@ export function Field({ label, hint, value, onChange, type = "number", ...props 
 
 interface AdvancedProps {
   children: ReactNode;
+  expanded?: boolean;
   label?: string;
 }
 
-export function Advanced({ children, label = "Execution settings" }: AdvancedProps) {
+export function Advanced({ children, label = "Execution settings", expanded }: AdvancedProps) {
   return (
-    <details className="group/settings">
+    <details className="group/settings" open={expanded}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-sm font-medium text-indigo-600 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-400">
         <ChevronRight className="h-4 w-4 group-open/settings:rotate-90" aria-hidden />
         {label}

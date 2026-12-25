@@ -183,6 +183,7 @@ public sealed partial class DispatchStore
             {
                 var next = await ReplacementJobs(db, ids).ToArrayAsync(ct);
                 Expect(next.Length, changed);
+                ReplanReplacements(next);
                 foreach (var (oldId, job) in next)
                 {
                     replacements.Add(oldId, job.Id);
@@ -247,7 +248,7 @@ public sealed partial class DispatchStore
             .ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct);
         await db.ExecutionPlans.Where(p => tasks.Contains(p.TaskId) && p.Status != ExecutionPlanStatus.Completed)
             .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, ExecutionPlanStatus.Failed)
-                .SetProperty(p => p.CompletedAtUtc, now), ct);
+                .SetProperty(p => p.CompletedAtUtc, now).SetProperty(p => p.MediaDecoderJson, (string?)null), ct);
 
         if (requester is not null)
         {

@@ -5,34 +5,52 @@ using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Language.Infrastructure;
 
-/// <summary>Only small, immutable geometry and revision descriptors ever enter the app service.</summary>
-public sealed class ModelCatalog(HubClient hub, IOptions<LanguageOptions> options) : IDisposable
+/// <summary>Share a decoder inspection across model selection, previews and submissions.
+/// Only immutable descriptors enter the cache. Tensor directories and file bodies stay outside.</summary>
+public sealed class ModelCatalog(HubClient hub, IOptions<LanguageOptions> options, HubReadPolicy? policy = null) : IDisposable
 {
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = options.Value.MetadataCacheEntries });
-    private readonly SemaphoreSlim _lookups = new(4);
+    private readonly SemaphoreSlim[] _lookups = Enumerable.Range(0, options.Value.ConcurrentLookups)
+        .Select(static _ => new SemaphoreSlim(1, 1)).ToArray();
+
     public async Task<HubRevision> ResolveAsync(string repository, string? revision, CancellationToken ct)
     {
-        if (!HubRevision.ValidName(repository) || revision != null && !HubRevision.ValidCommit(revision))
+        if (!HubLocation.Valid(repository) || revision != null && !HubRevision.ValidCommit(revision))
             throw new ArgumentException("Expected owner/model and an optional full 40-character commit.");
-        string key = $"{repository}@{revision}";
-        if (_cache.TryGetValue<HubRevision>(key, out var cached) && cached != null) return cached;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(options.Value.ModelLookupSeconds));
-        await _lookups.WaitAsync(limit.Token);
+        var bundle = await InspectAsync(repository, revision, limit.Token);
+        return bundle.Decoder ?? throw new NotSupportedException("The selected model does not expose a distributed decoder.");
+    }
+
+    internal async Task<PipelineBundle> InspectAsync(string repository, string? revision, CancellationToken ct)
+    {
+        var key = (repository, revision);
+        if (_cache.TryGetValue<PipelineBundle>(key, out var cached) && cached != null) return cached;
+        // A per-repository lane also coalesces a latest lookup followed immediately by its pinned commit.
+        var gate = _lookups[(uint)StringComparer.Ordinal.GetHashCode(repository) % (uint)_lookups.Length];
+        await gate.WaitAsync(ct);
         try
         {
-            if (_cache.TryGetValue<HubRevision>(key, out cached) && cached != null) return cached;
-            var model = await hub.ResolveAsync(repository, revision, limit.Token);
-            _cache.Set(key, model, new MemoryCacheEntryOptions().SetSize(1)
-                .SetAbsoluteExpiration(revision == null ? TimeSpan.FromMinutes(2) : TimeSpan.FromHours(6)));
-            return model;
+            if (_cache.TryGetValue<PipelineBundle>(key, out cached) && cached != null) return cached;
+            var bundle = (await hub.InspectAsync(repository, revision, ct, policy)).ForCatalog();
+            if (bundle.Decoder != null)
+            {
+                if (revision == null) Store(null, TimeSpan.FromMinutes(2));
+                Store(bundle.Revision, TimeSpan.FromHours(6));
+            }
+            return bundle;
+
+            void Store(string? commit, TimeSpan lifetime) =>
+                _cache.Set((repository, commit), bundle,
+                    new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(lifetime));
         }
-        finally { _lookups.Release(); }
+        finally { gate.Release(); }
     }
 
     public void Dispose()
     {
-        _lookups.Dispose();
+        foreach (var gate in _lookups) gate.Dispose();
         _cache.Dispose();
     }
 }

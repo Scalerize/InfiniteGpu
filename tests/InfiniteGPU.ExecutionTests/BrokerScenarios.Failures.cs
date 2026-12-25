@@ -32,6 +32,24 @@ internal sealed partial class BrokerScenarios
         await CapacityAsync();
         await RevocationAsync();
         await ProtocolAsync();
+        await RelayPreflightAsync();
+    }
+
+    private async Task RelayPreflightAsync()
+    {
+        // The prefill alone occupies 1 MiB, before any message headers or generation.
+        // Never send an Execute body. A relay that waits for the payload will time out.
+        await using var app = await HostAsync(Limits(relay: 1));
+        var group = await SeedAsync(2, context: 4096);
+        await using var session = await TicketsAsync(app, group);
+        await ConnectAsync(session, group);
+        await BeginAsync(session, group, positions: 4096);
+        await using var a = Present(await session.TryConnectAsync(0, 1, _ct));
+        await using var b = Present(await session.TryConnectAsync(1, 1, _ct));
+        await HelloAsync(a, b, group.Job.TaskId, 1, false);
+        await RequeuedAsync(group);
+        await app.StopAsync(_ct);
+        Console.WriteLine("PASS impossible relay detected after handshake, before first prefill frame, without partial credit.");
     }
 
     private async Task ReplacementAsync()

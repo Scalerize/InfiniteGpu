@@ -22,9 +22,6 @@ namespace InfiniteGPU.Desktop
         [DllImport("user32.dll")]
         private static extern bool AllowSetForegroundWindow(uint processId);
 
-        // Keep protocol activations and upgrades routed to the original single-instance key.
-        private const string SingleInstanceKey = "Scalerize.InfiniteGpu.Desktop.Main";
-
         private MainWindow? _window;
         private IServiceProvider? _serviceProvider;
 
@@ -53,7 +50,7 @@ namespace InfiniteGPU.Desktop
                 Exit();
                 return;
             }
-            var mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
+            var mainInstance = AppInstance.FindOrRegisterForKey(Constants.Constants.SingleInstanceKey);
             if (!mainInstance.IsCurrent)
             {
                 try

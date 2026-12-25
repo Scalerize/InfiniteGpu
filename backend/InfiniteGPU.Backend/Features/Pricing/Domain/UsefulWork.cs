@@ -14,13 +14,13 @@ internal sealed record Meter(string Engine, decimal ActiveSeconds, long RamBytes
         var invalidRam = mismatch || value.WorkingBytes < 0 || value.WorkingBytes > ram;
         var invalidVideo = (cooperative || engine != "cpu") &&
             (value.AcceleratorBytes < 0 || value.AcceleratorBytes > video);
-        var active = !invalidRam && !invalidVideo && value.ComputeSeconds is > 0 and <= 604800 &&
-            value.ComputeSeconds <= value.DurationSeconds ? (decimal)value.ComputeSeconds : 0;
-        // Cooperative reports originate in TimeSpan ticks. Remove the double conversion noise on .NET 11.
-        if (cooperative) active = decimal.Round(active, 7);
+        // All workers send TimeSpan.TotalSeconds as a double. Validate the original counters,
+        // then recover 100 ns ticks before comparing with the decimal time in the accepted quote.
+        decimal active = !invalidRam && !invalidVideo && value.ComputeSeconds is > 0 and <= 604800 &&
+            value.ComputeSeconds <= value.DurationSeconds ? decimal.Round((decimal)value.ComputeSeconds, 7) : 0;
         var memory = invalidRam ? 0 : value.WorkingBytes;
         var vram = !invalidVideo && (cooperative || engine != "cpu") ? value.AcceleratorBytes : 0;
-        var tokens = cooperative || phase == "pipeline";
+        var tokens = cooperative || phase is "pipeline" or "pipeline-stage";
         return new Meter(engine, active, memory, vram, engine == "npu",
             tokens ? value.InputUnits : 0, tokens ? value.OutputUnits : 0, effort, phase);
     }

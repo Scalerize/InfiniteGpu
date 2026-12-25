@@ -141,7 +141,7 @@ internal sealed class TestDatabase : IAsyncDisposable
     public IConfiguration Settings { get; }
     public IOptions<DispatchOptions> Options { get; }
     private static readonly IOptions<LanguageOptions> Sessions =
-        Microsoft.Extensions.Options.Options.Create(new LanguageOptions { MaxSessions = 8 });
+        Microsoft.Extensions.Options.Options.Create(new LanguageOptions { MaxSessions = 8, MaxWorkers = 8, OfferLimit = 32, MaxProfileAgeMinutes = 15 });
     public TestClock Clock { get; } = new();
     public SqlTrace Sql { get; } = new();
     public CancellationToken Token { get; }

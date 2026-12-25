@@ -22,7 +22,7 @@ internal interface IModelRunWriter
         FrozenPrice price, CancellationToken ct);
     Task LanguageAsync(string owner, LanguageTaskRequest command, CancellationToken ct);
     Task PipelineAsync(string owner, Guid id, string name, TemplateDefinition definition, BoundInputs data,
-        ModelSignature signature, long ram, FrozenPrice price, CancellationToken ct);
+        ModelSignature signature, PipelineSchedule schedule, FrozenPrice price, CancellationToken ct);
 }
 
 internal sealed record StartedRun(Guid TaskId, RunTicket? Ticket = null, bool Replayed = false);
@@ -196,13 +196,20 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                 {
                     var signature = await inspector.InspectAsync(owner, new InspectModel(definition.Model, definition.Revision,
                         definition.Pipeline, "pipeline"), ct);
-                    var ram = checked((1536L << 20) + signature.ModelBytes * 3 / 2 + data.MaxBinaryBytes);
-                    var text = UsesTokenPricing(definition.Pipeline);
-                    var budget = text
-                        ? card.Tokens(data.Items.Sum(i => PromptLimit(i)), definition.MaxNewTokens * count, ram * count, cpuOnly: true)
-                        : card.Compute(count, ram * count, 0, false, false);
+                    signature = ModelInspector.ForInputs(signature, data);
+                    bool text = UsesTokenPricing(definition.Pipeline);
+                    int Inputs(PipelineRuntimeLimits policy) => text ? data.Items.Sum(row => PromptLimit(row, policy)) : 0;
+                    FrozenPrice Budget(long peak, int positions) => text
+                        ? card.Tokens(positions, checked(definition.MaxNewTokens * count), checked(peak * count), cpuOnly: true)
+                        : card.Compute(count, checked(peak * count), 0, false, false);
+                    var schedule = await inspector.PlanAsync(owner, id, definition, signature, data,
+                        policy => Budget(1, Inputs(policy)).ConservativeHourly, ct);
+                    int prompt = Inputs(schedule.ExecutionLimits);
+                    if (text && schedule.Decoder is { } decoder && decoder.Job.Model.Config.CrossAttention?.VariableRows != true)
+                        prompt = Math.Max(prompt, checked(decoder.Job.Workload.ContextTokens * count));
+                    var budget = Budget(schedule.PeakBytes, prompt);
                     if (quote) return new RunDecision(quotes.Issue(budget, binding));
-                    await writer.PipelineAsync(owner, id, name, definition, data, signature, ram, budget, ct);
+                    await writer.PipelineAsync(owner, id, name, definition, data, signature, schedule, budget, ct);
                     break;
                 }
                 default: throw new NotSupportedException("Unsupported model source.");
@@ -215,12 +222,15 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
     }
 
     internal static bool UsesTokenPricing(string? pipeline) =>
-        pipeline is "text-generation" or "image-text-to-text" or "text2text-generation";
+        pipeline is "text-generation" or "image-text-to-text" or "video-text-to-text" or "text2text-generation";
 
-    internal static int PromptLimit(Dictionary<string, JsonElement> inputs)
+    internal static int TextPromptLimit(int bytes) => checked(bytes + 64);
+
+    internal static int PromptLimit(Dictionary<string, JsonElement> inputs, PipelineRuntimeLimits? limits = null)
     {
         var inputBytes = (inputs.TryGetValue("prompt", out var value) || inputs.TryGetValue("text", out value))
             && value.ValueKind == JsonValueKind.String ? Encoding.UTF8.GetByteCount(value.GetString()!) : 0;
-        return 64 + (inputs.ContainsKey("image") ? 16384 : 0) + inputBytes;
+        if (!inputs.ContainsKey("image") && !inputs.ContainsKey("video")) return TextPromptLimit(inputBytes);
+        return checked(inputBytes + (limits?.MediaPromptTokens ?? TextPromptLimit(16384)));
     }
 }

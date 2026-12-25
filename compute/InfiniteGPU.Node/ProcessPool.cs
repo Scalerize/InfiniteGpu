@@ -7,6 +7,7 @@ using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Compute.Transport;
+using InfiniteGPU.Language.Transformer;
 
 namespace InfiniteGPU.Node;
 
@@ -22,6 +23,8 @@ internal sealed class ProcessPool : IAsyncDisposable
     }
 
     private readonly Slot[] _slots;
+    private Task? _leader;
+    internal IDecoderTokenizer? Tokenizer { get; private set; }
     private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly WebApplication _app;
     private readonly ComputeOptions _settings;
@@ -69,7 +72,7 @@ internal sealed class ProcessPool : IAsyncDisposable
     }
 
     public static async Task<ProcessPool> StartAsync(IConfiguration config, ComputeOptions options,
-        int count, CancellationToken ct)
+        int count, CancellationToken ct, string? tokenizerDirectory = null)
     {
         if (count < 1 || count > Environment.ProcessorCount * 2)
             throw new ArgumentOutOfRangeException(nameof(count), "Too many local worker processes.");
@@ -78,18 +81,39 @@ internal sealed class ProcessPool : IAsyncDisposable
         {
             await pool._app.StartAsync(ct);
             var origin = new UriBuilder(pool._app.Urls.Single()) { Scheme = "ws" }.Uri;
-            string root = config["cache"] ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "InfiniteGPU", "Weights", "local");
+            // Child processes run from the binary directory, which can differ from the launch directory.
+            string root = Path.GetFullPath(config["cache"] ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfiniteGPU", "Weights", "local"));
             for (int i = 0; i < count; i++)
             {
                 var socket = new Uri(origin, $"v1/peer/{i}");
-                await pool.LaunchAsync(i, socket, Path.Combine(root, $"worker-{i}"), options.ProjectionDevice, ct);
+                var cache = Path.Combine(root, $"worker-{i}");
+                if (i == 0 && tokenizerDirectory != null)
+                    pool._leader = pool.LeadAsync(socket, cache, tokenizerDirectory, ct);
+                else await pool.LaunchAsync(i, socket, cache, options.ProjectionDevice, ct);
             }
             return pool;
         }
         catch
         {
             await pool.DisposeAsync();
+            throw;
+        }
+    }
+
+    // The local harness matches marketplace topology: one AppContainer per participant.
+    // The coordinator owns the leader's private tokenizer pipe in addition to the loopback transport.
+    private async Task LeadAsync(Uri endpoint, string cache, string directory, CancellationToken ct)
+    {
+        var slot = _slots[0];
+        try
+        {
+            await WorkerHost.ConnectAsync(endpoint, slot.Ticket, cache, _settings.ForPeer(_slots.Length), ct,
+                directory, tokenizer => Tokenizer = tokenizer);
+        }
+        catch (Exception ex)
+        {
+            slot.Arrival.TrySetException(ex);
             throw;
         }
     }
@@ -149,7 +173,8 @@ internal sealed class ProcessPool : IAsyncDisposable
             var channel = await slot.Arrival.Task.WaitAsync(TimeSpan.FromSeconds(_settings.ConnectTimeoutSeconds), cancellationToken);
             var offer = (await channel.ReceiveAsync(4096, cancellationToken)).Read<PeerHello>(MessageKind.Offer);
             var definition = new StageDefinition(model, job, placement.Stages[index].Layers);
-            if (offer.ProtocolVersion != 1 || offer.ProcessId != slot.Child?.Id || offer.Threads <= 0 ||
+            int? expected = index == 0 && _leader != null ? Environment.ProcessId : slot.Child?.Id;
+            if (offer.ProtocolVersion != 1 || offer.ProcessId != expected || offer.Threads <= 0 ||
                 offer.ChunkBytes < 4096 || offer.MaxFrame < offer.ChunkBytes)
                 throw new InvalidOperationException("Invalid worker offer.");
             definition.Validate(offer.MaxMemory);
@@ -177,7 +202,11 @@ internal sealed class ProcessPool : IAsyncDisposable
                 await child.WaitForExitAsync();
             }
         }));
-        await _app.StopAsync();
-        await _app.DisposeAsync();
+        try { if (_leader != null) await _leader; }
+        finally
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
     }
 }

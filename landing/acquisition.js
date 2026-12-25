@@ -38,7 +38,7 @@
   panel.className = "public ad-choice";
   panel.setAttribute("aria-label", "Cookie preferences");
   panel.innerHTML = `
-    <p>Optional cookies measure site visits and link ad clicks to app signups and activity.
+    <p>Optional cookies help us measure site usage and ad performance.
       <a href="/privacy-policy.html#cookies" target="_blank" rel="noopener noreferrer">Privacy details</a></p>
     <div class="w-flex">
       <button class="button w-line" type="button" data-deny>Decline</button>

@@ -132,8 +132,8 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .Equal(TaskType.Inference)
                 .WithMessage("Model-pipeline partitioning currently supports inference tasks only.");
             RuleFor(command => command.Partitioning!.TargetStageMemoryBytes)
-                .GreaterThanOrEqualTo(64L * 1024 * 1024)
-                .WithMessage("A partition target must be at least 64 MiB.");
+                .GreaterThanOrEqualTo(0)
+                .WithMessage("Use zero for automatic placement or a positive memory limit.");
             RuleFor(command => command.Partitioning!.MicroBatchCount)
                 .InclusiveBetween(1, limits.MaxMicroBatches);
             RuleFor(command => command.Partitioning!.RequestedStageCount)

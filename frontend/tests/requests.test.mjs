@@ -48,6 +48,7 @@ test("Windows 1.2.2 sharing replies omit ready, including after saving limits", 
 
 test("configured task limits control input validation and template sizes", () => {
   const draft = initialDraft();
+  draft.source = "onnx";
   const current = draft.limits;
   draft.limits = { ...current, language: { ...current.language, maxPromptBytes: 4, maxWorkers: 2 },
     onnx: { ...current.onnx, maxItems: 8, maxModelMiB: 1 },
@@ -196,6 +197,7 @@ const graph = { inputs: [{ name: "x" }, { name: "y" }], outputs: [{ name: "loss"
 
 function onnx(mode = "inference") {
   const draft = initialDraft(undefined, mode);
+  draft.source = "onnx";
   Object.assign(draft.onnx, inferTensors(mode, graph), {
     model: file("model.onnx"),
     optimizer: file("optimizer.onnx"),
@@ -320,7 +322,7 @@ test("only a valid unexpired quote bound to the reviewed training draft authoriz
 
 test("automatic language execution pins the preview commit and preserves prompt whitespace", () => {
   const draft = initialDraft();
-  draft.source = "language";
+  assert.equal(draft.source, "language");
   draft.language.prompt = " Once upon a  ";
   assert.equal(validateDraft(draft), undefined);
   const plan = languageRequest(draft, taskId);
@@ -464,8 +466,12 @@ test("invalid inputs block all uploads including a direct final submit", async (
 
 test("ONNX pipeline emits stage budgets, microbatches and an explicit GPU reservation", async () => {
   const draft = onnx();
-  Object.assign(draft.onnx, { partition: true, stageMiB: "63", stageCount: "256", microBatches: "17", requiresGpu: true });
-  assert.match(validateDraft(draft), /64 MiB/);
+  draft.onnx.partition = true;
+  assert.equal(draft.onnx.stageMiB, "");
+  const automatic = await buildOnnxRequest(draft, taskId, subtaskId, upload);
+  assert.equal(automatic.partitioning.targetStageMemoryBytes, 0);
+  Object.assign(draft.onnx, { stageMiB: "-1", stageCount: "256", microBatches: "17", requiresGpu: true });
+  assert.match(validateDraft(draft), /whole number/);
   draft.onnx.stageMiB = "128";
   assert.match(validateDraft(draft), /4,096/);
   draft.onnx.stageCount = "3";

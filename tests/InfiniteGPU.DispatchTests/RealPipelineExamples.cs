@@ -1,9 +1,10 @@
 #if DISPATCH_REAL_PIPELINES
 using System.Text.Json;
+using InfiniteGPU.Compute.Speech;
 
 namespace InfiniteGPU.DispatchTests;
 
-// Keep these examples aligned with PipelineTests/test_adapters.py. This suite passes the
+// This suite passes the
 // original media through the local upload API and verifies the final public response.
 internal static class RealPipelineExamples
 {
@@ -11,7 +12,7 @@ internal static class RealPipelineExamples
     private static readonly byte[] Red = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAMAAAADAAQMAAABoEv5EAAAAA1BMVEX/AAAZ4gk3AAAAHElE" +
         "QVR42u3BMQEAAADCoPVPbQ0PoAAAAADg1wASwAABzDtabAAAAABJRU5ErkJggg==");
-    private static readonly string[] Labels = ["sine wave", "traffic", "shouting"];
+    private static readonly string[] Labels = ["human speech", "traffic", "shouting"];
 
     internal static (Dictionary<string, JsonElement> Inputs, string? Field, byte[]? Media) Example(
         string model, byte[]? speech)
@@ -20,6 +21,60 @@ internal static class RealPipelineExamples
         const string question = "What color is the image?";
         switch (model)
         {
+            case "sd":
+            case "sd-edit":
+                inputs["prompt"] = JsonSerializer.SerializeToElement("A red circle rolling on a wooden table.");
+                return model == "sd" ? (inputs, null, null) : (inputs, "image", Red);
+            case "svd":
+                return (inputs, "image", Red);
+            case "wan":
+            case "wan-image":
+                inputs["prompt"] = JsonSerializer.SerializeToElement("A red circle rolling on a wooden table.");
+                return model == "wan" ? (inputs, null, null) : (inputs, "image", Red);
+            case "mask":
+                inputs["text"] = JsonSerializer.SerializeToElement("Paris is the capital of [MASK].");
+                return (inputs, null, null);
+            case "similarity":
+            case "paraphrase":
+                inputs["text"] = JsonSerializer.SerializeToElement("The train to Paris leaves at eight.");
+                inputs["other"] = JsonSerializer.SerializeToElement("At eight o'clock the train departs for Paris.");
+                return (inputs, null, null);
+            case "reviews":
+                inputs["text"] = JsonSerializer.SerializeToElement("Ce produit est excellent, je suis ravi de mon achat. Je le recommande sans hésiter !");
+                return (inputs, null, null);
+            case "distil":
+                inputs["text"] = JsonSerializer.SerializeToElement("I loved the performance. It was wonderful.");
+                return (inputs, null, null);
+            case "siglip":
+                if (Environment.GetEnvironmentVariable("INFINITEGPU_SIGLIP_COCO") is { } reference)
+                {
+                    inputs["labels"] = JsonSerializer.SerializeToElement(new[] { "a photo of 2 cats", "a photo of 2 dogs" });
+                    return (inputs, "image", File.ReadAllBytes(reference));
+                }
+                inputs["labels"] = JsonSerializer.SerializeToElement(new[] { "a red square", "a blue square", "a green square" });
+                return (inputs, "image", Red);
+            case "catsvit":
+            case "seg":
+            case "swin":
+            case "depth":
+            case "resnet":
+            case "detr":
+                return (inputs, "image", Environment.GetEnvironmentVariable("INFINITEGPU_COCO_CATS") is { } path
+                    ? File.ReadAllBytes(path) : Red);
+            case "vit":
+                return (inputs, "image", Red);
+            case "t5":
+                inputs["text"] = JsonSerializer.SerializeToElement("translate English to French: Can you tell me where the train station is?");
+                return (inputs, null, null);
+            case "smolvideo2":
+            case "smolvideo":
+                inputs["prompt"] = JsonSerializer.SerializeToElement("What color is the moving circle?");
+                return (inputs, "video", VideoFixture.Bytes());
+            case "videomae":
+                return (inputs, "video", VideoFixture.Bytes());
+            case "xclip":
+                inputs["labels"] = JsonSerializer.SerializeToElement(new[] { "a red ball", "a dog", "a car" });
+                return (inputs, "video", VideoFixture.Bytes());
             case "minilm":
             case "vits":
                 inputs["text"] = JsonSerializer.SerializeToElement("Hello, welcome to the test.");
@@ -39,7 +94,10 @@ internal static class RealPipelineExamples
                 return (inputs, null, null);
             case "clap":
                 inputs["labels"] = JsonSerializer.SerializeToElement(Labels);
-                return (inputs, "audio", Tone());
+                return (inputs, "audio", Present(speech));
+            case "ast":
+            case "speech":
+            case "wav2vec":
             case "whisper":
             case "parakeet":
                 return (inputs, "audio", Present(speech));
@@ -58,32 +116,89 @@ internal static class RealPipelineExamples
         }));
     }
 
-    private static byte[] Tone()
+    internal static void Verify(string model, JsonElement value, ExecutionMetricsDto metrics, int limit, bool longSpeech)
     {
-        const int rate = 16000, samples = rate * 2, bytes = samples * sizeof(short);
-        using var buffer = new MemoryStream(44 + bytes);
-        using var writer = new BinaryWriter(buffer);
-        writer.Write("RIFF"u8);
-        writer.Write(36 + bytes);
-        writer.Write("WAVEfmt "u8);
-        writer.Write(16);
-        writer.Write((short)1); // PCM
-        writer.Write((short)1); // Mono
-        writer.Write(rate);
-        writer.Write(rate * sizeof(short));
-        writer.Write((short)sizeof(short));
-        writer.Write((short)16);
-        writer.Write("data"u8);
-        writer.Write(bytes);
-        for (int i = 0; i < samples; i++)
-            writer.Write((short)(12000 * Math.Sin(i * (440 * Math.Tau / rate))));
-        return buffer.ToArray();
-    }
-
-    internal static void Verify(string model, JsonElement value, ExecutionMetricsDto metrics, int limit)
-    {
+        if (longSpeech)
+        {
+            string text = Present(value.GetString());
+            int first = text.IndexOf("welcome", StringComparison.OrdinalIgnoreCase);
+            int middle = text.IndexOf("river", StringComparison.OrdinalIgnoreCase);
+            int last = text.LastIndexOf("evening", StringComparison.OrdinalIgnoreCase);
+            Require(first >= 0 && middle > first && last > middle);
+        }
         switch (model)
         {
+            case "smolvideo2":
+            case "speech":
+                Require(!string.IsNullOrWhiteSpace(value.GetString()));
+                break;
+            case "mask":
+                Require(value.GetArrayLength() == 5 && value[0].GetProperty("token_str").GetString() == "france" &&
+                    value[0].GetProperty("token").GetInt32() == 2605);
+                break;
+            case "swin":
+                Require(value.GetArrayLength() == 5 && value[0].GetProperty("score").GetDouble() is > 0 and <= 1);
+                if (Environment.GetEnvironmentVariable("INFINITEGPU_COCO_CATS") != null)
+                    Require(Present(value[0].GetProperty("label").GetString()).Contains("tabby", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "similarity":
+                Require(value.GetProperty("score").GetDouble() is >= -1 and <= 1);
+                break;
+            case "paraphrase":
+                Require(value.GetProperty("score").GetDouble() is > .7 and <= 1);
+                break;
+            case "reviews":
+                Require(value[0].GetProperty("label").GetString() == "5 stars");
+                break;
+            case "catsvit":
+                Require(value.GetArrayLength() == 5 && value[0].GetProperty("score").GetDouble() is > 0 and <= 1);
+                break;
+            case "distil":
+                Require(value.GetRawText().Contains("POSITIVE", StringComparison.Ordinal));
+                break;
+            case "wav2vec":
+                Require(Present(value.GetString()).Contains("welcome", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "ast":
+                Require(value.GetArrayLength() > 0 && value[0].GetProperty("score").GetDouble() is > 0 and <= 1);
+                break;
+            case "detr":
+                Require(value.ValueKind == JsonValueKind.Array);
+                if (Environment.GetEnvironmentVariable("INFINITEGPU_COCO_CATS") != null)
+                {
+                    var cats = value.EnumerateArray().Where(o => o.GetProperty("label").GetString() == "cat")
+                        .OrderBy(o => o.GetProperty("box").GetProperty("xmin").GetInt32()).ToArray();
+                    Require(cats.Length == 2 && cats.All(c => c.GetProperty("score").GetDouble() > .99) &&
+                        Math.Abs(cats[0].GetProperty("box").GetProperty("xmin").GetInt32() - 13) <= 4 &&
+                        Math.Abs(cats[1].GetProperty("box").GetProperty("xmin").GetInt32() - 345) <= 4);
+                }
+                break;
+            case "videomae":
+            case "resnet":
+            case "vit":
+                Require(value.GetArrayLength() == 5 && value[0].GetProperty("score").GetDouble() is > 0 and <= 1);
+                break;
+            case "t5":
+                Require(Present(value.GetString()).Contains("gare", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "smolvideo":
+                Require(Present(value.GetString()).Contains("red", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "siglip":
+                if (Environment.GetEnvironmentVariable("INFINITEGPU_SIGLIP_COCO") != null)
+                {
+                    // Same COCO JPEG and captions as the upstream SigLIP integration test.
+                    Require(value.GetArrayLength() == 2 && value[0].GetProperty("label").GetString() == "a photo of 2 cats");
+                    Require(Math.Abs(value[0].GetProperty("score").GetDouble() - .31937) < .001);
+                    Require(Math.Abs(value[1].GetProperty("score").GetDouble() - .000032463) < .000001);
+                    break;
+                }
+                Require(value.GetArrayLength() == 3 && value[0].GetProperty("label").GetString() == "a red square" &&
+                    value.EnumerateArray().All(item => item.GetProperty("score").GetDouble() is >= 0 and <= 1));
+                break;
+            case "xclip":
+                Require(value.GetArrayLength() == 3 && Math.Abs(value.EnumerateArray().Sum(x => x.GetProperty("score").GetDouble()) - 1) < 1e-5);
+                break;
             case "minilm":
                 Require(value.GetProperty("score").GetDouble() > .99);
                 break;
@@ -106,7 +221,7 @@ internal static class RealPipelineExamples
                 var scores = value.EnumerateArray().Select(entry => entry.GetProperty("score").GetDouble()).ToArray();
                 Require(scores.Length == Labels.Length && scores.All(score => score is >= 0 and <= 1));
                 Require(scores.SequenceEqual(scores.OrderDescending()) && Math.Abs(scores.Sum() - 1) < .00001);
-                Require(value[0].GetProperty("label").GetString() == "sine wave");
+                Require(value[0].GetProperty("label").GetString() == "human speech");
                 Require(Labels.ToHashSet(StringComparer.Ordinal).SetEquals(
                     value.EnumerateArray().Select(entry => Present(entry.GetProperty("label").GetString()))));
                 break;

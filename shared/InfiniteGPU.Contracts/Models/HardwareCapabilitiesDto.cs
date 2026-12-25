@@ -8,6 +8,9 @@ public sealed record AvailableCapacityDto(long RamBytes, long VideoBytes, long D
 
 public record HardwareCapabilitiesDto
 {
+    // Decoder leases from this revision can require compact weight ranges and streamed gradients.
+    public const int NativeDecoderProtocol = 3;
+
     // Owner-facing hardware measurements are distinct from the limits offered to the scheduler.
     public DeviceMeasurementsDto? Measurements { get; init; }
     public int ProtocolVersion { get; init; }

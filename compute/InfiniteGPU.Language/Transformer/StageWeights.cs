@@ -1,52 +1,154 @@
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
-using Microsoft.Win32.SafeHandles;
+using InfiniteGPU.Language.Numerics;
 using TorchSharp;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Language.Transformer;
 
 /// <summary>Frozen tensor slices. A disk-only lookup table is never promoted into a full embedding matrix.</summary>
-internal sealed class StageWeights : IDisposable
+internal sealed partial class StageWeights : IDisposable
 {
     private readonly Dictionary<string, Tensor> _values = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Path, ScalarType Type), Tensor> _maps = [];
     private readonly Device _device;
     private readonly ScalarType _target;
-    private readonly WeightSlice? _rows;
-    private readonly SafeFileHandle? _input;
+    private readonly string _tokens;
     public Tensor this[string name] => _values[name];
+    internal Tensor? Optional(string name) => _values.GetValueOrDefault(name);
+    internal FrozenMatrix.GradientStep? Gradient { get; }
+    internal int DeltaSegment { get; }
+    internal int StateSegment { get; }
 
-    public StageWeights(IWeights source, StageDefinition definition, Device device, CancellationToken ct)
+    public StageWeights(IWeights source, StageDefinition definition, Device device, CancellationToken ct,
+        bool deviceExtension = false)
     {
         _device = device;
+        if (definition.Workload.Training && definition.Config.Shape.Delta is { } delta)
+            DeltaSegment = delta.Replay(definition.Workload.ChunkTokens, definition.Layers,
+                PipelinePlanner.CheckpointLayers(definition.Config.Shape, definition.Workload, definition.Layers)).Segment;
+        if (definition.Workload.Training && definition.Config.StateSpace != null)
+            StateSegment = RecurrentCheckpoints.Layout(definition.Workload.ChunkTokens,
+                PipelinePlanner.CheckpointLayers(definition.Config.Shape, definition.Workload, definition.Layers)).Segment;
+        if (definition.Workload.Training && (DeltaSegment > 0 || StateSegment > 0 || definition.Workload.StreamWeights ||
+            definition.Config.ProjectionStorage != null || definition.Config.Hybrid?.Compressed == true))
+            Gradient = new();
         _target = definition.Workload.WeightBytes == 4 ? ScalarType.Float32 : ScalarType.BFloat16;
         try
         {
-            foreach (var expected in WeightLayout.ForStage(definition.Config.Shape, definition.Layers,
-                         definition.Workload.ReturnToEmbedding))
+            var shape = definition.Config.Shape;
+            var workspace = device.type == DeviceType.CPU && !deviceExtension
+                ? GgmlProjectionWorkspace.Create(shape, definition.Workload) : null;
+            _tokens = WeightLayout.Tokens(shape);
+            var retained = definition.Workload.ResidentProjections;
+            if (retained is { ExpertReaders: true } && !definition.Workload.Training)
+            {
+                _heldExperts = new(StringComparer.Ordinal);
+                _expertShards = new(ProjectionRetention.ReaderSlots(shape, definition.Layers));
+            }
+            string block = shape.LayerPrefix;
+            string head = shape.Tied ? _tokens : shape.HeadName;
+            var shapes = WeightLayout.ForStage(shape, definition.Layers, definition.Workload.ReturnToEmbedding).ToArray();
+            var phases = source as PhasedWeights;
+            if (definition.Workload.PhaseWeights != (phases != null))
+                throw new InvalidDataException("The decoder storage mode does not match the assigned stage.");
+            var compressed = definition.Config.ProjectionStorage == null && shape.Hybrid?.Compressed != true ? null :
+                new BlockMatrixIndex(shapes.Where(s => phases?.Deferred(s.Name) != true)
+                    .Select(s => source.Resolve(s.Name)).ToArray());
+            // Windows charges a private mapping for the complete file, even when only a small
+            // convolution or norm is used. Mapping is safe only when that storage is budgeted here.
+            var feedback = shape.Hybrid?.Feedback;
+            bool lookupEmbedding = definition.First && (feedback != null || !definition.Config.TieWordEmbeddings || !definition.Projects);
+            string? codes = feedback != null ? feedback.Prefix + "codebook_embedding.weight" : null;
+            bool mapFile = !definition.Workload.StreamWeights && compressed == null &&
+                (!OperatingSystem.IsWindows() || !lookupEmbedding && shape.Delta == null && shape.StateSpace == null &&
+                    source is SafeTensorArchive archive && archive.Tensors.Count == shapes.Length &&
+                    archive.Tensors.All(t => t.DType == (_target == ScalarType.Float32 ? "F32" : "BF16") &&
+                        t.Offset % definition.Workload.WeightBytes == 0));
+            foreach (var expected in shapes)
             {
                 ct.ThrowIfCancellationRequested();
+                if (phases != null && phases.Deferred(expected.Name))
+                {
+                    if (expected.Auxiliary) continue;
+                    if (shape.Experts != null && expected.Name.Contains(".experts.", StringComparison.Ordinal))
+                        _expertFiles.Add(expected.Packing?.LogicalName(expected.Name) ?? expected.Name, new(expected, phases));
+                    else if (phases.Projection(expected, expected.Name == _tokens && lookupEmbedding ? null : workspace) is { } reader)
+                        _readers.Add(expected.Packing?.LogicalName(expected.Name) ?? expected.Name, reader);
+                    continue;
+                }
                 var slice = source.Resolve(expected.Name);
                 slice.Validate(expected);
-                if (expected.Name == WeightLayout.Embedding && definition.First &&
-                    (!definition.Config.TieWordEmbeddings || !definition.Projects))
+                if (expected.StorageType == "I64")
                 {
-                    _rows = slice;
-                    _input = File.OpenHandle(slice.File, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
+                    using var coefficients = File.OpenHandle(slice.File, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
+                    using var values = NewDisposeScope();
+                    var integers = empty(expected.Dimensions, ScalarType.Int64, CPU);
+                    TensorFile.ReadExactly(coefficients, integers.bytes, slice.Offset);
+                    _values.Add(expected.Name, integers.DetachFromDisposeScope());
+                    continue;
+                }
+                bool expert = shape.Experts != null && slice.Name.Contains(".experts.", StringComparison.Ordinal);
+                if (expected.Auxiliary) continue;
+                bool stream = definition.Workload.StreamWeights && (retained == null ||
+                    !retained.Includes(expected.Packing?.LogicalName(expected.Name) ?? expected.Name, block, head));
+                if (expected.Packing is { } format)
+                {
+                    LoadPacked(expected, format, source, definition, expert, lookupEmbedding, stream, ct);
+                    continue;
+                }
+                if (expert && stream)
+                {
+                    _expertFiles.Add(slice.Name, new(slice, expected.Encoding, _expertShards));
+                    continue;
+                }
+                if (OpenCompressed(compressed, slice)) continue;
+                bool lookupOnly = expected.Name == _tokens && lookupEmbedding || expected.Name == codes ||
+                    shape.Delta?.Streams?.Lexical != null && PerLayerEmbedding.IsTable(expected.Name);
+                if (expected.Encoding is { } encoding && slice.DType == "U8")
+                {
+                    if (expert && slice.Dimensions is [var count, var rows, var stride])
+                        slice = slice with { Dimensions = [checked(count * rows), stride] };
+                    var matrix = new GgufMatrixRows(slice, encoding, lookupOnly ? null : workspace);
+                    if (lookupOnly || stream) _readers.Add(slice.Name, matrix);
+                    else
+                    {
+                        using (matrix) Materialize(matrix, definition, slice.Name, ct);
+                    }
+                    continue;
+                }
+                if (lookupOnly || stream && expected.Dimensions.Length == 2 &&
+                    !shape.IsStaticTable(expected.Name) && !expected.Name.EndsWith(".conv1d.weight", StringComparison.Ordinal))
+                {
+                    _readers.Add(slice.Name, new DenseMatrixRows(slice));
                     continue;
                 }
                 using var scope = NewDisposeScope();
                 var dtype = TypeOf(slice);
-                if (device.type == DeviceType.CPU && _target == dtype && TryMap(slice, expected, dtype)) continue;
-                var flat = empty(expected.Elements, _target, device: device);
+                bool raw = shape.Delta is { RawParameters: true };
+                bool offsetNorms = shape.Delta is { RawParameters: true, ChannelsLast: false } || shape.Residuals?.UnitOffset == true;
+                bool unitOffset = offsetNorms && (slice.Name == shape.LayerRoot + "norm.weight" ||
+                    slice.Name.EndsWith("layernorm.weight", StringComparison.Ordinal) ||
+                    slice.Name.EndsWith(".q_norm.weight", StringComparison.Ordinal) ||
+                    slice.Name.EndsWith(".k_norm.weight", StringComparison.Ordinal) ||
+                    shape.Delta?.Streams != null && (slice.Name.EndsWith(".hc_norm.weight", StringComparison.Ordinal) ||
+                        slice.Name.EndsWith(".ple.norm_key.weight", StringComparison.Ordinal) ||
+                        slice.Name.EndsWith(".ple.norm_query.weight", StringComparison.Ordinal) ||
+                        slice.Name.EndsWith(".ple.norm_conv.weight", StringComparison.Ordinal)));
+                bool decay = (raw || shape.StateSpace != null) && slice.Name.EndsWith(".A_log", StringComparison.Ordinal);
+                var target = decay && shape.StateSpace != null ? ScalarType.Float32 : _target;
+                bool canMap = mapFile && !unitOffset && !decay && device.type == DeviceType.CPU && _target == dtype &&
+                    slice.Length >= 64 * 1024 && slice.Offset >= 0 && slice.Offset % definition.Workload.WeightBytes == 0;
+                var packed = compressed == null ? PackedDestination(definition, expected.Name, canMap) : null;
+                if (packed is null && canMap && TryMap(slice, expected, dtype)) continue;
+                var flat = packed ?? CpuStorage.Parameter([expected.Elements], target, device);
                 using var handle = File.OpenHandle(slice.File, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
                 var elementBytes = slice.Length / expected.Elements;
                 long tile = Math.Min(expected.Elements, PipelinePlanner.ConversionBufferBytes / elementBytes);
                 // At most one input tile while widening F16/BF16, even for the vocabulary.
                 // Copy directly into CPU weights when no conversion is needed.
-                using var buffer = device.type == DeviceType.CPU && _target == dtype
+                using var buffer = device.type == DeviceType.CPU && target == dtype
                     ? null : empty(tile, dtype, device: CPU);
                 for (long offset = 0; offset < expected.Elements;)
                 {
@@ -54,10 +156,13 @@ internal sealed class StageWeights : IDisposable
                     var size = Math.Min(tile, expected.Elements - offset);
                     using var part = flat.narrow(0, offset, size);
                     using var input = buffer?.narrow(0, 0, size);
-                    ReadExactly(handle, (input ?? part).bytes, checked(slice.Offset + offset * elementBytes));
+                    TensorFile.ReadExactly(handle, (input ?? part).bytes, checked(slice.Offset + offset * elementBytes));
                     if (input is not null) part.copy_(input);
                     offset += size;
                 }
+                // These two raw parameterizations become the same immutable operator coefficients as GGUF.
+                if (unitOffset) flat.add_(1);
+                if (decay) flat.exp_().neg_();
                 var value = flat.view(expected.Dimensions);
                 _values.Add(expected.Name, value.DetachFromDisposeScope());
             }
@@ -82,7 +187,6 @@ internal sealed class StageWeights : IDisposable
     private bool TryMap(WeightSlice slice, TensorShape expected, ScalarType type)
     {
         long elementSize = slice.Length / expected.Elements;
-        if (slice.Offset < 0 || slice.Offset % elementSize != 0 || slice.Length < 64 * 1024) return false;
         var key = (slice.File, type);
         if (!_maps.TryGetValue(key, out var file))
         {
@@ -101,40 +205,53 @@ internal sealed class StageWeights : IDisposable
         return true;
     }
 
-    internal Tensor? InputRows(int[] tokens)
+    internal Tensor? InputRows(int[] tokens, CancellationToken ct = default) => Lookup(_tokens, tokens, ct);
+
+    internal Tensor? Lookup(string key, int[] indices, CancellationToken ct) =>
+        _readers.TryGetValue(key, out var matrix) ? TiledLinear.Lookup(matrix, indices, ct).to(_target, _device) : null;
+
+    internal Tensor AddPositions(Tensor input, string key, int first, CancellationToken ct)
     {
-        if (_input == null || _rows == null) return null;
-        int width = checked((int)_rows.Dimensions[1]);
-        int rowBytes = checked(width * (_rows.DType == "F32" ? 4 : 2));
-        var result = empty(tokens.Length, width, TypeOf(_rows), device: CPU);
-        var bytes = result.bytes;
-        for (int i = 0; i < tokens.Length; i++)
-        {
-            if ((uint)tokens[i] >= (ulong)_rows.Dimensions[0]) throw new InvalidDataException("Invalid embedding row.");
-            ReadExactly(_input, bytes.Slice(checked(i * rowBytes), rowBytes), checked(_rows.Offset + (long)tokens[i] * rowBytes));
-        }
-        return result.to(_target, _device);
+        PositionTable table = _readers.TryGetValue(key, out var rows) ? new(rows) : new(this[key]);
+        return table.Add(input, first, ct);
     }
 
-    private static void ReadExactly(SafeFileHandle file, Span<byte> destination, long position)
+    internal FrozenMatrix Projection(string key, bool transpose = false) =>
+        _readers.TryGetValue(key, out var source) ? new(source, transpose, Gradient) :
+            new(transpose ? Transposed(key) : this[key], Calibration(key));
+
+    // Some archives store dense weights as [input, output]. A strided view avoids a full second copy.
+    private Tensor Transposed(string name)
     {
-        while (!destination.IsEmpty)
-        {
-            int read = RandomAccess.Read(file, destination, position);
-            if (read == 0) throw new EndOfStreamException("Truncated model tensor.");
-            destination = destination[read..];
-            position += read;
-        }
+        string key = "$transpose/" + name;
+        if (_values.TryGetValue(key, out var matrix)) return matrix;
+        matrix = this[name].t().DetachFromDisposeScope();
+        _values.Add(key, matrix);
+        return matrix;
     }
 
     internal int MappingCount => _maps.Count;
 
     public void Dispose()
     {
+        _groups.Clear();
+        _choices.Clear();
+        foreach (var tensor in _readers.Values) tensor.Dispose();
+        _readers.Clear();
+        _calibrations.Clear();
+        if (_heldExperts != null)
+        {
+            foreach (var reader in _heldExperts.Values) reader.Dispose();
+            _heldExperts.Clear();
+        }
+        foreach (var file in _expertFiles.Values) file.Dispose();
+        _expertFiles.Clear();
+        _expertShards?.Dispose();
         foreach (var tensor in _values.Values) tensor.Dispose();
         _values.Clear();
+        foreach (var matrix in _packed.Values) matrix.Dispose();
+        _packed.Clear();
         foreach (var file in _maps.Values) file.Dispose();
         _maps.Clear();
-        _input?.Dispose();
     }
 }

@@ -96,7 +96,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         }
     }
 
-    private async Task<Group> SeedAsync(int count, bool tied = false, int tokens = 1, int expiry = 120)
+    private async Task<Group> SeedAsync(int count, bool tied = false, int tokens = 1, int expiry = 120, int context = 64)
     {
         await using var db = database.Open();
         var now = database.Clock.GetUtcNow().UtcDateTime;
@@ -108,11 +108,11 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         var config = new DecoderConfig
         {
             ModelType = "llama", NumHiddenLayers = count, HiddenSize = 64, IntermediateSize = 96,
-            NumAttentionHeads = 4, NumKeyValueHeads = 2, MaxPositionEmbeddings = 512, VocabSize = 1024,
+            NumAttentionHeads = 4, NumKeyValueHeads = 2, MaxPositionEmbeddings = Math.Max(512, context), VocabSize = 1024,
             TieWordEmbeddings = tied
         };
         var model = new HubRevision("synthetic/model", new string('b', 40), false, config);
-        var work = new Workload(64, 16, ReturnToEmbedding: tied);
+        var work = new Workload(context, 16, ReturnToEmbedding: tied);
         var ranges = Enumerable.Range(0, count).Select(i => new LayerRange(i, 1)).ToArray();
         var job = new ClusterJob(id, model, work, ranges, tokens, 0, 0, 64, 1048576);
         var specs = ranges.Select((r, i) => new LanguageStageDto(model.Repository, model.Commit, i,
@@ -132,7 +132,8 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
                 ProviderUserId = name, DeviceIdentifier = $"native-{id:N}-{i}", LastConnectionId = $"connection-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 14L << 30, AvailableDiskBytes = 8L << 30,
                 LanguageMemoryBytes = 2L << 30, LanguageCacheBytes = 4L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = 2, IsConnected = true, CapabilitiesMeasuredAtUtc = now
+                SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol,
+                IsConnected = true, CapabilitiesMeasuredAtUtc = now
             };
             var sub = task.Subtasks.Single(s => s.ShardIndex == i);
             sub.Status = SubtaskStatus.Executing;
@@ -176,6 +177,17 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
             var lease = group.Leases[0];
             await ThrowsAsync<UnauthorizedAccessException>(() => JoinAsync(broker, lease with { ProviderId = lease.ProviderId.ToUpperInvariant() }));
             await ThrowsAsync<UnauthorizedAccessException>(() => JoinAsync(broker, lease with { SubtaskId = Guid.NewGuid() }));
+
+            if (count == 3)
+            {
+                // A stale connected row may predate the registration-time capability check.
+                await using var earlier = database.Open();
+                var stale = earlier.Devices.Where(d => d.Id == lease.DeviceId && d.SupportsLanguage);
+                Require(await stale.ExecuteUpdateAsync(b => b.SetProperty(d => d.ProtocolVersion, 2), _ct) == 1);
+                await ThrowsAsync<UnauthorizedAccessException>(() => JoinAsync(broker, lease));
+                Require(await stale.ExecuteUpdateAsync(b =>
+                    b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.NativeDecoderProtocol), _ct) == 1);
+            }
 
             var sql = database.Sql;
             sql.Reset();

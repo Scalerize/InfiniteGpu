@@ -149,7 +149,9 @@ internal sealed partial class DispatchScenarios
         var receipt = Present(await new TaskEvidence(db, new RunContext()).ReceiptAsync(Requester, training.Id, _ct));
         Require(receipt.Lines.Count == weights.Count && receipt.Lines.Sum(l => l.Weight) == 1m);
         Require(receipt.Lines.All(l => l.Weight == weights[l.SubtaskId]));
-        Require(receipt.Lines.Where(l => l.Phase == "training").All(l => l.Speed == 1m));
+        foreach (var line in receipt.Lines.Where(l => l.Phase == "training"))
+            Require(line.Speed == 1m,
+                $"Expected unit training speed for weight {line.Weight}, work {line.NormalizedSeconds}, active {line.ActiveSeconds}, speed {line.Speed}.");
         Require(receipt.Lines.Where(l => l.Phase == "training-aggregate").Sum(l => l.Weight) == .10m);
         var state = await SettlementForRun(db, Requester, training.Id, _ct);
         Require(state.Charge == state.Debited && state.Debited <= price.Maximum && state.Paid <= state.Debited);

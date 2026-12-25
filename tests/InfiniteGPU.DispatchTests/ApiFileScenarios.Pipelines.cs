@@ -2,6 +2,7 @@ using System.Text.Json;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.DispatchTests;
 
@@ -19,7 +20,16 @@ internal sealed partial class DispatchScenarios
             string model = $"fixture/{architecture}", revision = new('a', 40);
             // Only metadata is stubbed. The public route resolves the same pinned revision throughout a run.
             var bundle = new PipelineBundle(model, revision, task, architecture, "mit",
-                [new PipelineFile("model.safetensors", "model.safetensors", 1048576, null)]);
+                [new PipelineFile("model.safetensors", "model.safetensors", 1048576, null)])
+            {
+                Program = new(architecture, [task switch
+                {
+                    "text-to-speech" => "text-to-audio", "translation" => "text2text-generation",
+                    "vqa" => "visual-question-answering", "audio-classification" => "zero-shot-audio-classification",
+                    "image-to-text" => "image-text-to-text", "ner" => "token-classification",
+                    "sentiment-analysis" => "text-classification", _ => task
+                }])
+            };
             app.Services.GetRequiredService<PipelineMetadataCache>().Remember(model, revision, bundle);
             var inspection = new { model, revision, source = "pipeline" };
             var signature = await PostAsync(_general, "/v1/models/inspect", 200, inspection);
@@ -60,10 +70,12 @@ internal sealed partial class DispatchScenarios
             }
         }
 
-        internal async Task PipelinesAsync()
+        internal async Task PipelinesAsync(string? flac)
         {
+            HeaderChecks();
             await MultimodalFieldsAsync();
             await TranslationPricingAsync();
+            await PartitionedSpeechAsync();
             foreach (var (architecture, pipeline, field, extension, bytes, expected) in new[]
             {
                 ("idefics3", "image-to-text", "image", "png", Image, "one pixel"),
@@ -73,6 +85,7 @@ internal sealed partial class DispatchScenarios
                 var definition = await InspectAsync(architecture, pipeline);
                 Require(definition.Inputs.First().Name == field && definition.Outputs.Single().Name == "text");
                 var template = await PublishAsync(architecture, definition);
+                if (field == "audio") await AudioUploadsAsync(template, flac);
                 foreach (bool direct in new[] { true, false })
                 {
                     var path = direct ? "/v1" : $"/v1/templates/{template}";
@@ -98,6 +111,7 @@ internal sealed partial class DispatchScenarios
                     var work = await ReceiveAsync(taskId);
                     var parameters = Present(JsonSerializer.Deserialize<PipelineParameters>(
                         work.Subtask.ParametersJson, JsonSerializerOptions.Web));
+                    Require(parameters.Pipeline.Limits?.InputPixels == (field == "image" ? 1 : 0));
                     var reference = Present(parameters.Inputs[field].GetString());
                     await ReadAsProviderAsync(reference, bytes);
                     await CompleteAsync(work, new[] { new { tensorName = "text", payloadType = "Text", payload = expected } }, field == "image");
@@ -134,6 +148,62 @@ internal sealed partial class DispatchScenarios
             Console.WriteLine("PASS Hugging Face direct and template image-to-text, audio-to-text and text-to-audio through real HTTP, SQL and Azurite.");
         }
 
+        private async Task PartitionedSpeechAsync()
+        {
+            var definition = await InspectAsync("vits", "text-to-audio");
+            var cache = app.Services.GetRequiredService<PipelineMetadataCache>();
+            if (!cache.TryGet(definition.Model, definition.Revision, out var bundle)) throw new InvalidOperationException();
+            var network = new PipelineNetwork(PipelineFamily.Vits, 2, 8, 24, 2, 1024, 1, 4, 16000);
+            var layout = new PipelineLayout(network, Enumerable.Repeat(new BlockFootprint(4096, 2048), network.Blocks).ToArray(),
+                default, 1024);
+            cache.Remember(definition.Model, definition.Revision, bundle with { Network = network, Layout = layout });
+            definition = definition with { WorkerCount = 2,
+                Partitioning = new PartitioningOptionsDto { Enabled = true, RequestedStageCount = 2, MicroBatchCount = 2 } };
+            var accepted = await PostAsync(_general, "/v1/runs", 202, new { definition, run = new
+            {
+                inputs = new { text = string.Join(" ", Enumerable.Repeat("Voice sample.", 60)) }
+            } });
+            var taskId = accepted.GetProperty("taskId").GetGuid();
+            var roots = new HashSet<int>();
+            var ends = new HashSet<int>();
+            var files = new Dictionary<string, byte[]>();
+            for (int step = 0; step < 5; step++)
+            {
+                var work = await ReceiveAsync(taskId);
+                var parameters = Present(JsonSerializer.Deserialize<PipelineParameters>(work.Subtask.ParametersJson, JsonSerializerOptions.Web));
+                if (parameters.Assembly is { } parts)
+                {
+                    Require(step == 4 && parts.Length == 2 && roots.SetEquals([0, 1]) && ends.SetEquals(roots));
+                    foreach (var part in parts) await ReadAsProviderAsync(part.FileUrl, files[part.FileUrl]);
+                    await BinaryResultAsync(work, "audio", "wav", Wave);
+                    break;
+                }
+                var partition = Present(parameters.Partition);
+                Require(partition.Stages.Length == 2 && partition.Stages.Sum(s => s.Count) == network.Blocks);
+                var shard = partition.Input is { } incoming ? files[incoming.FileUrl][0] : roots.Count;
+                if (partition.Index == 0) Require(roots.Add(shard) && partition.Input == null);
+                else
+                {
+                    Require(roots.Contains(shard) && ends.Add(shard));
+                    var previous = Present(partition.Input);
+                    await ReadAsProviderAsync(previous.FileUrl, files[previous.FileUrl]);
+                }
+                string tensorName = partition.Index == 0 ? "activation" : "audio";
+                string format = partition.Index == 0 ? "igpa" : "wav";
+                byte[] data = partition.Index == 0 ? [(byte)shard, 7, 9] : Wave;
+                var file = new ArtifactAddress(taskId, work.Subtask.Id, TaskUploadFileType.Output, tensorName, format);
+                var fileUrl = await UploadAsync(_provider, file, data);
+                files.Add(fileUrl, data);
+                await CompleteAsync(work, new[] { new { tensorName, payloadType = "Binary", fileUrl, format,
+                    sha256 = Digest(data), bytes = data.Length } });
+            }
+            var outputs = await ResultsAsync(_general, taskId, 1);
+            await DownloadAsync(outputs[0].GetProperty("outputs").GetProperty("audio").GetProperty("url").GetString(), Wave);
+            var receipt = await GetAsync(_general, $"/v1/runs/{taskId}/receipt");
+            Require(receipt.GetProperty("lines").GetArrayLength() == 5 && receipt.GetProperty("unit").GetString() == "item");
+            Console.WriteLine("PASS two passages, two layer ranges, one ordered join and a single result.");
+        }
+
         private async Task MultimodalFieldsAsync()
         {
             var vqa = await InspectAsync("vilt", "vqa");
@@ -141,7 +211,7 @@ internal sealed partial class DispatchScenarios
                 vqa.Inputs is [{ Name: "image", Optional: false }, { Name: "question", Optional: false }]);
             var clap = await InspectAsync("clap", "audio-classification");
             Require(clap.Pipeline == "zero-shot-audio-classification" &&
-                clap.Inputs is [{ Name: "audio", Format: "wav" }, { Name: "labels", Kind: "json" }]);
+                clap.Inputs is [{ Name: "audio", Format: "wav,flac" }, { Name: "labels", Kind: "json" }]);
             var labels = new { audio = new { uploadId = Guid.NewGuid() }, labels = new[] { "speech", "" } };
             await PostAsync(_general, "/v1/quotes", 422, new { definition = clap, run = new { inputs = labels } });
             Require((await InspectAsync("bert", "ner")).Pipeline == "token-classification");

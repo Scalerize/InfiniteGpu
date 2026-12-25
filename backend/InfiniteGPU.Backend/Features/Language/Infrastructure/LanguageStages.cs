@@ -1,0 +1,98 @@
+using System.Text.Json;
+using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Language.Domain;
+using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Contracts.Models;
+
+namespace InfiniteGPU.Backend.Features.Language.Infrastructure;
+
+internal static class LanguageStages
+{
+    internal static LanguageStageDto[] Describe(HubRevision model, Workload work, IReadOnlyList<StagePlacement> parts,
+        IReadOnlyList<WorkerOffer> offers)
+    {
+        var shape = model.Config.Shape;
+        var reservations = WorkerProfile.StorageReservations(shape, work, parts, offers);
+        return parts.Select((p, index) => new LanguageStageDto(model.Repository, model.Commit, index,
+            parts.Count, p.Layers.Start, p.Layers.Count, shape.Layers, p.PeakBytes,
+            reservations?[index] ?? PipelinePlanner.DiskBytes(shape, work, p.Layers), work.AdapterRank)).ToArray();
+    }
+
+    internal static Subtask[] Projected(MediaDecoder schedule, Guid terminal, ProjectedInput[] inputs,
+        long bytes, DateTime now)
+    {
+        var work = schedule.Job.Workload with { LeaderMediaFileBytes = bytes };
+        var layout = schedule.Layout ?? throw new InvalidDataException("Missing projected input layout.");
+        var source = new LanguageParameters(null) { Media = new(layout, inputs) };
+        var windows = ProjectedMedia.Windows(schedule.Job, inputs, schedule.ExpectedWindows);
+        var job = schedule.Job with
+        {
+            Workload = work, SourceWindows = windows.Count, ExplicitLanguageWindows = windows.Explicit,
+            SourceRowsByWindow = windows.Rows, WindowsByItem = windows.PerItem
+        };
+        job.ValidatePurpose();
+        return MediaGroup(schedule with { Job = job }, terminal, source, now);
+    }
+
+    internal static Subtask[] MediaGroup(MediaDecoder schedule, Guid stageId, LanguageParameters source, DateTime now)
+    {
+        var job = schedule.Job;
+        var work = job.Workload;
+        var shape = job.Model.Config.Shape;
+        var members = new Subtask[job.Layers.Length];
+        for (int i = 0; i < members.Length; i++)
+        {
+            var range = job.Layers[i];
+            var stage = new LanguageStageDto(job.Model.Repository, job.Model.Commit, i, members.Length,
+                range.Start, range.Count, shape.Layers, PipelinePlanner.EstimateBytes(shape, work, range),
+                schedule.DiskReservations?[i] ?? PipelinePlanner.DiskBytes(shape, work, range), work.AdapterRank);
+            var member = Create(job, stage, schedule.Preferred[i], now, source: i == 0 ? source : null);
+            member.ExecutionStageId = stageId;
+            members[i] = member;
+        }
+        return members;
+    }
+
+    internal static Subtask Create(ClusterJob job, LanguageStageDto stage, Guid? preferred, DateTime now,
+        Guid? resume = null, DeferredPlacement? deferred = null, LanguageParameters? source = null)
+    {
+        int index = stage.Index;
+        bool training = job.Workload.Training;
+        bool codes = job.Model.Config.Hybrid?.Feedback != null;
+        var partition = new SubtaskDto.PartitionDto
+        {
+            PartitionKey = $"{job.TaskId:N}:{index}", TopologyLevel = index,
+            IsTerminal = training || index == 0 && !codes,
+            OutputNames = training ? ["adapter"] : index != 0 ? [] : codes
+                ? Enumerable.Range(0, job.SequenceCount).Select(n => PipelinePartition.OutputName(n, job.SequenceCount)).ToArray()
+                : [job.JsonLines ? "texts" : "text"]
+        };
+        var spec = new LanguageSpec("language-stage", stage, job,
+            new SubtaskDto.ExecutionSpecDto.ShardDescriptorDto
+            {
+                Index = index, Count = stage.Count, Fraction = (decimal)stage.LayerCount / stage.TotalLayers
+            },
+            partition, resume, index == 0 ? deferred : null);
+        if (job.Workload.LeaderMediaFileBytes > 0 || codes)
+        {
+            // The upstream media stages are weighted by bytes of assigned model data per input.
+            // Keep the same unit for the shared decoder. Downloads and activations earn no credit.
+            long bytes = PipelinePlanner.StoredBytes(job.Model.Config.Shape, job.Workload, job.Layers[index]);
+            spec = spec with { MediaEffort = checked(bytes * job.DecoderSequences),
+                CodebookFiles = codes && index == 0 ? job.SequenceCount : null };
+        }
+        return new Subtask
+        {
+            TaskId = job.TaskId, BatchGroupId = job.TaskId, Cooperative = true, CreatedAt = now,
+            ShardIndex = index, ShardCount = stage.Count, RequiredRamBytes = stage.PeakBytes,
+            RequiredDiskBytes = stage.DiskBytes, ResourceSafetyFactor = 0.8m,
+            PreferredDeviceId = preferred,
+            OnnxModelBlobUri = deferred is { Queued: true } ? null
+                : LanguageStageDto.CacheKey(stage.Model, stage.Revision, stage.FirstLayer, stage.LayerCount),
+            Params = JsonSerializer.Serialize(source ?? new LanguageParameters(null), LanguageStore.Json),
+            ExecutionSpecJson = JsonSerializer.Serialize(spec, LanguageStore.Json)
+        };
+    }
+}

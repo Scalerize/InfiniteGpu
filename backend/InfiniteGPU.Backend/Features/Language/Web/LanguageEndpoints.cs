@@ -79,7 +79,7 @@ public static class LanguageEndpoints
         catch (InsufficientFundsException) { return Results.Json(new { error = "Insufficient balance." }, statusCode: 402); }
         catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
         catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
-        catch (NotSupportedException) { return Results.UnprocessableEntity(new { error = "Use a public dense Llama or Qwen2 model with standard RoPE, SafeTensors and tokenizer.json." }); }
+        catch (NotSupportedException) { return Results.UnprocessableEntity(new { error = "Use a supported public dense decoder with SafeTensors weights and tokenizer.json." }); }
         catch (HttpRequestException) { return Results.UnprocessableEntity(new { error = "The public model or its revision could not be loaded." }); }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("Insufficient memory", StringComparison.Ordinal))
         { return Results.Conflict(new { error = "No feasible placement for the requested workers and context." }); }

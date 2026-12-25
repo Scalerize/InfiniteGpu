@@ -14,7 +14,7 @@ using Xunit;
 namespace InfiniteGPU.HubTests;
 
 /// <summary>In-process HTTP messages only. The scratch cache is private to the test output.</summary>
-public sealed class HubTransferTests : IDisposable
+public sealed partial class HubTransferTests : IDisposable
 {
     private const long Memory = 1024L * 1024 * 1024;
     private readonly string _directory = Path.Combine(AppContext.BaseDirectory, $"hub-{Guid.NewGuid():N}");
@@ -32,12 +32,13 @@ public sealed class HubTransferTests : IDisposable
         }
     }
 
-    private static (HubManifest Manifest, byte[] Content) Fixture(int gap = 0, int layers = 1)
+    private static (HubManifest Manifest, byte[] Content) Fixture(int gap = 0, int layers = 1, bool tied = false)
     {
         var config = new DecoderConfig
         {
             ModelType = "qwen2", NumHiddenLayers = layers, Dtype = "bfloat16", HiddenSize = 24, IntermediateSize = 32,
-            NumAttentionHeads = 3, NumKeyValueHeads = 1, MaxPositionEmbeddings = 128, VocabSize = 47
+            NumAttentionHeads = 3, NumKeyValueHeads = 1, MaxPositionEmbeddings = 128, VocabSize = 47,
+            TieWordEmbeddings = tied
         };
         var revision = new HubRevision("offline/fixture", new string('a', 40), false, config);
         var stage = new StageDefinition(config, new Workload(64, 32), new LayerRange(0, layers));
@@ -402,6 +403,11 @@ public sealed class HubTransferTests : IDisposable
     public void Dispose()
     {
         if (!Directory.Exists(_directory)) return;
+        foreach (var child in Directory.EnumerateDirectories(_directory))
+        {
+            foreach (string file in Directory.EnumerateFiles(child)) File.Delete(file);
+            Directory.Delete(child);
+        }
         foreach (string file in Directory.EnumerateFiles(_directory)) File.Delete(file);
         Directory.Delete(_directory);
     }

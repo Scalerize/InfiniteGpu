@@ -97,12 +97,14 @@ public sealed partial class TaskAssignmentService(
                 var receipt = CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now);
                 if (receipt is null || !await store.StartCompletionAsync(lease, work, receipt, token)) return null;
 
-                if (receipt.Compiler || work.StageId.HasValue)
+                if (work.Pipeline && work.StageId.HasValue)
+                    await store.ReleasePipelineAsync(work, receipt, token);
+                else if (receipt.Compiler || work.StageId.HasValue)
                     await executionPlans.ReleaseReadySuccessorsAsync(lease.SubtaskId, token);
                 if (work.Type == TaskType.Train && work.GroupId.HasValue)
                     await training.CreateAggregatorIfReadyAsync(lease.SubtaskId, token);
 
-                return await store.FinishCompletionAsync(lease.SubtaskId, work.TaskId, token);
+                return await store.FinishCompletionAsync(lease.SubtaskId, work.TaskId, token, work.Pipeline ? work.GroupId : null);
             }, ct, retryConflict: true);
         }
         catch (GroupSettlementRefusedException)
@@ -157,7 +159,7 @@ public sealed partial class TaskAssignmentService(
             settled = completed.Count;
             outcome = settled == 0 ? "Replayed" : "Committed";
             if (settled == 0) return true;
-            completions?.EndAttempt(completed[0].Subtask.TaskId, terminal: true);
+            if (completed[0].TaskCompleted) completions?.EndAttempt(completed[0].Subtask.TaskId, terminal: true);
             wakeup.Signal();
             if (hub is not null)
             {

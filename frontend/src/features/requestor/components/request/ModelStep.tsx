@@ -1,3 +1,6 @@
+import { Boxes, FileBox } from "lucide-react";
+import { tabListStyle, tabStyle } from "../../../../shared/components/tabStyles";
+import { DesktopBridge } from "../../../../shared/services/DesktopBridge";
 import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { useId } from "react";
 import { FileDropzone } from "../../../../shared/components/FileDropzone";
@@ -6,9 +9,15 @@ import type { Mode, RequestDraft } from "../../requestDraft";
 import { Advanced, Field, FileField } from "./Fields";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
+const sources = [
+  { id: "language", label: "Hugging Face", Icon: Boxes },
+  { id: "onnx", label: "ONNX file", Icon: FileBox },
+] as const;
+
 const examples = [
   ["Chat", "Qwen/Qwen2.5-0.5B-Instruct"],
   ["Qwen4", "Qwen/Qwen4-35B-A3B"],
+  ["Video to text", "HuggingFaceTB/SmolVLM2-256M-Video-Instruct", "video-text-to-text"],
   ["Image to text", "HuggingFaceTB/SmolVLM-256M-Instruct"],
   ["Text to audio", "kakao-enterprise/vits-ljs"],
   ["Speech to text", "openai/whisper-tiny"],
@@ -28,8 +37,9 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
   const sourceId = useId();
   const training = mode === "training";
   const template = !training && onnx.fillBindingsViaApi;
+  const graph = !training && DesktopBridge.isAvailable() && inference.pipeline === "onnx";
   const changeRepo = (model: string, pipeline = "") => onChange({ ...draft, language: { ...language, model, revision: "" },
-    inference: { ...inference, signature: undefined, pipeline, values: {}, savedDefinition: undefined } });
+    inference: { ...inference, signature: undefined, pipeline, values: {}, savedDefinition: undefined, graphFile: undefined, storedModel: undefined } });
   const setMode = (mode: Mode) => {
     if (mode === draft.mode) return;
     onChange({ ...draft, mode, onnx: { ...onnx, fillBindingsViaApi: false, inputs: [], targets: [], outputs: [] } });
@@ -66,13 +76,13 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
       </fieldset>}
 
       {!language.adapter && (
-        <fieldset className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+        <fieldset className={tabListStyle}>
           <legend className="sr-only">Model source</legend>
-          {(["onnx", "language"] as const).map(option => (
-            <label key={option} className="grow cursor-pointer rounded-md px-2 py-1.5 text-center text-sm font-medium text-slate-600 has-checked:bg-white has-checked:text-indigo-700 has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-indigo-500 dark:text-slate-300 dark:has-checked:bg-slate-700 dark:has-checked:text-indigo-200">
-              <input type="radio" name={sourceId} value={option} checked={source === option}
-                onChange={() => onChange({ ...draft, source: option })} className="sr-only" />
-              {option === "onnx" ? "ONNX file" : "Hugging Face"}
+          {sources.map(({ id, label, Icon }) => (
+            <label key={id} className={`${tabStyle(source === id)} cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-indigo-500`}>
+              <input type="radio" name={sourceId} value={id} checked={source === id}
+                onChange={() => onChange({ ...draft, source: id })} className="sr-only" />
+              <Icon size={16} aria-hidden="true" className="max-sm:hidden" />{label}
             </label>
           ))}
         </fieldset>
@@ -88,8 +98,8 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
           <>
             <Field label="Hugging Face model ID" type="text" value={language.model}
               onChange={changeRepo}
-              hint={training ? "Use a public dense Llama or Qwen2 model with standard RoPE, SafeTensors and tokenizer.json."
-                : "Choose a public SafeTensors model. We’ll check the architecture, input types and available runtime."} />
+              hint={training ? "Choose a public model. We’ll check whether it supports LoRA training."
+                : "Choose a public model. We’ll check which tasks and inputs it supports."} />
             {!training && <div className="flex flex-wrap gap-1.5" role="group" aria-label="Model examples">
               {examples.map(([label, model, pipeline]) => <button key={model} type="button" onClick={() => changeRepo(model, pipeline)}
                 title={model} aria-pressed={language.model === model}
@@ -97,13 +107,24 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
                 {label}
               </button>)}
             </div>}
-            <Advanced label="Model revision">
+            <Advanced label="Model revision" expanded={graph || undefined}>
               <Field label="Commit hash" type="text" value={language.revision}
                 placeholder="Latest public revision"
                 hint="The selected revision is fixed when you preview the run."
                 onChange={revision => onChange({ ...draft, language: { ...language, revision },
                   inference: { ...inference, signature: undefined, values: {} } })} />
-              {!training && <Field type="text" label="Pipeline override (optional)" value={inference.pipeline}
+              {!training && DesktopBridge.isAvailable() && <label className="flex items-center gap-2">
+                <input type="checkbox" className="accent-indigo-600" checked={graph}
+                  onChange={event => onChange({ ...draft, inference: { ...inference,
+                    pipeline: event.target.checked ? "onnx" : "", graphFile: undefined, storedModel: undefined,
+                    signature: undefined, savedDefinition: undefined, values: {} } })} />
+                <span className={labelStyle}>Import an ONNX export</span>
+              </label>}
+              {graph && <Field type="text" label="ONNX path (optional)" value={inference.graphFile ?? ""}
+                placeholder="onnx/model.onnx"
+                hint="Choose a self-contained export. Next copies the graph to your account so you can set up its tensor inputs."
+                onChange={graphFile => onChange({ ...draft, inference: { ...inference, graphFile, storedModel: undefined } })}/>}
+              {!training && !graph && <Field type="text" label="Pipeline override (optional)" value={inference.pipeline}
                 placeholder="Use the repository task" maxLength={80}
                 hint="For models with multiple tasks, specify a compatible pipeline such as sentence-similarity."
                 onChange={pipeline => onChange({ ...draft, inference: { ...inference, pipeline, signature: undefined, values: {} } })}/>}
@@ -121,8 +142,8 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
               emptyState={<>Drop your .onnx file here or <span className="text-indigo-600 dark:text-indigo-400">browse</span></>}
               helperText={training ? "Use a self-contained ONNX graph." :
                 `Use a self-contained ONNX graph up to ${formatBytes(draft.limits.onnx.maxModelMiB * 1048576)}.`}
-              selectedFileName={onnx.model?.name ?? (template && inference.storedModel ? "Saved ONNX graph" : null)}
-              onFileSelect={model => onChange({ ...draft, onnx: { ...onnx, model, inputs: [], targets: [], outputs: [] } })}
+              selectedFileName={onnx.model?.name ?? (!training && inference.storedModel ? inference.graphFile ?? "Saved ONNX graph" : null)}
+              onFileSelect={model => onChange({ ...draft, inference: { ...inference, storedModel: undefined, graphFile: undefined }, onnx: { ...onnx, model, inputs: [], targets: [], outputs: [] } })}
             />
           </div>
           {training ? (

@@ -43,15 +43,11 @@ public static class StageTransfer
         return new(manifest.DistinctBytes, total, manifest.Weights.Length, missing.Length);
     }
 
-    public static async Task<WeightManifest> ReceiveAsync(IMessageChannel peer, TensorCache cache, long memoryLimit,
-        int frameLimit, int chunkSize, CancellationToken ct)
+    public static Task ReceiveAsync(IMessageChannel peer, TensorCache cache, WeightManifest manifest,
+        string directory, long memoryLimit, int chunkSize, CancellationToken ct)
     {
-        var manifest = (await peer.ReceiveAsync(frameLimit, ct)).Read<WeightManifest>(MessageKind.Assignment);
-        var pending = await cache.PrepareAsync(manifest, memoryLimit, ct);
-        await peer.SendJsonAsync(MessageKind.Missing, pending.Select(x => x.Sha256).ToArray(), ct);
-        foreach (var descriptor in pending)
-            await cache.StoreAsync(descriptor, ReadChunk, ct);
-        return manifest;
+        return cache.StagePeerAsync(manifest, directory, memoryLimit,
+            async (missing, token) => await peer.SendJsonAsync(MessageKind.Missing, missing, token), ReadChunk, ct);
 
         async ValueTask<byte[]> ReadChunk(int remaining, CancellationToken token)
         {

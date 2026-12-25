@@ -16,10 +16,11 @@
 		<Microsoft_AI_DirectML_SkipDebugLayerCopy Condition="'$(Configuration)' == 'Release'">true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
 		<ProtobufGenerateBeforeCompile>true</ProtobufGenerateBeforeCompile>
 		<UseWinUI>true</UseWinUI>
+		<DefineConstants Condition="'$(InfiniteGpuLocalPreview)' == 'true'">$(DefineConstants);INFINITEGPU_LOCAL_PREVIEW</DefineConstants>
 		<Nullable>enable</Nullable>
-		<Version>1.2.6.0</Version>
-		<AssemblyVersion>1.2.6.0</AssemblyVersion>
-		<FileVersion>1.2.6.0</FileVersion>
+		<Version>1.2.7.0</Version>
+		<AssemblyVersion>1.2.7.0</AssemblyVersion>
+		<FileVersion>1.2.7.0</FileVersion>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -73,11 +74,6 @@
 	</ItemGroup>
 
 	<ItemGroup>
-    <Content Include="..\..\..\artifacts\hf\InfiniteGPU.Pipelines.zip" Link="Pipelines\InfiniteGPU.Pipelines.zip"
-             Condition="Exists('..\..\..\artifacts\hf\InfiniteGPU.Pipelines.zip')"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="..\..\InfiniteGPU.Pipelines\worker.py" Link="Pipelines\worker.py"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 	  <ProjectReference Include="..\..\..\shared\InfiniteGPU.Contracts\InfiniteGPU.Contracts.csproj" />
 	  <ProjectReference Include="..\..\..\compute\InfiniteGPU.Compute\InfiniteGPU.Compute.csproj" />
 	</ItemGroup>

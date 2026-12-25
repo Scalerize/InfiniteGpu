@@ -11,7 +11,7 @@ export function isTemplate(draft: RequestDraft) {
 }
 export function universal(draft: RequestDraft) { return draft.mode === "inference" && !draft.language.adapter; }
 export function generative(signature: ModelSignature) {
-  return ["text-generation", "image-text-to-text", "text2text-generation"].includes(signature.pipeline ?? "");
+  return ["text-generation", "image-text-to-text", "video-text-to-text", "text2text-generation", "translation", "summarization", "automatic-speech-recognition"].includes(signature.pipeline ?? "");
 }
 
 // PipelineBundle.RequiredRam and ModelRunWriter include model files, working space and
@@ -55,7 +55,7 @@ export function templateDraft(editing?: TemplateDetails) {
     const plan = model.partitioning;
     draft.onnx = { ...draft.onnx, requiresGpu: !!model.resources?.requiresGpu, requiresNpu: !!model.resources?.requiresNpu,
       partition: !!plan?.enabled, microBatches: String(plan?.microBatchCount ?? 1), stageCount: String(plan?.requestedStageCount || ""),
-      stageMiB: String(plan ? plan.targetStageMemoryBytes / 1048576 : 2048),
+      stageMiB: plan?.targetStageMemoryBytes ? String(plan.targetStageMemoryBytes / 1048576) : "",
       inputs: model.inputs.map(f => ({ ...newTensor(f.name), fixed: f.fixed != null, payloadType: kind(f),
         dataType: f.dataType, shape: f.shape, payload: fieldValue(f).text })),
       outputs: model.outputs.map(f => ({ ...newOutput(f.name), payloadType: kind(f),
@@ -153,12 +153,17 @@ export function validateModelStep(draft: RequestDraft, step: number) {
   }
   if (!template && acceptsImageOrPrompt(signature) && !values.image?.file && !values.prompt?.text.trim())
     return "Enter a prompt or choose an image.";
+  if (signature.source === "pipeline" && signature.distributed) {
+    const count = +draft.language.workerCount;
+    if (!Number.isInteger(count) || count < 0 || count > draft.limits.pipelines.maxStages)
+      return "Check the number of partitions.";
+  }
   if (generative(signature)) {
     const { maxNewTokens, workerCount, contextTokens } = draft.language;
     const max = generationLimit(draft.limits, signature.source === "language");
     if (!Number.isInteger(+maxNewTokens) || +maxNewTokens < 1 || +maxNewTokens > max)
       return `Generate between 1 and ${max.toLocaleString("en-US")} tokens.`;
-    if (signature.distributed && (!Number.isInteger(+workerCount) || +workerCount < 0 || +workerCount > draft.limits.language.maxWorkers ||
+    if (signature.source === "language" && signature.distributed && (!Number.isInteger(+workerCount) || +workerCount < 0 || +workerCount > draft.limits.language.maxWorkers ||
         !Number.isInteger(+contextTokens) || +contextTokens < 0 || +contextTokens > draft.limits.language.maxContext ||
         (+contextTokens !== 0 && +contextTokens < +maxNewTokens))) return "Check the device count and context length.";
   }
@@ -215,7 +220,7 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
       precision: model === inference.savedDefinition?.model ? inference.savedDefinition.precision : undefined,
       inputs: signature.inputs.map(f => ({ ...f, fixed: undefined })),
       maxNewTokens: generative(signature) ? +language.maxNewTokens : Math.min(128, draft.limits.pipelines.maxNewTokens),
-      contextTokens: distributed ? +language.contextTokens : 0, workerCount: distributed ? +language.workerCount : 1 };
+      contextTokens: source === "language" && distributed ? +language.contextTokens : 0, workerCount: distributed ? +language.workerCount : 1 };
     if (source === "language" && !template) {
       const items = prompts(draft).map(prompt => ({ prompt }));
       definition.maxItems = items.length;

@@ -48,6 +48,9 @@ https://github.com/openssl/openssl/tree/openssl-3.6.0
 
 Model execution
 
+GGML quantization tables are distributed under the MIT license.
+Copyright (c) 2023-2026 The ggml authors. See LICENSE-MIT.txt.
+https://github.com/ggml-org/llama.cpp/blob/237d04487aef89b40e1b564bda5843308ac71b48/ggml/src/ggml-common.h
 PyTorch and LibTorch notices are included in LICENSE-LIBTORCH.txt.
 https://github.com/pytorch/pytorch/tree/v2.10.0
 Hugging Face Tokenizers is distributed under Apache-2.0.

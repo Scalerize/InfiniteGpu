@@ -60,21 +60,43 @@ public sealed partial class DispatchStore
             changes[requester] = changes.GetValueOrDefault(requester) - receipt.RequesterAmount;
         }
         if (changes.Count > 0) await UpdateBalancesAsync(changes, ct, legacy);
-        if (rows[0].Metered) await SettleMeteredAsync(taskId, now, ct);
-
-        Expect(await db.Tasks.Where(t => t.Id == taskId && t.Status == TaskState.InProgress &&
-                t.Subtasks.Count() == rows.Count && !t.Subtasks.Any(s => s.Status != SubtaskStatus.Completed))
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(t => t.Status, TaskState.Completed)
-                .SetProperty(t => t.CompletionPercent, 100m)
-                .SetProperty(t => t.UpdatedAt, now)
-                .SetProperty(t => t.CompletedAt, now), ct));
+        bool media = rows[0].StageId.HasValue;
+        bool terminalGroup = !rows[0].Intermediate;
+        if (rows.Any(row => row.StageId != rows[0].StageId))
+            throw new InvalidDataException("Mismatched decoder stage.");
+        if (!terminalGroup)
+        {
+            // The predictor barrier closes only these leases. The original hold and task stay
+            // open until every codec result is accepted in the existing pipeline transaction.
+            var leader = rows.Single(row => row.ShardIndex == 0);
+            await ReleaseCodecAsync(leader, submissions[leader.Lease.LeaseId].Json, ct);
+        }
+        else if (media)
+        {
+            var terminal = rows[0].StageId;
+            Expect(await db.ExecutionPlans.Where(p => p.TaskId == taskId && p.Status == ExecutionPlanStatus.Running &&
+                    p.MediaDecoderJson != null && p.Stages.Any(s => s.Id == terminal && s.IsTerminal))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, ExecutionPlanStatus.Completed)
+                    .SetProperty(p => p.CompletedAtUtc, now).SetProperty(p => p.MediaDecoderJson, (string?)null), ct));
+        }
+        if (terminalGroup)
+        {
+            if (rows[0].Metered) await SettleMeteredAsync(taskId, now, ct);
+            Expect(await db.Tasks.Where(t => t.Id == taskId && t.Status == TaskState.InProgress &&
+                    t.Subtasks.Count(s => !media || s.Cooperative) == rows.Count &&
+                    !t.Subtasks.Any(s => s.Status != SubtaskStatus.Completed))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.Status, TaskState.Completed)
+                    .SetProperty(t => t.CompletionPercent, 100m)
+                    .SetProperty(t => t.UpdatedAt, now)
+                    .SetProperty(t => t.CompletedAt, now), ct));
+        }
         await db.SaveChangesAsync(ct);
         var jobs = rows.Select(r => r.Lease.SubtaskId).ToArray();
         var completed = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, jobs), ct);
         Expect(completed.Count, rows.Count);
         return completed.OrderBy(row => row.Work.ShardIndex)
-            .Select(row => new Completion(row.Attach(), row.Siblings, true, false)).ToArray();
+            .Select(row => new Completion(row.Attach(), row.Siblings, terminalGroup, false)).ToArray();
     }
 
     // EF cannot set a different constant per output row from an in-memory collection. OPENJSON

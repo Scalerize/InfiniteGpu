@@ -16,6 +16,8 @@ internal static class DispatchEvents
         await clients.Client(assignment.ConnectionId).OnExecutionRequested(new ExecutionRequestedDto
         {
             LeaseId = assignment.LeaseId,
+            CompilerCapacities = assignment.CompilerCapacities,
+            GraphBytes = assignment.GraphBytes,
             Personal = job.Task.Personal,
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
@@ -76,8 +78,9 @@ internal static class DispatchEvents
                 }),
                 AvailabilityAsync(clients, job));
         }));
-        await Task.WhenAll(subscribers.TaskCompleted(task),
-            clients.Group(TaskHub.UserGroupName(parent.UserId)).TaskCompleted(task));
+        var owner = clients.Group(TaskHub.UserGroupName(parent.UserId));
+        if (first.TaskCompleted) await Task.WhenAll(subscribers.TaskCompleted(task), owner.TaskCompleted(task));
+        else await owner.TaskUpdated(task);
     }
 
     internal static Task FailedAsync(IHubClients<ITaskHubClient> clients, Failure failure, string providerId)

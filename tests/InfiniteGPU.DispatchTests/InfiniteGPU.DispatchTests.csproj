@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture*.cs" Link="Isolation/%(Filename)%(Extension)" />
     <Compile Include="../InfiniteGPU.OnnxClusterTests/LocalStorage.cs" Link="TestHost/LocalStorage.cs" />
     <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/BridgeOrigin.cs" Link="BridgeOrigin.cs" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
@@ -14,15 +15,22 @@
     <None Update="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestHost/host.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- Opt in on Windows when running the real offline Python pipelines through the desktop sandbox. -->
+  <!-- Opt in on Windows when running the real offline C# pipelines through the desktop sandbox. -->
   <PropertyGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
     <DefineConstants>$(DefineConstants);DISPATCH_REAL_PIPELINES</DefineConstants>
+    <EnableLanguageNode>true</EnableLanguageNode>
     <DesktopServices>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</DesktopServices>
   </PropertyGroup>
   <ItemGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
+    <Compile Include="$(DesktopServices)/Language/LanguageNodeClient.cs;$(DesktopServices)/Hardware/TransferMetrics.cs;$(DesktopServices)/ExecutionHeartbeat.cs"
+             Link="Isolation/%(Filename)%(Extension)" />
+    <Compile Include="../InfiniteGPU.NativeTests/LocalCheckpoint.cs" Link="Isolation/LocalCheckpoint.cs" />
+    <Compile Include="../InfiniteGPU.NativeTests/AudioFixture.cs" Link="Isolation/AudioFixture.cs" />
+    <Compile Include="../InfiniteGPU.NativeTests/VideoFixture.cs" Link="Isolation/VideoFixture.cs" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.13.0.20260627" />
     <Compile Include="$(DesktopServices)/Sandbox/*.cs;$(DesktopServices)/WorkerEnvironment.cs;$(DesktopServices)/Inference/Safety/WindowsWorkerJob.cs"
              Link="Isolation/%(Filename)%(Extension)" />
-    <Content Include="../../artifacts/hf/InfiniteGPU.Pipelines.zip;../../artifacts/hf/InfiniteGPU.Pipelines.zip.sha256;../../desktop/InfiniteGPU.Pipelines/worker.py"
-             Link="Pipelines/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
+  <Import Project="../../compute/InfiniteGPU.Node/LanguageWorker.targets" Condition="'$(EnableRealPipelines)' == 'true'" />
 </Project>

@@ -4,6 +4,11 @@ namespace InfiniteGPU.Backend.Features.Language.Domain;
 
 public sealed class LanguageOptions
 {
+    // Measured overhead of the managed host, native runtime and IPC, distinct from the per-PC ceiling.
+    [Range(1, int.MaxValue)] public int RuntimeMiB { get; set; } = 192;
+    [Range(0, int.MaxValue)] public int VocabularyExpansion { get; set; } = 16;
+    [Range(0, int.MaxValue)] public int MatrixWorkspaceMiB { get; set; } = 128;
+    [Range(0, 1)] public double MatrixRelativeTolerance { get; set; } = 1e-5;
     [Range(1, 256)] public int MaxWorkers { get; set; }
     [Range(1, 128)] public int MaxSessions { get; set; }
     [Range(1, 262144)] public int MaxPromptBytes { get; set; }
@@ -25,8 +30,10 @@ public sealed class LanguageOptions
     [Range(10, 86400)] public int StartupSeconds { get; set; }
     [Range(10, 604800)] public int WorkSeconds { get; set; }
     [Range(1, 3600)] public int IdleSeconds { get; set; }
+    [Range(1, 32)] public int ConcurrentLookups { get; set; } = 4;
     [Range(1, 300)] public int ModelLookupSeconds { get; set; }
-    [Range(256, 1048576)] public int FallbackWorkerMiB { get; set; }
+    public bool AllowWeightPhases { get; set; } = true;
+    [Range(0, int.MaxValue)] public int PlacementSearchSteps { get; set; } = 65536;
     [Range(1, 256)] public int OfferLimit { get; set; }
     [Range(1, 1440)] public int MaxProfileAgeMinutes { get; set; }
     [Range(1, 8192)] public int MetadataCacheEntries { get; set; }

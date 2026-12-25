@@ -4,7 +4,7 @@ Modifiez la section `TaskLimits` de [appsettings.json](../backend/InfiniteGPU.Ba
 
 | Section | Paramètres concernés |
 | --- | --- |
-| `Pipelines` | Champs texte, questions, étiquettes, images, audio, OCR, taille de sortie et lots des modèles Hugging Face exécutés par le worker Python |
+| `Pipelines` | Champs texte, questions, étiquettes, images, audio, OCR, taille de sortie et lots des modèles Hugging Face exécutés par le worker C# dans un AppContainer Windows |
 | `Language` | Prompts natifs, contexte, génération, nombre d'appareils, lots de séquences et entraînement LoRA |
 | `Onnx` | Taille du modèle et des entrées, nombre d'éléments, découpage en étapes, micro-lots et paramètres d'entraînement |
 | `Inference` | Taille de la requête HTTP et nombre de fichiers binaires |

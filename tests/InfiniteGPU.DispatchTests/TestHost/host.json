@@ -35,7 +35,6 @@
     "WorkSeconds": 30,
     "IdleSeconds": 10,
     "ModelLookupSeconds": 3,
-    "FallbackWorkerMiB": 1024,
     "OfferLimit": 16,
     "MaxProfileAgeMinutes": 5,
     "MetadataCacheEntries": 8

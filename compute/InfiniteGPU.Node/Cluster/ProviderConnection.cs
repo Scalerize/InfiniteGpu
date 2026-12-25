@@ -1,5 +1,4 @@
 using System.Net.WebSockets;
-using System.Security.Cryptography;
 using System.Text.Json;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Storage;
@@ -10,7 +9,7 @@ using InfiniteGPU.Language.Transformer;
 namespace InfiniteGPU.Node;
 
 /// <summary>Credentials on the private input pipe are valid for one slot on one job only.</summary>
-internal sealed class ProviderConnection(PeerIdentity identity, ComputeOptions options) : IDisposable
+internal sealed partial class ProviderConnection(PeerIdentity identity, ComputeOptions options) : IDisposable
 {
     private readonly HttpClient _blob = new(new SocketsHttpHandler { AllowAutoRedirect = false,
         UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(options.ConnectTimeoutSeconds) })
@@ -83,7 +82,7 @@ internal sealed class ProviderConnection(PeerIdentity identity, ComputeOptions o
         return address;
     }
 
-    internal async Task LoadDatasetAsync(IMessageChannel control, WorkerAssignment self, DecoderTokenizer tokenizer,
+    internal async Task LoadDatasetAsync(IMessageChannel control, WorkerAssignment self, IDecoderTokenizer tokenizer,
         TrainingCorpus corpus, CancellationToken ct)
     {
         await control.SendAsync(MessageKind.GetDataset, default, ct);
@@ -99,43 +98,48 @@ internal sealed class ProviderConnection(PeerIdentity identity, ComputeOptions o
     }
 
     public async Task<int> RestoreAsync(IMessageChannel control, WorkerAssignment self,
-        MeasuredStage stage, CancellationToken ct)
+        IAdapterChannel stage, CancellationToken ct)
     {
         await control.SendAsync(MessageKind.GetCheckpoint, default, ct);
         var manifest = (await control.ReceiveAsync(ClusterProtocol.ControlBytes, ct))
             .Read<TrainingCheckpointSource>(MessageKind.Checkpoint);
-        if (manifest.Version <= 0 || manifest.Parts.Count is < 1 or > 256)
+        if (manifest.Version <= 0 || manifest.Parts.Count is < 1 || manifest.Parts.Count > self.Definition.Layers.Count)
             throw new InvalidDataException("Incomplete checkpoint metadata.");
-        var chunks = new List<byte[]>();
-        long remaining = options.MemoryCeilingMiB * 1048576L / 4;
-        foreach (var part in manifest.Parts)
-        {
-            using var response = await _blob.GetAsync(ValidateStorage(part.Url), HttpCompletionOption.ResponseHeadersRead, ct);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is not > 0 || response.Content.Headers.ContentLength > remaining)
-                throw new InvalidDataException("Oversized checkpoint part.");
-            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-            remaining -= bytes.Length;
-            if (Convert.ToHexString(SHA256.HashData(bytes)) != part.Sha256)
-                throw new InvalidDataException("Checkpoint integrity check failed.");
-            chunks.Add(bytes);
-        }
-        byte[] selected = AdapterArchive.Select(self.Definition, chunks);
-        await stage.RestoreAsync(manifest.Version, selected, ct);
+        await stage.RestoreAsync(manifest.Version, (destination, token) =>
+            AdapterArchive.DownloadToAsync(self.Definition, manifest.Parts, _blob, ValidateStorage, destination, token), ct);
         return manifest.Version;
     }
 
-    internal async Task<string> UploadAsync(IMessageChannel control, byte[] snapshot, CancellationToken ct)
+    internal async Task<AdapterDigests> UploadAsync(IMessageChannel control, IAdapterChannel stage,
+        int version, long size, CancellationToken ct)
     {
         await control.SendAsync(MessageKind.SaveAdapter, default, ct);
         var target = (await control.ReceiveAsync(16384, ct)).Read<UploadTarget>(MessageKind.Upload);
         using var request = new HttpRequestMessage(HttpMethod.Put, ValidateStorage(target.UploadUri));
         request.Headers.Add("x-ms-blob-type", "BlockBlob");
-        request.Content = new ByteArrayContent(snapshot);
+        var payload = new AdapterContent(stage, version, size, ct);
+        request.Content = payload;
         request.Content.Headers.ContentType = new("application/octet-stream");
-        using var response = await _blob.SendAsync(request, ct);
+        using var response = await _blob.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
-        return Convert.ToHexString(SHA256.HashData(snapshot));
+        return payload.Digests ?? throw new InvalidDataException("Missing adapter receipt.");
+    }
+
+    private sealed class AdapterContent(IAdapterChannel stage, int version, long size, CancellationToken ct) : HttpContent
+    {
+        internal AdapterDigests? Digests { get; private set; }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = size;
+            return true;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, ct);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context,
+            CancellationToken cancellationToken) => Digests = await stage.SaveAsync(version, stream, cancellationToken);
     }
 
     public void Dispose() => _blob.Dispose();

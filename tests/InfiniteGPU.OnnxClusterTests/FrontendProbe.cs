@@ -1,11 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace InfiniteGPU.OnnxClusterTests;
 
-internal sealed class FrontendProbe(Guid taskId)
+internal sealed class FrontendProbe(Guid taskId, int batches)
 {
     private sealed record Result(string Name, int[] Shape, string Sha256);
     private readonly List<Result> _expected = [];
@@ -14,9 +15,12 @@ internal sealed class FrontendProbe(Guid taskId)
         _expected.Add(new Result(name, shape, Convert.ToHexStringLower(
             SHA256.HashData(MemoryMarshal.AsBytes(values.AsSpan())))));
 
+    private static string ProbePath([CallerFilePath] string source = "") =>
+        Path.Combine(Path.GetDirectoryName(source)!, "verify-ui.mjs");
+
     internal async Task VerifyAsync(Uri api, int storagePort, string token, CancellationToken ct)
     {
-        var helper = Path.GetFullPath("../../../verify-ui.mjs", AppContext.BaseDirectory);
+        var helper = ProbePath();
         if (!File.Exists(helper)) throw new FileNotFoundException("Run the UI probe from the test project build.");
         var info = new ProcessStartInfo("node")
         {
@@ -27,7 +31,7 @@ internal sealed class FrontendProbe(Guid taskId)
         using var child = Process.Start(info) ?? throw new InvalidOperationException("Could not start the UI probe.");
         try
         {
-            var input = new { api, storagePort, taskId, token, expected = _expected };
+            var input = new { api, storagePort, taskId, batches, token, expected = _expected };
             await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input, JsonSerializerOptions.Web));
             child.StandardInput.Close();
             await child.WaitForExitAsync(ct);

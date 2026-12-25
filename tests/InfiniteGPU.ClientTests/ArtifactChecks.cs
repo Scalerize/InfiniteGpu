@@ -30,6 +30,7 @@ internal static partial class ArtifactChecks
         await BridgeAsync(timeout.Token);
         await DestinationsAsync(timeout.Token);
         await FilesAsync(timeout.Token);
+        await MediaAsync(timeout.Token);
     }
 
     private sealed class Api : HttpMessageHandler
@@ -62,6 +63,11 @@ internal static partial class ArtifactChecks
         foreach (var address in new[] { null, "", "https://elsewhere.invalid/" + Key, "file:///C:/data.npy",
             Key + "&x=test", Key + "#url", "//objects.invalid/task.npy", "/api/tasks/artifact?path=x" })
             Check(ArtifactDownload.Parse(address) == null, "Accepted an arbitrary artifact reference.");
+        foreach (var extension in new[] { "flac", "avi", "ply", "gguf", "hdf5", "fits", "parquet", "newformat" })
+        {
+            var data = ArtifactDownload.Parse((Key with { FileExtension = extension }).ToString())!;
+            Check(data.Extension == "." + extension && data.Accepts(@"C:\data\result." + extension), "Data extension was lost.");
+        }
         foreach (var extension in new[] { "exe", "lnk", "MSI", "js", "html", "dll", "cmd", "ps1", "reg", "vbs" })
         {
             var protectedFile = ArtifactDownload.Parse((Key with { FileExtension = extension }).ToString())!;

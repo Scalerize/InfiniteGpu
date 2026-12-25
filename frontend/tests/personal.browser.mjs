@@ -83,6 +83,7 @@ export async function personal({ page, state }) {
   await choosePersonal();
   await next();
   await dialog.getByLabel("Name", { exact: true }).fill("Personal graph");
+  await dialog.getByText("ONNX file", { exact: true }).click();
   await dialog.getByLabel("ONNX model", { exact: true }).setInputFiles({
     name: "graph.onnx", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3]),
   });

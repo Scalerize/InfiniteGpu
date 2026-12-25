@@ -1,16 +1,23 @@
 import { useState } from "react";
 import { Check, CircuitBoard, Cpu, HardDrive, MemoryStick, SlidersHorizontal, Wallet } from "lucide-react";
 import { DialogShell } from "../../../shared/components/DialogShell";
+import { useHardwareMetrics } from "../queries/useHardwareMetrics";
 import { paymentMode } from "../api/financeApi";
 import { Message } from "../../../shared/components/Message";
 import type { SharingPreferences, SharingStatus } from "../../../shared/services/DesktopBridge";
 import { hintStyle, inputStyle, primaryButton, secondaryButton } from "../../requestor/components/request/formStyles";
 
-const profiles = [
-  { title: "Light", ramGiB: 2, cacheGiB: 8, threads: 1 },
-  { title: "Balanced", ramGiB: 4, cacheGiB: 32, threads: 2 },
-  { title: "More power", ramGiB: 8, cacheGiB: 64, threads: 4 },
+type Limits = Pick<SharingPreferences, "ramGiB" | "cacheGiB" | "threads">;
+
+const presets = [
+  { title: "Light", ramGiB: 2, diskPercent: 10, threads: 1 },
+  { title: "Balanced", ramGiB: 4, diskPercent: 25, threads: 2 },
+  { title: "More power", ramGiB: 8, diskPercent: 50, threads: 4 },
 ] as const;
+
+const custom = { title: "Custom" } as const;
+const profiles = [...presets, custom] as const;
+type Profile = (typeof profiles)[number];
 
 const fields = [
   { key: "ramGiB", title: "RAM", unit: "GiB", icon: MemoryStick },
@@ -29,19 +36,37 @@ interface Props {
 
 export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed }: Props) {
   const { capacity } = status;
-  const fit = (p: Pick<SharingPreferences, "ramGiB" | "cacheGiB" | "threads">) => ({
+  const hardware = useHardwareMetrics(true);
+  // The cache ceiling is already capped by the desktop. Compute the share
+  // from free space on the cache drive, then apply that ceiling once.
+  const free = hardware.data?.storageFreeGb ?? capacity.cacheGiB;
+  const fit = (p: Limits | (typeof presets)[number]) => ({
     ramGiB: Math.min(Math.max(1, capacity.ramGiB), p.ramGiB),
-    cacheGiB: Math.min(Math.max(1, capacity.cacheGiB), p.cacheGiB),
+    cacheGiB: Math.min(Math.max(1, capacity.cacheGiB), "diskPercent" in p
+      ? Math.max(1, Math.floor(free * p.diskPercent / 100)) : p.cacheGiB),
     threads: Math.min(capacity.threads, p.threads),
   });
-  // Capacity can recover while this dialog is open. Preserve any manual choices.
-  const [draft, setValues] = useState<SharingPreferences>();
-  const values = draft ?? {
-    ...fit(status), accelerators: status.accelerators, direct: status.direct, minimumGrossHourly: status.minimumGrossHourly,
+  const [selected, setSelected] = useState<Profile>();
+  const [manual, setManual] = useState<Limits>();
+  const [options, setOptions] = useState(() => ({
+    accelerators: status.accelerators, direct: status.firstSetup === true || status.direct,
+    minimumGrossHourly: status.minimumGrossHourly,
+  }));
+  const saved = fit(status);
+  const initial = status.firstSetup ? presets[1]
+    : presets.find(p => fields.every(({ key }) => fit(p)[key] === saved[key])) ?? custom;
+  const active = selected ?? initial;
+  // A preset follows available capacity. Keep custom edits separate so switching
+  // profiles never discards them, even if an edit temporarily matches a preset.
+  const limits = active.title === "Custom" ? manual ?? saved : fit(active);
+  const values = { ...options, ...limits };
+  const select = (profile: Profile) => {
+    if (profile === custom && !manual) setManual(initial === custom ? saved : limits);
+    setSelected(profile);
   };
-  const valid = fields.every(({ key }) => Number.isInteger(values[key]) && values[key] > 0 && values[key] <= capacity[key])
+  const valid = (active === custom || !hardware.isLoading)
+    && fields.every(({ key }) => Number.isInteger(values[key]) && values[key] > 0 && values[key] <= capacity[key])
     && values.minimumGrossHourly >= 0 && values.minimumGrossHourly <= 1000;
-  const index = profiles.findIndex(p => fields.every(({ key }) => fit(p)[key] === values[key]));
   return <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={saving}
     badgeIcon={<CircuitBoard size={15} />} badgeLabel="Resource sharing" closeLabel="Close sharing settings"
     title={edit ? "Sharing limits" : "Earn by sharing this PC"}
@@ -52,16 +77,19 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
     {!capacity.ready && <Message variant="info">Waiting for available memory and disk space. This PC will check again automatically.</Message>}
     <fieldset disabled={saving || !capacity.ready} className="min-w-0 space-y-5">
       <legend className="sr-only">Resources to share on this PC</legend>
-      <div role="group" aria-label="Sharing profiles" className="grid grid-cols-3 gap-2">
-        {profiles.map((p, i) => <button key={p.title} type="button" aria-pressed={i === index}
-          onClick={() => setValues({ ...values, ...fit(p) })}
+      <div role="group" aria-label="Sharing profiles" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {profiles.map(p => <button key={p.title} type="button" aria-pressed={p === active}
+          onClick={() => select(p)}
           className="relative min-w-0 rounded-xl border border-slate-200 px-1 py-3 text-center text-xs text-slate-700 transition hover:border-indigo-400 focus-visible:outline-indigo-500 aria-pressed:border-indigo-500 aria-pressed:bg-indigo-50 aria-pressed:text-indigo-700 dark:border-slate-700 dark:text-slate-200 dark:aria-pressed:border-indigo-400 dark:aria-pressed:bg-indigo-950/60 dark:aria-pressed:text-indigo-300">
-          {i === index && <Check size={14} className="absolute top-2.5 right-2 hidden sm:block" />}
+          {p === active && <Check size={13} className="absolute top-1.5 right-1.5" aria-hidden />}
           <span className="mb-1 block font-semibold sm:text-sm">{p.title}</span>
-          <span className="text-[11px] opacity-85 sm:text-xs">{fit(p).ramGiB} GiB RAM</span>
+          <span className="block text-[11px] leading-4 opacity-85 sm:text-xs">{p.title === "Custom" ? "Set limits" : <>
+            {fit(p).ramGiB} GiB RAM
+            <span className="block">{fit(p).cacheGiB} GiB cache</span>
+          </>}</span>
         </button>)}
       </div>
-      <div className="grid grid-cols-3 gap-2 sm:gap-4">
+      {active === custom && <div className="grid grid-cols-3 gap-2 sm:gap-4">
         {fields.map(({ key, title, icon: Icon, unit }) => {
           const invalid = capacity[key] > 0 && (!Number.isInteger(values[key]) || values[key] < 1 || values[key] > capacity[key]);
           return <label key={key} className="min-w-0 text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -69,7 +97,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
             <span className="relative block">
               <input aria-label={title} type="number" step={1} min={1} max={Math.max(1, capacity[key])} inputMode="numeric"
                 value={Number.isNaN(values[key]) ? "" : values[key]} aria-invalid={invalid}
-                onChange={e => setValues({ ...values, [key]: e.currentTarget.valueAsNumber })}
+                onChange={e => setManual({ ...limits, [key]: e.currentTarget.valueAsNumber })}
                 className={`${inputStyle} !px-2 aria-invalid:border-rose-500 ${unit ? "!pr-8" : ""}`} />
               {unit && <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[11px] font-normal text-slate-500 dark:text-slate-400">{unit}</span>}
             </span>
@@ -78,12 +106,12 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
             </span>
           </label>;
         })}
-      </div>
+      </div>}
       <div className="space-y-3">
         {([["accelerators", "Use my GPU or NPU for compatible jobs", "Accelerators are used only when available."],
            ["direct", "Allow direct connections", "Faster transfers may expose your IP address to other providers and the discovery service."]] as const)
           .map(([key, title, description]) => <label key={key} className="flex cursor-pointer items-start gap-3">
-            <input type="checkbox" checked={values[key]} onChange={e => setValues({ ...values, [key]: e.target.checked })}
+            <input type="checkbox" checked={values[key]} onChange={e => setOptions({ ...options, [key]: e.target.checked })}
               className="mt-0.5 size-4 shrink-0 rounded accent-indigo-600" />
             <span><span className="block text-sm font-medium text-slate-800 dark:text-slate-100">{title}</span>
               <span className={hintStyle}>{description}</span></span>
@@ -92,7 +120,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       {edit && <label className="block space-y-1">
         <span className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200"><SlidersHorizontal size={15} />Minimum reference rate · USD per hour</span>
         <input type="number" min={0} max={1000} step="any" value={Number.isNaN(values.minimumGrossHourly) ? "" : values.minimumGrossHourly}
-          onChange={e => setValues({ ...values, minimumGrossHourly: e.currentTarget.valueAsNumber })} className={inputStyle} />
+          onChange={e => setOptions({ ...options, minimumGrossHourly: e.currentTarget.valueAsNumber })} className={inputStyle} />
         <span className={hintStyle}>Zero accepts all offers. This filters offers by the rate for their workload. Earnings depend on useful work completed.</span>
       </label>}
       <div className="flex gap-2.5 rounded-xl bg-emerald-50 px-3 py-3 text-xs leading-relaxed text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">

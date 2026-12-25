@@ -8,7 +8,15 @@ public enum MessageKind : byte
 {
     Offer = 1, Assignment, Missing, Block, Ready, Execute, Result, Finish, Error, Probe, Inventory,
     Begin, Progress, Completed, Accepted, SaveAdapter, Upload, Negotiate, Candidate, Direct, Relay, Pause,
-    GetCheckpoint, Checkpoint, GetDataset, Dataset
+    GetCheckpoint, Checkpoint, GetDataset, Dataset,
+    // Only the two private AppContainer handles accept tokenizer operations.
+    EncodeText, DecodeTokens,
+    // The control channel supplies one short-lived signed projection set per batch entry.
+    GetMedia, Media,
+    // One staged code matrix per output. Grants are single-use and restricted to the leader.
+    SaveCodes, Codes, CodesAccepted,
+    // Private decoder pipes only. A fixed-size group number is echoed after the replacement is complete.
+    LoadWeightPhase
 }
 
 public readonly record struct Message(MessageKind Kind, byte[] Body)

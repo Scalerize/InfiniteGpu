@@ -2,17 +2,18 @@ using Tokenizers.HuggingFace.Tokenizer;
 
 namespace InfiniteGPU.Language.Transformer;
 
-/// <summary>Use the exact tokenizer.json shipped by the model author, without executing model code.</summary>
-public sealed class DecoderTokenizer : IDisposable
+public interface IDecoderTokenizer
+{
+    int[] Encode(string text);
+    string Decode(IEnumerable<int> tokens);
+}
+
+/// <summary>Tokenize the full request. The decoder enforces the negotiated context after tokenization.</summary>
+public sealed class DecoderTokenizer : IDecoderTokenizer, IDisposable
 {
     private readonly Tokenizer _tokenizer;
-    public DecoderTokenizer(string directory)
-    {
-        var path = Path.Combine(directory, "tokenizer.json");
-        if (new FileInfo(path).Length is 0 or > 134217728)
-            throw new InvalidDataException("Invalid tokenizer size.");
-        _tokenizer = Tokenizer.FromFile(path);
-    }
+    public DecoderTokenizer(string directory, string? scratchDirectory = null) =>
+        _tokenizer = TokenizerSource.Open(directory, scratchDirectory ?? Path.GetTempPath());
 
     public int[] Encode(string text)
     {

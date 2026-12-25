@@ -7,7 +7,7 @@ import type { ModelField } from "../../../access/contracts";
 import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { generative, isTemplate, singlePcCapacity } from "../../modelRequest";
 import type { RequestDraft, FieldValue } from "../../requestDraft";
-import { Field, FileField } from "./Fields";
+import { Advanced, Field, FileField } from "./Fields";
 import { generationLimit, type TaskLimits } from "../../taskLimits";
 import { LanguageStep } from "./LanguageStep";
 import { hintStyle, inputStyle, labelStyle, splitGrid } from "./formStyles";
@@ -86,6 +86,13 @@ export function ModelFields({ draft, onChange }: { draft: RequestDraft; onChange
           <Field label="Context tokens" min={0} max={draft.limits.language.maxContext} placeholder="Automatic" value={language.contextTokens} onChange={contextTokens => setSettings({ contextTokens })}/>
         </>}
       </div>}
+      {!native && signature.distributed && <Advanced label="Distribute this model">
+        <Field label={signature.pipeline === "text-to-audio" ? "Parallel passages" : "Model partitions"}
+          min={0} max={draft.limits.pipelines.maxStages} placeholder="Automatic" value={language.workerCount}
+          hint={signature.pipeline === "text-to-audio" ? "Long passages can run on separate PCs. The audio is joined in order."
+            : "Leave blank to choose automatically. Each PC can run part of the model."}
+          onChange={workerCount => setSettings({ workerCount })} />
+      </Advanced>}
     </>}
     <SignatureFields title="Outputs" fields={signature.outputs}/>
   </div>;

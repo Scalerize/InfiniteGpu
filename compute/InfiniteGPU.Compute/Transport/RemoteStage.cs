@@ -3,9 +3,10 @@ using System.Diagnostics;
 
 namespace InfiniteGPU.Compute.Transport;
 
-public sealed class RemoteStage(StageDefinition definition, IMessageChannel channel, int messageLimit) : IDecoderStage
+public sealed class RemoteStage(StageDefinition definition, IMessageChannel channel, int messageLimit, bool lossless = false,
+    SemaphoreSlim? order = null) : IDecoderStage
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _gate = order ?? new(1, 1);
     private bool _disconnected;
     private readonly LinkStatistics _timing = new();
     public LinkSample Statistics => _timing.Read();
@@ -20,7 +21,7 @@ public sealed class RemoteStage(StageDefinition definition, IMessageChannel chan
         {
             if (_disconnected) throw new EndOfStreamException("Peer is disconnected.");
             long start = Stopwatch.GetTimestamp();
-            int sent = await DecoderCodec.SendRequestAsync(channel, request, definition.Workload.WeightBytes == 2, cancellationToken);
+            int sent = await DecoderCodec.SendRequestAsync(channel, request, !lossless && definition.Workload.WeightBytes == 2, cancellationToken);
             var incoming = await channel.ReceiveAsync(messageLimit, cancellationToken);
             double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             incoming.Ensure(MessageKind.Result);

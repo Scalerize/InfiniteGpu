@@ -2,7 +2,7 @@ namespace InfiniteGPU.Compute.Planning;
 
 public static partial class PipelinePlanner
 {
-    // Decoder blocks have uniform geometry. Only the two endpoints have additional
+    // Dense decoder blocks have uniform geometry. Only the two endpoints have additional
     // requirements (embeddings, final head, normalization and optional token spool).
     // For given endpoints, the sum of the k largest remaining middle capacities is
     // therefore a complete feasibility test. No search over subsets or permutations.
@@ -11,7 +11,10 @@ public static partial class PipelinePlanner
         private readonly record struct Capacity(WorkerOffer Worker, int First, int Middle, int Last);
         private readonly Capacity[] _sorted;
         private readonly Dictionary<string, int> _ranks;
-        private readonly int[] _prefix;
+        private readonly long[] _prefix;
+        private readonly int _last;
+        public int First { get; }
+        public int Middle => _sorted[0].Middle;
         private readonly int _positive;
         private readonly int _layers;
         private readonly int _warm;
@@ -22,31 +25,35 @@ public static partial class PipelinePlanner
             _layers = model.Layers;
             _sorted = offers.Select(o => new Capacity(o, Count(o, true, false), Count(o, false, false), Count(o, false, true)))
                 .OrderByDescending(c => c.Middle).ToArray();
-            _prefix = new int[_sorted.Length + 1];
+            _prefix = new long[_sorted.Length + 1];
             _ranks = new(offers.Count, StringComparer.Ordinal);
             for (var i = 0; i < _sorted.Length; i++)
             {
                 _ranks.Add(_sorted[i].Worker.Id, i);
                 _prefix[i + 1] = _prefix[i] + _sorted[i].Middle;
+                First = Math.Max(First, _sorted[i].First);
+                _last = Math.Max(_last, _sorted[i].Last);
                 if (_sorted[i].Middle > 0) _positive++;
                 if (_sorted[i].Worker.Cached || _sorted[i].Worker.CachedRange != null) _warm++;
                 if (!_sorted[i].Worker.Cached && _sorted[i].Worker.CachedRange != null) _hasPartial = true;
             }
 
-            int Count(WorkerOffer offer, bool first, bool last)
-            {
-                int lo = 0, hi = model.Layers - (first || last ? 1 : 2);
-                while (lo < hi)
-                {
-                    int count = lo + (hi - lo + 1) / 2;
-                    var range = new LayerRange(first ? 0 : last ? model.Layers - count : 1, count);
-                    if (Footprint(model, job, range) <= offer.MemoryBytes &&
-                        DiskBytes(model, job, range) <= offer.CacheLimitBytes) lo = count;
-                    else hi = count - 1;
-                }
-                return lo;
-            }
+            int Count(WorkerOffer offer, bool first, bool last) =>
+                LayerCapacity(model, job, offer.MemoryBytes, offer.CacheLimitBytes, first, last);
         }
+
+        // Optimistic because the largest roles might need the same PC. Passing the
+        // bound never guarantees feasibility. Failing it rules out every ordering.
+        public int MinimumStages()
+        {
+            if (First == 0 || _last == 0) return int.MaxValue;
+            for (int i = 0; i <= _positive; i++)
+                if (_prefix[i] + First + _last >= _layers) return i + 2;
+            return int.MaxValue;
+        }
+
+        public int EarliestEnd(int remaining) =>
+            (int)Math.Max(1L, _layers - _last - _prefix[remaining - 1]);
 
         public int Available(WorkerOffer worker, bool first, bool last)
         {
@@ -112,11 +119,12 @@ public static partial class PipelinePlanner
                 {
                     if (last == first || _sorted[last].Last == 0) continue;
                     int smaller = Math.Min(first, last), larger = Math.Max(first, last);
-                    int length = middleCount, sum = _sorted[first].First + _sorted[last].Last;
+                    int length = middleCount;
+                    long sum = (long)_sorted[first].First + _sorted[last].Last;
                     if (smaller < length) { length++; sum -= _sorted[smaller].Middle; }
                     if (larger < length) { length++; sum -= _sorted[larger].Middle; }
                     if (length > _positive) continue;
-                    int spare = sum + _prefix[length] - _layers;
+                    long spare = sum + _prefix[length] - _layers;
                     if (spare < 0) continue;
 
                     var result = new WorkerOffer[stages];
@@ -135,7 +143,7 @@ public static partial class PipelinePlanner
                         int position = middle.IndexOf(index);
                         if (position < 0)
                         {
-                            int remaining = spare - _sorted[middle[^1]].Middle + _sorted[index].Middle;
+                            long remaining = spare - _sorted[middle[^1]].Middle + _sorted[index].Middle;
                             if (remaining < 0) continue;
                             spare = remaining;
                             position = middle.Length - 1;

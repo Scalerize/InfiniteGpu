@@ -20,6 +20,33 @@ public sealed record ModelRun(Dictionary<string, JsonElement>? Inputs = null,
     [property: System.Text.Json.Serialization.JsonPropertyName("max_cost_usd")] decimal? MaxCostUsd = null, string? QuoteId = null);
 
 public sealed record PipelineJob(string Model, string Revision, string Pipeline, long ModelBytes,
-    ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime, PipelineRuntimeLimits? Limits = null);
+    ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime, PipelineRuntimeLimits? Limits = null)
+{
+    /// <summary>Optional pinned header bytes on the worker assignment only. Discarded before execution.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, byte[]>? CheckpointHeaders { get; init; }
+}
 
-public sealed record PipelineParameters(PipelineJob Pipeline, Dictionary<string, JsonElement> Inputs);
+/// <summary>Contiguous blocks in execution order. Each worker materializes only its own interval.</summary>
+public sealed record PipelineStage(int First, int Count, long MemoryBytes, long DownloadBytes, long MatrixWorkspaceBytes = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public long StreamFromBytes { get; init; }
+}
+public sealed record PipelineActivation(string FileUrl, string Sha256, long Bytes);
+/// <summary>Position within a single input's independent windows. The terminal stage restores item order.</summary>
+public sealed record PipelineWindow(int Item, int Items, int Index, int Count);
+
+public sealed record PipelinePartition(PipelineStage[] Stages, int Index = 0, PipelineActivation? Input = null,
+    int MaxWindows = 1, PipelineWindow? Window = null, PipelineActivation[]? Join = null)
+{
+    public static string OutputName(int part, int count) =>
+        count == 1 ? "activation" : FormattableString.Invariant($"activation{part}");
+}
+public sealed record PipelinePassage(int Item, int Items, int First, int Count);
+public sealed record PipelineParameters(PipelineJob Pipeline, Dictionary<string, JsonElement> Inputs,
+    PipelinePartition? Partition = null, PipelinePassage? Passage = null, PipelineActivation[]? Assembly = null, long MatrixWorkspaceBytes = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public long StreamFromBytes { get; init; }
+}

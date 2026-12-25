@@ -16,11 +16,11 @@ const changes = {
   archive: { title: "Archive template", help: "This permanently removes the template from the active list and stops new requests. Your run history is preserved." },
 };
 
-export function TemplateStateDialog({ item, action, onDismiss }: {
-  item: Template; action: PublishChange["action"]; onDismiss: () => void;
+export function TemplateStateDialog({ item, action, initialVersion, onDismiss }: {
+  item: Template; action: PublishChange["action"]; initialVersion?: number; onDismiss: () => void;
 }) {
   const [keyId, setKeyId] = useState(item.keyId ?? "");
-  const [version, setVersion] = useState(String(item.latestVersion));
+  const [version, setVersion] = useState(String(initialVersion ?? item.latestVersion));
   const keys = useApiKeys(action === "publish");
   const change = useChangeTemplate();
   const config = changes[action];

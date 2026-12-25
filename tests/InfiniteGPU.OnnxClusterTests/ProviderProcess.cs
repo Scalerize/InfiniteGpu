@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
 namespace InfiniteGPU.OnnxClusterTests;
@@ -10,6 +13,12 @@ namespace InfiniteGPU.OnnxClusterTests;
 /// <summary>One desktop worker per child process. Credentials never enter the command line.</summary>
 internal sealed class ProviderProcess : IAsyncDisposable
 {
+    internal static readonly Func<AppDbContext, bool, CancellationToken, Task<int>> Connected =
+        EF.CompileAsyncQuery((AppDbContext db, bool personal, CancellationToken ct) =>
+            db.Devices.AsNoTracking().Count(d => d.IsConnected &&
+                d.ProtocolVersion == HardwareCapabilitiesDto.NativeDecoderProtocol &&
+                d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal));
+
     private sealed record Boot(Uri Api, int StoragePort, string User, string Token, bool Personal);
     internal sealed record Summary(int Id, int Executions, long Received, long Sent,
         int Starts, int Replacements, int Reuses, long IsolatedBytes);
@@ -101,8 +110,8 @@ internal sealed class ProviderProcess : IAsyncDisposable
         var settings = new ExecutionSettings
         {
             LocalStoragePort = boot.StoragePort, StorageHost = "unused.invalid", TransferSeconds = 30,
-            RetrySeconds = 2, HeartbeatSeconds = heartbeat, MaxArtifactMiB = 48, MaxInputMiB = 16,
-            MaxCacheMiB = 64, MaxSessionModelMiB = 24, SessionIdleSeconds = 15,
+            RetrySeconds = 2, HeartbeatSeconds = heartbeat, MaxArtifactMiB = 128, MaxInputMiB = 16,
+            MaxCacheMiB = 192, MaxSessionModelMiB = 96, SessionIdleSeconds = 15,
             Language = new() { MemoryMiB = 4096, CacheMiB = 8192, Threads = 2 }
         };
         var cacheFolder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"worker-{Guid.NewGuid():N}"));

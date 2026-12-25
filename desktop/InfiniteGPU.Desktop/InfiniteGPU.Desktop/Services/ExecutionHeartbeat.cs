@@ -42,10 +42,10 @@ public sealed class LanguageNodeSettings
 
     internal void Validate()
     {
-        if (Enabled && (MemoryMiB is < 128 or > 1048576 || CacheMiB is < 1 or > 4194304 ||
-            ProjectionDevice is not ("cpu" or "auto" or "directx") || DirectXMiB is < 32 or > 131072 ||
-            ExpandedMemoryMiB != 0 && (ExpandedMemoryMiB < MemoryMiB || ExpandedMemoryMiB > 1048576 ||
-                ExpandedCacheMiB < CacheMiB || ExpandedCacheMiB > 4194304 || ExpandedThreads < Threads || ExpandedThreads > 1024) ||
+        if (Enabled && (MemoryMiB < 128 || CacheMiB < 1 ||
+            ProjectionDevice is not ("cpu" or "auto" or "directx") || DirectXMiB < 32 ||
+            ExpandedMemoryMiB != 0 && (ExpandedMemoryMiB < MemoryMiB || ExpandedCacheMiB < CacheMiB ||
+                ExpandedThreads < Threads || ExpandedThreads > 1024) ||
             Threads is < 1 or > 1024 || ContextTokens is < 128 or > 16777216 || MaxSeconds is < 30 or > 604800))
             throw new InvalidDataException("Invalid language worker limits.");
     }

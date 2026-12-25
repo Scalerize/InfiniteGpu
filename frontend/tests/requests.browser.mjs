@@ -165,6 +165,68 @@ async function checkDialog(page) {
   return form;
 }
 
+async function taskResultFiles({ page, state }) {
+  // The result endpoint deliberately has different data from the currently visible history page.
+  const job = state.live;
+  const id = job.id;
+  const file = (name, format) => {
+    const source = crypto.randomUUID();
+    const data = Buffer.from(name + " " + format);
+    state.resultFiles.set(source, data);
+    return { name, format, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex"),
+      fileUrl: `/api/tasks/artifact?taskId=${id}&subtaskId=${source}&fileType=2&inputName=${name}&fileExtension=${format}` };
+  };
+  const outputs = [file("audio", "wav"), file("depth", "png"), file("video", "avi"), file("mesh", "ply"),
+    file("features", "newformat"),
+    { name: "text", format: "txt", payload: "  héllo\nworld!\n" }, { name: "labels", format: "json", payload: '["B","A"]' }];
+  const intermediate = file("activation", "igpa");
+  const part = file("audio", "wav");
+  const rows = [intermediate, part].map((output, index) => ({
+    taskId: id, taskType: 1, id: new URL(output.fileUrl, "https://example.test").searchParams.get("subtaskId"),
+    createdAtUtc: job.createdAt, status: 3, executionSpec: { runMode: "pipeline" },
+    partition: { isTerminal: true, topologyLevel: index },
+    outputArtifacts: [{ tensorName: output.name, fileUrl: output.fileUrl, fileFormat: output.format, payloadType: "Binary" }],
+  }));
+  await byName(page, job.name).waitFor();
+  state.taskOutputs.set(id, outputs);
+  state.rows.set(id, rows);
+  Object.assign(job, { status: "Completed", completionPercent: 100, subtasksCount: 15 });
+  state.emit("TaskCompleted", job);
+  const row = page.getByRole("row").filter({ hasText: job.name });
+  await row.getByText("Completed", { exact: true }).waitFor();
+  await byName(row, job.name).click();
+  const dialog = await checkDialog(page);
+  const full = dialog.getByRole("region", { name: "Final results" });
+  await byName(full, "Download audio.wav").waitFor();
+  await byName(dialog, "activation.igpa").waitFor();
+  assert.equal(await full.getByRole("button", { name: /^Download / }).count(), outputs.length);
+  assert.doesNotMatch(await full.textContent(), /igpa|zip|Download all/i);
+  assert.equal(state.downloads, 0);
+  await shot(page, "final-files");
+  await page.evaluate(() => {
+    window.showSaveFilePicker = async ({ suggestedName }) =>
+      (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+  });
+  for (const output of outputs) {
+    const filename = output.name + "." + output.format;
+    const button = byName(full, "Download " + filename);
+    await button.click();
+    await full.getByText("Saved " + filename, { exact: true }).waitFor({ state: "attached" });
+    const text = await page.evaluate(async name => {
+      const file = await (await navigator.storage.getDirectory()).getFileHandle("tensor-" + name);
+      return (await file.getFile()).text();
+    }, filename);
+    assert.equal(text, output.payload ?? output.name + " " + output.format);
+  }
+  assert.equal(state.downloads, 5);
+  await byName(dialog, "List").click();
+  assert.equal(await full.getByRole("button", { name: /^Download / }).count(), outputs.length);
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await full.evaluate(e => e.scrollWidth > e.clientWidth + 1), false);
+  await shot(page, "final-files-mobile");
+  console.log("Independent full WAV, PNG, AVI, PLY, unknown-format, text and JSON downloads with partial history passed.");
+}
+
 async function combinedResult(page, state, taskId) {
   const job = state.tasks.find(item => item.id === taskId);
   Object.assign(job, { status: "Completed", completionPercent: 100, subtasksCount: 10 });
@@ -191,6 +253,10 @@ async function combinedResult(page, state, taskId) {
       });
     }
   }
+  state.taskOutputs.set(taskId, [{ name: "prediction", format: "npy", numpyParts: rows
+    .filter(row => row.outputArtifacts[0].fileFormat === "npy")
+    .sort((a, b) => a.executionSpec.shard.index - b.executionSpec.shard.index)
+    .map(row => ({ reference: row.outputArtifacts[0].fileUrl, sha256: row.outputArtifacts[0].sha256 })) }]);
   const retried = rows.at(-1);
   rows.unshift({ ...retried, id: crypto.randomUUID(), replacedBy: retried.id, incident: "Error", status: 4,
     outputArtifacts: [], failureReason: "The worker stopped reporting progress" });
@@ -202,8 +268,8 @@ async function combinedResult(page, state, taskId) {
   await row.getByText("Completed", { exact: true }).waitFor();
   await byName(row, "Graph pipeline").click();
   const dialog = await checkDialog(page);
-  const full = dialog.getByRole("region", { name: "Combined results" });
-  const download = byName(full, "prediction.npy");
+  const full = dialog.getByRole("region", { name: "Final results" });
+  const download = byName(full, "Download prediction.npy");
   await download.waitFor();
   assert.equal(await dialog.getByText(/IGT transfer/).count(), 4);
   assert.doesNotMatch(await dialog.textContent(), /prediction\.igt/);
@@ -642,6 +708,7 @@ async function requester({ page, state }) {
   await close();
 
   dialog = await open("Graph pipeline");
+  await dialog.getByText("ONNX file", { exact: true }).click();
   await dialog.getByLabel("ONNX model", { exact: true }).setInputFiles(fixture("graph.onnx"));
   await next();
   assert.equal(await dialog.getByLabel("Input 1 name").inputValue(), "x");
@@ -664,7 +731,11 @@ async function requester({ page, state }) {
   await dialog.getByLabel("Split the graph into stages").check();
   await dialog.getByLabel("Stages", { exact: true }).fill("2");
   await dialog.getByLabel("Microbatches").fill("4");
-  await dialog.getByLabel("Memory per stage (MiB)").fill("256");
+  const stageMemory = dialog.getByLabel("Memory per stage (MiB)");
+  assert.equal(await stageMemory.inputValue(), "");
+  assert.equal(await stageMemory.getAttribute("placeholder"), "Automatic");
+  await shot(page, "automatic-memory");
+  await stageMemory.fill("256");
   const checkNavigation = async () => {
     const visible = await byName(dialog, "Next").evaluate(button => {
       const box = button.getBoundingClientRect();
@@ -715,6 +786,7 @@ async function requester({ page, state }) {
 
   dialog = await open("Synchronous training");
   await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("ONNX file", { exact: true }).click();
   await dialog.getByLabel("Training model").setInputFiles(fixture("train.onnx"));
   await dialog.getByLabel("Optimizer model").setInputFiles(fixture("optimizer.onnx"));
   await dialog.getByLabel("Initial checkpoint").setInputFiles(fixture("checkpoint"));
@@ -876,12 +948,28 @@ async function sharing({ page, state }) {
   const accept = byName(consent, "Start sharing");
   await accept.waitFor();
   assert.doesNotMatch(await consent.textContent(), /Resume sharing when/i);
-  assert.equal(await consent.getByLabel("RAM", { exact: true }).inputValue(), "4");
+  const profiles = consent.getByRole("group", { name: "Sharing profiles" });
+  assert.equal(await profiles.getByRole("button").count(), 4);
+  assert.equal(await profiles.getByRole("button", { name: /Balanced/ }).getAttribute("aria-pressed"), "true");
+  assert.equal(await consent.getByRole("spinbutton").count(), 0);
+  const direct = consent.getByLabel(/Allow direct connections/);
+  assert.equal(await direct.isChecked(), true, "First setup suggests a direct connection before consent");
+  await profiles.getByRole("button", { name: /Light.*2 GiB cache/ }).waitFor();
+  await profiles.getByRole("button", { name: /Balanced.*5 GiB cache/ }).waitFor();
+  await profiles.getByRole("button", { name: /More power.*10 GiB cache/ }).waitFor();
   await shot(page, "sharing-dialog");
   await consent.getByRole("button", { name: /Light/ }).click();
-  assert.equal(await consent.getByLabel("Disk cache", { exact: true }).inputValue(), "8");
+  assert.equal(await consent.getByRole("spinbutton").count(), 0);
+  await profiles.getByRole("button", { name: /Custom/ }).click();
+  assert.equal(await consent.getByRole("spinbutton").count(), 3);
+  assert.equal(await consent.getByLabel("Disk cache", { exact: true }).inputValue(), "2");
   await consent.getByLabel("CPU threads", { exact: true }).fill("8");
   assert.equal(await accept.isDisabled(), true);
+  await profiles.getByRole("button", { name: /More power/ }).click();
+  assert.equal(await accept.isDisabled(), false);
+  assert.equal(await consent.getByRole("spinbutton").count(), 0);
+  await profiles.getByRole("button", { name: /Custom/ }).click();
+  assert.equal(await consent.getByLabel("CPU threads", { exact: true }).inputValue(), "8");
   await byName(consent, "Not now").click();
   assert.equal((await calls()).length, 0);
   await page.getByText("Sharing is off on this PC.").waitFor();
@@ -892,6 +980,7 @@ async function sharing({ page, state }) {
   await consent.getByText(/Could not save your limits/).waitFor();
   await shot(page, "sharing-error");
   await answer("allow-relay");
+  await direct.uncheck();
   await accept.click();
   await page.getByText("Sharing · Connected").waitFor();
   await page.evaluate(() => {
@@ -911,8 +1000,11 @@ async function sharing({ page, state }) {
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await answer("allow-direct");
-  await consent.getByLabel(/Allow direct connections/).check();
+  assert.equal(await direct.isChecked(), false, "Reopening respects a saved opt-out");
+  await direct.check();
+  await profiles.getByRole("button", { name: /Custom/ }).click();
   assert.equal(await consent.getByLabel("RAM", { exact: true }).inputValue(), "4");
+  assert.equal(await consent.getByLabel("Disk cache", { exact: true }).inputValue(), "5");
   await accept.click();
   await page.getByText("Sharing · Direct connections allowed").waitFor();
   await page.evaluate(() => {
@@ -927,12 +1019,31 @@ async function sharing({ page, state }) {
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await byName(page, "Edit sharing limits").click();
   const edit = page.getByRole("dialog", { name: "Sharing limits" });
+  assert.equal(await edit.getByLabel(/Allow direct connections/).isChecked(), true);
+  const customize = edit.getByRole("button", { name: /Custom/ });
+  assert.equal(await edit.getByLabel("RAM", { exact: true }).count(), 0);
+  await shot(page, "sharing-limits");
+  await customize.click();
   await edit.getByLabel("RAM", { exact: true }).fill("6");
+  await edit.getByRole("button", { name: /Light/ }).click();
+  assert.equal(await edit.getByLabel("RAM", { exact: true }).count(), 0);
+  await customize.click();
+  assert.equal(await edit.getByLabel("RAM", { exact: true }).inputValue(), "6");
+  await shot(page, "sharing-custom");
   await edit.getByLabel("RAM", { exact: true }).press("Enter");
   await edit.waitFor();
   await byName(edit, "Save changes").click();
   await page.getByText("6 GiB", { exact: true }).waitFor();
   await shot(page, "settings");
+  await byName(page, "Edit sharing limits").click();
+  assert.equal(await customize.getAttribute("aria-pressed"), "true");
+  assert.equal(await edit.getByLabel("RAM", { exact: true }).inputValue(), "6");
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await shot(page, "sharing-custom-mobile");
+  assert.equal(await edit.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+  if (size) await page.setViewportSize(size);
+  await byName(edit, "Cancel").click();
   assert.deepEqual(state.invocations, [], "The dashboard must not register browser hardware.");
   await page.getByRole("button", { name: /Casey Martin/ }).click();
   await page.getByRole("menuitem", { name: "Disconnect" }).click();
@@ -1111,10 +1222,11 @@ async function run() {
   // Both screens are open to every authenticated account regardless of registration role.
   for (const [role, route, run, legacy] of [
     ["Provider", "/requests", requester], ["Requestor", "/requests", personal],
+    ["Requestor", "/requests", taskResultFiles],
     ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
     ["Provider", "/", olderDesktop, true],
   ]) {
-    if (requesterOnly && run !== requester && run !== personal) continue;
+    if (requesterOnly && run !== requester && run !== personal && run !== taskResultFiles) continue;
     if (sharingOnly && run !== sharing && run !== olderDesktop) continue;
     const desktop = await mockedDesktop(browser, files, role, route, legacy);
     try {

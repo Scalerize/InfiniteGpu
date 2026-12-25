@@ -1,5 +1,9 @@
 using InfiniteGPU.DispatchTests;
 
+if (args is ["--flax-headers"]) { CheckpointHeaderChecks.Run(); return; }
+if (args is ["--media-envelope"]) { MediaEnvelopeChecks.Run(); return; }
+if (args is ["--speech-schedule", .. var speech]) { await SpeechScheduleChecks.RunAsync(speech); return; }
+
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
 
@@ -12,6 +16,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(pipelines ?
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
 var scenarios = new DispatchScenarios(database);
+if (args is ["--task-results"]) { await scenarios.TaskResultsAsync(); return; }
 #if DISPATCH_REAL_PIPELINES
 if (pipelines)
 {
@@ -22,9 +27,10 @@ if (pipelines)
 #endif
 if (args is ["--newsletter"]) { await scenarios.NewsletterAsync(); return; }
 if (args is ["--keys"]) { await scenarios.ApiKeysAsync(); return; }
-if (args is ["--files", var azurite]) { await scenarios.ApiFilesAsync(azurite); return; }
-if (args is ["--files", ..]) throw new ArgumentException("Expected --files <path to azurite/dist/src/blob/main.js>");
+if (args is ["--files", ..] && args.Length is 2 or 3) { await scenarios.ApiFilesAsync(args[1], args.ElementAtOrDefault(2)); return; }
+if (args is ["--files", ..]) throw new ArgumentException("Expected --files <path to azurite/dist/src/blob/main.js> [spoken.flac]");
 if (args is ["--templates" or "--templates-online"]) { await scenarios.TemplatesAsync(args[0].EndsWith("-online")); return; }
+if (args is ["--placement"]) { await scenarios.LivePlacementAsync(); return; }
 if (args is ["--pricing"]) { await scenarios.MeteringAsync(); return; }
 if (args is ["--pricing-admission"]) { await scenarios.PricingAdmissionAsync(); return; }
 if (args is ["--training-quotes"]) { await scenarios.TrainingQuotesAsync(); return; }

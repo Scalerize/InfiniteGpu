@@ -25,27 +25,39 @@ internal sealed class AppContainerWorker : IDisposable
     internal string ImageDirectory => _image.DirectoryPath;
     internal string ProfileName => _profile.Name;
 
+    private static string Package => Path.Combine(AppContext.BaseDirectory, "Language", "InfiniteGPU.Node.exe");
     internal static bool PipelinesAvailable => File.Exists(Package) &&
-        File.Exists(Path.Combine(Path.GetDirectoryName(Package)!, "worker.py"));
-
-    private static string Package
-    {
-        get
-        {
-            string directory = Path.Combine(AppContext.BaseDirectory, "Pipelines");
-            string installed = Path.Combine(directory, "python.exe");
-            return File.Exists(installed) && WorkerImage.IsInstalled(installed)
-                ? installed : Path.Combine(directory, "InfiniteGPU.Pipelines.zip");
-        }
-    }
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "Language", "InfiniteGPU.Pipelines.dll"));
 
     internal static AppContainerWorker StartPipeline(long memoryLimit)
     {
-        if (!PipelinesAvailable || memoryLimit < 1024L * WindowsWorkerJob.MiB)
-            throw new InvalidOperationException("The offline Transformers runtime requires its installed package and a memory limit.");
-        var info = new ProcessStartInfo(Package) { UseShellExecute = false, CreateNoWindow = true };
+        if (!PipelinesAvailable || memoryLimit <= 0)
+            throw new InvalidOperationException("The C# pipeline runtime requires an installed node and memory budget.");
+        return new AppContainerWorker(ComputeWorker(Package, memoryLimit), memoryLimit);
+    }
+
+    private static ProcessStartInfo ComputeWorker(string binary, long memoryLimit)
+    {
+        var info = new ProcessStartInfo(binary) { UseShellExecute = false, CreateNoWindow = true };
         WorkerEnvironment.Configure(info, training: false);
-        return new AppContainerWorker(info, memoryLimit);
+        // Independent windows and expert routing both produce many distinct matrix shapes.
+        // Limit cached primitives proportionally to the worker's memory reservation.
+        info.Environment["ONEDNN_PRIMITIVE_CACHE_CAPACITY"] = Math.Max(1L, memoryLimit / (8 * WindowsWorkerJob.MiB))
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return info;
+    }
+
+    internal static AppContainerWorker StartDecoder(long memoryLimit, int threads)
+    {
+        if (memoryLimit < WindowsWorkerJob.MiB) throw new ArgumentOutOfRangeException(nameof(memoryLimit));
+        if (threads < 1) throw new ArgumentOutOfRangeException(nameof(threads));
+        var binary = Path.Combine(AppContext.BaseDirectory, "InfiniteGPU.Node.exe");
+        var info = ComputeWorker(binary, memoryLimit);
+        // The native runtime can initialize thread pools before torch.set_num_threads.
+        var count = Math.Min(threads, Environment.ProcessorCount).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        info.Environment["OMP_NUM_THREADS"] = count;
+        info.Environment["MKL_NUM_THREADS"] = count;
+        return new AppContainerWorker(info, memoryLimit, decoder: true);
     }
 
     internal static AppContainerWorker Start(ProcessStartInfo info, long memoryLimit)
@@ -66,7 +78,7 @@ internal sealed class AppContainerWorker : IDisposable
         return new AppContainerWorker(info, memoryLimit);
     }
 
-    private AppContainerWorker(ProcessStartInfo info, long memoryLimit)
+    private AppContainerWorker(ProcessStartInfo info, long memoryLimit, bool decoder = false)
     {
         _profile = new WorkerProfile();
         try
@@ -78,7 +90,7 @@ internal sealed class AppContainerWorker : IDisposable
             Output = output;
             var error = Channel(PipeDirection.In);
             Error = error;
-            (Process, _job) = SandboxLaunch.Start(_profile, _image, info.Environment, memoryLimit, input, output, error);
+            (Process, _job) = SandboxLaunch.Start(_profile, _image, info.Environment, memoryLimit, input, output, error, decoder);
         }
         catch
         {

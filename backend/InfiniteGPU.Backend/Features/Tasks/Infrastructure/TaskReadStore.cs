@@ -98,7 +98,10 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
 
     private static readonly Func<AppDbContext, string, Guid, Guid?, int, int, IAsyncEnumerable<Work>> WorkPage =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id, Guid? work, int skip, int take) =>
-            d.Subtasks.IgnoreQueryFilters().AsNoTracking().Where(s => s.TaskId == id && (!work.HasValue || s.Id == work) && s.Task.UserId == owner && s.Task.User.IsActive)
+            d.Subtasks.IgnoreQueryFilters().AsNoTracking().Where(s => s.TaskId == id && s.Task.UserId == owner && s.Task.User.IsActive &&
+                // Keep all attempted ranks, including failed leases. A never-granted rank folded
+                // into a new partition has no execution history to present on the task page.
+                (work.HasValue ? s.Id == work : s.ReplacedById == null || s.Status != SubtaskStatus.Pending))
                 .OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id).Skip(skip).Take(take)
                 .Select(s => new Work(new Subtask
                 {

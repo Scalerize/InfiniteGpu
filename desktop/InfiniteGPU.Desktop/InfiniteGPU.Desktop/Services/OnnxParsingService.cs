@@ -132,9 +132,9 @@ public class OnnxParsingService
             graph.Output.Where(v => v.Name.Length > 0).Select(OnnxPort.From).ToArray());
     }
 
-    public OnnxSignature GetInputOutputNames(string path, CancellationToken token = default)
+    public OnnxSignature GetInputOutputNames(string path, CancellationToken token = default, bool selfContained = false)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32768, FileOptions.RandomAccess);
-        return new OnnxSignatureReader(stream, token).Read();
+        return new OnnxSignatureReader(stream, token, selfContained).Read();
     }
 }

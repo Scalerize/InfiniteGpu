@@ -59,7 +59,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
     {
         if (definition == null || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
             definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
-            definition.MaxNewTokens is < 1 or > 8192 || definition.WorkerCount is < 0 or > 256 ||
+            definition.MaxNewTokens < 1 || definition.WorkerCount < 0 ||
             definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))
             throw new AdmissionException(422, "Invalid model, budget or generation limits.");
         ModelInspector.ValidateFields(definition.Inputs, definition.Outputs);
@@ -69,7 +69,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             if (definition.MaxItems > policy.MaxItems || !ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
                 file.InputName != "model" || !file.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) ||
                 definition.Inputs.Any(i => i.Optional && !i.Fixed.HasValue) || definition.Partitioning is { Enabled: true } p &&
-                    (p.TargetStageMemoryBytes < 64L << 20 || p.RequestedStageCount < 0 || p.RequestedStageCount > policy.MaxStages ||
+                    (p.TargetStageMemoryBytes < 0 || p.RequestedStageCount < 0 || p.RequestedStageCount > policy.MaxStages ||
                      p.MicroBatchCount < 1 || p.MicroBatchCount > policy.MaxMicroBatches ||
                      (long)p.RequestedStageCount * p.MicroBatchCount > policy.MaxStageRuns ||
                      p.WarmReplicaCount is < 0 or > 16 || definition.MaxItems != 1) ||
@@ -88,16 +88,21 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
                 !definition.Outputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
-            (signature.Distributed
+            (signature.Source == "language"
                 ? definition.MaxItems > language.Value.MaxInferenceSequences || definition.WorkerCount > language.Value.MaxWorkers ||
                   definition.ContextTokens > language.Value.MaxContext || definition.MaxNewTokens > language.Value.MaxNewTokens
-                : definition.MaxItems > pipelines.Value.MaxItems || definition.WorkerCount > 1 ||
+                : definition.MaxItems > pipelines.Value.MaxItems || definition.WorkerCount > pipelines.Value.MaxStages ||
+                  definition.Partitioning is { Enabled: true } partition &&
+                      (partition.RequestedStageCount < 0 || partition.RequestedStageCount > pipelines.Value.MaxStages ||
+                       partition.TargetStageMemoryBytes < 0 || partition.MicroBatchCount < 1 ||
+                       partition.MicroBatchCount > pipelines.Value.MaxStageRuns) ||
                   definition.MaxNewTokens > pipelines.Value.MaxNewTokens))
             throw new AdmissionException(422, "These inputs or placement settings do not match the inspected model.");
         return inputs.ValidatePresets(definition with
         {
             Source = signature.Source, Pipeline = signature.Pipeline, Revision = signature.Revision, Resources = null,
-            Partitioning = null, Outputs = signature.Outputs,
+            Partitioning = signature.Source == "pipeline" && definition.Partitioning is { Enabled: true }
+                ? definition.Partitioning : null, Outputs = signature.Outputs,
             Inputs = signature.Inputs.Select(f => f with
                 { Fixed = definition.Inputs.Single(i => i.Name == f.Name).Fixed }).ToArray()
         });

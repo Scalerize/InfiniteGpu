@@ -26,16 +26,19 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 
-using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+// The online variant includes a verified Hub transfer. Offline runs keep the existing three-minute deadline.
+using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(args.Contains("--external-minilm") ? 50 : args.Contains("--import-minilm") || args is ["--provider"] ? 15 : 3));
 var ct = limit.Token;
 if (args is ["--provider"]) return await ProviderProcess.RunAsync(ct);
 if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
-    args.Skip(4).Any(flag => flag is not ("--tiny" or "--check-ui" or "--template-api" or "--personal")) ||
+    args.Skip(4).Any(flag => flag is not ("--tiny" or "--minilm" or "--import-minilm" or "--external-minilm" or "--check-ui" or "--template-api" or "--personal")) ||
     args.Contains("--personal") && args.Contains("--template-api"))
-    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny] [--check-ui] [--template-api | --personal].");
+    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny | --minilm | --import-minilm | --external-minilm] [--check-ui] [--template-api | --personal].");
 
 var personal = args.Contains("--personal");
-var model = args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
+var model = args.Contains("--external-minilm") ? await ModelCase.ExternalMiniLmAsync(fixtures, ct) :
+    args.Contains("--import-minilm") || args.Contains("--minilm") ? ModelCase.MiniLm(fixtures) :
+    args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
 // Reuse only the rate card, engine settings and task limits. Never import deployment credentials or URLs.
 var backend = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").Build();
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
@@ -67,7 +70,7 @@ try
     db.ChangeTracker.Clear();
 
     await using var storage = await LocalStorage.StartAsync(script, ct);
-    var identity = new LoopbackIdentity();
+    var identity = new LoopbackIdentity(lifetimeMinutes: args.Contains("--import-minilm") ? 16 : 4);
     var download = new FirstDownload();
     var timings = new LeaseTimings();
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
@@ -110,8 +113,7 @@ try
         using (var ready = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             ready.CancelAfter(TimeSpan.FromSeconds(15));
-            while (await db.Devices.AsNoTracking().CountAsync(d => d.IsConnected && d.ProtocolVersion == 2 &&
-                       d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal, ready.Token) < users.Length)
+            while (await ProviderProcess.Connected(db, personal, ready.Token) < users.Length)
                 await Task.Delay(100, ready.Token);
         }
         if (providers.Select(p => p.Id).Distinct().Count() != 3)
@@ -120,7 +122,7 @@ try
         using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester),
             personal ? identity.Issue(users[0]) : null);
         await owner.VerifyAnonymousDeniedAsync(ct);
-        var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"), ct);
+        var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"), args.Contains("--import-minilm"), ct);
         using var current = Process.GetCurrentProcess();
         var bytes = current.WorkingSet64 + providers.Sum(p => p.WorkingSet) + storage.WorkingSet;
         var summaries = await Task.WhenAll(providers.Select(p => p.FinishAsync(ct)));
@@ -129,6 +131,8 @@ try
             $"including {isolated / 1048576d:F1} MiB in isolated workers.");
         foreach (var summary in summaries)
         {
+            // A dynamically quantized single batch is a strict chain. Idle PCs are legal in this case.
+            if (model.Batches == 1 && summary.Executions == 0) continue;
             if (summary.Executions == 0 || summary.Sent == 0 || summary.Received == 0)
                 throw new InvalidOperationException("A provider did not perform inference.");
 #if ISOLATE_ONNX
@@ -139,6 +143,8 @@ try
                 $"{summary.Replacements} model changes, {summary.Reuses} session reuses, " +
                 $"{summary.Received:N0} B read, {summary.Sent:N0} B written.");
         }
+        if (summaries.Sum(p => p.Executions) < model.Batches * ModelCase.Stages)
+            throw new InvalidOperationException("Missing provider executions.");
         if (args.Contains("--check-ui")) await frontend.VerifyAsync(host.BaseAddress, storage.Port, identity.Issue(requester), ct);
         Console.WriteLine("PASS ONNX desktop cluster, authenticated HTTP + SignalR + LocalDB + Azurite.");
     }

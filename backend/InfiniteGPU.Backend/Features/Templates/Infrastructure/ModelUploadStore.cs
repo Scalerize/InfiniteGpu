@@ -1,6 +1,8 @@
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Templates.Application;
+using InfiniteGPU.Backend.Features.Templates.Domain;
+using InfiniteGPU.Compute.Speech;
 using Microsoft.EntityFrameworkCore;
 using TemplateUpload = InfiniteGPU.Backend.Data.Entities.TemplateUpload;
 
@@ -27,8 +29,30 @@ internal sealed class ModelUploadStore(AppDbContext db, TaskArtifactStorage stor
     public IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids) =>
         Files(db, key, source, version, ids, time.GetUtcNow().UtcDateTime);
 
-    public Task<long> SizeAsync(ArtifactAddress address, string owner, CancellationToken ct) =>
-        storage.SizeAsync(address, owner, ct);
+    public async Task<InputMeasurement> MeasureAsync(ArtifactAddress address, string owner, int headerBytes, CancellationToken ct)
+    {
+        if (headerBytes <= 0 || address.InputName is not ("image" or "video" or "audio"))
+            return new(await storage.SizeAsync(address, owner, ct));
+
+        // Use the range response for both the file size and the dimensions. No HEAD round trip.
+        var header = await storage.ReadHeaderAsync(address, owner, 0, headerBytes, null, ct);
+        if (address.InputName == "audio")
+        {
+            var result = address.FileExtension.Equals("flac", StringComparison.OrdinalIgnoreCase)
+                ? FlacHeader.Probe(header.Bytes, header.Length, out var wave)
+                : WaveHeader.Probe(header.Bytes, header.Length, out wave, ct);
+            return new(header.Length, Wave: wave, InvalidAudio: result == AudioProbeResult.Invalid);
+        }
+        if (address.InputName == "image") return new(header.Length, ImageHeader.Read(header.Bytes));
+
+        var dimensions = VideoHeader.Read(header.Bytes, out long index);
+        if (dimensions == default && index >= header.Bytes.Length && index < header.Length)
+        {
+            var tail = await storage.ReadHeaderAsync(address, owner, index, headerBytes, header.Version, ct);
+            dimensions = VideoHeader.Movie(tail.Bytes, out _);
+        }
+        return new(header.Length, dimensions);
+    }
 
     public async Task<UploadTicket> StageAsync(string owner, Guid key, ArtifactAddress address, int version,
         CancellationToken ct)

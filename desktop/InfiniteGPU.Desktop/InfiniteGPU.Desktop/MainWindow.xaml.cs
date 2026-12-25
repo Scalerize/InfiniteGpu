@@ -130,6 +130,10 @@ namespace InfiniteGPU.Desktop
             _deviceIdentifierService = deviceIdentifierService ?? throw new ArgumentNullException(nameof(deviceIdentifierService));
 
             InitializeComponent();
+#if INFINITEGPU_LOCAL_PREVIEW
+            Title = "InfiniteGPU · Local";
+            AppTrayIcon.ToolTipText = Title;
+#endif
             _isDevelopment = DetermineIsDevelopment();
             _isDarkTheme = DetectSystemTheme(); // Default to system theme
             PrepareAppAsync();
@@ -330,6 +334,7 @@ namespace InfiniteGPU.Desktop
 
         private void OnNavigationStarting(WebView2 sender, CoreWebView2NavigationStartingEventArgs args)
         {
+            CancelGraphImport();
             // Track navigation attempts and show loading overlay
             Debug.WriteLine("WebView navigation starting.");
             SetLoadingState(true, "Loading...", "Connecting to the application interface.");
@@ -402,6 +407,8 @@ namespace InfiniteGPU.Desktop
             _webViewBridge.RegisterMethod("provider:setSharing", ChangeSharingAsync);
             _webViewBridge.RegisterMethod("runtime:getState", HandleRuntimeGetStateAsync);
             _webViewBridge.RegisterMethodWithObjects("runtime:parseOnnxModel", HandleRuntimeParseOnnxModelAsync);
+            _webViewBridge.RegisterMethod("runtime:importOnnx", ImportGraphAsync);
+            _webViewBridge.RegisterEventHandler("runtime:cancelImport", CancelImportAsync);
             _webViewBridge.RegisterMethod("app:getVersion", HandleAppGetVersionAsync);
             RegisterDownloads();
             _webViewBridge.RegisterMethod("hardware:getMetrics", HandleHardwareGetMetricsAsync);
@@ -777,7 +784,7 @@ namespace InfiniteGPU.Desktop
 
         private static bool DetermineIsDevelopment()
         {
-#if DEBUG
+#if DEBUG || INFINITEGPU_LOCAL_PREVIEW
             return true;
 #else
             return false;
@@ -831,6 +838,7 @@ namespace InfiniteGPU.Desktop
         private async Task ShutdownAsync()
         {
             _isShuttingDown = true;
+            CancelGraphImport();
             CancelTrayClose();
             _bridgeReady = false;
             _bridgeHandlersRegistered = false;

@@ -21,9 +21,6 @@ internal sealed partial class DispatchScenarios
                 throw new InvalidOperationException("The offline fixture requires pinned, cached metadata.");
             return reader.ReadAsync(model, revision, ct);
         }
-
-        public Task<bool> SupportsNativeAsync(PipelineBundle bundle, CancellationToken ct) =>
-            throw new InvalidOperationException("Native weights are not part of this fixture.");
     }
 
     private sealed class ApiJournal : ILoggerProvider, ILogger

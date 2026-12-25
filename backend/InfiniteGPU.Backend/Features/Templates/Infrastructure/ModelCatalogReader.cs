@@ -5,7 +5,7 @@ using System.Diagnostics;
 
 namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 
-internal sealed partial class ModelCatalogReader(HubClient hub, ModelCatalog native, PipelineMetadataCache cache,
+internal sealed partial class ModelCatalogReader(ModelCatalog native, PipelineMetadataCache cache,
     ILogger<ModelCatalogReader> log) : IModelCatalogReader
 {
     [LoggerMessage(4705, LogLevel.Information,
@@ -27,7 +27,7 @@ internal sealed partial class ModelCatalogReader(HubClient hub, ModelCatalog nat
             int? status = null;
             try
             {
-                bundle = await hub.InspectAsync(model, revision, timeout.Token);
+                bundle = await native.InspectAsync(model, revision, timeout.Token);
                 cache.Remember(model, revision, bundle);
                 outcome = "Succeeded";
                 status = StatusCodes.Status200OK;
@@ -50,18 +50,5 @@ internal sealed partial class ModelCatalogReader(HubClient hub, ModelCatalog nat
             }
         }
         finally { gate.Release(); }
-    }
-
-    public async Task<bool> SupportsNativeAsync(PipelineBundle bundle, CancellationToken ct)
-    {
-        try
-        {
-            await native.ResolveAsync(bundle.Repository, bundle.Revision, ct);
-            return true;
-        }
-        catch (Exception e) when (e is NotSupportedException or InvalidDataException or ArgumentException)
-        {
-            return false;
-        }
     }
 }

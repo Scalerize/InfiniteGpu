@@ -118,12 +118,19 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         };
         throw new Error("Unrecognized offline method.");
       }
+      if (method === "runtime:importOnnx") {
+        bridge.graph = payload;
+        if (bridge.holdImport) await new Promise(resolve => { bridge.resumeImport = resolve; });
+        return { model: "/api/tasks/artifact?taskId=" + payload.taskId, revision: "a".repeat(40),
+          file: payload.file ?? "model.onnx", signature: { inputs: [{ name: "input_ids", dataType: "int64", shape: [-1, -1] }],
+            outputs: [{ name: "last_hidden_state", dataType: "float32", shape: [-1, -1, 384] }] } };
+      }
       if (method === "auth:setToken") {
         const signedIn = payload.token === token;
         if (!signedIn && payload.token !== null) throw new Error("Unrecognized credential.");
         bridge.authenticated.push(signedIn);
         if (retryAuth && bridge.authenticated.length === 1) throw new Error("Bridge starting");
-        Object.assign(bridge.status, { signedIn, enabled: false, connected: false, direct: false });
+        Object.assign(bridge.status, { signedIn, enabled: false, connected: false, direct: false, firstSetup: signedIn });
         return true;
       }
       if (method === "hardware:getMetrics") {
@@ -141,14 +148,20 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         bridge.changes.push(payload);
         if (!bridge.status.signedIn || bridge.consent === "fail" || payload.generation !== bridge.status.generation)
           throw new Error("Sharing failed");
-        Object.assign(bridge.status, payload.preferences);
+        Object.assign(bridge.status, payload.preferences, { firstSetup: false });
         bridge.status.generation++;
         bridge.status.enabled = bridge.status.connected = payload.enabled;
         return { ...bridge.status };
       }
       return {};
     },
-    emit() {},
+    emit(name, payload) {
+      if (name === "runtime:cancelImport" && bridge.graph?.taskId === payload.taskId) {
+        bridge.importCanceled = true;
+        bridge.holdImport = false;
+        bridge.resumeImport?.();
+      }
+    },
     on(name, callback) {
       if (!handlers.has(name)) handlers.set(name, new Set());
       handlers.get(name).add(callback);
@@ -285,7 +298,7 @@ function createState() {
     live, adapter, training, tasks, rows, provider, devices, history, connected: false,
     ...accessData(),
     token: testToken, newsletterChoices: [], rejectRegistration: false,
-    allRequests: [], plans: [], creates: [], uploads: [], downloads: 0, nextUpload: 0, resultFiles: new Map(),
+    allRequests: [], plans: [], creates: [], uploads: [], downloads: 0, nextUpload: 0, resultFiles: new Map(), taskOutputs: new Map(),
     trainingQuotes: [], nextTrainingQuote: "ok", trainingRate: .00012,
     fileHashes: [], failNextPreviewAfter: null, failNextCreate: false, dropResponse: false, queued: false,
     unexpected: [], browserErrors: [], invocations: [],
@@ -537,6 +550,15 @@ async function serveApi(route, url, state) {
   const taskId = path.split("/")[3];
   const match = state.tasks.find(item => item.id === taskId);
   if (match) {
+    if (path.endsWith("/results")) {
+      const explicit = state.taskOutputs.get(taskId);
+      if (explicit) return route.fulfill({ json: explicit });
+      if (match.id === state.training.id) return route.fulfill({ json: [{
+        name: "updated_weights", format: "ckpt", fileUrl: state.rows.get(match.id)[0].outputArtifacts[0].fileUrl,
+      }] });
+      if (match.type === "Train") return route.fulfill({ json: [{ name: "adapter", format: "safetensors", generated: true }] });
+      return route.fulfill({ json: [{ name: "text", format: "txt", payload: " time" }] });
+    }
     if (path.endsWith("/topology")) {
       const items = state.rows.get(taskId) ?? [];
       const stages = items.map((item, index) => {

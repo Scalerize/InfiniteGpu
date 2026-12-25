@@ -79,7 +79,6 @@ $stagedRelease = Join-Path (Split-Path -Parent $release) ".InfiniteGPU-signed-$s
 
 $common = @('-m:1', '--verbosity', 'minimal')
 if ($NoRestore) { $common += '--no-restore' }
-& (Join-Path $desktopRoot 'InfiniteGPU.Pipelines\prepare.ps1')
 Write-Host "Publishing desktop and workers to $publish"
 $publishArguments = @(
     'publish', $project, '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true',
@@ -89,16 +88,8 @@ $publishArguments = @(
     '-p:DebugType=None', '-p:DebugSymbols=false', '-p:GenerateAppxPackageOnBuild=false'
 )
 Invoke-InfiniteDotNet ($publishArguments + $common)
-# Install the offline interpreter once. AppContainers get read-only access from Program Files.
-$pipelines = Join-Path $publish 'Pipelines'
-$archive = Join-Path $pipelines 'InfiniteGPU.Pipelines.zip'
-Assert-InfiniteFile $pipelines 'worker.py'
-Assert-InfiniteFile $pipelines 'InfiniteGPU.Pipelines.zip'
-[IO.Compression.ZipFile]::ExtractToDirectory($archive, $pipelines)
-Assert-InfiniteFile $pipelines 'python.exe'
-Assert-InfiniteFile $pipelines 'Lib\site-packages\torch\__init__.py'
-Assert-InfiniteFile $pipelines 'Lib\site-packages\transformers\__init__.py'
-Remove-Item -LiteralPath $archive
+Assert-InfiniteFile $publish 'Language\InfiniteGPU.Pipelines.dll'
+Assert-InfiniteFile $publish 'Language\Licenses\CMUdict.txt'
 
 if ([version]$version -ge [version]'1.1.2.0') {
     # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
@@ -126,12 +117,15 @@ foreach ($required in @(
     'Training\onnxruntime.dll', 'Training\onnxruntime_providers_shared.dll',
     'Language\coreclr.dll', 'Language\InfiniteGPU.DirectX.dll', 'Language\InfiniteGPU.Language.dll',
     'Language\InfiniteGPU.Compute.dll', 'Language\InfiniteGPU.Peer.dll',
+    'Language\OpenCvSharp.dll', 'Language\OpenCvSharpExtern.dll', 'Language\SkiaSharp.dll', 'Language\libSkiaSharp.dll',
     'Language\torch_cpu.dll', 'Language\torch.dll', 'Language\LibTorchSharp.dll', 'Language\c10.dll',
     'Language\libiomp5md.dll', 'Language\Tokenizers.HuggingFace.dll', 'Language\tokenizers_proto.dll',
     'Language\DataChannelDotnet.dll', 'Language\datachannel.dll', 'Language\libssl-3-x64.dll', 'Language\libcrypto-3-x64.dll'
 )) { Assert-InfiniteFile $publish $required }
-if ([System.IO.Directory]::GetFiles($publish, 'opencv_videoio_ffmpeg*_64.dll').Length -ne 1) {
-    throw 'Expected a single x64 FFmpeg plugin for OpenCV.'
+foreach ($binaryDirectory in $publish, (Join-Path $publish 'Language')) {
+    if ([System.IO.Directory]::GetFiles($binaryDirectory, 'opencv_videoio_ffmpeg*_64.dll').Length -ne 1) {
+        throw "Expected one x64 FFmpeg plugin for OpenCV in $binaryDirectory."
+    }
 }
 $exe = Join-Path $publish 'InfiniteGPU.Desktop.exe'
 $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)

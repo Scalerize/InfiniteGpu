@@ -80,10 +80,6 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
   const report = active ? live?.language : undefined;
   const leader = language ? rows.find(row => row.executionSpec?.language?.index === 0 && row.status !== "Failed") : undefined;
   const result = leader && languageReport(leader);
-  const text = leader?.status === "Completed"
-    ? leader.outputArtifacts.find(output => output.tensorName === "text")?.payload : report?.text;
-  const texts = leader?.status === "Completed"
-    ? leader.outputArtifacts.find(output => output.tensorName === "texts")?.payload : undefined;
   const adapter = adapterSource(task, rows);
   const part = rows.find(row => row.executionSpec?.trainingRound);
   const current = part?.executionSpec?.trainingRound;
@@ -127,8 +123,7 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
       </p>}
       {sync?.status === "Failed" && <Message variant="danger" compact announce={false}>Synchronization failed. See the timeline for details.</Message>}
       {isTraining && <LossTrend values={losses} />}
-      {!isTraining && text != null && <Payload expanded text={text} label={active ? "Generating text" : "Generated text"} />}
-      {!isTraining && texts != null && <Payload expanded text={texts} label="Generated texts in input order" />}
+      {!isTraining && report?.text != null && <Payload expanded text={report.text} label="Generating text" />}
       {adapter && <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={primaryButton} onClick={() => onResume(adapter, "inference")}>Use adapter</button>
         <button type="button" className={secondaryButton} onClick={() => onResume(adapter, "training")}>Continue training</button>

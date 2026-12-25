@@ -2,7 +2,6 @@ using System.Net.WebSockets;
 using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Compute.Transport;
 using InfiniteGPU.Language.Transformer;
-using TorchSharp;
 
 namespace InfiniteGPU.Node;
 
@@ -24,6 +23,14 @@ internal static class WorkerHost
 
         var root = config["cache"] ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "InfiniteGPU", "Weights", "peer");
+        return await ConnectAsync(address, ticket, root, options, ct);
+    }
+
+    // Only the local coordinator can provide the leader's tokenizer. The peer protocol accepts
+    // neither file names nor tokenizer commands, and the tokenizer stays on the private pipe.
+    internal static async Task<int> ConnectAsync(Uri address, string ticket, string root, ComputeOptions options,
+        CancellationToken ct, string? tokenizerDirectory = null, Action<IDecoderTokenizer>? ready = null)
+    {
         using var cache = new TensorCache(root, options.WeightCacheMiB * 1048576L);
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + ticket);
@@ -35,7 +42,7 @@ internal static class WorkerHost
         await using var channel = new SocketChannel(socket, TimeSpan.FromSeconds(options.OperationTimeoutSeconds), options.FrameLimit);
         try
         {
-            await ServeAsync(channel, cache, options, options.ProjectionDevice == "cuda", ct);
+            await ServeAsync(channel, cache, options, ct, tokenizerDirectory, ready);
             return 0;
         }
         catch
@@ -47,31 +54,47 @@ internal static class WorkerHost
     }
 
     internal static async Task ServeAsync(IMessageChannel channel, TensorCache cache, ComputeOptions options,
-        bool cuda, CancellationToken ct)
+        CancellationToken ct, string? tokenizerDirectory = null, Action<IDecoderTokenizer>? ready = null)
     {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Peer jobs require a Windows AppContainer.");
         long memory = options.MemoryCeilingMiB * 1048576L;
         var hello = new PeerHello(1, Environment.ProcessId, memory, options.FrameLimit, options.ChunkBytes, options.Threads);
         await channel.SendJsonAsync(MessageKind.Offer, hello, ct);
-        var manifest = await StageTransfer.ReceiveAsync(channel, cache, memory, options.FrameLimit, options.ChunkBytes, ct);
-        torch.set_num_threads(options.Threads);
-        if (cuda && !torch.cuda.is_available()) throw new NotSupportedException("CUDA unavailable.");
-        using var accelerator = ProjectionRuntime.Open(options, manifest.Definition.Config, manifest.Definition.Workload,
-            manifest.Definition.PeakBytes);
-        await using var stage = new DecoderStage(manifest.Definition, cache, memory, cuda ? torch.CUDA : torch.CPU, ct, accelerator?.Device);
-        await channel.SendJsonAsync(MessageKind.Ready,
-            new PeerReady(Environment.ProcessId, Environment.WorkingSet, manifest.DistinctBytes), ct);
-        while (!ct.IsCancellationRequested)
+        var manifest = (await channel.ReceiveAsync(options.FrameLimit, ct)).Read<WeightManifest>(MessageKind.Assignment);
+        manifest.Definition.Validate(memory);
+        await using var worker = await DecoderSession.StartAsync(options, manifest.Definition, async (directory, token) =>
         {
-            var frame = await channel.ReceiveAsync(options.FrameLimit, ct);
-            if (frame.Kind == MessageKind.Finish)
+            await StageTransfer.ReceiveAsync(channel, cache, manifest, directory, memory, options.ChunkBytes, token);
+            return new(tokenizerDirectory);
+        }, ct);
+        if (worker.Tokenizer != null) ready?.Invoke(worker.Tokenizer);
+        long loadedBytes = worker.PeakBytes;
+        try
+        {
+            await ExecuteAsync(worker.Stage, worker.Initial.WorkingSet);
+            var statistics = await worker.StatisticsAsync(ct);
+            if (statistics.Accelerator != null)
+                NodeApplication.Write(new { worker = worker.ProcessId, accelerator = statistics.Accelerator });
+        }
+        finally
+        {
+            // Local peer diagnostics use the sandbox job's allocation high-water mark, not the coordinator's RSS.
+            if (!ct.IsCancellationRequested) worker.ReportMemory(loadedBytes);
+        }
+
+        async Task ExecuteAsync(Compute.Execution.IDecoderStage decoder, long resident)
+        {
+            await channel.SendJsonAsync(MessageKind.Ready,
+                new PeerReady(Environment.ProcessId, resident, manifest.DistinctBytes), ct);
+            while (!ct.IsCancellationRequested)
             {
-                if (accelerator != null) NodeApplication.Write(new { worker = Environment.ProcessId, accelerator = accelerator.Usage });
-                return;
+                var frame = await channel.ReceiveAsync(options.FrameLimit, ct);
+                if (frame.Kind == MessageKind.Finish) return;
+                frame.Ensure(MessageKind.Execute);
+                var request = DecoderCodec.ReadRequest(frame.Body, options.FrameLimit);
+                var output = await decoder.RunAsync(request, ct);
+                await DecoderCodec.SendReplyAsync(channel, output, 0, manifest.Definition.Workload.WeightBytes == 2, ct);
             }
-            frame.Ensure(MessageKind.Execute);
-            var request = DecoderCodec.ReadRequest(frame.Body, options.FrameLimit);
-            var output = await stage.RunAsync(request, ct);
-            await DecoderCodec.SendReplyAsync(channel, output, 0, manifest.Definition.Workload.WeightBytes == 2, ct);
         }
     }
 }

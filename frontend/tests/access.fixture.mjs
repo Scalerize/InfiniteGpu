@@ -10,7 +10,8 @@ export function accessResponse(state, url, req, defaultModel, revision) {
   const body = method !== "GET" && req.postData() ? req.postDataJSON() : undefined;
   const now = new Date().toISOString();
   if (path === "/api/models/inspect") {
-    if (state.rejectModel) return { status: 422, json: { error: "No compatible adapter." } };
+    if (state.graphOnly) return { status: 422, json: { error: "This model includes an ONNX graph. Import the graph to use its tensor inputs." } };
+    if (state.rejectModel) return { status: 422, json: { error: "This repository contains weights without a model description. Choose a model with a configuration or an ONNX graph." } };
     const native = body.model === defaultModel;
     if (body.model === "Qwen/Qwen4-35B-A3B") return { json: {
       source: "pipeline", model: body.model, revision, pipeline: "image-text-to-text", architecture: "qwen4_moe",
@@ -39,7 +40,7 @@ export function accessResponse(state, url, req, defaultModel, revision) {
     const inputs = image ? [{ name: "image", kind: "image", format: "png,jpg", maxBytes: 16777216 },
       { name: "prompt", kind: "text", optional: true }] : [{ name: voice ? "text" : "prompt", kind: "text", maxBytes: 65536 }];
     const outputs = voice ? [{ name: "audio", kind: "audio", format: "wav" }] : [{ name: "text", kind: "text" }];
-    return { json: { source: native ? "language" : "pipeline", model: body.model, revision, inputs, outputs, distributed: native,
+    return { json: { source: native ? "language" : "pipeline", model: body.model, revision, inputs, outputs, distributed: native || voice,
       pipeline: image ? "image-text-to-text" : voice ? "text-to-audio" : "text-generation", modelBytes: 125829120 } };
   }
   if (path === "/api/model-runs/quote" || path === "/api/personal/model-runs/quote") {

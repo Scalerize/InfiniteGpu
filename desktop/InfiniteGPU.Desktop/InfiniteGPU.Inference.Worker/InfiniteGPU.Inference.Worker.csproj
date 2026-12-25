@@ -28,7 +28,7 @@
     <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
     <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs" Link="Runtime/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Hardware/WindowsAdapter.cs;$(Services)/Hardware/AcceleratorMetrics.cs;$(Services)/Hardware/ComputeCalibration.cs;$(Services)/Hardware/Npu*.cs;$(Services)/WinMlCatalog.cs" Link="Devices/%(Filename)%(Extension)" />
-    <Compile Include="$(Services)/Partitioning/*.cs" Exclude="$(Services)/Partitioning/StagePlanner.cs;$(Services)/Partitioning/MicroBatches.cs;$(Services)/Partitioning/OnnxSignatureReader.cs" Link="Admission/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Partitioning/*.cs" Exclude="$(Services)/Partitioning/StagePlanner*.cs;$(Services)/Partitioning/MicroBatches.cs;$(Services)/Partitioning/OnnxSignatureReader.cs" Link="Admission/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Isolation/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Sandbox/AppContainerToken.cs" Link="Runtime/AppContainerToken.cs" />
   </ItemGroup>
