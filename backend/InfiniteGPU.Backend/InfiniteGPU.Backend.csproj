@@ -10,6 +10,8 @@
     <Content Update="appsettings.Development.json;dotnet-tools.json" CopyToPublishDirectory="Never" />
     <InternalsVisibleTo Include="InfiniteGPU.ExecutionTests" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.1" />
+    <!-- SqlClient 7 loads the Azure SQL managed identity provider from a separate package. -->
+    <PackageReference Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="7.1.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="11.0.1">
       <PrivateAssets>all</PrivateAssets>

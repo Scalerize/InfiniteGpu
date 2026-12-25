@@ -5,6 +5,7 @@ using InfiniteGPU.Backend.Features.Availability.Infrastructure;
 using InfiniteGPU.DispatchTests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 
 namespace InfiniteGPU.ExecutionTests;
@@ -18,6 +19,10 @@ internal static class AvailabilityScenarios
 
     internal static async Task RunAsync(TestDatabase database)
     {
+        // LocalDB does not exercise the authentication provider used by App Service.
+        const SqlAuthenticationMethod method = SqlAuthenticationMethod.ActiveDirectoryManagedIdentity;
+        Require(SqlAuthenticationProvider.GetProvider(method)?.IsSupported(method) == true);
+
         var ct = database.Token;
         var ingress = new Ingress();
         bool fault = false;
