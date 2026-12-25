@@ -116,6 +116,26 @@ internal sealed partial class DispatchScenarios
             Require((await Send(user, manage, 200)).GetProperty("template").GetProperty("state").GetString() == "Paused");
             Console.WriteLine("PASS one-time keys, scope, quotes, ONNX template, concurrent replay, receipts, graph, cancellation and rotation.");
 
+            foreach (var target in new[] { RunTarget.Personal, RunTarget.Mixed })
+            {
+                legacy.Id = Guid.NewGuid();
+                var scoped = TemplateStore.ConvertLegacy(legacy, b.GetProperty("id").GetGuid());
+                var version = scoped.Versions.Single();
+                var definition = TemplateStore.ReadDefinition(version.DefinitionJson, 1, true) with { Target = target };
+                version.DefinitionJson = JsonSerializer.Serialize(definition, JsonSerializerOptions.Web);
+                db.RequestTemplates.Add(scoped);
+                await SaveAsync(db);
+                var route = $"/v1/templates/{scoped.Id}";
+                var estimate = await Send(other, route + "/quotes", 200, payload);
+                var maximum = estimate.GetProperty("maximumUsd").GetString();
+                Require(maximum == (target == RunTarget.Personal ? "0" : "0.00008375"));
+                var queued = await Send(other, route + "/runs", 202, new { payload.inputs, quoteId = estimate.GetProperty("quoteId") });
+                var taskId = queued.GetProperty("taskId").GetGuid();
+                var task = await Send(user, $"/api/tasks/{taskId}", 200);
+                Require(task.GetProperty(target == RunTarget.Personal ? "personal" : "mixed").GetBoolean());
+                await Send(other, $"/v1/runs/{taskId}/cancel", 200, new { });
+            }
+            Console.WriteLine("PASS personal and mixed template quotes and destination.");
             if (!liveMetadata) return;
             foreach (var model in new[] { "Qwen/Qwen2.5-0.5B-Instruct", "HuggingFaceTB/SmolVLM-256M-Instruct",
                          "kakao-enterprise/vits-ljs", "Qwen/Qwen4-35B-A3B", "sentence-transformers/all-MiniLM-L6-v2" })

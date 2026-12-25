@@ -24,6 +24,7 @@ export function readTask(row: RequestorTaskDto): RequestorTaskDto {
     evalModelUrl: row.evalModelUrl,
     fillBindingsViaApi: row.fillBindingsViaApi,
     personal: row.personal === true,
+    mixed: row.mixed === true,
     viaApi: row.viaApi,
     templateVersion: row.templateVersion,
     synthetic: row.synthetic,

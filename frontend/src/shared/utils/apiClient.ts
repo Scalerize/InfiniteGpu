@@ -32,6 +32,7 @@ const resolveBaseUrl = () => {
 };
 
 export const API_BASE_URL = resolveBaseUrl();
+export const localPreview = API_BASE_URL === "http://localhost:5116";
 
 
 export async function apiRequest<TResponse, TBody = unknown>(

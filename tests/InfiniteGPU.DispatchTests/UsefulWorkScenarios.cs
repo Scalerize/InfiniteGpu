@@ -123,6 +123,28 @@ internal sealed partial class DispatchScenarios
             receipt.Lines.All(l => l.SubtaskId != failed.SubtaskId) && receipt.ChargedUsd == FrozenPrice.Usd(left.Debit + right.Debit));
         Console.WriteLine("PASS provisional stages, immutable PC on retry, stale worker rejected, exact debit and single settlement.");
 
+        await PersonalLanguageAsync(mixed: true);
+        var local = await ConnectAsync(db, "mixed-private", Requester, Hardware() with { PersonalOnly = true });
+        var mixed = Jobs(2);
+        await RunAdmission.SaveAsync(db, mixed, price, new RunContext { Target = RunTarget.Mixed }, _ct);
+        db.ChangeTracker.Clear();
+        Require(mixed.Mixed && !mixed.Personal && mixed.EstimatedCost == price.Maximum);
+        var before = await TestQueries.Balance(db, Requester, _ct);
+        var own = await AcceptAsync(service, mixed.Subtasks.First(), local);
+        var remote = await AcceptAsync(service, mixed.Subtasks.Last(), second);
+        Advance(10);
+        Require(!Present(await service.CompleteSubtaskAsync(own, Result(own), _ct)).TaskCompleted);
+        Require(Present(await service.CompleteSubtaskAsync(remote, Result(remote), _ct)).TaskCompleted);
+        Require(await TestQueries.State(db, own.SubtaskId, _ct) is { Debits: 0, Earnings: 0 });
+        var paid = await TestQueries.State(db, remote.SubtaskId, _ct);
+        Require(paid.Debit == left.Debit && paid.Credit == left.Credit &&
+            await TestQueries.Balance(db, Requester, _ct) == before - paid.Debit);
+        var summary = Present(await evidence.ReceiptAsync(Requester, mixed.Id, _ct));
+        Require(summary.Lines.Single(l => l.OwnDevice) is { ChargedUsd: "0", ProviderUsd: "0" } ownLine &&
+            ownLine.SubtaskId == own.SubtaskId);
+        Require(summary.Lines.Count == 2 && summary.ChargedUsd == FrozenPrice.Usd(paid.Debit));
+        Console.WriteLine("PASS mixed settlement, private PC free and network share unchanged.");
+
         var cohort = Language();
         await RunAdmission.SaveAsync(db, cohort, card.Tokens(3000, 500, GiB), new RunContext(), _ct);
         db.ChangeTracker.Clear();
@@ -134,10 +156,20 @@ internal sealed partial class DispatchScenarios
         var lost = Lease(group[1]);
         Require(Present(await service.FailSubtaskAsync(lost, _ct)).WasReassigned);
         var failedGroup = Present(await evidence.TopologyAsync(Requester, cohort.Id, _ct));
-        Require(failedGroup.Nodes.Count == 6 && failedGroup.Devices == 3 &&
+        Require(failedGroup.Nodes.Count == 4 &&
             failedGroup.Nodes.Single(n => n.Incident == ExecutionIncident.Error).SubtaskId == lost.SubtaskId &&
-            failedGroup.Nodes.Count(n => n.Incident == ExecutionIncident.Interrupted && n.Pc != null) == 2 &&
-            failedGroup.Nodes.Count(n => n.Attempt == 2 && n.Pc == null && n.Incident == null) == 3);
+            failedGroup.Nodes.Count(n => n.Attempt == 2 && n.Pc == null && n.Incident == null) == 1);
+        var survivors = group.Select(Lease).Where(l => l != lost).ToArray();
+        Require(survivors.All(l => failedGroup.Nodes.Any(n => n.SubtaskId == l.SubtaskId &&
+            n.Incident == null && n.Attempt == 1)));
+        var spare = await ConnectAsync(db, "rank-spare", hardware: Hardware(available: 16 * GiB, language: true));
+        var resumed = await service.ReserveBatchAsync([.. candidates, spare.Id], _ct);
+        Require(resumed.Count == 3 && survivors.All(l => resumed.Any(r =>
+            r.Subtask.Id == l.SubtaskId && Lease(r).DeviceId == l.DeviceId)));
+        Require(resumed.Single(r => Lease(r).DeviceId == spare.Id).Subtask.Id ==
+            failedGroup.Nodes.Single(n => n.Attempt == 2).SubtaskId);
+        Require(await service.FailSubtaskAsync(lost, _ct) == null);
+        Require(await service.CancelTaskAsync(cohort.Id, Requester, _ct));
 
         var large = Jobs(1024);
         db.Tasks.Add(large);
@@ -146,7 +178,7 @@ internal sealed partial class DispatchScenarios
         var batch = Present(await evidence.TopologyAsync(Requester, large.Id, _ct));
         Require(batch.Nodes.Count == 1024 && database.Sql.Statements.Length == commands && batch.Devices == 0);
         await CheckpointLeaseAsync(db, first, second);
-        Console.WriteLine($"PASS cooperative incident vs peer interruption, owner/key isolation, topology 3/1024 = {commands} SQL commands each.");
+        Console.WriteLine($"PASS isolated cooperative failure and replacement on spare PC, owner/key isolation, topology 3/1024 = {commands} SQL commands each.");
     }
 
     private static void CheckCapturedMemory(RateCard card)

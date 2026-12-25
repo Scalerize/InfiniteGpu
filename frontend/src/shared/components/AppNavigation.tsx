@@ -14,6 +14,7 @@ import {
   Check,
   MessageSquare,
 } from "lucide-react";
+import { localPreview } from "../utils/apiClient";
 import scalerize from "../../assets/logo-blue.png";
 import { useThemeStore, type ThemeMode } from "../stores/themeStore";
 
@@ -75,7 +76,7 @@ export const AppNavigation = ({
             <h1 className="text-2xl font-semibold text-slate-900 dark:text-white">
               InfiniteGPU
             </h1>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Distributed compute</p>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{localPreview ? "Local mode" : "Distributed compute"}</p>
           </div>
         </div>
       </div>

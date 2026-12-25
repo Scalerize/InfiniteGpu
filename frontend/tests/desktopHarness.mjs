@@ -251,6 +251,9 @@ function trainingRows(task) {
 }
 
 export async function chooseNetwork(dialog) {
+  const run = dialog.getByText("Run now", { exact: true });
+  await run.or(dialog.getByRole("radio", { name: "InfiniteGPU network" })).waitFor();
+  if (await run.isVisible()) await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await dialog.getByRole("radio", { name: "InfiniteGPU network" }).check();
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
 }
@@ -343,7 +346,8 @@ async function serveApi(route, url, state) {
   };
   const personal = url.pathname.startsWith("/api/personal/");
   state.allRequests.push(url.pathname);
-  const path = personal ? url.pathname.replace("/api/personal/", "/api/") : url.pathname;
+  const mixed = url.pathname.startsWith("/api/mixed/");
+  const path = url.pathname.replace(/^\/api\/(personal|mixed)\//, "/api/");
   if (personal) {
     assert.equal(request.method(), "POST");
     assert.ok(["/api/model-runs", "/api/model-runs/quote", "/api/tasks/create", "/api/tasks/language",
@@ -470,6 +474,7 @@ async function serveApi(route, url, state) {
       const language = model.source === "language";
       const result = task(body.name || model.model, "Inference", language ? "Completed" : "Pending",
         language ? model.workerCount || 2 : 1, body.taskId);
+      if (mixed) result.mixed = true;
       if (personal) Object.assign(result, { personal, estimatedCost: 0 });
       if (!language) Object.assign(result, { modelUrl: model.source === "onnx" ? model.model :
         `https://huggingface.co/${model.model}/tree/${model.revision}#pipeline`, fillBindingsViaApi: false });

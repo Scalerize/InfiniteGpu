@@ -19,7 +19,7 @@ public sealed partial class TaskAssignmentService
                 StageId: not null, GroupId: not null, ActivationOfferJson: null, PendingActivationId: null } ||
             CompletionPolicy.Validate(work, source.SubtaskId, proposal.Metrics, json, store.Now) is not { } receipt)
             return null;
-        var peers = LiveWorkers.ActivationPeers(source, work.RequestorId, _limits.CandidateWindow);
+        var peers = LiveWorkers.ActivationPeers(source, work.RequestorId, _limits.CandidateWindow, work.Mixed);
         if (peers.Length == 0) return null;
         var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, JsonSerializerOptions.Web);
         if (parameters?.Partition is not { } partition || partition.Index + 1 >= partition.Stages.Length) return null;

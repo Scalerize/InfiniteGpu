@@ -40,6 +40,7 @@ export function templateDraft(editing?: TemplateDetails) {
   if (!editing) return draft;
   const { definition: model, template } = editing;
   draft.name = template.name;
+  draft.target = model.target === "Personal" ? "personal" : model.target === "Mixed" ? "mixed" : "network";
   draft.source = model.source === "onnx" ? "onnx" : "language";
   draft.inference = {
     keyId: template.keyId ?? "", maxItems: String(model.maxItems), ceiling: String(model.maxCostUsd ?? ""),
@@ -77,7 +78,7 @@ export function validateTemplateLimits(draft: RequestDraft) {
   const max = maximumItems(draft);
   if (!Number.isInteger(+maxItems) || +maxItems < 1 || +maxItems > max)
     return `Choose between 1 and ${max} items per API call.`;
-  if (ceiling && (!Number.isFinite(+ceiling) || +ceiling < 0.000000000001 || +ceiling > 100000))
+  if (draft.target !== "personal" && ceiling && (!Number.isFinite(+ceiling) || +ceiling < 0.000000000001 || +ceiling > 100000))
     return "Choose a positive USD limit up to 100,000 or leave it blank.";
 }
 

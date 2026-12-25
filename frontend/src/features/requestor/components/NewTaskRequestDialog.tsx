@@ -27,7 +27,7 @@ import type { AdapterSource } from "../types";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { LanguageStep } from "./request/LanguageStep";
 import { LanguagePreview } from "./request/LanguagePreview";
-import { ModelStep } from "./request/ModelStep";
+import { DeliveryStep, ModelStep } from "./request/ModelStep";
 import { RunTargetStep } from "./request/RunTargetStep";
 import { ModelFields } from "./request/ModelFields";
 import { ModelReview } from "./request/ModelReview";
@@ -64,7 +64,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const [fields, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
   const draft = fields.limits === limits ? fields : { ...fields, limits };
   const personal = draft.target === "personal";
-  const [step, setStep] = useState<0 | 1 | 2 | 3>(initialTemplate ? 1 : 0);
+  const chooseDelivery = !initialTemplate && !adapter;
+  const [step, setStep] = useState<"delivery" | 0 | 1 | 2 | 3>(chooseDelivery ? "delivery" : 0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const graphAvailable = step === 1 && languageGraphAvailable(error);
@@ -94,11 +95,11 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const action = step !== 3 ? "Next" : renewing ? (personal ? "Refresh plan" : "Refresh quote") : submitLabel;
   const samples = useTrainingSamples(draft);
   const steps = [
-    ...(initialTemplate ? [] : ["Run on"]),
+    ...(adapter ? [] : ["Request"]), "Run on",
     "Model", shared ? "Inputs" : training ? language ? "Corpus" : "Data" : "Prompt",
     template ? "Template" : "Review",
   ];
-  const currentStep = initialTemplate ? step : step + 1;
+  const currentStep = step === "delivery" ? 1 : step + (adapter ? 1 : 2);
   const review = useMutation({
     mutationFn: async (signal: AbortSignal) => {
       const prepared = await prepareModel(draft, taskId, async (file, inputName, model) => {
@@ -169,7 +170,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
       if (template) {
         const settings = draft.inference;
         await saveTemplate(draft.name.trim(), { ...prepared.definition, maxItems: +settings.maxItems,
-          maxCostUsd: settings.ceiling ? +settings.ceiling : undefined }, editing ? undefined : settings.keyId || undefined,
+          target: personal ? "Personal" : draft.target === "mixed" ? "Mixed" : "Network",
+          maxCostUsd: !personal && settings.ceiling ? +settings.ceiling : undefined }, editing ? undefined : settings.keyId || undefined,
           editing?.template, signal);
         return;
       }
@@ -205,8 +207,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const advance = async (event: FormEvent) => {
     event.preventDefault();
     if (pending.current || samples.loading || loading) return;
-    if (step === 0) {
-      setStep(1);
+    if (step === "delivery" || step === 0) {
+      setStep(step === "delivery" ? 0 : 1);
       return;
     }
     const message = validateModelStep(draft, step);
@@ -288,8 +290,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   return (
     <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={create.isPending}
       closeLabel="Close new task request dialog"
-      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={template ? "API access" : "New task request"}
-      title={step === 0 ? "Where to run" : template ? editing ? "Edit request template" : "New request template" : language
+      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={template ? "Request template" : "New task request"}
+      title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : template ? editing ? "Edit request template" : "New request template" : language
         ? (training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model")
         : training ? "Train an ONNX model" : "Run an ONNX model"}
       containerClassName="md:max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
@@ -300,12 +302,16 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           <StepIndicator step={currentStep} labels={steps} />
         </div>
         <fieldset disabled={!!busy} className="min-w-0 space-y-4">
+          {step === "delivery" && <DeliveryStep template={template} onChange={api => {
+            const onnx = training ? { ...draft.onnx, inputs: [], targets: [], outputs: [] } : draft.onnx;
+            edit({ ...draft, mode: "inference", onnx: { ...onnx, fillBindingsViaApi: api } });
+          }} />}
           {step === 0 && <RunTargetStep target={draft.target} onChange={target => {
             setExpiredQuote(undefined);
             review.reset();
             preview.reset();
             trainingReview.reset();
-            edit({ ...draft, target, onnx: { ...draft.onnx, fillBindingsViaApi: false } });
+            edit({ ...draft, target });
           }} />}
           {step === 1 && <ModelStep draft={draft} editing={!!editing} onChange={edit} />}
           {step === 2 && !language && <>
@@ -331,8 +337,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         {step === 2 && training && <p className={hintStyle}>{personal
           ? "Review the training steps before your files are uploaded."
           : "Next shows the maximum charge before you upload any files."}</p>}
-        {step === 3 && !template && <p className={hintStyle}>{personal
+        {step === 3 && <p className={hintStyle}>{personal
           ? "Only your PCs will run this request. It will wait if they’re busy."
+          : draft.target === "mixed" ? "Your PCs run for free. You pay only for work done on the network, up to the full quoted amount."
           : "Other providers on the InfiniteGPU network will process your inputs."}</p>}
         {error && <Message variant={graphAvailable ? "info" : "danger"} ref={feedback}>
           {error}
@@ -348,9 +355,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           </p>}
           <button type="button" className={secondaryButton} onClick={onDismiss} disabled={create.isPending}>Cancel</button>
           <div className="flex flex-wrap gap-2 max-sm:gap-1">
-            {currentStep > 1 && (
+            {(step !== "delivery" && (step !== 0 || chooseDelivery)) && (
               <button type="button" className={secondaryButton} disabled={!!busy}
-                onClick={() => { setError(""); setExpiredQuote(undefined); setStep(step === 3 ? 2 : step === 2 ? 1 : 0); }}>
+                onClick={() => { setError(""); setExpiredQuote(undefined); setStep(step === 3 ? 2 : step === 2 ? 1 : step === 1 ? 0 : "delivery"); }}>
                 Previous
               </button>
             )}

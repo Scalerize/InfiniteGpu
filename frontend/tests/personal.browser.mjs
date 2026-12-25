@@ -6,17 +6,20 @@ export async function personal({ page, state }) {
   const next = () => button("Next", dialog).click();
   const personal = dialog.getByRole("radio", { name: "My PCs" });
   const network = dialog.getByRole("radio", { name: "InfiniteGPU network" });
+  let count = 5;
+  const mixed = dialog.getByRole("radio", { name: "Mixed", exact: true });
   const choosePersonal = async () => {
+    if (count === 5) await next();
     await step(1);
     assert.deepEqual(await dialog.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
-      ["network", "personal"]);
+      ["network", "mixed", "personal"]);
     assert.ok(await network.isChecked(), "New requests should default to the InfiniteGPU network");
     await personal.check();
   };
   const run = button("Run on my PCs", dialog);
   const step = async number => {
-    await dialog.locator(`[aria-label^="Step ${number} of 4,"]`).waitFor();
-    assert.equal(await dialog.locator("ol > li").count(), 4);
+    await dialog.locator(`[aria-label^="Step ${number + count - 4} of ${count},"]`).waitFor();
+    assert.equal(await dialog.locator("ol > li").count(), count);
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "Dialog overflows on step " + number);
   };
   const submit = async name => {
@@ -43,6 +46,9 @@ export async function personal({ page, state }) {
   await dialog.getByText("Connected PCs · 2").waitFor();
   await dialog.getByText("Ready", { exact: true }).waitFor();
   await dialog.getByText("Busy", { exact: true }).waitFor();
+  await mixed.check();
+  await dialog.getByText("Connected PCs · 2").waitFor();
+  await dialog.getByText(/Your PCs run for free/).waitFor();
   await network.check();
   await next();
   await step(2);
@@ -94,6 +100,7 @@ export async function personal({ page, state }) {
   assert.equal(state.creates.at(-1).definition.source, "onnx");
 
   await button("Robotics adapter").click();
+  count = 4;
   await button("Continue training", dialog).click();
   await choosePersonal();
   await next();
@@ -120,6 +127,20 @@ export async function personal({ page, state }) {
     assert.ok(calls.includes("/api/personal/" + route), "Missing personal route " + route);
     assert.ok(!calls.includes("/api/" + route), "Unexpected paid route " + route);
   }
+  await button("New request").click();
+  await next();
+  await mixed.check();
+  await next();
+  await dialog.getByLabel("Name", { exact: true }).fill("Mixed story");
+  await next();
+  await dialog.getByLabel("Prompt", { exact: true }).fill("Once upon a");
+  await next();
+  await dialog.getByText("Maximum network charge").waitFor();
+  await button("Request execution", dialog).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("row").filter({ has: button("Mixed story") }).getByText("Mixed", { exact: true }).waitFor();
+  assert.ok(state.allRequests.includes("/api/mixed/model-runs/quote"));
+  assert.ok(state.allRequests.includes("/api/mixed/model-runs"));
   state.live.name = "Classifier-" + "x".repeat(114);
   state.live.estimatedCost = 12345.123456789012;
   state.live.modelUrl = "https://huggingface.co/example/" + "L".repeat(85) + "/tree/" + "a".repeat(40);

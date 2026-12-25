@@ -19,7 +19,7 @@ internal sealed record LeaseSnapshot(
     Guid? StageId, string Spec, string Parameters, SubtaskStatus Status, byte[] Version, int Attempts,
     string? PreviousResult, bool Cooperative, Guid? GroupId, bool RequiresGpu, bool RequiresNpu, WorkerLease Lease,
     bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes,
-    bool Pipeline = false, bool Intermediate = false, Guid? PendingActivationId = null, string? ActivationOfferJson = null)
+    bool Pipeline = false, bool Intermediate = false, Guid? PendingActivationId = null, string? ActivationOfferJson = null, bool Mixed = false)
 {
     public bool Active(DateTime now) => Released is null && Expiry > now &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;

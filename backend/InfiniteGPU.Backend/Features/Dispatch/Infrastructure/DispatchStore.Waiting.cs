@@ -10,7 +10,7 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
 public sealed partial class DispatchStore
 {
-    private sealed record WaitingJob(Guid Id, Guid Leader, string Owner, bool Personal, decimal Hourly,
+    private sealed record WaitingJob(Guid Id, Guid Leader, string Owner, bool Personal, bool Mixed, decimal Hourly,
         DateTime CreatedAt, TaskState Status, int Members, int PriorAttempts, string Spec);
 
     // One bounded queue read. No prompt, input file, token, or result is materialized during placement.
@@ -18,14 +18,16 @@ public sealed partial class DispatchStore
     private static readonly Func<AppDbContext, int, DateTime, bool, IAsyncEnumerable<WaitingJob>> Waiting =
         EF.CompileAsyncQuery((AppDbContext context, int take, DateTime retryBefore, bool personalOnly) =>
             context.Subtasks.TagWith("Dispatch.WaitingLanguage").AsNoTracking()
-                .Where(s => (!personalOnly || s.Task.Personal) && s.Cooperative && s.ShardIndex == 0 && s.ExecutionStageId == null &&
+                .Where(s => (!personalOnly || s.Task.Personal || s.Task.Mixed) && s.Cooperative && s.ShardIndex == 0 && s.ExecutionStageId == null &&
                     s.Status == SubtaskStatus.Pending && s.DeviceId == null && s.BatchGroupId == s.TaskId &&
-                    s.Task.PricingJson != null && !s.ExecutionLeases.Any() &&
+                    s.Task.PricingJson != null && !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null) &&
                     (s.Task.Status == TaskState.Pending || s.Task.Status == TaskState.InProgress) &&
                     (!s.RequiresReassignment || s.ReassignmentRequestedAtUtc <= retryBefore) &&
+                    !s.Task.Subtasks.Any(peer => peer.Cooperative && peer.RequiresReassignment &&
+                        peer.ReassignmentRequestedAtUtc > retryBefore) &&
                     s.Task.User.IsActive && (s.Task.Personal || s.Task.User.Balance > 0))
                 .OrderByDescending(s => s.RequiresReassignment).ThenBy(s => s.CreatedAt).ThenBy(s => s.Id).Take(take)
-                .Select(s => new WaitingJob(s.TaskId, s.Id, s.Task.UserId, s.Task.Personal,
+                .Select(s => new WaitingJob(s.TaskId, s.Id, s.Task.UserId, s.Task.Personal, s.Task.Mixed,
                     s.Task.ReferenceHourly, s.CreatedAt, s.Task.Status, s.ShardCount, s.PriorAttempts, s.ExecutionSpecJson)));
 
     // A previous attempt may have fit only after shrinking a chunk or paging weights.
@@ -52,7 +54,7 @@ public sealed partial class DispatchStore
     {
         var waiting = await DispatchQueries.CollectAsync(Waiting(db, _limits.CandidateWindow, retryBefore, personalOnly), ct);
         if (waiting.Count == 0) return null;
-        var selection = new WorkerOffers.Request(WorkerOffers.Engine.WaitingLanguage, "", false, null, "");
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.WaitingLanguage, "", RunTarget.Network, null, "");
         var snapshot = new List<WorkerOffers.Offer>(devices.Length);
         var since = Now.AddMinutes(-_language.MaxProfileAgeMinutes);
         await foreach (var offer in WorkerOffers.ReadAsync(db, since, [], selection, ct, devices)) snapshot.Add(offer);
@@ -69,8 +71,7 @@ public sealed partial class DispatchStore
                 pending.RequestedWorkers < 0 || pending.RequestedWorkers > maximum ||
                 pending.RequestedWorkers > 0 && pending.RequestedWorkers != row.Members) continue;
             var shape = job.Model.Config.Shape;
-            var offers = snapshot.Where(d => row.Personal ? d.Owner == row.Owner :
-                    !d.PersonalOnly && d.Owner != row.Owner && d.MinimumHourly <= row.Hourly)
+            var offers = snapshot.Where(d => d.Eligible(row.Owner, personalOnly || row.Personal, row.Mixed, row.Hourly))
                 .OrderByDescending(d => Math.Min(d.ProcessLimit, d.Ram)).ThenBy(d => d.Id)
                 .Take(_language.OfferLimit)
                 .Select(d => d.LanguageProfile().ToOffer("", shape.Layers))

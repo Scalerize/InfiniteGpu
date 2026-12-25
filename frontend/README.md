@@ -14,7 +14,7 @@ npm run dev -- --port 5173 --strictPort
 
 Launch the x64 Debug desktop project for the complete UI. A normal browser can show password recovery and the Stripe Connect return page. Other application pages redirect to the public site when there is no native bridge. Use the browser fixtures below to inspect desktop flows without signing in.
 
-Vite embeds just two public build settings. `VITE_BACKEND_URL` is an HTTPS origin or a loopback HTTP address. `VITE_STRIPE_PUBLISHABLE_KEY` is optional and must be a publishable key. Use a test key for local payment development. Never place server secrets in the frontend directory or browser code.
+Vite embeds just two public build settings. `VITE_BACKEND_URL` is an HTTPS origin or a loopback HTTP address. Builds targeting the InfiniteGPU production API require the matching live `VITE_STRIPE_PUBLISHABLE_KEY` in the build environment or the Git-ignored `.env.production.local`. For local payment development, use a test publishable key with a sandbox API. Never place server secrets in the frontend directory or browser code.
 
 ## Check a change
 

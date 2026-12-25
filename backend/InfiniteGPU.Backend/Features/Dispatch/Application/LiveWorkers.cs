@@ -79,7 +79,7 @@ internal static class LiveWorkers
             worker.Capabilities is { SupportsPipelines: true, DirectActivations: true };
     }
 
-    internal static Guid[] ActivationPeers(WorkerLease source, string requester, int take)
+    internal static Guid[] ActivationPeers(WorkerLease source, string requester, int take, bool mixed = false)
     {
         lock (Gate)
         {
@@ -87,12 +87,12 @@ internal static class LiveWorkers
             // Apply the ownership boundary before limiting the candidate pool. Otherwise a
             // busy public queue could hide the user's own second PC behind unrelated devices.
             bool personal = source.ProviderId == requester;
-            IEnumerable<Guid> pool = personal ? Accounts[requester] : Rotation;
+            IEnumerable<Guid> pool = personal && !mixed ? Accounts[requester] : Rotation;
             return pool.Where(id =>
             {
                 var peer = Connections[id];
                 return id != source.DeviceId && peer.Capabilities is { SupportsPipelines: true, DirectActivations: true } &&
-                    (personal ? peer.ProviderId == requester : peer.ProviderId != requester && !peer.Capabilities.PersonalOnly);
+                    (peer.ProviderId == requester ? personal || mixed : (mixed || !personal) && !peer.Capabilities.PersonalOnly);
             }).Take(take).ToArray();
         }
     }

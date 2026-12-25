@@ -19,7 +19,7 @@ internal static class DispatchEvents
             CompilerCapacities = assignment.CompilerCapacities,
             GraphBytes = assignment.GraphBytes,
             ActivationLinks = assignment.ActivationLinks,
-            Personal = job.Task.Personal,
+            Personal = job.AssignedProviderId == job.Task.UserId,
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
             Subtask = SubtaskMapping.CreateDto(job)

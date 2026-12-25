@@ -137,7 +137,7 @@ internal sealed partial class DispatchScenarios
         Console.WriteLine("OK public sharing paused in place, private lease preserved, public statistics and events isolated.");
     }
 
-    private async Task PersonalLanguageAsync()
+    private async Task PersonalLanguageAsync(bool mixed = false)
     {
         await using var db = database.Open();
         var service = database.Service(db);
@@ -162,20 +162,31 @@ internal sealed partial class DispatchScenarios
             Require((await network.CandidatesAsync(Requester, "model", 24, 5, _ct)).Single().Id == outsider.Id);
             Require((await network.CandidatesAsync(Provider, "model", 24, 5, _ct)).Single().Id == second.Id);
 
+            if (mixed)
+            {
+                scope.Target = RunTarget.Mixed;
+                database.Sql.Reset();
+                var offers = await personal.CandidatesAsync(Requester, "model", 24, 5, _ct);
+                Require(offers.Length == 3 && database.Sql.Statements.Length == 1);
+            }
             var job = Language(2);
             foreach (var stage in job.Subtasks)
                 stage.ExecutionSpecJson = """{"runMode":"language-stage","language":{"layerCount":8}}""";
             await RunAdmission.SaveAsync(db, job, new RateCard().Tokens(16, 8, GiB), scope, _ct);
             db.ChangeTracker.Clear();
-            Require((await service.ReserveBatchAsync([first.Id, outsider.Id], _ct)).Count == 0);
-            var grants = await service.ReserveBatchAsync([first.Id, second.Id, outsider.Id], _ct);
-            Require(grants.Count == 2 && grants.All(g => g.Subtask.AssignedProviderId == Requester));
+            var grants = await service.ReserveBatchAsync([first.Id, outsider.Id], _ct);
+            if (!mixed)
+            {
+                Require(grants.Count == 0);
+                grants = await service.ReserveBatchAsync([first.Id, second.Id, outsider.Id], _ct);
+            }
+            Require(grants.Count == 2 && grants.Count(g => g.Subtask.AssignedProviderId == Requester) == (mixed ? 1 : 2));
             Advance(10);
             foreach (var grant in grants)
             {
                 var ticket = new LanguageTicketRequest(grant.Subtask.Id, grant.LeaseId);
-                await ThrowsAsync<UnauthorizedAccessException>(() => network.AuthorizeAsync(ticket, Provider, _ct));
-                var authorized = await network.AuthorizeAsync(ticket, Requester, _ct);
+                await ThrowsAsync<UnauthorizedAccessException>(() => network.AuthorizeAsync(ticket, Other, _ct));
+                var authorized = await network.AuthorizeAsync(ticket, grant.Subtask.AssignedProviderId!, _ct);
                 Require(authorized.Owner == Requester && authorized.Job == job.Id && authorized.Lease == Lease(grant));
             }
             var reports = grants.Select(Report).ToArray();
@@ -189,6 +200,12 @@ internal sealed partial class DispatchScenarios
             });
             Require(await service.CompleteGroupAsync(reports, _ct));
             var settled = await SettlementForRun(db, Requester, job.Id, _ct);
+            if (mixed)
+            {
+                Require(settled is { Charge: > 0, Debits: 1, Credits: 1 } && settled.Charge < settled.Maximum);
+                Console.WriteLine("OK mixed language cohort, scoped tickets and only one network debit.");
+                return;
+            }
             Require(settled is { Charge: 0, Maximum: 0, Debited: 0, Paid: 0, Debits: 0, Credits: 0 });
             Console.WriteLine("OK private language offers (1 SQL for 1 and 24), complete cohort, lease authorization and zero settlement.");
         }

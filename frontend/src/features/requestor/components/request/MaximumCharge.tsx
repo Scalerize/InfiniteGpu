@@ -24,7 +24,7 @@ export function MaximumCharge({ quote, target, children, expired }: MaximumCharg
   );
   return <section className="space-y-2 rounded-xl bg-indigo-50 p-4 dark:bg-indigo-950/60" aria-label="Quote">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className={labelStyle}>{expired ? "Expired quote" : "Maximum charge"}</h3>
+      <h3 className={labelStyle}>{expired ? "Expired quote" : target === "mixed" ? "Maximum network charge" : "Maximum charge"}</h3>
       <strong className="text-lg text-indigo-800 tabular-nums dark:text-indigo-200">${quote.maximumUsd}</strong>
     </div>
     <p className={hintStyle}>{children}</p>

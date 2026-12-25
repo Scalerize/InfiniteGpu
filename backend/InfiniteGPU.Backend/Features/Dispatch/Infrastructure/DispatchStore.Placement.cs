@@ -25,8 +25,7 @@ public sealed partial class DispatchStore
 
         var pending = db.Subtasks.Where(s => s.TaskId == row.Id && s.BatchGroupId == row.Id &&
             s.Cooperative && s.ExecutionStageId == null && s.ShardCount == row.Members &&
-            s.Status == SubtaskStatus.Pending && s.DeviceId == null && s.PriorAttempts == row.PriorAttempts &&
-            !s.ExecutionLeases.Any() && (s.ShardIndex != 0 || s.Id == row.Leader));
+            s.Status == SubtaskStatus.Pending && s.DeviceId == null && !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null) && (s.ShardIndex != 0 || s.Id == row.Leader));
         var payload = JsonSerializer.Serialize(members.Take(reused).Select(s => new RankUpdate(s.ShardIndex,
             s.RequiredRamBytes, s.RequiredDiskBytes, s.PreferredDeviceId, s.OnnxModelBlobUri, s.ExecutionSpecJson)));
         var ranks = db.Database.SqlQuery<RankUpdate>($"""
@@ -45,8 +44,7 @@ public sealed partial class DispatchStore
             .SetProperty(u => u.Member.OnnxModelBlobUri, u => u.Rank.CacheKey)
             .SetProperty(u => u.Member.ExecutionSpecJson, u => u.Rank.Spec), ct), reused);
 
-        // A surplus rank was never granted. Keep its identity for audit without recording a
-        // fictitious failure. All older, actually attempted rows still carry their own leases.
+        // Keep retired ranks and their released leases for audit without recording a failure.
         if (count < row.Members)
             Expect(await pending.Where(s => s.ShardIndex >= count).ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.ReplacedById, row.Leader)

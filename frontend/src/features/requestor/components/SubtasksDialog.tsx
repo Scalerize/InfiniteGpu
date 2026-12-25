@@ -132,7 +132,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
       title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
       <TaskSummary task={task} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
       {task.status === "Completed" && <FinalResults key={task.id} taskId={task.id} />}
-      {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} />}
+      {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} mixed={task.mixed} />}
       {plan.byId.size > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
           {plan.byId.size} {plan.byId.size === 1 ? "subtask" : "subtasks"} · {graph.data?.devices} {graph.data?.devices === 1 ? "PC" : "PCs"}

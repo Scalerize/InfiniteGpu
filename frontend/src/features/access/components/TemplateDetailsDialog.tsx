@@ -14,7 +14,7 @@ import { SignatureFields } from "./SignatureFields";
 function command(details: TemplateDetails) {
   const { template, definition, version } = details;
   const inputs = exampleInputs(definition);
-  const body = JSON.stringify({ version, inputs, max_cost_usd: definition.maxCostUsd ?? 0.01 }, null, 2);
+  const body = JSON.stringify({ version, inputs, max_cost_usd: definition.target === "Personal" ? 0 : definition.maxCostUsd ?? 0.01 }, null, 2);
   const base = API_BASE_URL || "https://api.infinite-gpu.scalerize.fr";
   return [
     `curl --fail-with-body --request POST "${base}/v1/templates/${template.id}/runs" \\`,
@@ -43,6 +43,8 @@ function Details({ data, onEdit, onPublish }: { data: TemplateDetails; onEdit: (
       <h3 className={`[overflow-wrap:anywhere] ${labelStyle}`}>{model.source === "onnx" ? "ONNX graph" : model.model} · v{version}</h3>
       <p className={hintStyle}>{model.pipeline ?? "Inference"}{model.revision && " · " + model.revision.slice(0, 12)} · Up to {model.maxItems} {model.maxItems === 1 ? "item" : "items"} per call
         {model.maxCostUsd != null && ` · $${model.maxCostUsd} maximum`}</p>
+      <p className={hintStyle}>{model.target === "Personal" ? "My PCs · No compute charge" :
+        model.target === "Mixed" ? "Mixed · Only network use is billed" : "InfiniteGPU network"}</p>
       <p className={hintStyle}>Template ID <code className="select-text [overflow-wrap:anywhere]">{template.id}</code></p>
     </div>
     <div className={splitGrid}>

@@ -12,20 +12,23 @@ internal static class WorkerOffers
 {
     internal enum Engine { Onnx, Pipeline, Language, WaitingLanguage }
 
-    internal sealed record Request(Engine Engine, string Owner, bool Personal, decimal? Hourly, string Checkpoint);
+    internal sealed record Request(Engine Engine, string Owner, RunTarget Target, decimal? Hourly, string Checkpoint);
 
     internal sealed record Offer(Guid Id, string Owner, bool PersonalOnly, decimal MinimumHourly,
         long Ram, long Video, long Disk, long ProcessLimit, double? Bandwidth, double? Network, double? Latency,
         double? Tops, bool Gpu, bool Npu, string? Provider, long CacheLimit, string? Cached)
     {
+        internal bool Eligible(string owner, bool personal, bool mixed, decimal hourly) =>
+            Owner == owner ? personal || mixed : !personal && !PersonalOnly && MinimumHourly <= hourly;
+
         internal Language.Domain.WorkerProfile LanguageProfile() =>
             new(Id, Ram, Disk, ProcessLimit, CacheLimit, Bandwidth, Network, Latency, Cached);
     }
 
     // Keep filters and reservations consistent with DispatchQueries.Candidates. Compilers release their
     // own slots before the graph runs. All other reservations must remain charged to their respective PCs.
-    private static readonly Func<AppDbContext, Guid[], Guid[], string, bool, decimal?, string, DateTime, Engine, IAsyncEnumerable<Offer>>
-        Offers = EF.CompileAsyncQuery((AppDbContext context, Guid[] devices, Guid[] compilers, string owner, bool personal,
+    private static readonly Func<AppDbContext, Guid[], Guid[], string, RunTarget, decimal?, string, DateTime, Engine, IAsyncEnumerable<Offer>>
+        Offers = EF.CompileAsyncQuery((AppDbContext context, Guid[] devices, Guid[] compilers, string owner, RunTarget target,
             decimal? hourly, string checkpoint, DateTime since, Engine engine) =>
             (from d in context.Devices.TagWith("Dispatch.Offers").AsNoTracking()
              where devices.Contains(d.Id) && d.IsConnected && d.LastConnectionId != null && d.Provider.IsActive &&
@@ -34,8 +37,9 @@ internal static class WorkerOffers
                    (engine != Engine.Language && engine != Engine.WaitingLanguage ||
                     d.SupportsLanguage && d.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
                     d.LanguageMemoryBytes > 0 && d.LanguageCacheBytes > 0) &&
-                   (engine == Engine.Onnx || engine == Engine.WaitingLanguage || (personal ? d.ProviderUserId == owner :
-                       !d.PersonalOnly && d.ProviderUserId != owner && (hourly == null || d.MinimumGrossHourly <= hourly)))
+                   (engine == Engine.Onnx || engine == Engine.WaitingLanguage || (d.ProviderUserId == owner
+                       ? target != RunTarget.Network
+                       : target != RunTarget.Personal && !d.PersonalOnly && (hourly == null || d.MinimumGrossHourly <= hourly)))
              join usage in context.Subtasks
                  .Where(s => s.DeviceId != null && devices.Contains(s.DeviceId.Value) && !compilers.Contains(s.Id) &&
                      (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing))
@@ -74,10 +78,10 @@ internal static class WorkerOffers
         [EnumeratorCancellation] CancellationToken ct, Guid[]? candidates = null)
     {
         // The device list occurs twice. Keep both lists and the bounded dispatch batch below 2100 SQL parameters.
-        var devices = candidates ?? LiveWorkers.Identifiers(selection.Personal ? selection.Owner : null);
+        var devices = candidates ?? LiveWorkers.Identifiers(selection.Target == RunTarget.Personal ? selection.Owner : null);
         foreach (var page in devices.Chunk(PageSize))
         {
-            await foreach (var item in Offers(db, page, compilers, selection.Owner, selection.Personal,
+            await foreach (var item in Offers(db, page, compilers, selection.Owner, selection.Target,
                 selection.Hourly, selection.Checkpoint, since, selection.Engine)
                 .WithCancellation(ct))
                 yield return item;

@@ -224,15 +224,20 @@ public sealed partial class TaskAssignmentService(
 
     public Task<Failure?> FailSubtaskAsync(WorkerLease lease, CancellationToken ct) => FailAsync(lease, false, ct);
 
-    private async Task<Failure?> FailAsync(WorkerLease lease, bool settlementRefused, CancellationToken ct)
+    internal Task<Failure?> FailRoomAsync(WorkerLease reservation, bool sessionFault, CancellationToken ct) =>
+        FailAsync(reservation, false, ct, sessionFault, room: true);
+
+    private async Task<Failure?> FailAsync(WorkerLease lease, bool settlementRefused, CancellationToken ct,
+        bool sessionFault = false, bool room = false)
     {
         if (!lease.IsValid) return null;
         var started = Stopwatch.GetTimestamp();
         Started(logger, "Fail", lease.SubtaskId);
         // Worker exceptions can contain signed URLs, paths and customer input. Publish a stable reason.
-        var reason = settlementRefused ? "Could not settle this calculation" : "The worker could not finish this calculation";
+        var reason = sessionFault ? "Distributed session stopped without an identified worker failure" :
+            settlementRefused ? "Could not settle this calculation" : "The worker could not finish this calculation";
         var failure = await store.AtomicAsync(
-            token => store.FailAsync(lease, reason, token, StopAfterOutput, settlementRefused), ct);
+            token => store.FailAsync(lease, reason, token, StopAfterOutput, settlementRefused, sessionFault, room), ct);
         if (failure is not null)
         {
             if (failure.Subtask.Cooperative)

@@ -36,7 +36,7 @@ internal static class DispatchQueries
     internal static readonly Func<AppDbContext, int, IAsyncEnumerable<string>> PersonalOwners =
         EF.CompileAsyncQuery((AppDbContext db, int take) =>
             db.Subtasks.TagWith("Dispatch.PersonalOwners").AsNoTracking()
-                .Where(s => s.PendingActivationId == null && s.Task.Personal && s.Task.User.IsActive &&
+                .Where(s => s.PendingActivationId == null && (s.Task.Personal || s.Task.Mixed) && s.Task.User.IsActive &&
                     (s.Status == SubtaskStatus.Pending || s.Status == SubtaskStatus.Failed && s.RequiresReassignment) &&
                     (s.Task.Status == TaskState.Pending || s.Task.Status == TaskState.InProgress) &&
                     db.Devices.Any(d => d.ProviderUserId == s.Task.UserId && d.IsConnected))
@@ -75,13 +75,17 @@ internal static class DispatchQueries
                    (providerId == "" || d.ProviderUserId == providerId) && active < d.MaxConcurrentTasks
              from s in db.Subtasks
                  .Where(s => s.PendingActivationId == activationSource && (jobId == Guid.Empty || s.Id == jobId) &&
-                     (!personalOnly || s.Task.Personal) &&
-                     (s.Task.Personal
-                         ? s.Task.UserId == d.ProviderUserId
-                         : !d.PersonalOnly && s.Task.UserId != d.ProviderUserId && s.Task.User.Balance > 0 &&
+                     (s.Task.UserId == d.ProviderUserId
+                         ? s.Task.Personal || s.Task.Mixed
+                         : !personalOnly && !s.Task.Personal && !d.PersonalOnly && s.Task.User.Balance > 0 &&
                              (d.MinimumGrossHourly <= 0 || s.Task.ReferenceHourly >= d.MinimumGrossHourly)) &&
                      (!s.Pipeline || d.SupportsPipelines && d.PipelineRuntime == Compute.Hub.PipelineBundle.Runtime &&
                          (d.LanguageMemoryBytes == 0 || s.RequiredRamBytes <= d.LanguageMemoryBytes)) &&
+                     // During the retry window reserve healthy stages for their own PC. If that
+                     // PC leaves as well, the normal placement fallback can take over later.
+                     (!s.Cooperative || s.RequiresReassignment || s.PreferredDeviceId == null ||
+                         s.PreferredDeviceId == d.Id || s.LastCommandAtUtc == null || s.LastCommandAtUtc <= retryBefore ||
+                         !s.ExecutionLeases.Any()) &&
                      (s.PreviousDeviceId == null || s.PreviousDeviceId != d.Id || s.ReassignmentRequestedAtUtc <= retryBefore) &&
                      // A priced job without a layer cache key has only a placeholder. Run the placement
                      // search against the live cohort before granting any of those ranks.
@@ -107,7 +111,8 @@ internal static class DispatchQueries
                      (s.RequiredNetworkMbps <= 0 || d.NetworkMbps >= s.RequiredNetworkMbps) &&
                      (s.RequiredComputeTops <= 0 || d.ComputeTops >= s.RequiredComputeTops) &&
                      !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null ||
-                         l.DeviceId == d.Id && l.ReleasedAtUtc > retryBefore))
+                         l.DeviceId == d.Id && l.ReleasedAtUtc > retryBefore &&
+                         !(s.Cooperative && !s.RequiresReassignment && s.PreferredDeviceId == d.Id)))
                  .OrderByDescending(s => s.RequiresReassignment)
                  .ThenBy(s => s.CreatedAt).ThenBy(s => s.Id)
                  .Take(window)
@@ -129,7 +134,7 @@ internal static class DispatchQueries
             .Where(s => ids.Contains(s.Id))
             .Select(s => new DispatchRow(s, new TaskEntity
             {
-                Id = s.TaskId, UserId = s.Task.UserId, Name = s.Task.Name, Type = s.Task.Type, Personal = s.Task.Personal,
+                Id = s.TaskId, UserId = s.Task.UserId, Name = s.Task.Name, Type = s.Task.Type, Personal = s.Task.Personal, Mixed = s.Task.Mixed,
                 CreatedAt = s.Task.CreatedAt, Status = s.Task.Status, EstimatedCost = s.Task.EstimatedCost,
                 RequiresGpu = s.Task.RequiresGpu, RequiresNpu = s.Task.RequiresNpu, ReferenceHourly = s.Task.ReferenceHourly,
                 RequiredComputeTops = s.Task.RequiredComputeTops, RequiredNetworkMbps = s.Task.RequiredNetworkMbps,
@@ -144,14 +149,15 @@ internal static class DispatchQueries
             l.Device.ExecutionProvider, l.Device.TotalRamBytes, l.Device.HasGpu, l.Device.HasNpu,
             l.Subtask.ShardCount, l.Subtask.ShardIndex, l.Subtask.ExecutionStageId,
             l.Subtask.ExecutionSpecJson, l.Subtask.Params, l.Subtask.Status, l.Subtask.RowVersion,
-            l.Subtask.PriorAttempts + l.Subtask.ExecutionLeases.Count(), l.Subtask.ResultsJson, l.Subtask.Cooperative,
+            l.Subtask.PriorAttempts + l.Subtask.ExecutionLeases.Count() -
+                (l.Subtask.Cooperative ? l.Subtask.TimelineEvents.Count(e => e.EventType == "peer-paused") : 0), l.Subtask.ResultsJson, l.Subtask.Cooperative,
             l.Subtask.BatchGroupId, l.Subtask.RequiresGpu, l.Subtask.RequiresNpu,
             new WorkerLease(l.SubtaskId, l.Id, l.DeviceId,
                 l.ProviderUserId, l.Device.LastConnectionId), l.Subtask.Task.PricingJson != null,
             l.Device.TotalVideoMemoryBytes, l.Subtask.ExecutionStage == null ? 0 : l.Subtask.ExecutionStage.ModelSizeBytes,
             l.Subtask.RequiredRamBytes, l.Subtask.RequiredVideoMemoryBytes, l.Subtask.Pipeline,
             l.Subtask.ExecutionStage != null && !l.Subtask.ExecutionStage.IsTerminal,
-            l.Subtask.PendingActivationId, l.Subtask.ActivationOfferJson);
+            l.Subtask.PendingActivationId, l.Subtask.ActivationOfferJson, l.Subtask.Task.Mixed);
 
     internal static readonly Func<AppDbContext, Guid, Guid, Guid, string, string?, CancellationToken,
         Task<LeaseSnapshot?>> Lease =
@@ -163,9 +169,21 @@ internal static class DispatchQueries
                 (connection == null || l.Device.LastConnectionId == connection) &&
                 l.Subtask.AssignedProviderId == providerId && l.Subtask.DeviceId == deviceId &&
                 (l.Subtask.Status != SubtaskStatus.Completed || l.ReleasedAtUtc == l.Subtask.CompletedAt) &&
-                l.Subtask.Task.Personal == (l.Subtask.Task.UserId == providerId) && l.Subtask.Task.User.IsActive)
+                (l.Subtask.Task.Mixed || l.Subtask.Task.Personal == (l.Subtask.Task.UserId == providerId)) && l.Subtask.Task.User.IsActive)
             .Select(LeaseFields)
             .SingleOrDefault());
+
+    // Only the broker can report a lost socket after SignalR has already marked the PC offline.
+    // Bind to the exact unreleased grant. Ordinary worker commands still require a live connection.
+    internal static readonly Func<AppDbContext, Guid, Guid, Guid, string, CancellationToken,
+        Task<LeaseSnapshot?>> RoomLease =
+        EF.CompileAsyncQuery((AppDbContext db, Guid leaseId, Guid jobId, Guid deviceId, string providerId,
+            CancellationToken ct) => db.ExecutionLeases.AsNoTracking()
+            .Where(l => l.Id == leaseId && l.SubtaskId == jobId && l.DeviceId == deviceId &&
+                l.ProviderUserId == providerId && l.ReleasedAtUtc == null && l.Subtask.Cooperative &&
+                l.Subtask.AssignedProviderId == providerId && l.Subtask.DeviceId == deviceId &&
+                l.Subtask.Task.Status == TaskState.InProgress)
+            .Select(LeaseFields).SingleOrDefault());
 
     internal static readonly Func<AppDbContext, Guid[], IAsyncEnumerable<LeaseSnapshot>> Group =
         EF.CompileAsyncQuery((AppDbContext db, Guid[] ids) => db.ExecutionLeases.AsNoTracking()
@@ -175,7 +193,7 @@ internal static class DispatchQueries
                 l.Device.ProviderUserId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
                 l.Subtask.AssignedProviderId == l.ProviderUserId &&
                 (l.Subtask.Status != SubtaskStatus.Completed || l.ReleasedAtUtc == l.Subtask.CompletedAt) &&
-                l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId) && l.Subtask.Task.User.IsActive)
+                (l.Subtask.Task.Mixed || l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId)) && l.Subtask.Task.User.IsActive)
             .Select(LeaseFields));
 
     internal static readonly Func<AppDbContext, Guid, CancellationToken, Task<bool>> HasIncomplete =
@@ -214,7 +232,8 @@ internal static class DispatchQueries
                 !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null && l.ExpiresAtUtc > now))
             .OrderBy(s => s.NextHeartbeatDueAtUtc).ThenBy(s => s.Id)
             .Take(take)
-            .Select(s => new Expiry(s.Id, s.TaskId, s.Task.FillBindingsViaApi, s.PriorAttempts + s.ExecutionLeases.Count(),
+            .Select(s => new Expiry(s.Id, s.TaskId, s.Task.FillBindingsViaApi, s.PriorAttempts + s.ExecutionLeases.Count() -
+                (s.Cooperative ? s.TimelineEvents.Count(e => e.EventType == "peer-paused") : 0),
                 s.Task.Status == TaskState.Completed || s.Task.Status == TaskState.Failed,
                 s.Cooperative ? s.ShardCount : 0, s.ActivationOfferJson != null, s.PendingActivationId)));
 
@@ -224,7 +243,8 @@ internal static class DispatchQueries
                 (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing))
             .OrderBy(s => s.TaskId).ThenBy(s => s.ShardIndex)
             .Take(take)
-            .Select(s => new CooperativeJob(s.Id, s.TaskId, s.PriorAttempts + s.ExecutionLeases.Count(),
+            .Select(s => new CooperativeJob(s.Id, s.TaskId, s.PriorAttempts + s.ExecutionLeases.Count() -
+                (s.Cooperative ? s.TimelineEvents.Count(e => e.EventType == "peer-paused") : 0),
                 (s.NextHeartbeatDueAtUtc == null || s.NextHeartbeatDueAtUtc <= now) &&
                 !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null && l.ExpiresAtUtc > now))));
 

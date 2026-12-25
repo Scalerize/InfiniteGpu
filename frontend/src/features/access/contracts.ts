@@ -26,6 +26,7 @@ export interface ModelSignature {
 }
 
 export interface TemplateDefinition extends ModelSignature {
+  target?: "Network" | "Mixed" | "Personal";
   contextTokens?: number;
   maxNewTokens?: number;
   precision?: string;

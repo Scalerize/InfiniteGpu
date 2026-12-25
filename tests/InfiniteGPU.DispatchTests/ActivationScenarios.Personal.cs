@@ -32,7 +32,7 @@ internal sealed partial class DispatchScenarios
                 Advance(1);
                 var job = await ActivationPlanAsync(db, personal: true);
                 database.Sql.Reset();
-                var offers = await planner.ReadAsync(Requester, true, 0, Model, _ct);
+                var offers = await planner.ReadAsync(Requester, RunTarget.Personal, 0, Model, _ct);
                 Require(offers.Select(x => x.Id).ToHashSet().SetEquals(owned.Select(w => w.Id)));
                 Require(database.Sql.Statements.Count(s => s.StartsWith("-- Dispatch.Offers")) == 1);
                 database.Sql.Reset();

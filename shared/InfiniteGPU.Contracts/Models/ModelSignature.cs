@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace InfiniteGPU.Contracts.Models;
 
@@ -10,10 +11,14 @@ public sealed record ModelSignature(string Source, string Model, ModelField[] In
     string? Revision = null, string? Pipeline = null, long ModelBytes = 0, string? License = null,
     string? Architecture = null, string? Runtime = null, bool Distributed = false);
 
+[JsonConverter(typeof(JsonStringEnumConverter<RunTarget>))]
+public enum RunTarget { Network, Mixed, Personal }
+
 public sealed record TemplateDefinition(string Source, string Model, ModelField[] Inputs, ModelField[] Outputs,
     string? Revision = null, string? Pipeline = null, int MaxNewTokens = 128, int ContextTokens = 0,
     int WorkerCount = 0, string Precision = "auto", TaskResourceRequirementsDto? Resources = null,
-    PartitioningOptionsDto? Partitioning = null, int MaxItems = 1, decimal? MaxCostUsd = null);
+    PartitioningOptionsDto? Partitioning = null, int MaxItems = 1, decimal? MaxCostUsd = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] RunTarget Target = RunTarget.Network);
 
 public sealed record ModelRun(Dictionary<string, JsonElement>? Inputs = null,
     Dictionary<string, JsonElement>[]? Items = null, int? Version = null,

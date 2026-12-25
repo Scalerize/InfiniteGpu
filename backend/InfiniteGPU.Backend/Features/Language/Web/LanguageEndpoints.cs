@@ -34,9 +34,12 @@ public static class LanguageEndpoints
 
     public static void MapLanguageEndpoints(this IEndpointRouteBuilder builder)
     {
-        var personal = builder.MapPersonalRuns("/api/personal/tasks/language").WithTags("Language");
-        personal.MapPost("/", SubmitAsync);
-        personal.MapPost("/plan", PreviewAsync);
+        foreach (var (prefix, target) in DesktopRunRoutes.Targets)
+        {
+            var destination = builder.MapDesktopRuns($"/api/{prefix}/tasks/language", target).WithTags("Language");
+            destination.MapPost("/", SubmitAsync);
+            destination.MapPost("/plan", PreviewAsync);
+        }
 
         var group = builder.MapGroup("/api/tasks/language").WithTags("Language");
         group.MapPost("/", SubmitAsync).RequireAuthorization();

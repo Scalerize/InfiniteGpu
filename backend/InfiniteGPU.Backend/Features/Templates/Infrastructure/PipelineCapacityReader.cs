@@ -10,13 +10,13 @@ namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 internal sealed class PipelineCapacityReader(AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> limits)
     : IPipelineCapacityReader
 {
-    public async Task<PipelineDevice[]> ReadAsync(string owner, bool personal, decimal hourly, string checkpoint,
+    public async Task<PipelineDevice[]> ReadAsync(string owner, RunTarget target, decimal hourly, string checkpoint,
         CancellationToken ct)
     {
         var policy = limits.Value;
         var since = clock.GetUtcNow().UtcDateTime.AddMinutes(-policy.MaxProfileAgeMinutes);
         var result = new List<PipelineDevice>();
-        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Pipeline, owner, personal, hourly, checkpoint);
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Pipeline, owner, target, hourly, checkpoint);
         await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
         {
             long ram = (long)(item.Ram * PipelineSchedule.Safety);

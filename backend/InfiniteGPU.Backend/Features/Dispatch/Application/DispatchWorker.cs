@@ -50,7 +50,7 @@ internal sealed partial class DispatchWorker(
                 var grants = await assignments.ReserveConnectedAsync(stoppingToken);
                 if (grants.Count == 0) continue;
                 if (grants.Count == _limits.BatchSize || LiveWorkers.Count > _limits.CandidateWindow ||
-                    grants.Any(g => g.Subtask.Task.Personal)) wakeup.Signal();
+                    grants.Any(g => g.Subtask.AssignedProviderId == g.Subtask.Task.UserId)) wakeup.Signal();
                 await Task.WhenAll(grants.Select(grant => DispatchEvents.AssignedAsync(hub.Clients, grant)))
                     .WaitAsync(interval, stoppingToken);
             }

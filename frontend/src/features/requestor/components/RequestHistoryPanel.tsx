@@ -158,7 +158,7 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
         <time dateTime={task.createdAt} title={new Date(task.createdAt).toLocaleString()}>{getRelativeTime(task.createdAt)}</time>
       </div>
       <span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-400">
-        {task.personal ? "My PCs" : "Network"}
+        {task.personal ? "My PCs" : task.mixed ? "Mixed" : "Network"}
         {task.viaApi && <span className="text-indigo-700 dark:text-indigo-300">
           {" · API"}{task.templateVersion ? ` · v${task.templateVersion}` : ""}{task.synthetic ? " · Synthetic" : ""}
         </span>}

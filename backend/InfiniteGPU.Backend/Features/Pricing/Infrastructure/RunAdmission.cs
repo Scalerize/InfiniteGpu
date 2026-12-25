@@ -78,8 +78,8 @@ internal static class RunAdmission
         int bulkItemCount = 0)
     {
         var scope = context ?? new RunContext();
-        if (scope.Personal && (scope.KeyId != null || scope.TemplateId != null || task.FillBindingsViaApi))
-            throw new AdmissionException(403, "Use a signed-in desktop session for personal requests.");
+        if (scope.Target != RunTarget.Network && (scope.KeyId.HasValue != scope.TemplateId.HasValue || task.FillBindingsViaApi))
+            throw new AdmissionException(403, "Use a signed-in session or a published template for this destination.");
         if (scope.Quote is { } accepted)
         {
             if (accepted.Limit != price.Limit || accepted.OutputLimit != price.OutputLimit || accepted.Unit != price.Unit ||
@@ -88,6 +88,7 @@ internal static class RunAdmission
             price = accepted;
         }
         task.Personal = scope.Personal;
+        task.Mixed = scope.Mixed;
         price = scope.PriceForTarget(price);
         if (scope.Ceiling.HasValue && price.Maximum > scope.Ceiling)
             throw new AdmissionException(402, "The quote exceeds max_cost_usd.");

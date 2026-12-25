@@ -70,6 +70,11 @@ async function keys() {
 async function templates() {
   await tab("Templates");
   await click("New template");
+  await dialog.getByLabel("Step 2 of 5, Run on").waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Previous" }).count(), 0);
+  await dialog.getByRole("radio", { name: "Mixed", exact: true }).check();
+  await shot("template-mixed");
+  await click("Next");
   await dialog.getByLabel("Template name").fill("Catalogue captions");
   await dialog.getByText("Hugging Face", { exact: true }).click();
   await click("Image to text");
@@ -90,6 +95,7 @@ async function templates() {
   assert.equal(t.keyId, state.keys[1].id);
   const catalogueKey = t.keyId;
   const def = state.definitions.get(t.id)[0];
+  assert.equal(def.target, "Mixed");
   assert.equal(def.source, "pipeline");
   assert.equal(def.maxItems, 10);
   assert.equal(def.maxCostUsd, 0.015);
@@ -120,6 +126,8 @@ async function templates() {
   await shot("template-detail");
   await checkMobile("template-detail");
   await click("Edit as new version");
+  assert.ok(await dialog.getByRole("radio", { name: "Mixed", exact: true }).isChecked());
+  await click("Next");
   await click("Next");
   assert.equal(await dialog.getByLabel("Prompt (optional)").inputValue(), "Describe this item in ten words.");
   await dialog.getByLabel("Prompt (optional)").fill("Summarize this picture.");
@@ -149,6 +157,10 @@ async function templates() {
   await hidden();
 
   await click("New template");
+  await dialog.getByLabel("Step 2 of 5, Run on").waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Previous" }).count(), 0);
+  await dialog.getByRole("radio", { name: "My PCs" }).check();
+  await click("Next");
   await dialog.getByLabel("Template name").fill("Fraud score");
   await dialog.getByText("ONNX file", { exact: true }).click();
   await dialog.getByLabel("ONNX model").setInputFiles(file("graph.onnx"));
@@ -168,6 +180,7 @@ async function templates() {
   await hidden();
   assert.equal(state.templates[0].keyId, state.keys[0].id);
   const graph = state.definitions.get(state.templates[0].id)[0];
+  assert.equal(graph.target, "Personal");
   assert.equal(graph.source, "onnx");
   assert.equal(graph.partitioning.requestedStageCount, 2);
   assert.deepEqual(graph.inputs.map(f => f.name), ["x"]);

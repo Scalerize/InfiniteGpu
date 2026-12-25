@@ -49,7 +49,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                 {
                     Id = t.Id, Name = t.Name, Type = t.Type, ModelUrl = t.OnnxModelBlobUri ?? "",
                     Status = t.Status, FillBindingsViaApi = t.FillBindingsViaApi, CreatedAt = t.CreatedAt,
-                    Personal = t.Personal, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
+                    Personal = t.Personal, Mixed = t.Mixed, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
                     ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     CompletionPercent = t.CompletionPercent,
                     SubtasksCount = t.Subtasks.Count,
@@ -74,7 +74,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     OptimizerModelUrl = t.OptimizerModelBlobUri, CheckpointUrl = t.CheckpointBlobUri,
                     EvalModelUrl = t.EvalModelBlobUri, FillBindingsViaApi = t.FillBindingsViaApi,
                     Status = t.Status, CreatedAt = t.CreatedAt, CompletionPercent = t.CompletionPercent,
-                    Personal = t.Personal, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
+                    Personal = t.Personal, Mixed = t.Mixed, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
                     ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     SubtasksCount = t.Subtasks.Count, DurationSeconds = t.Subtasks.Sum(s => s.DurationSeconds) ?? 0,
                     EstimatedCost = t.PricingJson == null
@@ -137,7 +137,8 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     && (!s.Cooperative || s.ShardCount > 0)
                     && !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null))
                 .Select(s => new { Pending = 1, Completed = 0, LastHour = 0, Paid = 0m })
-                .Concat(d.Subtasks.Where(s => s.Status == SubtaskStatus.Completed && !s.Task.Personal && s.CompletedAt >= day && s.CompletedAt <= now)
+                .Concat(d.Subtasks.Where(s => s.Status == SubtaskStatus.Completed && !s.Task.Personal &&
+                        (!s.Task.Mixed || s.AssignedProviderId != s.Task.UserId) && s.CompletedAt >= day && s.CompletedAt <= now)
                     .Select(s => new { Pending = 0, Completed = 1, LastHour = s.CompletedAt >= hour ? 1 : 0, Paid = 0m }))
                 .Concat(d.Earnings.Where(e => e.Status == EarningStatus.Paid && e.PaidAtUtc >= day && e.PaidAtUtc <= now)
                     .Select(e => new { Pending = 0, Completed = 0, LastHour = 0, Paid = e.Amount }))

@@ -57,7 +57,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
 
     internal async Task<TemplateDefinition> ValidateAsync(string owner, TemplateDefinition definition, CancellationToken ct)
     {
-        if (definition == null || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
+        if (definition == null || !Enum.IsDefined(definition.Target) || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
             definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
             definition.MaxNewTokens < 1 || definition.WorkerCount < 0 ||
             definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))

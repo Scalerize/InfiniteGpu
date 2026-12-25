@@ -15,7 +15,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
         decimal Maximum, decimal? Charged, int Items);
     private sealed record Node(Guid Id, Guid? Device, Guid? Next, SubtaskStatus Status, int Progress, string? Event,
         int Shard, int Shards, int Attempt, int? Stage, int? Level, string? Parents, string Spec, double? Duration, decimal Debit);
-    private sealed record Amount(Guid SubtaskId, string? Receipt, string? Metrics, decimal Debit, decimal Credit);
+    private sealed record Amount(Guid SubtaskId, string? Receipt, string? Metrics, decimal Debit, decimal Credit, bool OwnDevice);
     private sealed record Position(string Phase, int Level, int? First, int? Last, int? Round);
 
     private static readonly Func<AppDbContext, string, Guid, Guid?, CancellationToken, Task<Header?>> Summary =
@@ -53,7 +53,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
                 .OrderBy(s => s.CreatedAt).ThenBy(s => s.ShardIndex).ThenBy(s => s.Id)
                 .Select(s => new Amount(s.Id, s.ReceiptJson, s.MeterJson,
                     s.Withdrawals.Where(w => w.Status == Data.Entities.WithdrawalStatus.Settled).Sum(w => w.Amount),
-                    s.CostUsd ?? 0)));
+                    s.CostUsd ?? 0, s.AssignedProviderId == user)));
 
     internal async Task<TaskReceiptDto?> ReceiptAsync(string owner, Guid id, CancellationToken ct)
     {
@@ -70,7 +70,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
             var measured = r.Metrics == null ? null : JsonSerializer.Deserialize<Meter>(r.Metrics);
             return new ReceiptLineDto(r.SubtaskId, measured?.Engine, measured?.Phase, measured?.Input, measured?.Output,
                 measured?.RamBytes, measured?.VideoBytes, measured?.ActiveSeconds, details?.NormalizedSeconds,
-                details?.Speed, details?.Factor, details?.Weight, FrozenPrice.Usd(r.Debit), FrozenPrice.Usd(r.Credit));
+                details?.Speed, details?.Factor, details?.Weight, FrozenPrice.Usd(r.Debit), FrozenPrice.Usd(r.Credit), r.OwnDevice);
         }).ToArray();
         return new TaskReceiptDto(id, task.Status, task.TemplateId, task.Version, task.Synthetic, price?.Unit,
             price?.Profile, price?.Rates.Version, Math.Max(1, task.Items), FrozenPrice.Usd(task.Maximum),

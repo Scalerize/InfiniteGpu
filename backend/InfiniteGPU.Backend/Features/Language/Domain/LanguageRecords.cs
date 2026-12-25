@@ -35,5 +35,5 @@ internal sealed record ReservedMember(string Owner, WorkerLease Lease, WorkerAss
 internal sealed record PreparedJob(LanguagePlanDto Plan, ClusterJob Job, Guid?[] Preferred, DeferredPlacement? Deferred = null);
 internal sealed record SavedTask(string User, Guid Id, string? Name, TaskType Type, string? Model,
     InfiniteGPU.Contracts.Models.TaskStatus Status, DateTime CreatedAt, int Count, string Spec, string Parameters,
-    string? SubmissionSha256, bool Personal);
+    string? SubmissionSha256, bool Personal, bool Mixed);
 internal sealed record AdapterRow(int Index, int Count, Guid SubtaskId, string Spec, string? Results, Guid? LeaseId);

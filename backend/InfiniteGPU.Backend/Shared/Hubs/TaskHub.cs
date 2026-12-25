@@ -253,7 +253,7 @@ public sealed class TaskHub(
 
     public static TaskDto BuildTaskDto(Data.Entities.Task task, int? subtaskCount = null) => new()
     {
-        Id = task.Id, Name = task.Name, Type = task.Type, Status = task.Status, Personal = task.Personal,
+        Id = task.Id, Name = task.Name, Type = task.Type, Status = task.Status, Personal = task.Personal, Mixed = task.Mixed,
         EstimatedCost = task.EstimatedCost, FillBindingsViaApi = task.FillBindingsViaApi,
         CreatedAt = task.CreatedAt, SubtasksCount = subtaskCount ?? task.Subtasks.Count
     };

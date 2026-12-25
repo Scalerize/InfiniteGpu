@@ -34,9 +34,12 @@ public static class TaskEndpoints
 
     public static void MapTaskEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var personal = endpoints.MapPersonalRuns("/api/personal/tasks").WithTags("Tasks");
-        personal.MapPost("/create", CreateTaskAsync);
-        personal.MapPost("/upload-url", GenerateTaskUploadUrlAsync);
+        foreach (var (prefix, target) in DesktopRunRoutes.Targets)
+        {
+            var destination = endpoints.MapDesktopRuns($"/api/{prefix}/tasks", target).WithTags("Tasks");
+            destination.MapPost("/create", CreateTaskAsync);
+            destination.MapPost("/upload-url", GenerateTaskUploadUrlAsync);
+        }
 
         var group = endpoints.MapGroup("/api/tasks")
             .WithTags("Tasks")

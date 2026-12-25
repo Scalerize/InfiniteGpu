@@ -83,6 +83,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         if (run.Version.HasValue && run.Version != template.Version)
             throw new AdmissionException(409, "Requested template version is not active.");
         var definition = template.Definition;
+        scope.Target = definition.Target;
         if (definition.Source == "pipeline")
         {
             var policy = pipelines.Value;
@@ -119,9 +120,14 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
             Run = ReplayBody(request.Run),
             Definition = request.Definition with { MaxCostUsd = NormalizeMaximum(request.Definition.MaxCostUsd) }
         };
-        scope.RequestHash = scope.Personal
-            ? RequestIdentity.Hash(new { request = normalized, scope.Personal })
-            : RequestIdentity.Hash(normalized);
+        if (request.Definition.Target != RunTarget.Network)
+            throw new AdmissionException(422, "Only saved templates can specify a destination in the definition.");
+        scope.RequestHash = scope.Target switch
+        {
+            RunTarget.Mixed => RequestIdentity.Hash(new { request = normalized, scope.Mixed }),
+            RunTarget.Personal => RequestIdentity.Hash(new { request = normalized, scope.Personal }),
+            _ => RequestIdentity.Hash(normalized)
+        };
         scope.ReplayKey = RequestIdentity.Key(owner, scope.KeyId, "direct", Guid.Empty, replayKey ?? request.TaskId?.ToString("N"));
         if (!quote && await templates.ReplayAsync(owner, ct) is { } ticket) return new RunDecision(new StartedRun(ticket.TaskId, ticket, true));
         var source = request.Definition;

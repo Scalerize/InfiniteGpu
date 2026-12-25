@@ -3,6 +3,7 @@ namespace InfiniteGPU.Contracts.Models;
 public class TaskDto
 {
     public bool Personal { get; set; }
+    public bool Mixed { get; set; }
 
     public Guid Id { get; set; }
 

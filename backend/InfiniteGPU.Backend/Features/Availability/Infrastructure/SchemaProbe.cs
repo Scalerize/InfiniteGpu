@@ -5,7 +5,7 @@ namespace InfiniteGPU.Backend.Features.Availability.Infrastructure;
 
 internal static class SchemaProbe
 {
-    private sealed record Schema(bool PersonalOnly, bool Personal, long Capacity, string? Runtime, string? Digest, DateTime? Release,
+    private sealed record Schema(bool PersonalOnly, bool Personal, bool Mixed, long Capacity, string? Runtime, string? Digest, DateTime? Release,
         DateTime? Reservation, Guid? Retry, Guid? Pending, Guid? Direct, string? Offer,
         int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix);
 
@@ -16,6 +16,7 @@ internal static class SchemaProbe
             db.Devices.AsNoTracking().OrderBy(d => d.Id).Select(device => new Schema(
                 device.PersonalOnly,
                 db.Tasks.OrderBy(t => t.Id).Select(t => t.Personal).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.Mixed).FirstOrDefault(),
                 device.LanguageMemoryBytes,
                 device.PipelineRuntime,
                 db.Tasks.Where(t => t.PricingJson != null).OrderBy(t => t.Id).Select(t => t.SubmissionSha256).FirstOrDefault(),

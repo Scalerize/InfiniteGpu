@@ -117,10 +117,13 @@ public static partial class ProgrammaticAccess
         app.MapPost("/tasks/training/quote", TrainingQuote);
         app.MapPost("/model-runs/quote", DirectQuoteAsync);
         app.MapPost("/model-runs", DesktopRunAsync).WithMetadata(new Mutation("RunDesktop"));
-        var personal = app.MapPersonalRuns("/personal");
-        personal.MapPost("/tasks/training/quote", TrainingQuote);
-        personal.MapPost("/model-runs/quote", DirectQuoteAsync);
-        personal.MapPost("/model-runs", DesktopRunAsync).WithMetadata(new Mutation("RunPersonal"));
+        foreach (var (prefix, target) in DesktopRunRoutes.Targets)
+        {
+            var destination = app.MapDesktopRuns($"/{prefix}", target);
+            destination.MapPost("/tasks/training/quote", TrainingQuote);
+            destination.MapPost("/model-runs/quote", DirectQuoteAsync);
+            destination.MapPost("/model-runs", DesktopRunAsync).WithMetadata(new Mutation(target == RunTarget.Personal ? "RunPersonal" : "RunMixed"));
+        }
         endpoints.MapGet("/api/pricing", Pricing).AllowAnonymous()
             .RequireCors("public-network-stats").RequireRateLimiting("public-network-stats");
 

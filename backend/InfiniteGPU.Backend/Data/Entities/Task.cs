@@ -58,6 +58,7 @@ public class Task
 
     // Chosen at admission and inherited by every stage, including retries.
     public bool Personal { get; set; }
+    public bool Mixed { get; set; }
 
     public long RequiredRamBytes { get; set; }
 

@@ -70,8 +70,8 @@ public class CreateTaskCommandHandler
             ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest is not null)
             return await ReplayAsync(request, digest, account.ExistingDigest, cancellationToken);
-        if (_scope?.Personal == true && request.FillBindingsViaApi)
-            throw new ArgumentException("Personal requests cannot create API templates.");
+        if (request.FillBindingsViaApi && _scope?.Target is RunTarget.Personal or RunTarget.Mixed)
+            throw new ArgumentException("Use request templates to save this destination.");
         if (_scope?.Personal != true && account.Balance <= 0) throw new InsufficientFundsException();
 
         var now = DateTime.UtcNow;
@@ -206,7 +206,7 @@ public class CreateTaskCommandHandler
         if (!string.Equals(digest, stored, StringComparison.Ordinal))
             throw new SubmissionConflictException();
         var existing = await TaskReadStore.Detail(_context, request.UserId, request.TaskId, ct);
-        if (existing == null || existing.Personal != (_scope?.Personal == true))
+        if (existing == null || existing.Personal != (_scope?.Personal == true) || existing.Mixed != (_scope?.Mixed == true))
             throw new SubmissionConflictException();
         return existing;
     }
@@ -299,7 +299,7 @@ public class CreateTaskCommandHandler
             EvalModelUrl = task.EvalModelBlobUri,
             Status = task.Status,
             EstimatedCost = task.EstimatedCost,
-            Personal = task.Personal,
+            Personal = task.Personal, Mixed = task.Mixed,
             FillBindingsViaApi = task.FillBindingsViaApi,
             Inference = task.InferenceBindings?.Any() == true || task.OutputBindings?.Any() == true
                 ? new TaskDto.InferenceParametersDto

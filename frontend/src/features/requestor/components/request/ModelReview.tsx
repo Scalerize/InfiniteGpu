@@ -36,8 +36,8 @@ export function ModelReview({ draft, prepared, quote, editing, onChange }: {
         <Field label="Max items per call" min={1} max={maxItems} disabled={maxItems === 1}
           value={inference.maxItems} onChange={maxItems => change({ maxItems })}
           hint={maxItems === 1 ? "One input batch per call." : `Up to ${maxItems} items in one task.`} />
-        <Field label="Max cost per call (USD)" min={1e-12} max={100000} step="any" placeholder="Use the quoted maximum"
-          value={inference.ceiling} onChange={ceiling => change({ ceiling })} />
+        {draft.target !== "personal" && <Field label="Max cost per call (USD)" min={1e-12} max={100000} step="any" placeholder="Use the quoted maximum"
+          value={inference.ceiling} onChange={ceiling => change({ ceiling })} />}
       </div>
       {!editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
       <p className={hintStyle}>{editing ? "The published version and its key stay active until you publish this revision." :

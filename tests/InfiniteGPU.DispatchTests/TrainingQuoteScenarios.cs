@@ -17,7 +17,7 @@ internal sealed partial class DispatchScenarios
     private const string CreateTrainingRoute = "/api/tasks/create";
     private sealed record TrainingPost(Guid TaskId, Guid InitialSubtaskId, string ModelUrl, string OptimizerModelUrl,
         string CheckpointUrl, CreateTaskCommand.TrainingParameters Training, TaskType Type = TaskType.Train);
-    private sealed record TrainingCreated(Guid Id, int SubtasksCount, decimal EstimatedCost, bool Personal);
+    private sealed record TrainingCreated(Guid Id, int SubtasksCount, decimal EstimatedCost, bool Personal, bool Mixed);
 
     // Artifact ownership, upload and size checks have a separate Azurite suite. Here equal RAM
     // budgets let us compare a single PC with a distributed execution of the same dataset.
@@ -64,6 +64,12 @@ internal sealed partial class DispatchScenarios
                 await StatusAsync(owner, TrainingQuoteRoute, invalid, HttpStatusCode.UnprocessableEntity);
 
             var approved = await QuoteAsync(owner, request);
+            const string mixedCreate = "/api/mixed/tasks/create";
+            using var mixedResponse = await HostRequestAsync(http, "/api/mixed/tasks/training/quote", owner, request);
+            var mixedQuote = Present(await mixedResponse.Content.ReadFromJsonAsync<QuoteDto>(_ct));
+            Require(Price(mixedQuote) == Price(approved));
+            await StatusAsync(owner, mixedCreate, Accepted(single, approved), HttpStatusCode.Conflict);
+            await StatusAsync(owner, CreateTrainingRoute, Accepted(single, mixedQuote), HttpStatusCode.Conflict);
             var foreign = await QuoteAsync(other, request);
             var differentSource = await QuoteAsync(owner, request with { Source = "language" });
             var differentTask = await QuoteAsync(owner, request with { TaskId = Guid.NewGuid() });
@@ -92,8 +98,12 @@ internal sealed partial class DispatchScenarios
             Require(second.EstimatedCost == Reference(4) && second.SubtasksCount == 1);
             var historical = await CreateAsync(legacy);
             Require(historical.EstimatedCost == Reference(2) && historical.EstimatedCost < second.EstimatedCost);
-            distributed = Accepted(distributed, await QuoteAsync(owner, request with { TaskId = distributed.TaskId }));
-            var split = await CreateAsync(distributed);
+            using var splitResponse = await HostRequestAsync(http, "/api/mixed/tasks/training/quote", owner,
+                request with { TaskId = distributed.TaskId });
+            distributed = Accepted(distributed, Present(await splitResponse.Content.ReadFromJsonAsync<QuoteDto>(_ct)));
+            var split = await CreateAsync(distributed, mixedCreate);
+            Require(split.Mixed && !split.Personal);
+            await StatusAsync(owner, CreateTrainingRoute, distributed, HttpStatusCode.Conflict);
             Require(split.SubtasksCount == 2 && split.EstimatedCost == first.EstimatedCost);
             Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 3 + second.EstimatedCost);
             var personalRequest = request with { TaskId = personal.TaskId };

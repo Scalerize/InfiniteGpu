@@ -43,7 +43,7 @@ export function accessResponse(state, url, req, defaultModel, revision) {
     return { json: { source: native ? "language" : "pipeline", model: body.model, revision, inputs, outputs, distributed: native || voice,
       pipeline: image ? "image-text-to-text" : voice ? "text-to-audio" : "text-generation", modelBytes: 125829120 } };
   }
-  if (path === "/api/model-runs/quote" || path === "/api/personal/model-runs/quote") {
+  if (path === "/api/model-runs/quote" || path === "/api/mixed/model-runs/quote" || path === "/api/personal/model-runs/quote") {
     const personal = path === "/api/personal/model-runs/quote";
     assert.equal(method, "POST");
     assert.ok(body.taskId);

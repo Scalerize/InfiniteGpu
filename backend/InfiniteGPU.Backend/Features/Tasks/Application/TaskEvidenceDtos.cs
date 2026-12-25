@@ -10,7 +10,7 @@ internal sealed record TaskReceiptDto(Guid TaskId, State Status, Guid? TemplateI
 
 internal sealed record ReceiptLineDto(Guid SubtaskId, string? Engine, string? Phase, int? InputUnits,
     int? OutputUnits, long? RamBytes, long? VideoBytes, decimal? ActiveSeconds, decimal? NormalizedSeconds,
-    decimal? Speed, decimal? MemoryFactor, decimal? Weight, string ChargedUsd, string ProviderUsd);
+    decimal? Speed, decimal? MemoryFactor, decimal? Weight, string ChargedUsd, string ProviderUsd, bool OwnDevice);
 
 [JsonConverter(typeof(JsonStringEnumConverter<ExecutionIncident>))]
 internal enum ExecutionIncident { Error, Interrupted, Cancelled, Stopped }

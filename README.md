@@ -46,6 +46,7 @@ The previous ONNX `/api/inference` routes have been retired. Existing definition
 
 | Workload | How the work is divided | Execution and recovery |
 | --- | --- | --- |
+| Mixed execution | Select **Mixed** to use your PCs alongside the InfiniteGPU network. | The full network maximum is reserved. Only the share delivered by other accounts is billed. If your PCs are unavailable, the network can run the entire request. |
 | Inference on your own PCs | Select **My PCs** to split a supported model across Windows PCs signed in to the same account. | There’s no compute charge. Public sharing can stay off, and requests wait for your PCs instead of switching to the paid network. |
 | Hugging Face pipelines | Split compatible encoders, image and video blocks, speech networks and decoders into consecutive stages. Distribute independent inputs, branches or windows when the operation permits it. | The host inspects a pinned revision, checks task-specific weights and stages only the ranges needed for each assignment. A PC can run several stages in sequence. |
 | Native language inference | Distribute contiguous decoder layers and split the prompt into chunks. The planner considers memory, scratch space, cached weights, measured links and available workers. | Stages retain attention caches or the recurrent state for the next chunk. Compatible decoders can stream frozen weights in phases, down to rows of supported matrices. Suitable matrix operations can run on a DirectX GPU. |
@@ -84,6 +85,8 @@ Check `http://localhost:5116/health/live` for HTTP 200 and `/health/ready` for H
 Open [InfiniteGPU.sln](InfiniteGPU.sln) for all .NET projects, the frontend sources and the landing page. Use the x64 configuration for development on Windows. The [server filter](InfiniteGPU.Server.slnf) loads the API, shared libraries and server checks without the Windows toolchain.
 
 Start the [React frontend](frontend/README.md) in a second terminal and launch the x64 Debug target in the main solution or [InfiniteGPU.Desktop.slnx](desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.slnx). The WebView2 shell supplies the bridge for sign-in, device monitoring, file pickers and sharing. Model execution uses the worker binaries packaged alongside the shell.
+
+Run `pwsh -File .\local.ps1` from the repository root on Windows x64 with PowerShell 7.4+, .NET 11, Node.js, SQL Server LocalDB and the desktop build prerequisites. The script starts Azurite, the API on port 5116 and Vite on port 5173, then opens **InfiniteGPU · Local**. It reuses the local preview profile, applies migrations to its LocalDB database and keeps local keys protected by Windows. Use `.\local.ps1 -Stop` to stop the three services. Close the local desktop app before using `.\local.ps1 -RebuildDesktop` after desktop or worker changes.
 
 For a local Release preview, add `-p:InfiniteGpuLocalPreview=true` when publishing the desktop app. This selects the localhost endpoints and a separate instance key, WebView2 profile and model cache under `%LOCALAPPDATA%\InfiniteGPU.Desktop.LocalPreview`. Keep the flag off for distributed packages.
 

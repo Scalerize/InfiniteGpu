@@ -28,6 +28,7 @@ export interface Topology {
 }
 
 export interface ReceiptLine {
+  ownDevice?: boolean;
   subtaskId: string;
   chargedUsd: string;
   providerUsd: string;

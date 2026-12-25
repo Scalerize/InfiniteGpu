@@ -41,6 +41,7 @@ internal sealed class ExecutionRoom
     private readonly CompletionFeed? _completions;
     private string _prefix = "";
     private Task? _aborted;
+    private int _failedIndex = -1;
     private int _awaitingControl;
     private long _remaining;
     private long _beginTimestamp;
@@ -116,7 +117,13 @@ internal sealed class ExecutionRoom
             _completions?.Started(JobId, Members[0].Owner, Members[0].Lease.LeaseId);
             var untilConnected = ExpiresUtc - _clock.GetUtcNow().UtcDateTime;
             if (untilConnected <= TimeSpan.Zero) throw new TimeoutException();
-            await _connected.Task.WaitAsync(untilConnected, _clock, Lifetime);
+            try { await _connected.Task.WaitAsync(untilConnected, _clock, Lifetime); }
+            catch (TimeoutException)
+            {
+                var missing = Enumerable.Range(0, Members.Length).Where(i => Volatile.Read(ref _taken[i]) == 0).ToArray();
+                if (missing.Length == 1) RecordDisconnect(missing[0]);
+                throw;
+            }
             _stop.CancelAfter(TimeSpan.FromSeconds(_limits.StartupSeconds));
             var readyTasks = _ready.Select(r => r.Task).ToArray();
             var ready = await Task.WhenAll(readyTasks).WaitAsync(Lifetime);
@@ -178,10 +185,13 @@ internal sealed class ExecutionRoom
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                     await using var scope = _services.CreateAsyncScope();
                     var dispatcher = scope.ServiceProvider.GetRequiredService<TaskAssignmentService>();
-                    if (await dispatcher.FailSubtaskAsync(Members[0].Lease, timeout.Token) == null &&
-                        await scope.ServiceProvider.GetRequiredService<LanguageStore>()
-                            .LiveFollowerAsync(Members, timeout.Token) is { } follower)
-                        await dispatcher.FailSubtaskAsync(follower, timeout.Token);
+                    var failed = Volatile.Read(ref _failedIndex);
+                    if (failed < 0)
+                        failed = await scope.ServiceProvider.GetRequiredService<LanguageStore>()
+                            .MissingMemberAsync(Members, timeout.Token);
+                    // An unidentified room fault is recorded separately from a worker incident.
+                    var reservation = failed >= 0 ? Members[failed].Lease : Members[0].Lease;
+                    await dispatcher.FailRoomAsync(reservation, sessionFault: failed < 0, timeout.Token);
                 }
                 catch (Exception recovery)
                 {
@@ -233,6 +243,12 @@ internal sealed class ExecutionRoom
         }
     }
 
+    private void RecordDisconnect(int index)
+    {
+        if (!Lifetime.IsCancellationRequested && !_committed)
+            Interlocked.CompareExchange(ref _failedIndex, index, -1);
+    }
+
     internal async Task AttachAsync(int index, int? target, IMessageChannel channel, CancellationToken requestAborted)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, Lifetime);
@@ -243,7 +259,8 @@ internal sealed class ExecutionRoom
             {
                 // Disposing one half of a completed duplex relay aborts its HTTP request. The room
                 // outlives that transport until every control connection acknowledges completion.
-                await _links[worker].AttachAsync(index == 0, channel, JobId, worker, _limits.IdleSeconds,
+                await _links[worker].AttachAsync(index == 0,
+                    new ParticipantChannel(channel, () => RecordDisconnect(index)), JobId, worker, _limits.IdleSeconds,
                     _maximumCalls, FrameAllowance, Charge, _relayReady.Task, Lifetime);
                 return;
             }
@@ -256,6 +273,7 @@ internal sealed class ExecutionRoom
         {
             if (!Lifetime.IsCancellationRequested && !_committed)
             {
+                if (!target.HasValue) RecordDisconnect(index);
                 _log.LogWarning("Model worker {Index} disconnected from {TaskId} on {Path} ({Reason}, {Site})",
                     index, JobId, target.HasValue ? "link" : "control", ex.GetType().Name, ex.TargetSite?.Name);
                 await AbortAsync();

@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Transport;
 using InfiniteGPU.DispatchTests;
 
@@ -28,11 +29,60 @@ internal sealed partial class BrokerScenarios
 
     private async Task FailuresAsync()
     {
+        await FollowerDisconnectAsync();
+        await RelayDisconnectAsync();
         await ColdStartAsync();
         await CapacityAsync();
         await RevocationAsync();
         await ProtocolAsync();
         await RelayPreflightAsync();
+    }
+
+    private async Task RelayDisconnectAsync()
+    {
+        await using var app = await HostAsync(Limits());
+        var group = await SeedAsync(2);
+        await using var session = await TicketsAsync(app, group);
+        await StartAsync(session, group);
+        await using var leader = Present(await session.TryConnectAsync(0, 1, _ct));
+        await using var peer = Present(await session.TryConnectAsync(1, 1, _ct));
+        await HelloAsync(leader, peer, group.Job.TaskId, 1, false);
+        var request = new DecoderRequest(DecoderOp.Decode, group.Job.TaskId,
+            Activations: new float[group.Job.Model.Config.HiddenSize]);
+        await leader.SendAsync(MessageKind.Execute, DecoderCodec.Encode(request), _ct);
+        (await peer.ReceiveAsync(4096, _ct)).Ensure(MessageKind.Execute);
+        await peer.DisposeAsync();
+        await RequeuedAsync(group);
+        await using var db = database.Open();
+        var failed = await db.Subtasks.IgnoreQueryFilters().Where(s => s.TaskId == group.Job.TaskId &&
+            s.Status == SubtaskStatus.Failed).Select(s => s.Id).SingleAsync(_ct);
+        Require(failed == group.Leases[1].SubtaskId);
+        await app.StopAsync(_ct);
+        Console.WriteLine("PASS lost relay response attributed to the follower even in the leader's pump.");
+    }
+
+    private async Task FollowerDisconnectAsync()
+    {
+        await using var app = await HostAsync(Limits());
+        var group = await SeedAsync(3);
+        await using var session = await TicketsAsync(app, group);
+        await ConnectAsync(session, group);
+        await using var db = database.Open();
+        var lost = group.Leases[2];
+        Require(await db.Devices.Where(d => d.Id == lost.DeviceId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.IsConnected, false), _ct) == 1);
+        await session.Controls[2].DisposeAsync();
+        await RequeuedAsync(group);
+        var rows = await db.Subtasks.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.TaskId == group.Job.TaskId)
+            .Select(s => new { s.Id, s.Status, s.ReplacedById, s.PriorAttempts, s.PreferredDeviceId }).ToArrayAsync(_ct);
+        Require(rows.Length == 4 && rows.Single(s => s.Status == SubtaskStatus.Failed).Id == lost.SubtaskId);
+        Require(rows.Single(s => s.PriorAttempts == 1).Id == rows.Single(s => s.Id == lost.SubtaskId).ReplacedById);
+        foreach (var peer in group.Leases.Take(2))
+            Require(rows.Any(s => s.Id == peer.SubtaskId && s.Status == SubtaskStatus.Pending &&
+                s.PriorAttempts == 0 && s.PreferredDeviceId == peer.DeviceId));
+        await app.StopAsync(_ct);
+        Console.WriteLine("PASS offline follower alone replaced, leader and other peer retain their identities.");
     }
 
     private async Task RelayPreflightAsync()

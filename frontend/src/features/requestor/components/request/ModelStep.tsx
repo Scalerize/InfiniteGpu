@@ -53,7 +53,7 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
         <div className="space-y-1.5">
           <label htmlFor={modeId} className={labelStyle}>Execution mode</label>
           <SelectDropdown<Mode>
-            disabled={editing}
+            disabled={editing || template}
             id={modeId}
             value={mode}
             onValueChange={setMode}
@@ -61,19 +61,6 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
           />
         </div>
       </div>
-
-      {draft.target === "network" && !language.adapter && !training && !editing && <fieldset className="space-y-2">
-        <legend className={labelStyle}>How will you run this model?</legend>
-        <div className={splitGrid}>
-          {[{ api: false, label: "Run now", help: "Provide inputs for one task." },
-            { api: true, label: "API template", help: "Create a task with each API call." }].map(({ api, label, help }) =>
-            <label key={label} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 has-checked:border-indigo-400 has-checked:bg-indigo-50/60 dark:border-slate-700 dark:has-checked:border-indigo-500 dark:has-checked:bg-indigo-950">
-              <input type="radio" name="delivery" checked={template === api} className="mt-1 accent-indigo-600"
-                onChange={() => onChange({ ...draft, onnx: { ...onnx, fillBindingsViaApi: api } })} />
-              <span><span className={labelStyle}>{label}</span><span className={hintStyle}>{help}</span></span>
-            </label>)}
-        </div>
-      </fieldset>}
 
       {!language.adapter && (
         <fieldset className={tabListStyle}>
@@ -165,4 +152,19 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
       )}
     </section>
   );
+}
+
+export function DeliveryStep({ template, onChange }: { template: boolean; onChange: (api: boolean) => void }) {
+  return <fieldset className="space-y-2">
+    <legend className={labelStyle}>How will you run this model?</legend>
+    <div className={splitGrid}>
+      {[{ api: false, label: "Run now", help: "Run inference or training once." },
+        { api: true, label: "Request template", help: "Save a model for repeated inference via API." }].map(({ api, label, help }) =>
+        <label key={label} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 has-focus-visible:outline-2 has-focus-visible:outline-indigo-500 has-checked:border-indigo-400 has-checked:bg-indigo-50/60 dark:border-slate-700 dark:has-checked:border-indigo-500 dark:has-checked:bg-indigo-950">
+          <input type="radio" name="delivery" checked={template === api} className="mt-1 accent-indigo-600"
+            onChange={() => onChange(api)} />
+          <span><span className={labelStyle}>{label}</span><span className={`block ${hintStyle}`}>{help}</span></span>
+        </label>)}
+    </div>
+  </fieldset>;
 }

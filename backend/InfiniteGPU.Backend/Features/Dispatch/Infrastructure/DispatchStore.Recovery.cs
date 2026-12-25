@@ -10,14 +10,24 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 public sealed partial class DispatchStore
 {
     internal async Task<Failure?> FailAsync(WorkerLease lease, string reason, CancellationToken ct,
-        Func<Guid, bool>? stopAfterOutput = null, bool settlementRefused = false)
+        Func<Guid, bool>? stopAfterOutput = null, bool settlementRefused = false, bool sessionFault = false,
+        bool room = false)
     {
-        var work = await GetLeaseAsync(lease, ct);
-        if (work is null || !work.Active(Now)) return null;
+        var work = room
+            ? await DispatchQueries.RoomLease(db, lease.LeaseId, lease.SubtaskId, lease.DeviceId, lease.ProviderId, ct)
+            : await GetLeaseAsync(lease, ct);
+        if (work is null || work.Status is not (SubtaskStatus.Assigned or SubtaskStatus.Executing) ||
+            (!room && !work.Active(Now))) return null;
 
         var now = Now;
         await LockParentsAsync([work.TaskId], now, ct);
-        await ReleaseAsync(lease, Now, ct);
+        if (room)
+        {
+            Expect(await db.ExecutionLeases.Where(l => l.Id == lease.LeaseId && l.SubtaskId == lease.SubtaskId &&
+                    l.ReleasedAtUtc == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct));
+        }
+        else await ReleaseAsync(lease, Now, ct);
         var retry = !settlementRefused && work.Attempts < _limits.MaxAttempts;
         var terminalReason = settlementRefused ? reason : "A required worker exhausted its retry budget";
         Dictionary<Guid, Guid> replacements;
@@ -26,7 +36,7 @@ public sealed partial class DispatchStore
             var group = await DispatchQueries.CollectAsync(
                 DispatchQueries.GroupJobs(db, [work.TaskId], now, work.ShardCount + 1), ct);
             Expect(group.Count, work.ShardCount);
-            retry &= group.All(x => x.Attempts < _limits.MaxAttempts);
+            retry &= group.Where(x => sessionFault || x.Expired).All(x => x.Attempts < _limits.MaxAttempts);
             await RevokeGroupLeasesAsync([work.TaskId], now, ct);
             if (stopAfterOutput?.Invoke(work.TaskId) == true)
             {
@@ -35,7 +45,8 @@ public sealed partial class DispatchStore
             }
             var ids = group.Select(x => x.SubtaskId).ToArray();
             replacements = await FailRowsAsync(ids, retry, reason, now, null, ct,
-                settlementRefused ? [] : ids.Where(id => id != lease.SubtaskId).ToHashSet(), settlementRefused);
+                settlementRefused || sessionFault ? [] : group.Where(x => !x.Expired && x.SubtaskId != lease.SubtaskId)
+                    .Select(x => x.SubtaskId).ToHashSet(), settlementRefused, sessionFault);
         }
         else
             replacements = await FailRowsAsync([lease.SubtaskId], retry, reason, now, work.Version, ct, [], settlementRefused);
@@ -105,7 +116,7 @@ public sealed partial class DispatchStore
                 Expect(group.Count(), seed.CooperativeSize);
                 // A competing sweep might already have reassigned this exact task to a fresh cohort.
                 if (!group.Any(m => m.SubtaskId == seed.SubtaskId && m.Expired)) return null;
-                var attempts = group.Max(m => m.Attempts);
+                var attempts = group.Where(m => m.Expired).Max(m => m.Attempts);
                 foreach (var member in group)
                     if (!member.Expired) interrupted.Add(member.SubtaskId);
                 singles.AddRange(group.Select(m => seed with { SubtaskId = m.SubtaskId, Attempts = attempts }));
@@ -130,7 +141,9 @@ public sealed partial class DispatchStore
 
         foreach (var (oldId, newId) in replacements)
             if (retry.Remove(oldId)) retry.Add(newId);
-        var current = ids.Select(id => replacements.GetValueOrDefault(id, id)).ToArray();
+        // Do not notify consumers that the healthy ranks failed.
+        var current = ids.Where(id => !interrupted.Contains(id))
+            .Select(id => replacements.GetValueOrDefault(id, id)).ToArray();
         var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, current), ct);
         return rows.Select(row => new Failure(row.Attach(), row.Siblings,
             retry.Contains(row.Work.Id), row.Parent.Status == TaskState.Failed, reason)).ToArray();
@@ -155,16 +168,41 @@ public sealed partial class DispatchStore
                 })));
 
     private async Task<Dictionary<Guid, Guid>> FailRowsAsync(Guid[] ids, bool retry, string reason,
-        DateTime now, byte[]? version, CancellationToken ct, HashSet<Guid> interrupted, bool settlementRefused = false)
+        DateTime now, byte[]? version, CancellationToken ct, HashSet<Guid> interrupted, bool settlementRefused = false, bool sessionFault = false)
     {
         if (ids.Length == 0) return [];
-        // A cooperative retry stops every rank. Only the workers that signalled a failure
-        // or lost their own heartbeat are the source of the incident.
+        // A new transport session needs a fresh grant, but surviving ranks keep their identity
+        // and retry budget. Never turn a healthy peer into a failed attempt.
         const string peerReason = "Interrupted because another worker stopped";
-        var peers = interrupted.ToArray();
+        if (retry && interrupted.Count != 0)
+        {
+            var paused = ids.Where(interrupted.Contains).ToArray();
+            if (paused.Length != 0)
+            {
+                Expect(await db.Subtasks.Where(s => paused.Contains(s.Id) && s.Cooperative &&
+                        (s.Status == SubtaskStatus.Executing || s.Status == SubtaskStatus.Assigned) &&
+                        !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null))
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(s => s.Status, SubtaskStatus.Pending)
+                        .SetProperty(s => s.PreferredDeviceId, s => s.DeviceId)
+                        .SetProperty(s => s.PreviousDeviceId, (Guid?)null)
+                        .SetProperty(s => s.DeviceId, (Guid?)null)
+                        .SetProperty(s => s.AssignedProviderId, (string?)null)
+                        .SetProperty(s => s.AssignedAt, (DateTime?)null)
+                        .SetProperty(s => s.StartedAt, (DateTime?)null)
+                        .SetProperty(s => s.NextHeartbeatDueAtUtc, (DateTime?)null)
+                        .SetProperty(s => s.LastCommandAtUtc, now)
+                        .SetProperty(s => s.RequiresReassignment, false)
+                        .SetProperty(s => s.ExecutionStateJson, """{"phase":"waiting-for-peer"}"""), ct), paused.Length);
+                foreach (var id in paused) Append(id, "peer-paused", peerReason, now);
+                ids = ids.Except(paused).ToArray();
+            }
+        }
+        var peers = retry ? Array.Empty<Guid>() : interrupted.ToArray();
         void Record(Guid id, string eventType)
         {
             if (interrupted.Contains(id)) Append(id, "interrupted", peerReason, now);
+            else if (sessionFault) Append(id, "session-stopped", reason, now);
             else Append(id, settlementRefused ? "settlement-refused" : eventType, reason, now);
         }
         var jobs = db.Subtasks.Where(s => ids.Contains(s.Id) &&
@@ -192,7 +230,7 @@ public sealed partial class DispatchStore
                 Expect(next.Length, changed);
                 if (next.Any(row => row.Job.DirectActivationId != null))
                     await RestoreDirectInputsAsync(next, now, ct);
-                ReplanReplacements(next);
+                if (interrupted.Count == 0) ReplanReplacements(next);
                 var inserted = new HashSet<Guid>();
                 foreach (var (oldId, job) in next)
                 {

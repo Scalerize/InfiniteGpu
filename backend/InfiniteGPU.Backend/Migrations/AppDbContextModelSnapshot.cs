@@ -16,7 +16,7 @@ namespace InfiniteGPU.Backend.Migrations
         // If you encounter a merge conflict in the line below, it means you need to
         // discard one of the migration branches and recreate its migrations on top of
         // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-        public override string LastMigrationId => "20261225105432_DirectPipelineActivations";
+        public override string LastMigrationId => "20261225192049_MixedExecution";
 
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
@@ -1035,6 +1035,11 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<DateTime?>("LastProgressAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<bool>("Mixed")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("Name")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
@@ -1158,7 +1163,7 @@ namespace InfiniteGPU.Backend.Migrations
 
                     b.ToTable("Tasks", t =>
                         {
-                            t.HasCheckConstraint("CK_Tasks_Personal", "[Personal] = 0 OR ([PricingJson] IS NOT NULL AND [EstimatedCost] = 0 AND ([ChargedUsd] IS NULL OR [ChargedUsd] = 0) AND [BillingKeyId] IS NULL AND [FillBindingsViaApi] = 0)");
+                            t.HasCheckConstraint("CK_Tasks_Personal", "([Mixed] = 0 OR ([Personal] = 0 AND [PricingJson] IS NOT NULL)) AND ([Personal] = 0 OR ([PricingJson] IS NOT NULL AND [EstimatedCost] = 0 AND ([ChargedUsd] IS NULL OR [ChargedUsd] = 0) AND ([BillingKeyId] IS NULL OR [TemplateId] IS NOT NULL) AND [FillBindingsViaApi] = 0))");
                         });
                 });
 

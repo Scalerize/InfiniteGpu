@@ -26,7 +26,7 @@ internal sealed record Meter(string Engine, decimal ActiveSeconds, long RamBytes
     }
 }
 
-internal sealed record Contribution(Guid SubtaskId, Meter Meter);
+internal sealed record Contribution(Guid SubtaskId, Meter Meter, bool OwnDevice = false);
 internal sealed record Line(Guid SubtaskId, string Engine, string Phase, decimal Weight, decimal NormalizedSeconds,
     decimal ActiveSeconds, decimal Speed, decimal RamFraction, decimal VideoFraction, decimal Factor,
     decimal ProviderShare, decimal Debit, decimal Credit);
@@ -112,7 +112,8 @@ internal static class UsefulWork
             var factor = components.Compute + components.Ram * ram + components.Video * video;
             var speed = m.ActiveSeconds < .000001m ? 0 : normalized / m.ActiveSeconds;
             var share = Math.Clamp(.75m + .10m * speed, .80m, .90m);
-            var raw = cost * w * factor;
+            // Keep local effort in the denominator so its share never shifts to paid workers.
+            var raw = p.OwnDevice ? 0m : cost * w * factor;
             unrounded += raw;
             fractions[index] = raw - Floor(raw);
             lines[index] = new Line(p.SubtaskId, m.Engine, m.Phase, w, normalized, m.ActiveSeconds,

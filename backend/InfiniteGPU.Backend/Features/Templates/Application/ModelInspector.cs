@@ -26,7 +26,7 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
         var selected = bundle.ForTask(signature.Pipeline ?? bundle.Tag, definition.MaxNewTokens);
         var (policy, budget) = MediaPlanning.Prepare(definition, selected, inputs, options.Value);
         decimal hourly = scope.Quote?.ConservativeHourly ?? estimateHourly(policy);
-        var offers = await capacity.ReadAsync(owner, scope.Personal, hourly, bundle.CacheKey, ct);
+        var offers = await capacity.ReadAsync(owner, scope.Target, hourly, bundle.CacheKey, ct);
         if (budget != null)
         {
             // A single resident stage avoids a media upload and an additional process launch.

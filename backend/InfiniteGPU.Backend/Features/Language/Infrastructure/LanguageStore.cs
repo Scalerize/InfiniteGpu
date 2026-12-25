@@ -22,6 +22,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
 
+    internal bool Mixed => scope?.Mixed == true;
     internal bool Personal => scope?.Personal == true;
 
     private static readonly Func<AppDbContext, Guid, string, CancellationToken, Task<SavedTask?>> Existing =
@@ -30,7 +31,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 t.OnnxModelBlobUri, t.Status, t.CreatedAt, t.Subtasks.Count(),
                 t.Subtasks.Where(s => s.Cooperative && s.ShardIndex == 0).Select(s => s.ExecutionSpecJson).FirstOrDefault() ?? "",
                 t.Subtasks.Where(s => s.Cooperative && s.ShardIndex == 0).Select(s => s.Params).FirstOrDefault() ?? "",
-                t.SubmissionSha256, t.Personal))
+                t.SubmissionSha256, t.Personal, t.Mixed))
                 .SingleOrDefault());
 
     internal sealed record Reservation(Guid Job, string Owner, int Index, int Count, WorkerLease Lease, DateTime Expires);
@@ -39,7 +40,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
     private static readonly Expression<Func<ExecutionLease, bool>> Current =
         l => l.ReleasedAtUtc == null && l.Subtask.Cooperative && l.Subtask.BatchGroupId == l.Subtask.TaskId &&
             l.Subtask.Task.Status == TaskState.InProgress && l.Subtask.Task.User.IsActive &&
-            l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId) &&
+            (l.Subtask.Task.Mixed || l.Subtask.Task.Personal == (l.Subtask.Task.UserId == l.ProviderUserId)) &&
             (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned) &&
             l.Subtask.AssignedProviderId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
             l.Device.IsConnected && l.Device.ProviderUserId == l.ProviderUserId && l.Device.Provider.IsActive &&
@@ -81,7 +82,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         CancellationToken ct, decimal? hourly = null)
     {
         var since = time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
-        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Language, owner, Personal,
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Language, owner, scope?.Target ?? RunTarget.Network,
             scope?.Quote?.ConservativeHourly ?? hourly, prefix);
         var candidates = new List<WorkerProfile>();
         await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
@@ -122,20 +123,17 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         return expiry;
     }
 
-    // Leader loss should not strand live followers until the next expiry scan. Only a member of
-    // this exact reservation, including its original connection, can revoke the failed cohort.
-    internal async Task<WorkerLease?> LiveFollowerAsync(ReservedMember[] members, CancellationToken ct)
+    // A lease can expire or a device can reconnect before the room observes the socket close.
+    internal async Task<int> MissingMemberAsync(ReservedMember[] members, CancellationToken ct)
     {
-        if (members.Length < 2) return null;
-        var ids = members.Skip(1).Select(m => m.Lease.LeaseId).ToArray();
+        var ids = members.Select(m => m.Lease.LeaseId).ToArray();
+        var missing = Enumerable.Range(0, members.Length).ToHashSet();
         await foreach (var row in Reservations(db, ids, Guid.Empty, null, time.GetUtcNow().UtcDateTime).WithCancellation(ct))
         {
-            if (row.Index <= 0 || row.Index >= members.Length || row.Count != members.Length) continue;
-            var member = members[row.Index];
-            if (row.Lease == member.Lease && row.Owner == member.Owner && row.Job == member.Assignment.Job.TaskId &&
-                row.Expires > time.GetUtcNow().UtcDateTime) return row.Lease;
+            if ((uint)row.Index < members.Length && row.Lease == members[row.Index].Lease)
+                missing.Remove(row.Index);
         }
-        return null;
+        return missing.Count == 1 ? missing.Single() : -1;
     }
 
     internal async Task<(ReservedMember[] Members, DateTime Expires)> ActiveAsync(Reservation authorized,

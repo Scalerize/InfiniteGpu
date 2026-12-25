@@ -13,16 +13,17 @@ interface ReceiptProps {
   receipt: TaskReceipt;
   plan: GraphLayout;
   personal?: boolean;
+  mixed?: boolean;
 }
 
-export function TaskReceiptPanel({ receipt, plan, personal }: ReceiptProps) {
+export function TaskReceiptPanel({ receipt, plan, personal, mixed }: ReceiptProps) {
   const [open, setOpen] = useState(false);
   const pending = Number(receipt.reservedUsd) > 0;
   const { maxTrainingSteps, billedTrainingSteps } = receipt;
   const training = maxTrainingSteps != null && <span className="tabular-nums">
     {billedTrainingSteps == null
       ? `Training step limit · ${maxTrainingSteps.toLocaleString()}`
-      : `Training steps ${personal ? "completed" : "billed"} · ${billedTrainingSteps.toLocaleString()} of ${maxTrainingSteps.toLocaleString()}`}
+      : `Training steps ${personal || mixed ? "completed" : "billed"} · ${billedTrainingSteps.toLocaleString()} of ${maxTrainingSteps.toLocaleString()}`}
   </span>;
   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800/60">
     <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-slate-600 dark:text-slate-300">
@@ -42,6 +43,7 @@ export function TaskReceiptPanel({ receipt, plan, personal }: ReceiptProps) {
       title={personal ? "Compute details" : "Compute receipt"}
       badgeLabel={personal ? "My PCs" : receipt.rateVersion ? `Rates · ${receipt.rateVersion}` : "Legacy rates"}
       helperText={personal ? "Only PCs on your account can run this request. There are no charges or earnings." :
+        mixed ? "Only work done on the InfiniteGPU network is billed. Your PCs run for free." :
         receipt.rateVersion ? "Uploads, queue time, retries and result transfers are free." : "This request uses the rate in effect when it was created."}
       containerClassName="!max-w-4xl" contentWrapperClassName="max-sm:!p-4">
       {!personal && <dl className="grid grid-cols-2 gap-3 text-sm text-slate-600 sm:grid-cols-4 dark:text-slate-300">
@@ -62,7 +64,7 @@ export function TaskReceiptPanel({ receipt, plan, personal }: ReceiptProps) {
             <div>{formatDuration(line.activeSeconds)} active
               <p className={hintStyle}>{formatDuration(line.normalizedSeconds)} normalized</p></div>
             <div>{memory(line.ramBytes)} RAM<p className={hintStyle}>{memory(line.videoBytes)} accelerator</p></div>
-            <div className="tabular-nums sm:text-right">{personal ? "No charge" : taskCost(Number(line.chargedUsd))}
+            <div className="tabular-nums sm:text-right">{personal ? "No charge" : line.ownDevice ? "My PCs · No charge" : taskCost(Number(line.chargedUsd))}
               {maxTrainingSteps == null && receipt.unit === "token" &&
                 <p className={hintStyle}>{line.inputUnits ?? 0} in · {line.outputUnits ?? 0} out</p>}</div>
           </li>;

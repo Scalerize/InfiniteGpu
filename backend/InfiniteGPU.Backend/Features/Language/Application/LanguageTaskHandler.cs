@@ -92,7 +92,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
 
     private TaskDto Replay(LanguageTaskRequest request, SavedTask saved, string? submissionSha256)
     {
-        if (saved.Personal != store.Personal || saved.SubmissionSha256 != submissionSha256 ||
+        if (saved.Personal != store.Personal || saved.Mixed != store.Mixed || saved.SubmissionSha256 != submissionSha256 ||
             saved.Spec.Length == 0 || request.Type != saved.Type ||
             JsonSerializer.Deserialize<LanguageSpec>(saved.Spec, LanguageStore.Json) is not { } spec ||
             JsonSerializer.Deserialize<LanguageParameters>(saved.Parameters, LanguageStore.Json) is not { } parameters ||
@@ -110,7 +110,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             request.Type == TaskType.Inference && request.MaxNewTokens != spec.Job.MaxNewTokens)
             throw new LanguageReplayConflict();
         return new TaskDto { Id = saved.Id, Name = saved.Name, ModelUrl = saved.Model!, Type = saved.Type,
-            CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count, Personal = saved.Personal };
+            CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count, Personal = saved.Personal, Mixed = saved.Mixed };
     }
 
     private async Task<WorkerOffer[]> OffersAsync(HubRevision model, string owner, decimal? hourly, CancellationToken ct)

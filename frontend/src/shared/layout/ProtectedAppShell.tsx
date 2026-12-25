@@ -9,6 +9,7 @@ import { updateProfile } from "../../features/auth/api";
 import { UserProfileUpdateDialog } from "../../features/requestor/components/UserProfileUpdateDialog";
 import { AppNavigation } from "../components/AppNavigation";
 import { useSignalRRefresh } from "../hooks/useSignalRRefresh";
+import { localPreview } from "../utils/apiClient";
 import scalerize from "../../assets/logo-blue.png";
 
 const deriveNameParts = (user: AuthUser | null) => {
@@ -146,7 +147,7 @@ export const ProtectedAppShell = () => {
             )}
           </button>
           <span className="text-lg font-semibold text-slate-900 dark:text-white">
-            InfiniteGPU
+            InfiniteGPU{localPreview && " · Local"}
           </span>
         </div>
       </header>

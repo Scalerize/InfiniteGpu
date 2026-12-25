@@ -93,8 +93,9 @@ public sealed partial class DispatchStore
         var writes = from job in db.Subtasks
                      join lease in db.ExecutionLeases on job.Id equals lease.SubtaskId
                      where leaseIds.Contains(lease.Id) && lease.ReleasedAtUtc == null &&
-                           job.Task.Personal == (job.Task.UserId == lease.ProviderUserId) &&
-                           (job.Task.Personal || !lease.Device.PersonalOnly) &&
+                           (job.Task.UserId == lease.ProviderUserId
+                               ? job.Task.Personal || job.Task.Mixed
+                               : !job.Task.Personal && !lease.Device.PersonalOnly) &&
                            (job.Status == SubtaskStatus.Pending ||
                             job.Status == SubtaskStatus.Failed && job.RequiresReassignment)
                      select new { Job = job, Lease = lease };

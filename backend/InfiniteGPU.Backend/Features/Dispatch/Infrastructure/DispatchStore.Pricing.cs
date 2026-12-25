@@ -30,7 +30,8 @@ public sealed partial class DispatchStore
         if (entries.Length == 0) return;
         var price = FrozenPrice.Restore(entries[0].Rates);
         var inputs = entries.Select(e => new Contribution(e.JobId,
-            JsonSerializer.Deserialize<Meter>(e.Metrics) ?? throw new InvalidDataException("Missing work report."))).ToArray();
+            JsonSerializer.Deserialize<Meter>(e.Metrics) ?? throw new InvalidDataException("Missing work report."),
+            e.Provider == e.Owner)).ToArray();
         var result = UsefulWork.Settle(price, inputs);
         var debit = result.Sum(p => p.Debit);
         Expect(await db.Tasks.Where(t => t.Id == taskId && t.ChargedUsd == null && t.PricingJson != null &&

@@ -20,7 +20,7 @@ public sealed partial class DispatchStore
         var ids = compilers.Select(r => r.Work.Id).ToArray();
         var since = now.AddMinutes(-_limits.MaxProfileAgeMinutes);
         var offers = new List<WorkerOffers.Offer>();
-        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Onnx, "", false, null, "");
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Onnx, "", RunTarget.Network, null, "");
         var local = compilers.All(r => r.Parent.Personal)
             ? LiveWorkers.OwnedBy(compilers.Select(r => r.Parent.UserId).Distinct()) : null;
         await foreach (var offer in WorkerOffers.ReadAsync(db, since, ids, selection, ct, local))
@@ -35,8 +35,7 @@ public sealed partial class DispatchStore
         var options = new List<StageCapacityDto>();
         foreach (var pc in offers)
         {
-            if (task.Personal ? pc.Owner != task.UserId :
-                pc.PersonalOnly || pc.Owner == task.UserId || pc.MinimumHourly > task.ReferenceHourly) continue;
+            if (!pc.Eligible(task.UserId, task.Personal, task.Mixed, task.ReferenceHourly)) continue;
             if (task.RequiredComputeTops > (pc.Tops ?? 0) || task.RequiredNetworkMbps > (pc.Network ?? 0)) continue;
             if (task.RequiresGpu && !(pc.Gpu && pc.Provider == "gpu" && pc.Video > 0)) continue;
             if (task.RequiresNpu && !(pc.Npu && (pc.Provider == "npu" || pc.Provider == "gpu" && task.RequiredComputeTops <= 0)))

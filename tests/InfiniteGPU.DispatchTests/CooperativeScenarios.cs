@@ -111,7 +111,8 @@ internal sealed partial class DispatchScenarios
         database.Sql.Reset();
         var expired = await service.RecoverExpiredAsync(_ct);
         var recoverCommands = database.Sql.Statements.Length;
-        Require(expired.Count == 3 && expired.All(x => x.WasReassigned && !x.TaskFailed));
+        Require(expired.Count == 2 && expired.All(x => x.WasReassigned && !x.TaskFailed &&
+            x.Subtask.Id != survivor.SubtaskId));
         Require(await service.UpdateProgressAsync(survivor, 60, _ct) is null);
         Require(await TestQueries.Count(db, training.Id, SubtaskStatus.Pending, _ct) == 3);
 
