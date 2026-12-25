@@ -64,7 +64,7 @@ async function run() {
     await button("Start sharing").click();
     await button("Pause sharing").waitFor();
     assert.equal(await button("Edit sharing limits").count(), 0);
-    await page.getByText("Sharing · Connected").waitFor();
+    await page.getByText("Sharing · Direct connections allowed", { exact: true }).waitFor();
     await local.waitFor();
     await remote.waitFor();
     await checkResponsive();
