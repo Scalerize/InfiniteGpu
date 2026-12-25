@@ -3,6 +3,7 @@ using DataChannelDotnet.Bindings;
 using DataChannelDotnet.Data;
 using DataChannelDotnet.Impl;
 using InfiniteGPU.Compute.Transport;
+using InfiniteGPU.Compute.Cluster;
 
 namespace InfiniteGPU.Peer;
 
@@ -13,6 +14,18 @@ public static class DirectNegotiation
     private sealed record Agreement(bool Connected);
     private const int SdpLimit = 65536;
     internal const string Label = "infinitegpu-stage-v1";
+
+    public static async Task<IMessageChannel> NegotiateAsync(IMessageChannel channel, Guid job, int index, int target,
+        bool direct, IReadOnlyList<string> stun, TimeSpan timeout, TimeSpan idle, int maximum, CancellationToken ct)
+    {
+        var hello = new PeerHello(ClusterProtocol.Version, index, job, direct);
+        await channel.SendJsonAsync(MessageKind.Negotiate, hello, ct);
+        var peer = (await channel.ReceiveAsync(1024, ct)).Read<PeerHello>(MessageKind.Negotiate);
+        if (peer.TaskId != job || peer.Index != (index == 0 ? target : 0) || peer.Protocol != ClusterProtocol.Version)
+            throw new InvalidDataException("Peer identity mismatch.");
+        if (!hello.Direct || !peer.Direct) return channel;
+        return await TryUpgradeAsync(channel, index == 0, stun, timeout, idle, maximum, ct);
+    }
 
     public static async Task<IMessageChannel> TryUpgradeAsync(IMessageChannel relay, bool leader,
         IReadOnlyList<string> stun, TimeSpan timeout, TimeSpan operationTimeout, int maximum, CancellationToken ct)

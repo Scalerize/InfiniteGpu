@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 
@@ -7,6 +8,7 @@ internal static class LiveWorkers
 {
     private static readonly Lock Gate = new();
     private static readonly Dictionary<Guid, WorkerConnection> Connections = [];
+    private static readonly Dictionary<string, HashSet<Guid>> Accounts = new(StringComparer.Ordinal);
     private static readonly LinkedList<Guid> Rotation = [];
     private static readonly Dictionary<Guid, LinkedListNode<Guid>> Positions = [];
 
@@ -16,6 +18,9 @@ internal static class LiveWorkers
         {
             if (!Connections.TryGetValue(worker.Id, out var current)) Positions[worker.Id] = Rotation.AddLast(worker.Id);
             else if (current.RegisteredAtUtc > worker.RegisteredAtUtc) return;
+            if (current != null && current.ProviderId != worker.ProviderId) RemoveFromAccount(current);
+            if (!Accounts.TryGetValue(worker.ProviderId, out var ids)) Accounts.Add(worker.ProviderId, ids = []);
+            ids.Add(worker.Id);
             Connections[worker.Id] = worker;
         }
     }
@@ -25,11 +30,19 @@ internal static class LiveWorkers
         lock (Gate)
         {
             if (Connections.GetValueOrDefault(worker.Id) != worker) return false;
+            RemoveFromAccount(worker);
             Connections.Remove(worker.Id);
             Rotation.Remove(Positions[worker.Id]);
             Positions.Remove(worker.Id);
             return true;
         }
+    }
+
+    private static void RemoveFromAccount(WorkerConnection worker)
+    {
+        var devices = Accounts[worker.ProviderId];
+        devices.Remove(worker.Id);
+        if (devices.Count == 0) Accounts.Remove(worker.ProviderId);
     }
 
     public static bool IsCurrent(WorkerConnection worker)
@@ -58,9 +71,54 @@ internal static class LiveWorkers
         }
     }
 
-    public static HashSet<Guid> Identifiers()
+    // Never infer consent from platform, account, model support or an earlier connection.
+    internal static bool AllowsActivations(WorkerLease lease)
     {
-        lock (Gate) return Connections.Keys.ToHashSet();
+        lock (Gate) return Connections.TryGetValue(lease.DeviceId, out var worker) &&
+            worker.ProviderId == lease.ProviderId && worker.ConnectionId == lease.ConnectionId &&
+            worker.Capabilities is { SupportsPipelines: true, DirectActivations: true };
+    }
+
+    internal static Guid[] ActivationPeers(WorkerLease source, string requester, int take)
+    {
+        lock (Gate)
+        {
+            if (!AllowsActivations(source)) return [];
+            // Apply the ownership boundary before limiting the candidate pool. Otherwise a
+            // busy public queue could hide the user's own second PC behind unrelated devices.
+            bool personal = source.ProviderId == requester;
+            IEnumerable<Guid> pool = personal ? Accounts[requester] : Rotation;
+            return pool.Where(id =>
+            {
+                var peer = Connections[id];
+                return id != source.DeviceId && peer.Capabilities is { SupportsPipelines: true, DirectActivations: true } &&
+                    (personal ? peer.ProviderId == requester : peer.ProviderId != requester && !peer.Capabilities.PersonalOnly);
+            }).Take(take).ToArray();
+        }
+    }
+
+    public static Guid[] Identifiers(string? owner = null)
+    {
+        lock (Gate) return owner == null ? [.. Connections.Keys] :
+            Accounts.TryGetValue(owner, out var owned) ? [.. owned] : [];
+    }
+
+    internal static Guid[] OwnedBy(IEnumerable<string> owners, int? take = null)
+    {
+        lock (Gate)
+        {
+            var result = new List<Guid>();
+            foreach (var owner in owners)
+            {
+                if (!Accounts.TryGetValue(owner, out var devices)) continue;
+                foreach (var id in devices)
+                {
+                    result.Add(id);
+                    if (result.Count == take) return result.ToArray();
+                }
+            }
+            return result.ToArray();
+        }
     }
 
     public static int PublicProviders

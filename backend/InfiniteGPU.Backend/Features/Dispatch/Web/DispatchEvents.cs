@@ -18,6 +18,7 @@ internal static class DispatchEvents
             LeaseId = assignment.LeaseId,
             CompilerCapacities = assignment.CompilerCapacities,
             GraphBytes = assignment.GraphBytes,
+            ActivationLinks = assignment.ActivationLinks,
             Personal = job.Task.Personal,
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
@@ -47,6 +48,11 @@ internal static class DispatchEvents
     {
         var job = result.Subtask;
         var task = TaskHub.BuildTaskDto(job.Task, result.Siblings);
+        if (job.Pipeline && job.ResultsJson != null)
+        {
+            using var report = System.Text.Json.JsonDocument.Parse(job.ResultsJson);
+            outputs = report.RootElement.GetProperty("outputs").Clone();
+        }
         var owner = clients.Group(TaskHub.UserGroupName(job.Task.UserId));
         var subscribers = clients.Group(TaskHub.TaskGroupName(job.TaskId));
         return Task.WhenAll(

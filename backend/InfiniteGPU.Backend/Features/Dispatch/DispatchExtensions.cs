@@ -25,6 +25,7 @@ public static class DispatchExtensions
 
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<DispatchWakeup>();
+        services.TryAddSingleton<ActivationBroker>();
         services.TryAddSingleton<IProviderArtifactVerifier, ProviderArtifactVerifier>();
         services.TryAddScoped<DispatchStore>();
         services.TryAddScoped<WorkerRegistry>();

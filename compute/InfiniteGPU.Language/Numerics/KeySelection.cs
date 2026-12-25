@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using CommunityToolkit.HighPerformance;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
@@ -20,17 +21,40 @@ internal sealed class KeySelection
 
     internal int MaximumKeys => checked(_keep * _group + _group - 1);
 
-    private KeySelection(int position, int rows, GroupedKeyIndex index)
+    internal int[] Indices => _chosen;
+
+    private KeySelection(int position, int rows, GroupedKeyIndex index, int[]? received = null)
     {
         _position = position;
         _rows = rows;
         _group = index.GroupSize;
         _keep = index.SelectedGroups;
         _start = Math.Max(0, MaximumKeys - position);
-        _chosen = GC.AllocateUninitializedArray<int>(checked((rows - _start) * _keep));
+        _chosen = received ?? GC.AllocateUninitializedArray<int>(checked((rows - _start) * _keep));
     }
 
-    internal static KeySelection Rank(Tensor queries, Tensor keys, int position, GroupedKeyIndex index, CancellationToken ct)
+    internal static KeySelection? Receive(int position, int rows, GroupedKeyIndex index, int[]? received)
+    {
+        int ranked = Math.Min(rows, Math.Max(0, checked(position + rows) - index.Budget));
+        if (ranked == 0 && received == null) return null;
+        if (received == null || received.Length != (long)ranked * index.Budget)
+            throw new InvalidDataException("Missing or unexpected attention selections.");
+        var result = new KeySelection(position, rows, index, received);
+        for (int row = result._start; row < rows; ++row)
+        {
+            int previous = -1;
+            foreach (int id in result.Winners(row))
+            {
+                if (id <= previous || id > position + row)
+                    throw new InvalidDataException("Attention selections must be ordered, unique and causal.");
+                previous = id;
+            }
+        }
+        return result;
+    }
+
+    internal static KeySelection Rank(Tensor queries, Tensor keys, int position, GroupedKeyIndex index,
+        CancellationToken ct, Tensor? weights = null)
     {
         using var scope = NewDisposeScope();
         int rows = checked((int)queries.size(0));
@@ -44,11 +68,12 @@ internal sealed class KeySelection
         // For larger working sets the backend's tiled GEMM wins even for one row.
         const int scanBytes = 512 * 1024;
         if (pending == 1 && (long)groups * width * sizeof(float) <= scanBytes &&
-            q.is_cpu() && k.is_cpu() && Vector.IsHardwareAccelerated)
+            q.is_cpu() && k.is_cpu() && (weights is null || weights.is_cpu()) && Vector.IsHardwareAccelerated)
         {
             var a = MemoryMarshal.Cast<byte, float>(q.bytes).AsSpan2D(heads, width);
             var b = MemoryMarshal.Cast<byte, float>(k.bytes).AsSpan2D(groups, width);
-            selection.RankSingle(a, b, ct);
+            var scales = weights?.select(0, first).to_type(ScalarType.Float32).contiguous();
+            selection.RankSingle(a, b, scales is null ? [] : MemoryMarshal.Cast<byte, float>(scales.bytes), ct);
             return selection;
         }
         long bytesPerRow = (long)groups * (heads + 1L) * sizeof(float);
@@ -61,7 +86,9 @@ internal sealed class KeySelection
             using var batch = NewDisposeScope();
             int size = Math.Min(tile, rows - start);
             var block = q.narrow(0, (long)(start - first) * heads, (long)size * heads);
-            var sums = block.mm(transposed).relu_().view(size, heads, groups).sum(1).cpu().contiguous();
+            var matches = block.mm(transposed).relu_().view(size, heads, groups);
+            if (weights is not null) matches.mul_(weights.narrow(0, start, size).unsqueeze(-1));
+            var sums = matches.sum(1).cpu().contiguous();
             var scores = MemoryMarshal.Cast<byte, float>(sums.bytes).AsSpan2D(size, groups);
             for (int row = 0; row < size; ++row)
             {
@@ -77,7 +104,8 @@ internal sealed class KeySelection
         return selection;
     }
 
-    private void RankSingle(ReadOnlySpan2D<float> queries, ReadOnlySpan2D<float> keys, CancellationToken ct)
+    private void RankSingle(ReadOnlySpan2D<float> queries, ReadOnlySpan2D<float> keys,
+        ReadOnlySpan<float> scales, CancellationToken ct)
     {
         Span<float> ranks = _keep <= 1024 ? stackalloc float[_keep] : new float[_keep];
         var result = Winners(_start);
@@ -89,18 +117,35 @@ internal sealed class KeySelection
             for (int h = 0; h < queries.Height; ++h)
             {
                 var query = queries.GetRowSpan(h);
-                var sum = Vector<float>.Zero;
-                int j = 0;
-                for (; j <= query.Length - Vector<float>.Count; j += Vector<float>.Count)
-                    sum = Vector.MultiplyAddEstimate(new Vector<float>(query[j..]), new Vector<float>(key[j..]), sum);
-                float dot = Vector.Sum(sum);
-                for (; j < query.Length; ++j) dot += query[j] * key[j];
-                score += MathF.Max(0, dot);
+                float dot = MathF.Max(0, Dot(query, key));
+                score += scales.IsEmpty ? dot : dot * scales[h];
             }
             // The common positive 1/sqrt(head dimension) cannot change the rank.
             Offer(result, ranks, i, score);
         }
         result.Sort();
+    }
+
+    private static float Dot(ReadOnlySpan<float> query, ReadOnlySpan<float> key)
+    {
+        int j = 0;
+        float dot = 0;
+        if (Vector512.IsHardwareAccelerated && query.Length >= Vector512<float>.Count)
+        {
+            var wide = Vector512<float>.Zero;
+            for (; j <= query.Length - Vector512<float>.Count; j += Vector512<float>.Count)
+                wide = Vector512.MultiplyAddEstimate(Vector512.Create(query[j..]), Vector512.Create(key[j..]), wide);
+            dot = Vector512.Sum(wide);
+        }
+        if (j <= query.Length - Vector<float>.Count)
+        {
+            var sum = Vector<float>.Zero;
+            for (; j <= query.Length - Vector<float>.Count; j += Vector<float>.Count)
+                sum = Vector.MultiplyAddEstimate(new Vector<float>(query[j..]), new Vector<float>(key[j..]), sum);
+            dot += Vector.Sum(sum);
+        }
+        for (; j < query.Length; ++j) dot += query[j] * key[j];
+        return dot;
     }
 
     // Fixed-size heap with the least desirable entry at the root. Ties prefer the

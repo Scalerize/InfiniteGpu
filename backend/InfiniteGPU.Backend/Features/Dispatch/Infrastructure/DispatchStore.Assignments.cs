@@ -12,8 +12,15 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
 public sealed partial class DispatchStore
 {
+    internal async Task<Guid[]> PersonalWorkersAsync(CancellationToken ct)
+    {
+        var owners = await DispatchQueries.PersonalOwners(db, _limits.CandidateWindow).ToArrayAsync(ct);
+        return LiveWorkers.OwnedBy(owners, _limits.CandidateWindow);
+    }
+
     internal async Task<IReadOnlyList<Assignment>?> ReserveAsync(
-        Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct)
+        Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct,
+        Guid? activationSource = null, bool personalOnly = false)
     {
         if (devices.Length == 0) return [];
         // Covers both the dispatcher and direct claims. A SQL transaction lock also works during a
@@ -28,10 +35,10 @@ public sealed partial class DispatchStore
 
         var retryBefore = Now.AddSeconds(-_limits.SweepSeconds);
         var maxPairs = take * _limits.CandidateWindow;
-        var cooperativeLimit = providerId.Length == 0 && MaxSessions > 0 ? Math.Min(take, devices.Length) : 0;
+        var cooperativeLimit = activationSource == null && providerId.Length == 0 && MaxSessions > 0 ? Math.Min(take, devices.Length) : 0;
         var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
             db, devices, subtaskId, providerId, retryBefore,
-            _limits.CandidateWindow, maxPairs, cooperativeLimit), ct);
+            _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly), ct);
         var freeSessions = pairs.Any(p => p.Cooperative)
             ? MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct) : 0;
         var selected = MatchPlanner.Select(pairs, take, freeSessions);
@@ -39,12 +46,12 @@ public sealed partial class DispatchStore
         {
             // Incomplete cooperative groups must not starve unrelated single-device jobs.
             pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
-                db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0), ct);
+                db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0, activationSource, personalOnly), ct);
             selected = MatchPlanner.Select(pairs, take);
         }
         if (selected.Count == 0 && cooperativeLimit > 0 && LiveWorkers.SupportsLanguage(devices))
         {
-            var changed = await RepartitionAsync(devices, cooperativeLimit, retryBefore, ct);
+            var changed = await RepartitionAsync(devices, cooperativeLimit, retryBefore, personalOnly, ct);
             if (changed is { } taskId)
             {
                 // Capacity reports can race with the new cut. Grant every stage through the ordinary
@@ -52,7 +59,7 @@ public sealed partial class DispatchStore
                 var remaining = MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct);
                 if (remaining <= 0) return null;
                 pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
-                    db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, cooperativeLimit), ct);
+                    db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly), ct);
                 selected = MatchPlanner.Select(pairs.Where(p => p.TaskId == taskId).ToArray(), take, remaining);
                 if (selected.Count == 0) return null;
             }

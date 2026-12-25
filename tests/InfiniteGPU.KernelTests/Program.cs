@@ -26,6 +26,7 @@ var initialTensors = Tensor.TotalCount;
 if (args is ["attention"]) AttentionBench.Run(timeout.Token);
 else if (args is ["hybrid"]) HybridChecks.Run(timeout.Token);
 else if (args is ["indexed-attention"]) IndexedAttentionChecks.Run(timeout.Token);
+else if (args is ["latent-attention"]) await LatentChecks.RunAsync(timeout.Token);
 else if (args is ["indexed", var indexedPath]) await IndexedDecoding.RunAsync(indexedPath, timeout.Token);
 else if (args is ["prefix"]) PrefixAttentionChecks.Run(timeout.Token);
 else if (args is ["matrix", _]) MatrixChecks.Run(threads, timeout.Token);
@@ -56,7 +57,7 @@ else if (args is ["batch-model", var model, var stages, var rows, var tokens, va
 else if (args is ["checks", var path]) await KernelChecks.RunAsync(path, timeout.Token);
 else if (args is ["endurance", var source]) await KernelChecks.EnduranceAsync(source, timeout.Token);
 else if (args is [var mode, var directory, var output]) await StageBench.RunAsync(mode, directory, output, timeout.Token);
-else throw new ArgumentException("Expected attention, prefix, hybrid, indexed-attention, matrix <threads>, projections <threads>, " +
+else throw new ArgumentException("Expected attention, prefix, hybrid, indexed-attention, latent-attention, matrix <threads>, projections <threads>, " +
     "training-matrices, training-ggml, training-stacked, training-lexical <model>, training-experts <model>, expert-benchmark <model.gguf>, " +
     "training-experts-gguf [fixture directory], training-cancel <model>, " +
     "<training-opt|training-opt-reverse> <model> <rows> <layers> <stages> <steps> <weight bytes> <threads> [--stream [--fused]], " +

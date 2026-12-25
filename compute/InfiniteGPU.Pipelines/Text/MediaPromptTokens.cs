@@ -81,8 +81,16 @@ internal static class MediaPromptTokens
             var markers = layout.Markers;
             bool chat = (media.Length > 0 || speechStart != null) && markers.HasChatTemplate &&
                 Marker("<|im_start|>") && Marker("<|im_end|>");
+            bool masked = !chat && markers.MaskedThinking && media.Length > 0 && Marker("[gMASK]") &&
+                Marker("<sop>") && Marker("<|user|>") && Marker("<|assistant|>") && Marker("<think>");
             if (layout.Bos is { } bos) ids.Add(bos);
             if (chat) Add("<|im_start|>user\n");
+            if (masked)
+            {
+                Add("[gMASK]<sop>");
+                if (markers.MaxEffort && Marker("<|system|>")) Add("<|system|>Reasoning Effort: Max");
+                Add("<|user|>");
+            }
             if (media.Length > 0)
             {
                 bool special = layout.Delimiters == null && layout.Tiling?.SpecialTokens != false;
@@ -92,6 +100,7 @@ internal static class MediaPromptTokens
                     tiles < layout.Tiling.MinTiles || tiles + (layout.Tiling.Thumbnail ? 1 : 0) != media.Length))
                     throw new InvalidDataException("Tile grid does not match the image processor.");
                 if (special && markers.VisionStartToken != null) Add(markers.VisionStartToken);
+                if (layout.VideoDelimiters is { } opening) ids.Add(opening.Start);
                 for (int i = 0; i < media.Length; i++)
                 {
                     if (first.TileRows != media[i].TileRows || first.TileColumns != media[i].TileColumns)
@@ -101,16 +110,24 @@ internal static class MediaPromptTokens
                         if (i == tiles) Add(markers.ImageThumbnail ?? ImageTiling.ThumbnailMarker);
                         else Add(ImageTiling.TileMarker(i / first.TileColumns + 1, i % first.TileColumns + 1));
                     }
-                    if (media[i].Tenths >= 0)
+                    if (media[i].Tenths >= 0 && layout.VideoDelimiters == null)
                         Add(FormattableString.Invariant($"<{media[i].Tenths / 10d:F1} seconds>"));
                     if (layout.Delimiters is { } before) ids.Add(before.Start);
                     Insert(i, ids.Count);
                     if (layout.Delimiters is { } after) ids.Add(after.End);
+                    if (layout.VideoDelimiters != null)
+                    {
+                        if (media[i].Tenths < 0 || i > 0 && media[i].Tenths < media[i - 1].Tenths)
+                            throw new InvalidDataException("Invalid video timeline.");
+                        Add(FormattableString.Invariant($"{media[i].Tenths / 10d:F1} seconds"));
+                    }
                 }
+                if (layout.VideoDelimiters is { } closing) ids.Add(closing.End);
                 if (special && markers.VisionEndToken != null) Add(markers.VisionEndToken);
             }
             if (text.Length != 0) Add(text);
             if (chat) Add("<|im_end|>\n<|im_start|>assistant\n");
+            if (masked) Add("<|assistant|><think>");
             if (chat && media.Length > 0 && speechStart == null && markers.EmptyThinking &&
                 Marker("<think>") && Marker("</think>"))
             {

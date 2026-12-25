@@ -4,6 +4,8 @@ namespace InfiniteGPU.Backend.Features.Dispatch;
 
 public sealed class DispatchOptions
 {
+    [Range(0, 5000)] public int ActivationJoinMilliseconds { get; set; } = 2000;
+    [Range(1, 45)] public int ActivationNegotiationSeconds { get; set; } = 8;
     [Range(60, 3600)] public int LeaseSeconds { get; set; }
     [Range(1, 120)] public int SweepSeconds { get; set; }
     [Range(1, 32)] public int MaxAttempts { get; set; }

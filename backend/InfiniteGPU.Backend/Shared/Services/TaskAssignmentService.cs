@@ -30,11 +30,26 @@ public sealed partial class TaskAssignmentService(
 
     public void SignalWork() => wakeup.Signal();
 
-    internal async Task<IReadOnlyList<Assignment>> ReserveBatchAsync(Guid[] devices, CancellationToken ct)
+    internal async Task<IReadOnlyList<Assignment>> ReserveConnectedAsync(CancellationToken ct)
+    {
+        if (LiveWorkers.Count == 0) return [];
+        // Check the owner's queue first even on small networks. A public backlog can
+        // fill the candidate limit before either of the owner's PCs is considered.
+        var owned = await store.PersonalWorkersAsync(ct);
+        if (owned.Length != 0)
+        {
+            var personal = await ReserveBatchAsync(owned, ct, personalOnly: true);
+            if (personal.Count > 0) return personal;
+        }
+        return await ReserveBatchAsync(LiveWorkers.Next(_limits.CandidateWindow), ct);
+    }
+
+    internal async Task<IReadOnlyList<Assignment>> ReserveBatchAsync(Guid[] devices, CancellationToken ct,
+        bool personalOnly = false)
     {
         if (devices.Length == 0) return [];
         var grants = await store.AtomicAsync(
-            token => store.ReserveAsync(devices, "", Guid.Empty, _limits.BatchSize, token), ct);
+            token => store.ReserveAsync(devices, "", Guid.Empty, _limits.BatchSize, token, personalOnly: personalOnly), ct);
         if (grants?.Count > 0) Reserved(logger, grants.Count);
         return grants ?? [];
     }
@@ -82,9 +97,15 @@ public sealed partial class TaskAssignmentService(
                 // recheck the lease inside the transaction in case a retry or cancellation won.
                 var work = await store.GetLeaseAsync(lease, ct);
                 if (work is null || work.Cooperative) return null;
-                if (work.Status != SubtaskStatus.Completed &&
-                    (CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now) is null ||
-                     !await artifacts.VerifyAsync(work.RequestorId, lease.LeaseId, files, ct))) return null;
+                if (work.Status != SubtaskStatus.Completed)
+                {
+                    if (CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now) is null)
+                        return null;
+                    if (work.ActivationOfferJson is { } offered)
+                        files = ActivationOffer.Read(offered).AwaitingStorage(files);
+                    if (files.Length != 0 && !await artifacts.VerifyAsync(work.RequestorId, lease.LeaseId, files, ct))
+                        return null;
+                }
             }
             completion = await store.AtomicAsync(async token =>
             {
@@ -95,7 +116,10 @@ public sealed partial class TaskAssignmentService(
                     return await store.ReceiptAsync(lease.SubtaskId, true, token);
 
                 var receipt = CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now);
-                if (receipt is null || !await store.StartCompletionAsync(lease, work, receipt, token)) return null;
+                if (receipt == null) return null;
+                if (work.ActivationOfferJson is { } offered)
+                    receipt = ActivationOffer.Read(offered).PublishedResult();
+                if (!await store.StartCompletionAsync(lease, work, receipt, token)) return null;
 
                 if (work.Pipeline && work.StageId.HasValue)
                     await store.ReleasePipelineAsync(work, receipt, token);

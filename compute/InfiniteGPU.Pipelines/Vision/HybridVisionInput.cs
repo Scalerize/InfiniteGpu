@@ -47,7 +47,8 @@ internal sealed class HybridVisionInput(StageContext stage, IVisionPatches model
         var (height, width) = sampling.Resize(source.Height, source.Width, 1, model.Factor, 1,
             stage.Limits.MaxImagePixels, stage.Limits.MaxImageSide);
         CheckGrid(height, width);
-        var image = processor.Process(source, width, targetHeight: height);
+        var image = processor.Process(source, width, targetHeight: height,
+            padMinimum: sampling.PadToGrid ? sampling.MinPixels : null);
         consume(image.expand(model.TemporalPatchSize, -1, -1, -1),
             new(height / model.PatchSize, width / model.PatchSize, 0, 1, -1));
     }
@@ -64,16 +65,29 @@ internal sealed class HybridVisionInput(StageContext stage, IVisionPatches model
         using var scope = NewDisposeScope();
         using var source = VideoInput.Open(stage);
         int length = source.FrameCount;
-        int samples = Math.Min(sampleLimit, sampling.Samples(length, source.Fps));
+        int requested = sampling.Samples(length, source.Fps);
+        int samples = Math.Min(sampleLimit, requested);
         double fps = Math.Round(source.Fps, 6);
         if (fps <= 0) throw new InvalidDataException("Missing video clock.");
         int temporal = model.TemporalPatchSize;
         var (height, width) = sampling.Resize(source.FrameHeight, source.FrameWidth, samples, model.Factor, temporal,
             stage.Limits.MaxImagePixels, stage.Limits.MaxImageSide);
         CheckGrid(height, width);
-        int Index(int i) => samples == 1 ? 0 : (int)Math.Round((double)i * (length - 1) / (samples - 1));
-        int Tenths(int first, int last) => checked((int)Math.Round(5d * (first + (long)last) / fps));
+        int Index(int i)
+        {
+            if (samples == 1) return 0;
+            if (!sampling.PadToGrid) return (int)Math.Round((double)i * (length - 1) / (samples - 1));
+            if (sampling.Fps <= 0 || samples < requested || sampling.Fps >= fps)
+                return (int)((long)i * (length - 1) / (samples - 1));
+            int timed = (int)Math.Min(samples, Math.Max(1, Math.Ceiling(Math.Floor(length / fps) * sampling.Fps)));
+            if (timed == samples) return (int)Math.Min(length - 1, Math.Ceiling(i * fps / sampling.Fps));
+            long end = (long)Math.Min(length - 1, Math.Ceiling((timed - 1d) * fps / sampling.Fps));
+            return (int)(i * end / (samples - 1));
+        }
+        int Tenths(int first, int last) => checked((int)Math.Round(
+            (model is GridPrompt { VideoDelimiters: not null } ? 10d * first : 5d * (first + (long)last)) / fps));
+        int groups = 1 + (samples - 1) / temporal;
         VideoInput.Temporal(stage, source, processor, samples, temporal, model.PatchSize, height, width,
-            Index, Tenths, consume);
+            Index, Tenths, consume, sampling.PadToGrid ? 1 + (sampling.MinPixels - 1) / groups : null);
     }
 }

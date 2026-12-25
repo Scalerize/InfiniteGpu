@@ -74,7 +74,7 @@ internal static class WorkerOffers
         [EnumeratorCancellation] CancellationToken ct, Guid[]? candidates = null)
     {
         // The device list occurs twice. Keep both lists and the bounded dispatch batch below 2100 SQL parameters.
-        IEnumerable<Guid> devices = candidates is null ? LiveWorkers.Identifiers() : candidates;
+        var devices = candidates ?? LiveWorkers.Identifiers(selection.Personal ? selection.Owner : null);
         foreach (var page in devices.Chunk(PageSize))
         {
             await foreach (var item in Offers(db, page, compilers, selection.Owner, selection.Personal,

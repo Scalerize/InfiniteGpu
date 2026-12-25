@@ -194,7 +194,7 @@ internal static class ClusterParticipant
         long maxPositions = job.Epochs > 0 ? (long)job.MaxTrainingSteps * job.SequencesPerStep * job.Workload.ChunkTokens
             : job.MaximumGenerationPositions();
         long maxCalls = job.Epochs > 0 ? (long)job.MaxTrainingSteps * (3 * job.SequencesPerStep + 4) + 4 :
-            job.MaximumGenerationCalls();
+            checked(job.MaximumGenerationCalls() * (job.Model.Config.Latent?.Loop?.Visits(stage.Definition.Layers) ?? 1));
         long sourceCalls = job.SourceCalls(), sourceRows = job.SourcePositions();
         int sourceWindow = 0, nextRow = 0;
         while (true)
@@ -221,13 +221,14 @@ internal static class ClusterParticipant
             int count = DecoderPayload.ValidateFollower(stage.Definition, request);
             if (stage.Calls >= maxCalls || request.Op is DecoderOp.Snapshot or DecoderOp.Restore ||
                 stage.Positions + (long)count > maxPositions ||
-                job.Epochs == 0 && request.Op is not (DecoderOp.Decode or DecoderOp.Release or DecoderOp.Source) ||
-                job.Epochs > 0 && request.Op is DecoderOp.Decode or DecoderOp.Project or DecoderOp.Source ||
+                job.Epochs == 0 && request.Op is not (DecoderOp.Decode or DecoderOp.Revisit or DecoderOp.Release or DecoderOp.Source) ||
+                job.Epochs > 0 && request.Op is DecoderOp.Decode or DecoderOp.Revisit or DecoderOp.Project or DecoderOp.Source ||
                 request.Op == DecoderOp.Commit && (request.StepSize <= 0 || request.StepSize > job.LearningRate))
                 throw new InvalidDataException("Operation outside the assignment.");
             var start = Stopwatch.GetTimestamp();
             var reply = await stage.RunAsync(request, ct);
-            if (reply.LookupRows != null || reply.RotaryPositions != null)
+            if (reply.LookupRows != null && (stage.Definition.Last ||
+                stage.Definition.Config.Latent?.Shared(stage.Definition.Layers.End) != true) || reply.RotaryPositions != null)
                 throw new InvalidDataException("Unexpected side data from a follower.");
             float workMs = (float)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             await DecoderCodec.SendReplyAsync(channel, reply, workMs, job.Workload.WeightBytes == 2, ct);

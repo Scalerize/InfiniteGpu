@@ -32,7 +32,7 @@ internal sealed class AttentionHistory : IDisposable
         _workspace = workspace;
         _layout = AttentionLayout.For(model, layers);
         _localCapacity = AttentionLayout.LocalCapacity(model, job);
-        _window = model.SlidingWindow;
+        _window = model.Latent?.Loop?.Window ?? model.SlidingWindow;
         _stride = checked(2 * model.KeyValueWidth * job.WeightBytes);
         _limit = _layout.HistoryBytes(model, job);
     }

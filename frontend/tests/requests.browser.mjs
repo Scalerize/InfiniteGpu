@@ -198,7 +198,12 @@ async function taskResultFiles({ page, state }) {
   const dialog = await checkDialog(page);
   const full = dialog.getByRole("region", { name: "Final results" });
   await byName(full, "Download audio.wav").waitFor();
-  await byName(dialog, "activation.igpa").waitFor();
+  const checkSubtaskFiles = async () => {
+    await byName(dialog, "audio.wav").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: /\.igpa/i }).count(), 0);
+    assert.doesNotMatch(await dialog.textContent(), /\.igpa/i);
+  };
+  await checkSubtaskFiles();
   assert.equal(await full.getByRole("button", { name: /^Download / }).count(), outputs.length);
   assert.doesNotMatch(await full.textContent(), /igpa|zip|Download all/i);
   assert.equal(state.downloads, 0);
@@ -220,6 +225,7 @@ async function taskResultFiles({ page, state }) {
   }
   assert.equal(state.downloads, 5);
   await byName(dialog, "List").click();
+  await checkSubtaskFiles();
   assert.equal(await full.getByRole("button", { name: /^Download / }).count(), outputs.length);
   await page.setViewportSize({ width: 360, height: 800 });
   assert.equal(await full.evaluate(e => e.scrollWidth > e.clientWidth + 1), false);

@@ -157,7 +157,7 @@ public sealed partial class DecoderStage : IDecoderStage
     {
         if (request.Session == Guid.Empty) throw new ArgumentException("Session id is required.");
         request.ValidatePacking();
-        if (request.LookupRows != null && (Definition.First || _lookups == null))
+        if (request.LookupRows != null && (Definition.First || _lookups == null && _shape.Latent == null))
             throw new InvalidDataException("Unexpected remote lookup addresses.");
         if (request.Op == DecoderOp.Release)
         {
@@ -187,7 +187,7 @@ public sealed partial class DecoderStage : IDecoderStage
         if (request.Version != _version) throw new InvalidOperationException("Model version mismatch.");
 
         using var scope = NewDisposeScope();
-        if (request.Op is DecoderOp.Decode or DecoderOp.Project or DecoderOp.Source)
+        if (request.Op is DecoderOp.Decode or DecoderOp.Project or DecoderOp.Source or DecoderOp.Revisit)
         {
             Definition.Workload.RequireEvaluation();
             if (_training.HasValue) throw new InvalidOperationException("Training transaction is pending.");
@@ -304,13 +304,16 @@ public sealed partial class DecoderStage : IDecoderStage
         RotaryGridMap? localCoordinates = null)
     {
         int context = Definition.Workload.ContextTokens;
+        bool revisit = request.Op == DecoderOp.Revisit;
+        if (revisit && _shape.Latent?.Loop?.Visits(Definition.Layers) is not > 1)
+            throw new InvalidDataException("This stage does not repeat.");
         if (request.Position < 0 || request.Position >= context)
             throw new InvalidDataException("Context size exceeded.");
         if (_sequences.TryGetValue(request.Session, out var state))
         {
             if (state.Length != request.Position) throw new InvalidOperationException("Out-of-order decoder chunk.");
         }
-        else if (request.Position != 0 || _sequences.Count >= Definition.Workload.EvaluationSlots)
+        else if (revisit || request.Position != 0 || _sequences.Count >= Definition.Workload.EvaluationSlots)
             throw new InvalidOperationException("Sequence is unavailable or capacity is exhausted.");
         if (_shape.CrossAttention is { } source && (state == null || state.SourceRows <= 0 ||
             !source.VariableRows && state.SourceRows != source.SourceRows))
@@ -318,7 +321,8 @@ public sealed partial class DecoderStage : IDecoderStage
 
         // Reject stale offsets before reading any embedding rows or copying a hidden state.
         int count = embedded is null ? 0 : checked((int)embedded.size(0));
-        var input = embedded ?? LoadInput(request, out count, ct);
+        var input = revisit ? Import(request.Activations, count = request.Activations!.Length / _shape.Width)
+            : embedded ?? LoadInput(request, out count, ct);
         if (request.Position > context - count) throw new InvalidDataException("Context size exceeded.");
         if (_shape.CrossAttention is { } conditional && count > 1 && request.Position + count > conditional.PrefixTokens)
             throw new InvalidDataException("Only a conditional prefix may contain multiple target rows.");
@@ -339,7 +343,8 @@ public sealed partial class DecoderStage : IDecoderStage
                 state.Restrictions ??= new(Definition.Config.Generation!, null, context);
                 foreach (int id in request.Tokens) state.Restrictions.Observe(id);
             }
-            var positions = state.Coordinates?.Read(request.Position, count) ?? request.RotaryPositions;
+            var positions = revisit ? state.Latent!.Positions :
+                state.Coordinates?.Read(request.Position, count) ?? request.RotaryPositions;
             bool expected = state.Coordinates != null || Definition.Workload.PositionBytes(_shape) != 0;
             if (positions == null ? expected : !expected || _shape.Axes == null || positions.Length != 3L * count)
                 throw new InvalidDataException("Unexpected rotary coordinates for this decoder.");
@@ -347,17 +352,19 @@ public sealed partial class DecoderStage : IDecoderStage
                 for (int i = 0; i < positions.Length; i++)
                     if ((uint)positions[i] > request.Position + i / 3)
                         throw new InvalidDataException("Rotary coordinate exceeds its cache offset.");
+            state.Latent?.Begin(request, count, positions);
             var result = Transform(input, count, request.Position, state, ct, coordinates: positions,
                 lookups: _lookups?.Receive(request, count) ?? default);
             ct.ThrowIfCancellationRequested();
-            state.Length += count;
-            if (!Definition.Last)
+            bool pending = state.Latent?.Cycle > 0;
+            if (!pending) state.Length += count;
+            if (!Definition.Last || pending)
                 return new(_version, Export(result))
                 {
-                    RotaryPositions = Definition.First ? positions : null,
-                    LookupRows = _lookups?.Send(request, state, ct)
+                    RotaryPositions = Definition.First && !revisit ? positions : null,
+                    LookupRows = state.Latent?.Outgoing() ?? _lookups?.Send(request, state, ct)
                 };
-            if (request.SkipProjection) return new(_version);
+            if (state.Latent?.SkipProjection ?? request.SkipProjection) return new(_version);
             var last = FinalNorm(result.narrow(0, count - 1, 1), ct);
             return Definition.Projects && _shape.Hybrid?.Feedback == null ? SelectToken(last, ct, state) : new(_version, Export(last));
         }
@@ -448,6 +455,12 @@ public sealed partial class DecoderStage : IDecoderStage
         RotaryTable? full = null, sliding = null;
         var scale = _shape.Scaling?.AttentionScale ?? 1;
         bool paged = Definition.Workload.AttentionPageTokens > 0 && sequence != null;
+        if (sequence?.Latent is { } latent)
+        {
+            var rotation = new RotaryTable(frequencies, input, position, count, scale: scale, paged: paged,
+                coordinates: coordinates, axes: _shape.Axes);
+            return latent.Transform(input, rotation, sequence.Cache, _blocks, _weights, position, ct);
+        }
         var hidden = input;
         if (layers.Start == 0 && _shape.Delta?.Streams is { } streams) hidden = input.repeat(1, streams.Count);
         if (layers.Start == 0 && _shape.Absolute is { } layout)

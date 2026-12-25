@@ -313,6 +313,7 @@ namespace InfiniteGPU.Desktop.Services
                         ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol,
                         MinimumGrossHourly = _preferences.MinimumGrossHourly,
                         SupportsPipelines = AppContainerWorker.PipelinesAvailable,
+                        DirectActivations = AppContainerWorker.PipelinesAvailable && DirectActivationsEnabled,
                         PipelineRuntime = AppContainerWorker.PipelinesAvailable ? Compute.Hub.PipelineBundle.Runtime : null,
                         SupportsLanguage = _language.Enabled,
                         LanguageMemoryBytes = _language.MemoryBytes,
@@ -552,9 +553,9 @@ namespace InfiniteGPU.Desktop.Services
                 if (subtask.ExecutionSpec?.RunMode == "pipeline")
                 {
                     _onnxRuntimeService.ReleaseCachedSession();
-                    var result = await ExecutePipelineAsync(subtask, payload.LeaseId, authToken, heartbeat, cancellationToken)
+                    var result = await ExecutePipelineAsync(payload, taskHub, authToken, heartbeat, cancellationToken)
                         .ConfigureAwait(false);
-                    await taskHub.SubmitResult(result);
+                    if (result != null) await taskHub.SubmitResult(result);
                     _sharing.Record(DateTimeOffset.UtcNow);
                     return;
                 }

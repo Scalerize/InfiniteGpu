@@ -27,11 +27,12 @@ public sealed partial record DecoderConfig
         if (config.NumHiddenLayers < 1 || config.NumHiddenLayers > tensors.Count ||
             config.NumAttentionHeads <= 0 || config.NumKeyValueHeads <= 0)
             throw new InvalidDataException(TensorProgram.Incomplete);
-        if (description.TryGetProperty("scoring_func", out var score) && score.GetString() != "softmax" ||
-            description.TryGetProperty("topk_method", out var method) && method.GetString() != "greedy" ||
-            description.TryGetProperty("n_group", out var groups) && groups.ValueKind == JsonValueKind.Number && groups.GetInt32() > 1 ||
-            tensors.Keys.Any(key => key.EndsWith(".gate.bias", StringComparison.Ordinal) ||
-                key.EndsWith(".e_score_correction_bias", StringComparison.Ordinal)))
+        string? scoring = Text("scoring_func"), method = Text("topk_method"), precision = Text("moe_router_dtype");
+        int groups = Number("n_group", 1);
+        if (scoring is not (null or "softmax" or "sigmoid") ||
+            method is not (null or "greedy" or "noaux_tc" or "group_limited_greedy") ||
+            precision is not (null or "float32" or "bfloat16" or "float16") ||
+            groups > 1 && method is not ("noaux_tc" or "group_limited_greedy"))
             throw new NotSupportedException("This checkpoint requires an unsupported expert scoring or grouping rule.");
 
         var layers = new char[config.NumHiddenLayers];
@@ -50,7 +51,8 @@ public sealed partial record DecoderConfig
         bool block = tensors.ContainsKey(root + "block_sparse_moe.gate.weight");
         string prefix = root + (block ? "block_sparse_moe." : "mlp.");
         int count = Dimension(prefix + "gate.weight", 2, 0);
-        if (Number("num_experts", count) != count || Number("num_local_experts", count) != count)
+        if (Number("num_experts", count) != count || Number("num_local_experts", count) != count ||
+            Number("n_routed_experts", count) != count)
             throw new InvalidDataException("The expert count does not match the output channels of the router.");
         int selected = Number("num_experts_per_tok", 0);
         if (selected < 1 || selected > count)
@@ -65,11 +67,18 @@ public sealed partial record DecoderConfig
         bool single = packing is ExpertPacking.Numbered or ExpertPacking.Separate;
         int gateRows = Dimension(gate, single ? 2 : 3, single ? 0 : 1);
         int channels = packing == ExpertPacking.FusedGateUp ? gateRows / 2 : gateRows;
-        string sharedKey = prefix + "shared_expert.gate_proj.weight";
+        bool additive = tensors.ContainsKey(prefix + "shared_experts.gate_proj.weight");
+        string sharedKey = prefix + (additive ? "shared_experts." : "shared_expert.") + "gate_proj.weight";
         int shared = tensors.ContainsKey(sharedKey) ? Dimension(sharedKey, 2, 0) : 0;
+        bool correction = tensors.ContainsKey(prefix + "gate.e_score_correction_bias");
+        if (correction != (method == "noaux_tc") || correction && scoring != "sigmoid")
+            throw new InvalidDataException("Expert score correction disagrees with the routing rule.");
         if (Number("moe_intermediate_size", channels) != channels ||
             Number("shared_expert_intermediate_size", shared) != shared ||
-            (shared > 0) != tensors.ContainsKey(prefix + "shared_expert_gate.weight"))
+            (shared > 0 && !additive) != tensors.ContainsKey(prefix + "shared_expert_gate.weight") ||
+            additive && shared % channels != 0 ||
+            description.TryGetProperty("n_shared_experts", out var declared) && declared.ValueKind != JsonValueKind.Null &&
+                (long)declared.GetInt32() * channels != shared)
             throw new InvalidDataException("Expert widths or shared-expert gate disagree with the checkpoint.");
         bool normalize = description.TryGetProperty("norm_topk_prob", out var norm) && norm.ValueKind != JsonValueKind.Null
             ? norm.GetBoolean() : config.Delta != null || shared == 0;
@@ -77,17 +86,22 @@ public sealed partial record DecoderConfig
             ? factor.GetDouble() : 1;
         var experts = new ExpertGeometry(count, selected, channels, shared, new string(layers), packing,
             normalize, config.HiddenAct, block, suffix, config.Delta != null || tensors.ContainsKey(root + "self_attn.q_norm.weight"),
-            tensors.ContainsKey(root + "self_attn.o_proj.bias"), scale);
+            tensors.ContainsKey(root + "self_attn.o_proj.bias"), scale)
+        {
+            Sigmoid = scoring == "sigmoid", CorrectionBias = correction, SharedAdditive = additive,
+            FloatRouter = precision == "float32", Groups = groups, SelectedGroups = Number("topk_group", groups)
+        };
         var candidate = config with
         {
             ModelType = ExpertGeometry.Implementation, Experts = experts, Storage = null,
-            AttentionBias = tensors.ContainsKey(root + "self_attn.q_proj.bias"),
+            AttentionBias = config.Latent == null ? tensors.ContainsKey(root + "self_attn.q_proj.bias") : config.AttentionBias,
             UseSlidingWindow = config.UseSlidingWindow || block && config.SlidingWindow > 0
         };
         candidate.Shape.Validate();
         CheckExpertTensors(candidate, tensors);
         return candidate.BindWeights(tensors);
 
+        string? Text(string name) => description.TryGetProperty(name, out var item) ? item.GetString() : null;
         int Number(string name, int fallback) =>
             description.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
                 ? value.GetInt32() : fallback;

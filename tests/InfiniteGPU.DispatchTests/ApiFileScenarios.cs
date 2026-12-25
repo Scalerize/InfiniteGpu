@@ -87,12 +87,17 @@ internal sealed partial class DispatchScenarios
         {
             connection.On<ExecutionRequestedDto>("OnExecutionRequested", work =>
             {
+#if DISPATCH_REAL_PIPELINES
+                if (work.ActivationLinks != null)
+                    _incoming.TryAdd(work.Subtask.Id, ReceiveActivationAsync(work, connection));
+#endif
                 _work.Writer.TryWrite(new(work, connection, identity));
             });
             await connection.StartAsync(ct);
             await RegisterProviderAsync(connection, user);
         }
 
+        internal bool DirectActivations { get; set; }
         internal int DecoderLimitMiB { get; set; }
         private Task RegisterProviderAsync(HubConnection connection, string user) =>
             connection.InvokeAsync("JoinAvailableTasks", user, "Provider", new HardwareCapabilitiesDto
@@ -100,7 +105,7 @@ internal sealed partial class DispatchScenarios
                 ProtocolVersion = DecoderLimitMiB > 0 ? HardwareCapabilitiesDto.NativeDecoderProtocol : 2,
                 SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = (long)DecoderLimitMiB << 20,
                 LanguageCacheBytes = DecoderLimitMiB > 0 ? 32 * GiB : 0, MemoryBandwidthGBps = 12,
-                SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime,
+                SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = DirectActivations,
                 ExecutionProvider = "cpu", TotalRamBytes = 16 * GiB, AvailableRamBytes = 16 * GiB, CpuEstimatedTops = 8,
                 TotalDiskBytes = 128 * GiB, AvailableDiskBytes = 32 * GiB, MaxConcurrentTasks = 1,
                 NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = 25
@@ -125,7 +130,7 @@ internal sealed partial class DispatchScenarios
             if ((int)response.StatusCode != expected)
             {
                 string reason = "";
-                if (DecoderLimitMiB > 0 && path.EndsWith("/quotes", StringComparison.Ordinal) &&
+                if ((DecoderLimitMiB > 0 || DirectActivations) && path.EndsWith("/quotes", StringComparison.Ordinal) &&
                     response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.UnprocessableEntity &&
                     await response.Content.ReadFromJsonAsync<JsonElement>(ct) is { ValueKind: JsonValueKind.Object } error &&
                     error.TryGetProperty("error", out var message) && message.ValueKind == JsonValueKind.String &&

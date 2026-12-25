@@ -55,12 +55,13 @@ internal static partial class MediaPromptChecks
         var prompts = rows.Select(r => r.Prompt).ToArray();
         var reference = await DenseAsync(model, archive, new(config, dense, new(0, config.NumHiddenLayers)), rows);
         var media = dense with { LeaderMediaFileBytes = prompts.SelectMany(x => x.Files).Sum(f => f.Bytes) };
-        LayerRange[] split = [new(0, 2), new(2, 2)];
-        double maximum = await Run([new(0, 4)], media, reference);
+        int layers = config.NumHiddenLayers;
+        LayerRange[] split = [new(0, 2), new(2, layers - 2)];
+        double maximum = await Run([new(0, layers)], media, reference);
         var streamed = media with { ChunkTokens = 3, StreamWeights = true, ReturnToEmbedding = config.Shape.Tied };
         if (kind == "plain") CheckInputs(model, new(config, streamed, split[0]), rows);
         maximum = Math.Max(maximum, await Run(split, streamed, reference));
-        maximum = Math.Max(maximum, await Run([new(0, 1), new(1, 2), new(3, 1)], media with { ChunkTokens = 1 }, reference));
+        maximum = Math.Max(maximum, await Run([new(0, 1), new(1, 2), new(3, layers - 3)], media with { ChunkTokens = 1 }, reference));
         if (kind == "bf16")
         {
             if (config.Dtype != "bfloat16") throw new InvalidDataException("Missed homogeneous BF16 storage.");

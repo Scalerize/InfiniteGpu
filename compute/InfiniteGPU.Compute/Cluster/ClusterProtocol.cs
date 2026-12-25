@@ -152,6 +152,7 @@ public static class ClusterProtocol
     public const string Header = "X-InfiniteGPU-Ticket";
     public const string Session = "/api/tasks/language/session";
     public const string Link = "/api/tasks/language/link/";
+    public const string ActivationLink = Link + "activation";
     public const int ControlBytes = 2 * 1024 * 1024;
     public const int ReportBytes = 96 * 1024;
 }

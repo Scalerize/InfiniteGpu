@@ -15,6 +15,7 @@ internal static class StreamTransferScenarios
 
     internal static void Verify()
     {
+        VerifyLoop();
         var lexical = new PerLayerEmbedding([0, 1, 2], 3, 2, 16, 4, 512, 2, 1);
         var config = new DecoderConfig
         {
@@ -59,6 +60,70 @@ internal static class StreamTransferScenarios
                 Epochs = training ? 1 : 0, MaxNewTokens = training ? 0 : 1
             }, input);
         Console.WriteLine("PASS stream-width relay traffic, per-layer addresses, media positions, frame limits and gradients.");
+    }
+
+    private static void VerifyLoop()
+    {
+        var root = Directory.CreateTempSubdirectory("loop-transfer-");
+        try
+        {
+            InfiniteGPU.HubTests.LatentFixture.Write(root.FullName);
+            var config = DecoderConfig.Read(root.FullName, archive: new SafeTensorArchive(root.FullName));
+            var model = new HubRevision("test/weights", new string('a', 40), false, config);
+            foreach (var layers in new LayerRange[][]
+            {
+                [new(0, 2), new(2, 3)],
+                [new(0, 1), new(1, 1), new(2, 1), new(3, 1), new(4, 1)]
+            })
+            foreach (int bytes in new[] { 2, 4 })
+            {
+                var work = new Workload(Rows, Rows, WeightBytes: bytes, InferenceOnly: true);
+                var job = new ClusterJob(Guid.NewGuid(), model, work, layers, 1, 0, 0, 1, 1 << 20);
+                job.ValidatePurpose();
+                var links = new PeerLink.Traffic[layers.Length - 1];
+                var reports = new WorkerResult[layers.Length];
+                var states = new float[Rows * config.HiddenSize];
+                int[] selection = Enumerable.Range(0, Rows - 3).SelectMany(_ => new[] { 0, 1, 2 }).ToArray();
+                long sent = 0, received = 0;
+                for (int i = 1; i < layers.Length; i++)
+                {
+                    long up = PeerLink.SocketHeader, down = 0;
+                    int passes = layers.Length == 2 ? 3 : i switch { 1 or 3 => 3, 2 => 2, _ => 1 };
+                    for (int pass = 0; pass < passes; pass++)
+                    {
+                        var request = new DecoderRequest(pass == 0 ? DecoderOp.Decode : DecoderOp.Revisit,
+                            job.TaskId, Activations: states)
+                            { LookupRows = pass == 0 && layers[i].Start is 2 or 4 ? selection : null };
+                        Require(DecoderPayload.ValidateFollower(new(config, work, layers[i]), request) == (pass == 0 ? Rows : 0));
+                        var reply = new DecoderReply(Activations: i == layers.Length - 1 && pass == passes - 1 ? null : states)
+                            { LookupRows = layers[i].End == 2 && pass == 0 || layers[i].End == 4 && pass == passes - 1 ? selection : null };
+                        Exchange(request, reply);
+                    }
+                    Exchange(new(DecoderOp.Release, job.TaskId), new());
+                    links[i - 1] = new(false, passes + 1, up, down);
+                    reports[i] = new(i, 0, 1, passes + 1, down, up, Rows, null, null, null, null, 0, 0);
+                    sent += up - PeerLink.SocketHeader;
+                    received += down;
+
+                    void Exchange(DecoderRequest request, DecoderReply reply)
+                    {
+                        up += PeerLink.SocketHeader + DecoderCodec.Encode(request, bytes == 2).Length;
+                        down += PeerLink.SocketHeader + DecoderCodec.Encode(reply, compact: bytes == 2).Length;
+                    }
+                }
+                reports[0] = new(0, 0, 1, layers.Length == 2 ? 4 : 2, sent, received, Rows, null, null, null, null, 0, 0)
+                    { Usage = new(Rows, [1], ["length"], [Rows], [null]) };
+                ExecutionRoom.ValidateGroup(job, 1, 1, reports, links);
+                long total = links.Sum(link => link.ToLeader + link.ToWorker);
+                var minimum = RelayTraffic.Minimum(job, new WorkerReady(32, 0, 1, 64, 1, 0, 1) { InputPositions = Rows });
+                bool[] direct = new bool[links.Length];
+                Require(minimum.Fits(direct, total) && !minimum.Fits(direct, total - 1));
+                reports[1] = reports[1] with { Calls = reports[1].Calls - 1 };
+                Reject(() => ExecutionRoom.ValidateGroup(job, 1, 1, reports, links));
+            }
+            Console.WriteLine("PASS loop relay, shared indices, BF16 and FP32 calls without double-counting tokens.");
+        }
+        finally { root.Delete(true); }
     }
 
     private static void Compare(ClusterJob job, DecoderRequest input)

@@ -40,6 +40,7 @@ public sealed partial class DispatchStore
         else
             replacements = await FailRowsAsync([lease.SubtaskId], retry, reason, now, work.Version, ct, [], settlementRefused);
 
+        if (work.ActivationOfferJson != null) await DiscardActivationsAsync([lease.SubtaskId], ct);
         if (!retry && (!work.Api || work.Cooperative))
             await StopTasksAsync([work.TaskId], null, terminalReason, now, ct);
 
@@ -78,7 +79,10 @@ public sealed partial class DispatchStore
         var activeParents = expired.Where(x => !x.Terminal).Select(x => x.TaskId).Distinct().ToArray();
         if (activeParents.Length != 0) await LockParentsAsync(activeParents, now, ct);
 
-        var singles = expired.Where(x => x.CooperativeSize == 0).ToList();
+        var offers = expired.Where(x => x.Offered).Select(x => x.SubtaskId).ToArray();
+        // An expired producer invalidates its tentative receivers even if they expired in this sweep.
+        var singles = expired.Where(x => x.CooperativeSize == 0 &&
+            !(x.PendingActivationId is { } source && offers.Contains(source))).ToList();
         if (singles.Count != 0)
         {
             var singleIds = singles.Select(x => x.SubtaskId).ToArray();
@@ -121,6 +125,7 @@ public sealed partial class DispatchStore
         const string reason = "The worker stopped reporting progress";
         var replacements = await FailRowsAsync(retry.ToArray(), true, reason, now, null, ct, interrupted);
         await FailRowsAsync(ids.Where(x => !retry.Contains(x)).ToArray(), false, reason, now, null, ct, interrupted);
+        if (offers.Length > 0) await DiscardActivationsAsync(offers, ct);
         if (stopped.Count > 0) await StopTasksAsync(stopped.ToArray(), null, reason, now, ct);
 
         foreach (var (oldId, newId) in replacements)
@@ -140,6 +145,7 @@ public sealed partial class DispatchStore
                 {
                     Id = s.ReplacedById!.Value, TaskId = s.TaskId, PreviousDeviceId = s.DeviceId,
                     PriorAttempts = s.PriorAttempts + 1, Pipeline = s.Pipeline, BatchGroupId = s.BatchGroupId,
+                    PendingActivationId = s.PendingActivationId, DirectActivationId = s.DirectActivationId,
                     Cooperative = s.Cooperative, ExecutionStageId = s.ExecutionStageId, ShardIndex = s.ShardIndex,
                     ShardCount = s.ShardCount, ClientRequestId = s.ClientRequestId, RequiredRamBytes = s.RequiredRamBytes,
                     RequiredVideoMemoryBytes = s.RequiredVideoMemoryBytes, RequiredDiskBytes = s.RequiredDiskBytes,
@@ -175,6 +181,7 @@ public sealed partial class DispatchStore
             var changed = await jobs.Where(s => s.Task.PricingJson != null).ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.Status, SubtaskStatus.Failed)
                 .SetProperty(s => s.ReplacedById, s => Guid.NewGuid())
+                .SetProperty(s => s.ActivationOfferJson, (string?)null)
                 .SetProperty(s => s.FailureReason, s => peers.Contains(s.Id) ? peerReason : reason).SetProperty(s => s.FailedAtUtc, now)
                 .SetProperty(s => s.NextHeartbeatDueAtUtc, (DateTime?)null)
                 .SetProperty(s => s.RequiresReassignment, false)
@@ -183,16 +190,20 @@ public sealed partial class DispatchStore
             {
                 var next = await ReplacementJobs(db, ids).ToArrayAsync(ct);
                 Expect(next.Length, changed);
+                if (next.Any(row => row.Job.DirectActivationId != null))
+                    await RestoreDirectInputsAsync(next, now, ct);
                 ReplanReplacements(next);
+                var inserted = new HashSet<Guid>();
                 foreach (var (oldId, job) in next)
                 {
                     replacements.Add(oldId, job.Id);
+                    Record(oldId, "replaced");
+                    if (!inserted.Add(job.Id)) continue;
                     job.CreatedAt = now;
                     job.RequiresReassignment = true;
                     job.ReassignmentRequestedAtUtc = now;
                     job.ExecutionStateJson = """{"phase":"pending","message":"Waiting for a new worker"}""";
                     db.Subtasks.Add(job);
-                    Record(oldId, "replaced");
                     Append(job.Id, "reassignment-requested", "Waiting for a new worker", now);
                 }
                 await db.SaveChangesAsync(ct);
@@ -210,6 +221,7 @@ public sealed partial class DispatchStore
         Expect(await jobs.ExecuteUpdateAsync(setters =>
         {
             setters.SetProperty(s => s.Status, retry ? SubtaskStatus.Pending : SubtaskStatus.Failed)
+                .SetProperty(s => s.ActivationOfferJson, (string?)null)
                 .SetProperty(s => s.FailureReason, s => peers.Contains(s.Id) ? peerReason : reason)
                 .SetProperty(s => s.FailedAtUtc, now)
                 .SetProperty(s => s.LastCommandAtUtc, now)
@@ -269,6 +281,8 @@ public sealed partial class DispatchStore
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.Status, SubtaskStatus.Failed)
                 .SetProperty(s => s.FailureReason, reason)
+                .SetProperty(s => s.ActivationOfferJson, (string?)null)
+                .SetProperty(s => s.PendingActivationId, (Guid?)null)
                 .SetProperty(s => s.ExecutionStateJson, """{"phase":"failed"}""")
                 .SetProperty(s => s.FailedAtUtc, now).SetProperty(s => s.LastCommandAtUtc, now)
                 .SetProperty(s => s.RequiresReassignment, false)

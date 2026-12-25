@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using InfiniteGPU.Backend.Features.Dispatch.Web;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Language.Application;
@@ -44,6 +45,7 @@ public static class LanguageEndpoints
         // The native child receives an ephemeral, slot-scoped ticket, never the account JWT.
         group.MapGet("/session", SessionAsync).ExcludeFromDescription();
         group.MapGet("/link/{slot:int}", LinkAsync).ExcludeFromDescription();
+        group.MapGet("/link/activation", ActivationEndpoint.ConnectAsync).ExcludeFromDescription();
     }
 
     private static Task SessionAsync(HttpContext context, ExecutionBroker broker) => broker.AcceptAsync(context, null);

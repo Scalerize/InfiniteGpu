@@ -169,6 +169,13 @@ public sealed record DecoderStorage(byte[] Encodings, bool AdjacentRotary, bool 
             }
             else if (t.Name == shape.Absolute?.Positions || shape.CrossAttention?.IsInput(t.Name) == true)
                 positions = checked(positions + bytes);
+            else if (shape.Latent?.Loop is { } loop && t.Name.StartsWith(loop.GatePrefix, StringComparison.Ordinal))
+            {
+                int slot = loop.Start + 1;
+                prefix[slot] = checked(prefix[slot] + bytes);
+                dense[slot] = checked(dense[slot] + t.Elements);
+                vectors[slot] = checked(vectors[slot] + t.Elements);
+            }
             else if (!t.Name.StartsWith(block, StringComparison.Ordinal)) norm = checked(norm + bytes);
             else
             {
@@ -189,11 +196,16 @@ public sealed record DecoderStorage(byte[] Encodings, bool AdjacentRotary, bool 
             }
         }
         if (i != Encodings.Length) throw new InvalidDataException(TensorProgram.Incomplete);
-        var active = shape.Experts == null ? dense : new long[dense.Length];
+        var active = shape.Experts == null && shape.Latent?.Loop == null ? dense : new long[dense.Length];
         for (int j = 1; j < prefix.Length; ++j)
         {
-            if (shape.Experts is { } route)
-                active[j] = checked(active[j - 1] + dense[j] - (route.Routed(j - 1) ? route.SkippedElements(shape.Width) : 0));
+            if (active != dense)
+            {
+                var route = shape.Experts;
+                long work = dense[j] - (route?.Routed(j - 1) == true ? route.SkippedElements(shape.Width) : 0);
+                int passes = shape.Latent?.Loop is { } loop && j > loop.Start && j <= loop.End ? loop.Cycles : 1;
+                active[j] = checked(active[j - 1] + work * passes);
+            }
             prefix[j] = checked(prefix[j] + prefix[j - 1]);
             vectors[j] = checked(vectors[j] + vectors[j - 1]);
             dense[j] = checked(dense[j] + dense[j - 1]);

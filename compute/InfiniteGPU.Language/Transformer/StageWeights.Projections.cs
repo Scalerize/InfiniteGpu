@@ -39,7 +39,7 @@ internal sealed partial class StageWeights
         const string value = "v_proj.weight";
         string gate = shape.Hybrid == null ? "gate_proj.weight" : "w1.weight";
         string up = shape.Hybrid == null ? "up_proj.weight" : "w3.weight";
-        if (!shape.AttentionBias && (shape.Delta == null || name.Contains(".self_attn.", StringComparison.Ordinal)))
+        if (!shape.AttentionBias && shape.Latent == null && (shape.Delta == null || name.Contains(".self_attn.", StringComparison.Ordinal)))
         {
             if (name.EndsWith(query, StringComparison.Ordinal))
                 return Allocate(name[..^query.Length], shape.ProjectedQueryWidth, 2L * shape.KeyValueWidth);
@@ -49,7 +49,8 @@ internal sealed partial class StageWeights
                 return Part(name[..^value.Length], (long)shape.ProjectedQueryWidth + shape.KeyValueWidth, shape.KeyValueWidth);
         }
         if (!shape.FeedForwardBias && (shape.Experts == null ||
-            !name.Contains(".experts.", StringComparison.Ordinal) && !name.Contains(".shared_expert.", StringComparison.Ordinal)))
+            !name.Contains(".experts.", StringComparison.Ordinal) && !name.Contains(".shared_expert.", StringComparison.Ordinal) &&
+            !name.Contains(".shared_experts.", StringComparison.Ordinal)))
         {
             if (name.EndsWith(gate, StringComparison.Ordinal))
                 return Allocate(name[..^gate.Length], shape.Expansion, shape.Expansion);

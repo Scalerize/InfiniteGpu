@@ -11,7 +11,10 @@
     <Compile Include="../InfiniteGPU.OnnxClusterTests/LocalStorage.cs" Link="TestHost/LocalStorage.cs" />
     <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/BridgeOrigin.cs" Link="BridgeOrigin.cs" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
+    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/ActivationClient.cs" Link="Isolation/ActivationClient.cs" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
+    <PackageReference Include="TypedSignalR.Client" Version="3.6.0" PrivateAssets="all" />
     <None Update="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestHost/host.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -27,7 +27,7 @@ public static class DecoderPayload
         if (request.Tokens != null && request.Op != DecoderOp.Loss ||
             request.LookupRows != null && request.Op is not (DecoderOp.Decode or DecoderOp.Forward))
             throw new InvalidDataException("Unexpected token payload on a follower.");
-        if (request.Op is not (DecoderOp.Decode or DecoderOp.Forward or DecoderOp.Backward)) return 0;
+        if (request.Op is not (DecoderOp.Decode or DecoderOp.Forward or DecoderOp.Backward or DecoderOp.Revisit)) return 0;
 
         var config = stage.Config;
         bool gradient = request.Op == DecoderOp.Backward;
@@ -35,16 +35,25 @@ public static class DecoderPayload
         if (request.Activations is not { Length: > 0 } data || data.Length % width != 0 ||
             data.Length / width > stage.Workload.ChunkTokens)
             throw new InvalidDataException("Unexpected decoder activation dimensions.");
+        if (request.Op == DecoderOp.Revisit)
+        {
+            request.ValidatePacking();
+            if (config.Latent?.Loop?.Visits(stage.Layers) is not > 1)
+                throw new InvalidDataException("Unexpected repeat for this decoder stage.");
+            return 0;
+        }
         if (gradient) return 0;
 
         int count = data.Length / width;
         var lexical = config.Delta?.Streams?.Lexical;
         long addresses = (long)count * AddressesPerRow(lexical, stage.Layers);
+        if (config.Latent is { Index: { } index } latent && latent.Shared(stage.Layers.Start))
+            addresses = checked(Math.Clamp((long)request.Position + count - index.Budget, 0, count) * index.Budget);
         if (addresses == 0 ? request.LookupRows != null : request.LookupRows?.Length != addresses)
             throw new InvalidDataException("Unexpected layer lookup dimensions.");
         if (request.LookupRows is { } rows)
         {
-            uint size = (uint)lexical!.Rows;
+            uint size = (uint)(lexical?.Rows ?? stage.Workload.ContextTokens);
             foreach (int row in rows)
                 if ((uint)row >= size) throw new InvalidDataException("Invalid layer lookup address.");
         }

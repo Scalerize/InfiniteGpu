@@ -16,15 +16,23 @@ using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Speech;
 using FeatureMatrixFile = InfiniteGPU.Compute.Models.FeatureMatrixFile;
 using InfiniteGPU.Compute.Storage;
+using InfiniteGPU.Contracts;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services;
 
 public sealed partial class BackgroundWorkService
 {
-    private async Task<SubmitResultDto> ExecutePipelineAsync(SubtaskDto subtask, Guid leaseId, string auth,
-        ExecutionHeartbeat heartbeat, CancellationToken stop)
+    private bool DirectActivationsEnabled => _preferences.Direct && _settings.Language.DirectConnections;
+
+    private async Task<SubmitResultDto?> ExecutePipelineAsync(ExecutionRequestedDto requestDto, ITaskHub taskHub,
+        string auth, ExecutionHeartbeat heartbeat, CancellationToken stop)
     {
+        var subtask = requestDto.Subtask;
+        var leaseId = requestDto.LeaseId;
+        var direct = new ActivationClient(taskHub, Constants.Constants.BackendBaseUri, () => DirectActivationsEnabled,
+            _settings.Language.StunServers, TimeSpan.FromSeconds(_settings.TransferSeconds),
+            TimeSpan.FromSeconds(_settings.RetrySeconds));
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
         lifetime.CancelAfter(TimeSpan.FromSeconds(_settings.Language.MaxSeconds));
         var ct = lifetime.Token;
@@ -55,24 +63,30 @@ public sealed partial class BackgroundWorkService
         }
         else
         {
-            await StagePipelineAsync(job, root, limits, ram, ct);
-            if (job.Partition?.Join is { } inputs)
+            // Establish the link immediately. A cold weight cache must not consume the ICE deadline.
+            await Task.WhenAll(StageInputsAsync(), StagePipelineAsync(job, root, limits, ram, ct));
+
+            async Task StageInputsAsync()
             {
                 long limit = (long)limits.MaxActivationMiB << 20;
-                if (inputs.Sum(p => p.Bytes) > limit) throw new InvalidDataException("Activation group exceeds its limit.");
-                await Parallel.ForEachAsync(Enumerable.Range(0, inputs.Length),
-                    new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
-                    async (i, token) => await DownloadBoundaryAsync(inputs[i], subtask.TaskId, "activation", "igpa",
-                        Path.Combine(root, $"input.{i}.activation"), limit, auth, token));
-            }
-            else if (job.Partition?.Input is { } previous)
-            {
-                string name = job.Partition is { Index: 1, Window: { } branch }
+                if (job.Partition is not { } partition || partition.Join == null && partition.Input == null)
+                {
+                    if (requestDto.ActivationLinks != null) throw new InvalidDataException("Unexpected activation.");
+                    await StageMediaAsync(job, root, auth, ct);
+                    return;
+                }
+                PipelineActivation[] inputs = partition.Join ?? [partition.Input!];
+                if (inputs.Length == 0 || inputs.Sum(p => p.Bytes) > limit)
+                    throw new InvalidDataException("Activation group exceeds its limit.");
+                string name = partition is { Index: 1, Window: { } branch }
                     ? PipelinePartition.OutputName(branch.Index, branch.Count) : "activation";
-                await DownloadBoundaryAsync(previous, subtask.TaskId, name, "igpa", Path.Combine(root, "input.activation"),
-                    (long)limits.MaxActivationMiB << 20, auth, ct);
+                foreach (var part in inputs) ValidateBoundary(part, subtask.TaskId, name, "igpa", limit);
+                string PathFor(int i) => Path.Combine(root, partition.Join == null ? "input.activation" : $"input.{i}.activation");
+                var received = await direct.ReceiveInputsAsync(requestDto, inputs, PathFor, ct);
+                await Parallel.ForEachAsync(Enumerable.Range(0, inputs.Length).Where(i => !received[i]),
+                    new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
+                    async (i, token) => await _artifacts.DownloadVerifiedAsync(inputs[i], PathFor(i), auth, token));
             }
-            else await StageMediaAsync(job, root, auth, ct);
         }
         await heartbeat.ReportAsync(50, ct);
         if (spec.CheckpointHeaders != null) job = job with { Pipeline = spec with { CheckpointHeaders = null } };
@@ -111,14 +125,30 @@ public sealed partial class BackgroundWorkService
         long outputLimit = (long)(boundary ? limits.MaxActivationMiB : limits.MaxOutputMiB) << 20;
         if (count > 1 && Enumerable.Range(0, count).Sum(i => new FileInfo(Path.Combine(root, $"result.{i}.bin")).Length) > outputLimit)
             throw new InvalidDataException("Combined activations exceed their limit.");
-        await Parallel.ForEachAsync(Enumerable.Range(0, count),
-            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 }, async (i, token) =>
-            {
-                var target = boundary ? new ModelField(PipelinePartition.OutputName(i, count), "binary", "igpa") : spec.Outputs[0];
-                outputs[i] = await PipelineOutputAsync(subtask, target, result, root, outputLimit, auth, token,
-                    count == 1 ? null : i, FeatureMatrixFile.Supports(spec.Pipeline));
-            });
-        return new SubmitResultDto
+        if (requestDto.ActivationLinks != null)
+            await direct.WaitForCommitAsync(subtask.Id, leaseId, ct);
+        var files = boundary ? new ActivationFile[count] : null;
+        if (files != null)
+        {
+            if (result.GetProperty("format").GetString() != "igpa") throw new InvalidDataException("Invalid boundary.");
+            await Parallel.ForEachAsync(Enumerable.Range(0, count),
+                new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 }, async (i, token) =>
+                {
+                    var name = PipelinePartition.OutputName(i, count);
+                    var path = Path.Combine(root, count == 1 ? "result.bin" : $"result.{i}.bin");
+                    await using var file = ActivationClient.Open(path);
+                    if (file.Length < 1 || file.Length > outputLimit) throw new InvalidDataException("Invalid activation size.");
+                    var hash = Convert.ToHexString(await SHA256.HashDataAsync(file, token));
+                    files[i] = new(path, file.Length, hash);
+                    outputs[i] = new(name, "Binary", FileUrl: ArtifactReference.Create(subtask.TaskId, subtask.Id,
+                        TaskUploadFileType.Output, name, "igpa"), Format: "igpa", Sha256: hash, Bytes: file.Length);
+                });
+        }
+        else
+            outputs[0] = await PipelineOutputAsync(subtask, spec.Outputs[0], result, root, outputLimit, auth, ct,
+                FeatureMatrixFile.Supports(spec.Pipeline));
+
+        var report = new SubmitResultDto
         {
             SubtaskId = subtask.Id, LeaseId = leaseId, CompletedAtUtc = DateTimeOffset.UtcNow, Outputs = outputs,
             Metrics = new ExecutionMetricsDto
@@ -129,6 +159,13 @@ public sealed partial class BackgroundWorkService
                 OutputUnits = result.TryGetProperty("outputUnits", out var generated) ? generated.GetInt32() : 0
             }
         };
+        if (files != null && await direct.SendAsync(report, files, async (i, token) =>
+        {
+            await using var file = ActivationClient.Open(files[i].Path);
+            if (file.Length != files[i].Bytes) throw new InvalidDataException("Activation size changed.");
+            await UploadPipelineAsync(subtask, outputs[i].TensorName, "igpa", file, auth, token);
+        }, ct)) return null;
+        return report;
     }
 
     private async Task StagePipelineAsync(PipelineParameters job, string root, PipelineRuntimeLimits limits, long ram,
@@ -183,11 +220,17 @@ public sealed partial class BackgroundWorkService
     private Task DownloadBoundaryAsync(PipelineActivation part, Guid taskId, string name, string format,
         string path, long limit, string auth, CancellationToken ct)
     {
+        ValidateBoundary(part, taskId, name, format, limit);
+        return _artifacts.DownloadVerifiedAsync(part, path, auth, ct);
+    }
+
+    private static ArtifactAddress ValidateBoundary(PipelineActivation part, Guid taskId, string name, string format, long limit)
+    {
         if (!ArtifactReference.TryParse(part.FileUrl, out var file) || file.TaskId != taskId ||
             file.FileType != TaskUploadFileType.Output || file.InputName != name || file.FileExtension != format ||
             part.Sha256.Length != 64 || !part.Sha256.All(char.IsAsciiHexDigit) || part.Bytes < 1 || part.Bytes > limit)
             throw new InvalidDataException("Unexpected intermediate artifact.");
-        return _artifacts.DownloadVerifiedAsync(part, path, auth, ct);
+        return file;
     }
 
     private async Task StageMediaAsync(PipelineParameters job, string root, string auth, CancellationToken ct)
@@ -225,12 +268,12 @@ public sealed partial class BackgroundWorkService
         string? Payload = null, string? FileUrl = null, string? Format = null, string? Sha256 = null, long? Bytes = null);
 
     private async Task<PipelineOutput> PipelineOutputAsync(SubtaskDto subtask, ModelField target, JsonElement result,
-        string directory, long maxOutputBytes, string auth, CancellationToken ct, int? part = null, bool matrixOutput = false)
+        string directory, long maxOutputBytes, string auth, CancellationToken ct, bool matrixOutput)
     {
         if (target.Kind == "text")
             return new PipelineOutput(target.Name, "Text", result.GetProperty("text").GetString()
                 ?? throw new InvalidDataException("Missing text output."));
-        var path = Path.Combine(directory, part.HasValue ? $"result.{part}.bin" : "result.bin");
+        var path = Path.Combine(directory, "result.bin");
         string format;
         bool featureFile = matrixOutput && target.Kind == "json" && !result.TryGetProperty("json", out _) &&
             result.TryGetProperty("format", out var encoding) && encoding.GetString() == "json";
@@ -248,19 +291,28 @@ public sealed partial class BackgroundWorkService
         else
         {
             format = result.GetProperty("format").GetString() ?? "";
-            if (format is not ("wav" or "png" or "igpa" or "mp4" or "avi" or "ply") || format != target.Format)
+            if (format is not ("wav" or "png" or "mp4" or "avi" or "ply") || format != target.Format)
                 throw new InvalidDataException("Unexpected output format.");
         }
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException("Unexpected output link.");
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, true);
+        await using var file = ActivationClient.Open(path);
         long length = file.Length;
         if (length == 0 || length > maxOutputBytes) throw new InvalidDataException("Unexpected output size.");
         string sha256 = featureFile ? (await FeatureMatrixFile.InspectAsync(file, maxOutputBytes, ct)).Sha256
             : Convert.ToHexString(await SHA256.HashDataAsync(file, ct));
         file.Position = 0;
-        var upload = await RequestUploadUrlAsync(subtask.TaskId, subtask.Id, target.Name, format,
+        var uri = await UploadPipelineAsync(subtask, target.Name, format, file, auth, ct);
+        return new PipelineOutput(target.Name, "Binary", FileUrl: uri, Format: format, Sha256: sha256, Bytes: length);
+    }
+
+    private async Task<string> UploadPipelineAsync(SubtaskDto subtask, string name, string format, FileStream file,
+        string auth, CancellationToken ct)
+    {
+        var upload = await RequestUploadUrlAsync(subtask.TaskId, subtask.Id, name, format,
             TaskUploadFileType.Output, auth, ct).ConfigureAwait(false);
+        if (!ArtifactReference.IsFor(upload.BlobUri, subtask.TaskId, subtask.Id, TaskUploadFileType.Output, name, format)
+            || !Uri.TryCreate(upload.UploadUri, UriKind.Absolute, out var address) || !_artifacts.IsStorage(address))
+            throw new InvalidDataException("Unexpected artifact destination.");
+        var length = file.Length;
         using var content = new StreamContent(file);
         content.Headers.ContentType = new MediaTypeHeaderValue(format switch
         { "wav" => "audio/wav", "png" => "image/png", "json" => "application/json", "mp4" => "video/mp4", "avi" => "video/x-msvideo", _ => "application/octet-stream" });
@@ -269,6 +321,6 @@ public sealed partial class BackgroundWorkService
         using var reply = await _httpClient.PutAsync(upload.UploadUri, content, ct);
         reply.EnsureSuccessStatusCode();
         _transfers.Record(true, length, Stopwatch.GetElapsedTime(start));
-        return new PipelineOutput(target.Name, "Binary", FileUrl: upload.BlobUri, Format: format, Sha256: sha256, Bytes: length);
+        return upload.BlobUri;
     }
 }

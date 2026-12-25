@@ -199,6 +199,12 @@ if (args is ["sequence-classifier-checks", .. var sequenceOptions])
     return;
 }
 
+if (args is ["layer-checks"])
+{
+    await ImageLayerChecks.RunAsync();
+    return;
+}
+
 if (args is ["grid-checks", .. var gridOptions])
 {
     await MediaPromptChecks.GridAsync(gridOptions);

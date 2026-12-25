@@ -47,11 +47,10 @@ internal sealed partial class DispatchWorker(
                         .WaitAsync(interval, stoppingToken);
                 }
 
-                var devices = LiveWorkers.Next(_limits.CandidateWindow);
-                if (devices.Length == 0) continue;
-                var grants = await assignments.ReserveBatchAsync(devices, stoppingToken);
+                var grants = await assignments.ReserveConnectedAsync(stoppingToken);
                 if (grants.Count == 0) continue;
-                if (grants.Count == _limits.BatchSize || LiveWorkers.Count > devices.Length) wakeup.Signal();
+                if (grants.Count == _limits.BatchSize || LiveWorkers.Count > _limits.CandidateWindow ||
+                    grants.Any(g => g.Subtask.Task.Personal)) wakeup.Signal();
                 await Task.WhenAll(grants.Select(grant => DispatchEvents.AssignedAsync(hub.Clients, grant)))
                     .WaitAsync(interval, stoppingToken);
             }

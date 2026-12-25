@@ -12,6 +12,7 @@ internal sealed class ExpertFeedForward
     private readonly StageWeights _weights;
     private readonly ExpertGeometry _shape;
     private readonly FrozenMatrix _router, _sharedGate, _sharedUp, _sharedDown, _sharedRouter;
+    private readonly Tensor? _correction;
     private readonly ExpertKeys[] _keys;
     private readonly AdaptiveMatrix? _matrix;
     private readonly IFrozenLinearDevice? _device;
@@ -25,22 +26,22 @@ internal sealed class ExpertFeedForward
         (_weights, _shape, _matrix, _device) = (weights, shape, matrix, device);
         string prefix = shape.Prefix(layer, model);
         _router = weights.Projection(prefix + "gate.weight");
+        if (shape.CorrectionBias) _correction = weights[prefix + "gate.e_score_correction_bias"];
         _keys = Enumerable.Range(0, shape.Stacked ? 1 : shape.Count).Select(i => shape.Keys(prefix, i)).ToArray();
         _split = weights.SplitBank(_keys, shape.Count);
         if (!shape.Stacked && weights.ReuseExperts) _previous = new int[shape.Selected];
         if (shape.SharedChannels == 0) return;
-        _sharedGate = weights.Projection(prefix + "shared_expert.gate_proj.weight");
-        _sharedUp = weights.Projection(prefix + "shared_expert.up_proj.weight");
-        _sharedDown = weights.Projection(prefix + "shared_expert.down_proj.weight");
-        _sharedRouter = weights.Projection(prefix + "shared_expert_gate.weight");
+        _sharedGate = weights.Projection(prefix + shape.SharedPrefix + "gate_proj.weight");
+        _sharedUp = weights.Projection(prefix + shape.SharedPrefix + "up_proj.weight");
+        _sharedDown = weights.Projection(prefix + shape.SharedPrefix + "down_proj.weight");
+        if (!shape.SharedAdditive) _sharedRouter = weights.Projection(prefix + "shared_expert_gate.weight");
     }
 
     internal Tensor Forward(Tensor input, CancellationToken ct)
     {
         using var scope = NewDisposeScope();
-        var probabilities = _router.Project(input, null, ct, _matrix, _device).softmax(-1, ScalarType.Float32);
-        var (scores, chosen) = probabilities.topk(_shape.Selected);
-        if (_shape.Normalize) scores = scores / scores.sum(-1, keepdim: true);
+        var (scores, chosen) = Route(input, ct);
+        if (_shape.Normalize) scores = scores / scores.sum(-1, keepdim: true).clamp_min_(1e-20);
         if (_shape.Scale != 1) scores = scores * _shape.Scale;
         scores = scores.reshape(-1, 1);
         var host = chosen.to(CPU).contiguous();
@@ -60,13 +61,37 @@ internal sealed class ExpertFeedForward
             }
         }
         else Scatter(input, scores, ids, output, ct);
-        if (_sharedRouter.Present)
+        if (_sharedGate.Present)
         {
             var common = FeedForward(input, _sharedGate, _sharedUp, _sharedDown, _matrix, ct);
-            var weight = _sharedRouter.Project(input, null, ct, _matrix, _device);
-            output.add_(common * weight.sigmoid());
+            if (_sharedRouter.Present)
+                common = common * _sharedRouter.Project(input, null, ct, _matrix, _device).sigmoid();
+            output.add_(common);
         }
         return output.MoveToOuterDisposeScope();
+    }
+
+    private (Tensor Scores, Tensor Chosen) Route(Tensor input, CancellationToken ct)
+    {
+        var logits = _shape.FloatRouter
+            ? _router.ProjectFloat(input, ct, _matrix, _device)
+            : _router.Project(input, null, ct, _matrix, _device);
+        var scores = _shape.Sigmoid ? logits.to_type(ScalarType.Float32).sigmoid() : logits.softmax(-1, ScalarType.Float32);
+        if (_correction is null && _shape.Groups == _shape.SelectedGroups) return scores.topk(_shape.Selected);
+
+        // The load-balancing bias changes destinations only. Mixture coefficients
+        // always come from the original probabilities of the selected experts.
+        var ranking = _correction is null ? scores : scores + _correction;
+        if (_shape.Groups > _shape.SelectedGroups)
+        {
+            var groups = ranking.view(input.size(0), _shape.Groups, -1);
+            var strength = _correction is null ? groups.amax([-1]) : groups.topk(2).values.sum(-1);
+            var selected = strength.topk(_shape.SelectedGroups).indexes;
+            var keep = zeros_like(strength).scatter_(1, selected, ones_like(selected, dtype: strength.dtype));
+            ranking = groups.masked_fill(keep.eq(0).unsqueeze(-1), float.NegativeInfinity).view_as(scores);
+        }
+        var chosen = ranking.topk(_shape.Selected).indexes;
+        return (scores.gather(1, chosen), chosen);
     }
 
     private void Visit(int expert, CancellationToken ct) =>

@@ -23,7 +23,7 @@ public sealed partial record DecoderConfig
             mixed |= first != item.DType;
         }
         var format = Storage;
-        if (format == null && Hybrid == null && Gated == null && (mixed || Delta != null || Experts != null || CrossAttention != null || StateSpace != null))
+        if (format == null && Hybrid == null && Gated == null && (mixed || Delta != null || Latent != null || Experts != null || CrossAttention != null || StateSpace != null))
         {
             var codes = WeightLayout.Enumerate(shape, layers, false)
                 .Select(t => (byte)StorageType(tensors[t.Name].DType)).ToArray();

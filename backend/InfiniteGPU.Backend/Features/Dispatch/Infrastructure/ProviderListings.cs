@@ -67,7 +67,7 @@ internal static class ProviderListings
     internal static readonly Func<AppDbContext, string, DateTime?, Guid, int, IAsyncEnumerable<SubtaskDto>> Available =
         EF.CompileAsyncQuery((AppDbContext db, string providerId, DateTime? after, Guid cursor, int take) =>
             db.Subtasks.AsNoTracking()
-                .Where(s => s.Status == SubtaskStatus.Pending && !s.Task.Personal && s.Task.UserId != providerId &&
+                .Where(s => s.Status == SubtaskStatus.Pending && s.PendingActivationId == null && !s.Task.Personal && s.Task.UserId != providerId &&
                     s.Task.Status != TaskState.Completed && s.Task.Status != TaskState.Failed &&
                     s.Task.User.IsActive && s.Task.User.Balance > 0 &&
                     db.Users.Any(u => u.Id == providerId && u.IsActive) &&

@@ -30,6 +30,8 @@ public static class VisionPatchSampling
             int groups = 1 + (frames - 1) / temporal;
             int side = maxImageSide / model.Factor * model.Factor;
             long total = sampling.MaxPixels;
+            if (sampling.PadToGrid && total != long.MaxValue)
+                total = total > long.MaxValue / temporal ? long.MaxValue : total * temporal;
             if (sampling.CapPixelsPerFrame)
                 total = Math.Max(total, (long)(sampling.MinPixels * 1.05) * frames);
             long area = Math.Min(Math.Min(maxImagePixels, (long)side * side), total / temporal);
@@ -38,7 +40,8 @@ public static class VisionPatchSampling
             if (rows < 1) throw new InvalidDataException("Insufficient processor pixel budget.");
             long bound = (long)rows * groups;
             if (total != long.MaxValue)
-                bound = Math.Min(bound, total / temporal / model.PatchSize / model.PatchSize + (video ? rows : 0));
+                bound = Math.Min(bound, total / temporal / model.PatchSize / model.PatchSize +
+                    (video && !sampling.PadToGrid ? rows : 0));
             return new(rows, groups, bound);
         }
     }

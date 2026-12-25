@@ -122,7 +122,7 @@ internal static class IndexedDecoding
         finally { temporary.Delete(recursive: true); }
     }
 
-    private sealed class WireStage(DecoderStage stage) : IDecoderStage
+    internal sealed class WireStage(DecoderStage stage) : IDecoderStage
     {
         public StageDefinition Definition => stage.Definition;
         public ValueTask DisposeAsync() => stage.DisposeAsync();
@@ -132,6 +132,7 @@ internal static class IndexedDecoding
             if (!Definition.First && request.Op is DecoderOp.Decode or DecoderOp.Forward && request.Tokens != null)
                 throw new InvalidDataException("Raw tokens leaked to a remote layer.");
             var incoming = DecoderCodec.ReadRequest(DecoderCodec.Encode(request, true));
+            if (!Definition.First) DecoderPayload.ValidateFollower(Definition, incoming);
             var response = await stage.RunAsync(incoming, ct);
             return DecoderCodec.ReadReply(DecoderCodec.Encode(response, compact: true));
         }

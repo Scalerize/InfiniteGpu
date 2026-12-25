@@ -176,7 +176,7 @@ public sealed partial class TensorCache
                 ranges.Add([]);
             ranges[^1].Add(item);
         }
-        var checkpoints = new HubIndex(indexPath, hashes);
+        using var checkpoints = new HubIndex(indexPath, hashes);
         int requests = 0;
         try
         {
@@ -239,11 +239,29 @@ public sealed partial class TensorCache
         }
     }
 
-    private sealed class HubIndex(string path, ConcurrentDictionary<string, string> entries)
+    private sealed class HubIndex(string path, ConcurrentDictionary<string, string> entries) : IDisposable
     {
+        // Aliases can arrive through different range readers. In particular, a concurrent
+        // rename to the same digest can deny even a read handle on Windows. Serialize the
+        // final move and verification, without blocking downloads or unrelated digests.
+        private readonly SemaphoreSlim[] _writers = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
         private int _dirty;
         private int _saving;
         private long _next;
+
+        internal async ValueTask PublishAsync(string incoming, string target, string digest, CancellationToken ct)
+        {
+            var gate = _writers[(uint)digest.GetHashCode(StringComparison.Ordinal) % _writers.Length];
+            await gate.WaitAsync(ct);
+            using var handle = new Reservation(gate);
+            if (File.Exists(target) && await VerifyAsync(target, digest, ct)) return;
+            File.Move(incoming, target, true);
+        }
+
+        public void Dispose()
+        {
+            foreach (var gate in _writers) gate.Dispose();
+        }
 
         internal ValueTask AddedAsync()
         {
@@ -311,12 +329,7 @@ public sealed partial class TensorCache
             }
             if (path == null) return null;
             var hash = sequential ? Convert.ToHexString(sha!.GetHashAndReset()) : await ConvertedHashAsync(path, ct);
-            var target = TensorPath(hash);
-            try { File.Move(path, target, false); }
-            catch (IOException) when (File.Exists(target))
-            {
-                if (!await VerifyAsync(target, hash, ct)) File.Move(path, target, true);
-            }
+            await checkpoints.PublishAsync(path, TensorPath(hash), hash, ct);
             return hash;
         }
         finally

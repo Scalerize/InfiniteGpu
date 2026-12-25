@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Contracts.Models;
@@ -21,7 +22,7 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
     RunContext? run = null)
     : ITaskUploadUrlService
 {
-    private sealed record Scope(string Owner, Guid? Lease);
+    private sealed record Scope(string Owner, Guid? Lease, string? ActivationOfferJson);
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
 
     private static readonly Func<AppDbContext, Guid, string, bool, CancellationToken, Task<bool>> CanCreate =
@@ -35,11 +36,11 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
                 l.Subtask.AssignedProviderId == user && l.Subtask.DeviceId == l.DeviceId && l.Device.IsConnected &&
                 l.Device.ProviderUserId == user && l.Device.Provider.IsActive &&
                 (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned))
-                .Select(l => new Scope(l.Subtask.Task.UserId, l.Id)).SingleOrDefault());
+                .Select(l => new Scope(l.Subtask.Task.UserId, l.Id, l.Subtask.ActivationOfferJson)).SingleOrDefault());
 
-    private static readonly Func<AppDbContext, Guid, Guid, string, string, string, DateTime, CancellationToken, Task<Scope?>> Consumer =
+    private static readonly Func<AppDbContext, Guid, Guid, string, string, string, bool, DateTime, CancellationToken, Task<Scope?>> Consumer =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, Guid sub, string user, string uri, string quoted,
-                DateTime now, CancellationToken ct) =>
+                bool activation, DateTime now, CancellationToken ct) =>
             d.Tasks.Where(t => t.Id == job && t.User.IsActive && (t.UserId == user ||
                 t.Subtasks.Any(s => s.AssignedProviderId == user &&
                     (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing) &&
@@ -48,9 +49,10 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
                     (s.OnnxModelBlobUri == uri || s.ExecutionSpecJson.Contains(quoted) || s.Params.Contains(quoted)))))
              .Select(t => new Scope(t.UserId, d.ExecutionLeases
                 .Where(l => l.SubtaskId == sub && l.Subtask.TaskId == t.Id && l.Subtask.Status == SubtaskStatus.Completed &&
+                    (!activation || l.Subtask.ResultsJson != null && l.Subtask.ResultsJson.Contains(quoted)) &&
                     l.ReleasedAtUtc != null && l.Subtask.DeviceId == l.DeviceId && l.Subtask.AssignedProviderId == l.ProviderUserId)
                  .OrderByDescending(l => l.AcquiredAtUtc).ThenByDescending(l => l.ReleasedAtUtc).ThenByDescending(l => l.Id)
-                .Select(l => (Guid?)l.Id).FirstOrDefault())).SingleOrDefault());
+                .Select(l => (Guid?)l.Id).FirstOrDefault(), null)).SingleOrDefault());
 
     // Template source blobs can outlive a run. Authorize the exact source again for this active
     // worker. A user-supplied string anywhere in an unrelated JSON field never grants this right.
@@ -65,7 +67,7 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
                      l.Subtask.Params.Contains(quoted) &&
                         d.TemplateUploads.Any(u => u.TaskId == l.Subtask.TaskId && u.TemplateId == sourceId &&
                             u.ApiKeyId == l.Subtask.Task.BillingKeyId && u.Artifact == uri)))
-                .Select(l => new Scope(l.Subtask.Task.UserId, null)).FirstOrDefault());
+                .Select(l => new Scope(l.Subtask.Task.UserId, null, null)).FirstOrDefault());
 
     private static ArtifactAddress Validate(Guid task, Guid subtask, TaskUploadFileType type, string name, string extension)
     {
@@ -86,11 +88,13 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
         {
             if (!await CanCreate(db, taskId, userId, run?.Personal == true, cancellationToken))
                 throw new UnauthorizedAccessException();
-            scope = new Scope(userId, null);
+            scope = new Scope(userId, null, null);
         }
         else
             scope = await Producer(db, taskId, subtaskId, userId, _clock.GetUtcNow().UtcDateTime, cancellationToken)
                 ?? throw new UnauthorizedAccessException();
+        if (scope.ActivationOfferJson is { } offered && !ActivationOffer.Read(offered).AllowsStorage(key))
+            throw new UnauthorizedAccessException();
         var ticket = await storage.UploadAsync(key, scope.Owner, scope.Lease, cancellationToken);
         return new TaskUploadUrlResult(key.ToString(), ticket.Uri.AbsoluteUri, ticket.Expires);
     }
@@ -100,8 +104,10 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
     {
         var key = Validate(taskId, subtaskId, fileType, inputName, fileExtension);
         string uri = key.ToString();
+        bool activation = key is { FileType: TaskUploadFileType.Output, FileExtension: "igpa" };
         var scope = await Consumer(db, taskId, subtaskId, userId, uri, JsonSerializer.Serialize(uri),
-            _clock.GetUtcNow().UtcDateTime, cancellationToken);
+            activation, _clock.GetUtcNow().UtcDateTime, cancellationToken);
+        if (activation && scope?.Lease == null) throw new UnauthorizedAccessException();
         if (scope == null && TaskArtifactStorage.IsSource(fileType))
             scope = await SourceConsumer(db, taskId, userId, uri, JsonSerializer.Serialize(uri),
                 _clock.GetUtcNow().UtcDateTime, cancellationToken);

@@ -6,7 +6,7 @@ namespace InfiniteGPU.Pipelines.Vision;
 
 internal sealed class AxialAttention(StageContext stage, int heads)
 {
-    internal void Attend(Tensor input, Tensor output, AxialRotation rotation, string name)
+    internal void Attend(Tensor input, Tensor output, AxialRotation rotation, string name, double? qkEpsilon = null)
     {
         using var scope = NewDisposeScope();
         int count = checked((int)input.size(0));
@@ -17,12 +17,18 @@ internal sealed class AxialAttention(StageContext stage, int heads)
         if (fused) tile = Math.Min(tile, 2 * (hidden / heads));
         if (tile <= 0) throw new InvalidDataException("A visual attention tile cannot be empty.");
         Tensor Heads(Tensor x) => x.view(x.size(0), heads, -1).transpose(0, 1);
+        Tensor Rotate(Tensor x, string norm, int first = 0)
+        {
+            using var stripe = NewDisposeScope();
+            if (qkEpsilon is { } epsilon) x = DecoderBlock.Normalize(x, weights[name + norm + ".weight"], epsilon);
+            return (x.size(1) == count ? rotation.Rotate(x) : rotation.RotateRows(x, first)).MoveToOuterDisposeScope();
+        }
         if (tile >= count)
         {
             var packed = fused ? weights.Linear(input, name + "qkv").chunk(3, -1) : null;
             var (q, k, v) = packed != null ? (packed[0], packed[1], packed[2]) :
                 weights.Triple(input, name + "q_proj", name + "k_proj", name + "v_proj");
-            var result = AxialGrid.Attention(rotation.Rotate(Heads(q)), rotation.Rotate(Heads(k)), Heads(v),
+            var result = AxialGrid.Attention(Rotate(Heads(q), "q_norm"), Rotate(Heads(k), "k_norm"), Heads(v),
                 count, 1, 0, stage.Cancellation);
             output.copy_(result.reshape(output.shape));
             return;
@@ -39,7 +45,7 @@ internal sealed class AxialAttention(StageContext stage, int heads)
             stage.Cancellation.ThrowIfCancellationRequested();
             using var stripe = NewDisposeScope();
             var view = keys.narrow(1, first, Math.Min(tile, count - first));
-            view.copy_(rotation.RotateRows(view, first));
+            view.copy_(Rotate(view, "k_norm", first));
         }
         var key = keys.unsqueeze(0);
         var destination = output.ndim == 2 ? output : empty_like(input);
@@ -50,7 +56,7 @@ internal sealed class AxialAttention(StageContext stage, int heads)
             int rows = Math.Min(tile, count - first);
             var q = Heads(qkv?[0].narrow(0, first, rows) ??
                 weights.Linear(input.narrow(0, first, rows), name + "q_proj"));
-            var query = rotation.RotateRows(q, first).unsqueeze(0);
+            var query = Rotate(q, "q_norm", first).unsqueeze(0);
             var result = nn.functional.scaled_dot_product_attention(query, key, values).transpose(1, 2);
             destination.narrow(0, first, rows).copy_(result.reshape(rows, hidden));
         }

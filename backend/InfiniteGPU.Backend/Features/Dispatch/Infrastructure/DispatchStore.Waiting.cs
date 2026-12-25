@@ -15,10 +15,10 @@ public sealed partial class DispatchStore
 
     // One bounded queue read. No prompt, input file, token, or result is materialized during placement.
     // Retry attempts remain separate immutable rows. Wait out the previous device's exclusion period.
-    private static readonly Func<AppDbContext, int, DateTime, IAsyncEnumerable<WaitingJob>> Waiting =
-        EF.CompileAsyncQuery((AppDbContext context, int take, DateTime retryBefore) =>
+    private static readonly Func<AppDbContext, int, DateTime, bool, IAsyncEnumerable<WaitingJob>> Waiting =
+        EF.CompileAsyncQuery((AppDbContext context, int take, DateTime retryBefore, bool personalOnly) =>
             context.Subtasks.TagWith("Dispatch.WaitingLanguage").AsNoTracking()
-                .Where(s => s.Cooperative && s.ShardIndex == 0 && s.ExecutionStageId == null &&
+                .Where(s => (!personalOnly || s.Task.Personal) && s.Cooperative && s.ShardIndex == 0 && s.ExecutionStageId == null &&
                     s.Status == SubtaskStatus.Pending && s.DeviceId == null && s.BatchGroupId == s.TaskId &&
                     s.Task.PricingJson != null && !s.ExecutionLeases.Any() &&
                     (s.Task.Status == TaskState.Pending || s.Task.Status == TaskState.InProgress) &&
@@ -48,9 +48,9 @@ public sealed partial class DispatchStore
             if (job.Cooperative && tasks.Contains(job.TaskId)) job.OnnxModelBlobUri = null;
     }
 
-    private async Task<Guid?> RepartitionAsync(Guid[] devices, int limit, DateTime retryBefore, CancellationToken ct)
+    private async Task<Guid?> RepartitionAsync(Guid[] devices, int limit, DateTime retryBefore, bool personalOnly, CancellationToken ct)
     {
-        var waiting = await DispatchQueries.CollectAsync(Waiting(db, _limits.CandidateWindow, retryBefore), ct);
+        var waiting = await DispatchQueries.CollectAsync(Waiting(db, _limits.CandidateWindow, retryBefore, personalOnly), ct);
         if (waiting.Count == 0) return null;
         var selection = new WorkerOffers.Request(WorkerOffers.Engine.WaitingLanguage, "", false, null, "");
         var snapshot = new List<WorkerOffers.Offer>(devices.Length);

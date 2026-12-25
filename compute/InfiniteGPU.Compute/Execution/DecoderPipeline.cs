@@ -13,6 +13,7 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
 {
     private readonly IDecoderStage[] _stages;
     private readonly LookupRouting? _lookups;
+    private readonly int _loopEntry, _loopExit;
     private readonly Workload _workload;
     private readonly DecoderConfig _config;
     private readonly SemaphoreSlim _slots;
@@ -47,6 +48,11 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         }
         if (position != _config.NumHiddenLayers) throw new InvalidDataException("Incomplete decoder pipeline.");
         _lookups = LookupRouting.Create(_stages);
+        if (_config.Latent?.Loop is { } loop)
+        {
+            _loopEntry = Array.FindIndex(_stages, s => loop.ContainsStart(s.Definition.Layers));
+            _loopExit = Array.FindIndex(_stages, s => loop.ContainsEnd(s.Definition.Layers));
+        }
         _slots = new SemaphoreSlim(Math.Max(1, _workload.EvaluationSlots));
         // A queue serializes a stage within one batch. Separate callers sharing the same pipeline
         // must also respect the transport's one-request-at-a-time contract.
@@ -63,7 +69,8 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         _workload.RequireEvaluation();
         if (prompt.Length == 0 || maxTokens < 1 || (long)prompt.Length + maxTokens - 1 > _workload.ContextTokens)
             throw new ArgumentException("The prompt and requested output must fit the configured context.");
-        if (_contextBoundary != int.MaxValue || _config.Hybrid?.Feedback != null || _prefillDepth > 1 && prompt.Length > _workload.ChunkTokens)
+        if (_contextBoundary != int.MaxValue || _config.Hybrid?.Feedback != null || _config.Latent != null && _stages.Length > 1 ||
+            _prefillDepth > 1 && prompt.Length > _workload.ChunkTokens)
         {
             await foreach (var item in GenerateBatchAsync([prompt], maxTokens, ct).ConfigureAwait(false))
                 yield return item.Token;
@@ -257,8 +264,10 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         if (request.Op is not (DecoderOp.Release or DecoderOp.Abort) &&
             response.Version != request.Version + (request.Op == DecoderOp.Commit ? 1 : 0))
             throw new InvalidDataException("Incompatible peer checkpoint version.");
-        if (response.LookupRows != null && (i != 0 || _lookups == null ||
-            request.Op is not (DecoderOp.Decode or DecoderOp.Forward)))
+        if (response.LookupRows != null && !(i == 0 && _lookups != null &&
+            request.Op is DecoderOp.Decode or DecoderOp.Forward) &&
+            !(request.Op is DecoderOp.Decode or DecoderOp.Revisit && i + 1 < _stages.Length &&
+              _config.Latent?.Shared(_stages[i + 1].Definition.Layers.Start) == true))
             throw new InvalidDataException("Unexpected lookup addresses from peer.");
         bool grid = i == 0 && request.Op == DecoderOp.Decode && _stages.Length > 1 &&
             _workload.LeaderMediaFileBytes > 0 && _config.Axes != null;

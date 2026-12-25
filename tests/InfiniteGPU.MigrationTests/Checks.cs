@@ -23,6 +23,12 @@ internal static class Checks
                 THROW 51523, 'Missing nullable media decoder definition.', 1;
             IF EXISTS (SELECT 1 FROM dbo.ExecutionPlans WHERE MediaDecoderJson IS NOT NULL)
                 THROW 51524, 'A historical plan acquired a media decoder.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Subtasks WHERE PendingActivationId IS NOT NULL
+                OR DirectActivationId IS NOT NULL OR ActivationOfferJson IS NOT NULL)
+                THROW 51525, 'A historical job acquired an activation reservation.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.Subtasks')
+                AND name = N'IX_Subtasks_PendingActivationId' AND has_filter = 1 AND is_disabled = 0)
+                THROW 51526, 'Missing filtered index for activation reservations.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Payments WHERE RefundedAmount <> 0)
                 THROW 51504, 'Legacy payment refund was invented.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Settlements WHERE FundingTransferId IS NOT NULL OR ConnectedAccountId IS NOT NULL

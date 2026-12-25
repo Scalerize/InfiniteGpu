@@ -542,6 +542,23 @@ test("compact checkpoints and nonterminal activations remain private, while fina
   assert.equal(visibleOutputs({ ...row, outputArtifacts: [{ fileUrl: reference(2, "x", "igt") }] }).length, 0);
 });
 
+test("subtasks hide stored IGPA files without hiding other downloads", () => {
+  const audio = { tensorName: "voice", fileUrl: reference(2, "voice", "wav"), fileFormat: "wav" };
+  const outputArtifacts = [
+    { tensorName: "activation", fileFormat: "IGPA" },
+    { tensorName: "legacy", fileFormat: ".iGpa " },
+    { tensorName: "internal.IGPA", fileUrl: "https://example.test/legacy" },
+    { tensorName: "unavailable", payloadType: "Binary", fileFormat: "bin", fileUrl: null },
+    { tensorName: "activation", fileUrl: "https://example.test/artifact?fileExtension=IGPA&expiry=1" },
+    { tensorName: "activation0", fileUrl: reference(2, "activation0", "igpa") },
+    { tensorName: "activation1", fileUrl: reference(2, "activation1", "IGPA"), fileFormat: "bin" },
+    { tensorName: "activation", fileUrl: "https://example.test/activation.igpa?version=1" },
+    audio,
+  ];
+  assert.deepEqual(visibleOutputs({ status: "Completed", outputArtifacts }), [audio]);
+  assert.deepEqual(visibleOutputs({ status: "Completed", outputArtifacts: [] }), []);
+});
+
 test("resume requires the complete set of stage adapters and pins the same base revision", () => {
   const task = readTask({ id: taskId, modelUrl, type: "Train", status: 3, subtasksCount: 2, apiKey: "secret" });
   const rows = [0,1].map(index => readSubtask({

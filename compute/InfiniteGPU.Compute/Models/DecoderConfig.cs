@@ -53,13 +53,14 @@ public sealed partial record DecoderConfig
         RmsNormEps, ModelType == "qwen3" || Residuals?.QueryKeyNorm == true || Delta != null || Hybrid != null || Experts?.QueryKeyNorm == true,
         Hybrid?.Geometry.Window ?? WindowSize(),
         Pattern(), Scaling(),
-        Experts?.OutputBias ?? (AttentionBias && ModelType is "llama" or "qwen3" or "gpt2"),
+        Experts?.OutputBias ?? (AttentionBias && (Latent != null || ModelType is "llama" or "qwen3" or "gpt2")),
         MlpBias, UseSlidingWindow ? MaxWindowLayers ?? 0 : 0, Absolute)
-        { Gated = ProjectionStorage, Storage = Storage, Delta = Delta, StateSpace = StateSpace, Hybrid = Hybrid, Experts = Experts, Residuals = Residuals, Tower = Tower, Axes = Axes,
+        { Gated = ProjectionStorage, Storage = Storage, Delta = Delta, Latent = Latent, StateSpace = StateSpace, Hybrid = Hybrid, Experts = Experts, Residuals = Residuals, Tower = Tower, Axes = Axes,
             PartialRotation = RotationWidth(), CrossAttention = CrossAttention };
 
     public static bool Supports(string modelType) =>
-        modelType is "llama" or "qwen2" or "qwen3" or "mistral" or "gpt2" or ExpertGeometry.Implementation or ResidualNormalization.Implementation;
+        modelType is "llama" or "qwen2" or "qwen3" or "mistral" or "gpt2" or ExpertGeometry.Implementation or
+            LatentAttentionGeometry.Implementation or ResidualNormalization.Implementation;
 
     private int WindowSize() => ModelType == "mistral" && SlidingWindow != null || UseSlidingWindow || LayerTypes?.Contains("sliding_attention") == true
         ? SlidingWindow ?? throw new InvalidDataException("Sliding attention requires a window.") : 0;
@@ -87,6 +88,7 @@ public sealed partial record DecoderConfig
             !description.RootElement.TryGetProperty("hidden_size", out _) ||
             !description.RootElement.TryGetProperty("model_type", out var type) || !Supports(type.GetString()!) ||
             description.RootElement.TryGetProperty("num_experts_per_tok", out _) ||
+            description.RootElement.TryGetProperty("kv_lora_rank", out _) ||
             description.RootElement.TryGetProperty("quantization", out _) ||
             description.RootElement.TryGetProperty("quantization_config", out _) ||
             archive?.Tensors.Any(GroupedCheckpoint.IsPacked) == true)
@@ -125,6 +127,10 @@ public sealed partial record DecoderConfig
 
     public void Validate()
     {
+        if ((ModelType == LatentAttentionGeometry.Implementation) != (Latent != null && Experts == null) ||
+            Latent != null && (Storage == null || Tower == null || HiddenAct != "silu" || MlpBias ||
+                LayerTypes != null || RopeInterleaved || Shape.OutputBias != AttentionBias))
+            throw new InvalidDataException(TensorProgram.Incomplete);
         if (StateSpace != null || ModelType == SelectiveStateGeometry.Implementation)
         {
             ValidateStateSpace();

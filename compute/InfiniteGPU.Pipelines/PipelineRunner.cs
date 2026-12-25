@@ -99,6 +99,8 @@ public static class PipelineRunner
         var reply = (architecture, stage.Task) switch
         {
             (_, "text-generation") when DecoderConfig.Supports(architecture) => DenseGenerator.Text(stage, DecoderConfig.Read(model, limits.MaxMetadataMiB << 20)),
+            (ImageLayers.Implementation, "image-classification" or "image-feature-extraction") =>
+                new ImageLayerRunner(stage, Configuration.Read<ImageLayerRunner.Config>(model)).Run(),
             (GridPrompt.Implementation, "image-text-to-text" or "video-text-to-text" or "text-generation") =>
                 new GridInference(stage, Configuration.Read<GridInference.Config>(model)).Run(),
             (HybridModel.Implementation, _) => new HybridInference(stage,

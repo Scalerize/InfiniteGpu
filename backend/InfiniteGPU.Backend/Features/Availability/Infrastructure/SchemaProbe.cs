@@ -6,7 +6,8 @@ namespace InfiniteGPU.Backend.Features.Availability.Infrastructure;
 internal static class SchemaProbe
 {
     private sealed record Schema(bool PersonalOnly, bool Personal, long Capacity, string? Runtime, string? Digest, DateTime? Release,
-        DateTime? Reservation, Guid? Retry, int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix);
+        DateTime? Reservation, Guid? Retry, Guid? Pending, Guid? Direct, string? Offer,
+        int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix);
 
     // TOP (0) requires SQL Server to resolve the columns and permissions, even on a new,
     // empty database. It never fetches a device, task, lease or payment record.
@@ -21,6 +22,9 @@ internal static class SchemaProbe
                 db.ExecutionLeases.OrderBy(l => l.Id).Select(l => l.ReleasedAtUtc).FirstOrDefault(),
                 db.Settlements.OrderBy(s => s.Id).Select(s => s.ReservedAtUtc).FirstOrDefault(),
                 db.Subtasks.IgnoreQueryFilters().OrderBy(s => s.Id).Select(s => s.ReplacedById).FirstOrDefault(),
+                db.Subtasks.IgnoreQueryFilters().OrderBy(s => s.Id).Select(s => s.PendingActivationId).FirstOrDefault(),
+                db.Subtasks.IgnoreQueryFilters().OrderBy(s => s.Id).Select(s => s.DirectActivationId).FirstOrDefault(),
+                db.Subtasks.IgnoreQueryFilters().OrderBy(s => s.Id).Select(s => s.ActivationOfferJson).FirstOrDefault(),
                 db.RequestTemplates.OrderBy(t => t.Id).Select(t => t.Revision).FirstOrDefault(),
                 db.TemplateVersions.OrderBy(t => t.TemplateId).Select(t => t.Version).FirstOrDefault(),
                 db.TemplateUploads.OrderBy(u => u.Id).Select(u => u.TaskId).FirstOrDefault(),

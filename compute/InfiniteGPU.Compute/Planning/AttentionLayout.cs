@@ -8,6 +8,8 @@ public readonly record struct AttentionLayout(int Global, int Local, int Recurre
 
     public static AttentionLayout For(TransformerShape model, LayerRange layers)
     {
+        if (model.Latent?.Loop is { } loop)
+            return new(layers.Count, checked(loop.Overlap(layers) * (loop.Cycles - 1)), 0, 0);
         if (model.StateSpace != null) return new(0, 0, layers.Count, 0);
         if (model.Hybrid is { } hybrid)
         {
@@ -62,7 +64,8 @@ public readonly record struct AttentionLayout(int Global, int Local, int Recurre
     }
 
     public static int LocalCapacity(TransformerShape model, Workload job) =>
-        model.SlidingWindow == 1 ? 0 : Math.Min(job.ContextTokens, model.SlidingWindow);
+        model.Latent?.Loop is { } loop ? Math.Min(job.ContextTokens, loop.Window) :
+            model.SlidingWindow == 1 ? 0 : Math.Min(job.ContextTokens, model.SlidingWindow);
 
     internal long Scores(TransformerShape model, Workload job)
     {
@@ -80,15 +83,18 @@ public readonly record struct AttentionLayout(int Global, int Local, int Recurre
                 long reduction = tokens * (4L * model.QueryWidth + 8L * model.Heads);
                 return (buffers + scores + reduction) * sizeof(float) + RelativeScratch(page);
             }
-            long localColumns = Local == 0 ? 0 : Math.Min(job.ContextTokens, tokens + model.SlidingWindow - 1L);
+            int window = model.Latent?.Loop?.Window ?? model.SlidingWindow;
+            long localColumns = Local == 0 ? 0 : Math.Min(job.ContextTokens, tokens + window - 1L);
             long columns = Global == 0 ? localColumns : job.ContextTokens;
             long limit = PipelinePlanner.MaximumPrefixMaskBytes / job.WeightBytes;
             long cells = Math.Min(tokens * columns, Math.Max(tokens * tokens, Math.Max(columns, limit)));
             // Full and sliding layers can share their respective masks across RoPE frequencies.
             long masks = tokens == 1 ? 0 : Math.Min(tokens * localColumns, limit) +
                 (Global == 0 ? 0 : Math.Min(tokens * job.ContextTokens, limit));
-            long joined = tokens > 1 && model.SlidingWindow is > 1 && job.ContextTokens > model.SlidingWindow
+            long joined = tokens > 1 && window > 1 && job.ContextTokens > window
                 ? 2 * localColumns * model.KeyValueWidth * job.WeightBytes : 0;
+            if (model.Latent?.Loop != null && Local > 0)
+                joined += 4L * model.Heads * (columns + localColumns) * sizeof(float);
             // Nonlinear logits need the score matrix and FP32 softmax result simultaneously.
             // One extra head covers the implicit causal mask during a first prefill.
             long planes = model.Residuals?.AttentionCap == null ? model.Heads

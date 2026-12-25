@@ -226,6 +226,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             // A superseded assignment remains queryable for the timeline, outside the active plan.
             entity.HasQueryFilter(s => s.ReplacedById == null);
+            entity.HasIndex(s => s.PendingActivationId).HasFilter("[PendingActivationId] IS NOT NULL");
             entity.HasIndex(e => new { e.TaskId, e.CreatedAt, e.Id })
                 .IncludeProperties(e => new { e.DurationSeconds, e.Status });
             entity.HasIndex(e => new { e.Status, e.CompletedAt }).IncludeProperties(e => e.CostUsd);

@@ -18,8 +18,16 @@ public sealed record StageCapacityDto(long MemoryBytes, long DiskBytes)
     public static long RequiredDisk(long modelBytes) => Math.Max(checked(modelBytes * 2), 64L << 20);
 }
 
+/// <summary>One end of a single, private WebRTC rendezvous. Never persisted in pipeline parameters.</summary>
+public sealed record ActivationLinkDto(Guid SourceId, Guid ReceiverId, int OutputIndex, int InputIndex,
+    string Ticket, int NegotiationSeconds, Guid? Receipt = null);
+
+public sealed record ActivationReceiptDto(Guid SubtaskId, Guid LeaseId, Guid SourceId, int OutputIndex,
+    long Bytes, string Sha256, Guid Receipt);
+
 public sealed class ExecutionRequestedDto
 {
+    public ActivationLinkDto[]? ActivationLinks { get; init; }
     /// <summary>Only sent to the worker compiling an ONNX graph.</summary>
     public StageCapacityDto[]? CompilerCapacities { get; init; }
     /// <summary>Tensor budget of a compiled stage, excluding the native process overhead.</summary>

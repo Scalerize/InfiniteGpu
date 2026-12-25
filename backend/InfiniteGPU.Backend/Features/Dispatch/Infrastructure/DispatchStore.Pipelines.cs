@@ -34,8 +34,18 @@ public sealed partial class DispatchStore
                 .OrderBy(s => s.ShardIndex).Select(s => new CompletedPassage(s.ShardIndex, s.ResultsJson)));
 
     // StartCompletionAsync holds the task lock. Only the last completion releases a join, including on retries.
-    internal async Task ReleasePipelineAsync(LeaseSnapshot work, AcceptedResult receipt, CancellationToken ct)
+    internal async Task ReleasePipelineAsync(LeaseSnapshot work, AcceptedResult receipt, CancellationToken ct,
+        bool direct = false, PipelineActivation[]? joined = null)
     {
+        // The producer has now committed the exact manifest used for the early reservations.
+        // Release all parked windows at once, including a receiver that has since been replaced.
+        if (work.ActivationOfferJson != null)
+        {
+            await AdmitReceiversAsync(work.TaskId, work.Lease.SubtaskId,
+                ActivationOffer.Read(work.ActivationOfferJson).Join, ct);
+            return;
+        }
+        Guid? source = direct ? work.Lease.SubtaskId : null;
         var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, Json)
             ?? throw new InvalidDataException("Missing pipeline parameters.");
         if (parameters.Partition is not { } partition) return;
@@ -50,7 +60,7 @@ public sealed partial class DispatchStore
             ?? throw new InvalidDataException("Missing pipeline stage.");
         if (successor.Decoder)
         {
-            await ReleaseDecoderAsync(work, successor.Id, partition, ct);
+            if (!direct) await ReleaseDecoderAsync(work, successor.Id, partition, ct);
             return;
         }
         if (partition is { Index: 0, MaxWindows: > 1 })
@@ -68,7 +78,7 @@ public sealed partial class DispatchStore
                     Index = nextIndex, Input = Artifact(outputs[i]), Window = new(shard, count, i, parts)
                 };
                 AddPipelineJob(work, successor, preferred, parameters with { Partition = branch },
-                    first + i, checked(count * partition.MaxWindows));
+                    first + i, checked(count * partition.MaxWindows), source);
             }
             return;
         }
@@ -77,8 +87,8 @@ public sealed partial class DispatchStore
         if (partition.Window is { } window && successor.Terminal)
         {
             int first = checked(window.Item * partition.MaxWindows);
-            var ordered = window.Count == 1 ? [Artifact(receipt.Json)] :
-                await CompletedPartsAsync(work, first, window.Count, ct);
+            var ordered = joined ?? (window.Count == 1 ? [Artifact(receipt.Json)] :
+                await CompletedPartsAsync(work, first, window.Count, ct, direct ? Artifact(receipt.Json) : null));
             if (ordered == null) return;
             next = parameters with
             {
@@ -105,38 +115,42 @@ public sealed partial class DispatchStore
         }
         else return;
 
-        var job = AddPipelineJob(work, successor, preferred, next, shard, count);
+        var job = AddPipelineJob(work, successor, preferred, next, shard, count, source);
         if (successor.Terminal)
             Expect(await db.TaskItems.Where(i => i.TaskId == work.TaskId && i.Position == shard && i.ResultSubtaskId == null)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(i => i.ResultSubtaskId, job.Id), ct));
     }
 
     private async Task<PipelineActivation[]?> CompletedPartsAsync(LeaseSnapshot work, int first, int count,
-        CancellationToken ct)
+        CancellationToken ct, PipelineActivation? offered = null)
     {
         var stage = work.StageId!.Value;
         var plan = work.GroupId!.Value;
         int end = checked(first + count);
-        if (await CompletedPassageCount(db, stage, plan, first, end, ct) != count) return null;
+        if (await CompletedPassageCount(db, stage, plan, first, end, ct) != count - (offered == null ? 0 : 1))
+            return null;
         var parts = new PipelineActivation[count];
         int i = 0;
         await foreach (var row in PassageResults(db, stage, plan, first, end).WithCancellation(ct))
         {
+            if (offered != null && first + i == work.ShardIndex) parts[i++] = offered;
             if (row.Shard != first + i || row.Result == null) throw new InvalidDataException("Invalid window sequence.");
             parts[i++] = Artifact(row.Result);
         }
+        if (offered != null && first + i == work.ShardIndex) parts[i++] = offered;
         if (i != count) throw new InvalidDataException("Missing input window.");
         return parts;
     }
 
     private Subtask AddPipelineJob(LeaseSnapshot work, NextStage successor, Guid? preferred, PipelineParameters next,
-        int shard, int count)
+        int shard, int count, Guid? source = null)
     {
         var limits = next.Pipeline.Limits ?? new PipelineRuntimeLimits();
         var job = new Subtask
         {
-            TaskId = work.TaskId, CreatedAt = Now, Pipeline = true, BatchGroupId = work.GroupId,
+            TaskId = work.TaskId, CreatedAt = Now, Pipeline = true, BatchGroupId = work.GroupId, PendingActivationId = source,
             ExecutionStageId = successor.Id, ShardIndex = shard, ShardCount = count,
+            PriorAttempts = source.HasValue ? Math.Max(0, work.Attempts - 1) : 0,
             OnnxModelBlobUri = successor.Model, RequiredRamBytes = successor.Memory,
             RequiredDiskBytes = checked(successor.Download + PipelineSchedule.ScratchDisk(limits)),
             PreferredDeviceId = preferred, ResourceSafetyFactor = PipelineSchedule.Safety,

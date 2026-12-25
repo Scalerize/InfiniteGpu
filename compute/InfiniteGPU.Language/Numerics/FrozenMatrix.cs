@@ -19,6 +19,14 @@ internal readonly partial struct FrozenMatrix
     private readonly int _expertIndex;
     internal bool Present => Resident is not null || Rows != null || _expert != null;
 
+    internal Tensor ProjectFloat(Tensor input, CancellationToken ct, AdaptiveMatrix? optimizer, IFrozenLinearDevice? device)
+    {
+        using var scope = NewDisposeScope();
+        var projection = Resident is not null && Resident.dtype != ScalarType.Float32
+            ? new FrozenMatrix(Resident.to_type(ScalarType.Float32), _activation) : this;
+        return projection.Project(input.to_type(ScalarType.Float32), null, ct, optimizer, device).MoveToOuterDisposeScope();
+    }
+
     internal FrozenMatrix(Tensor? resident, ActivationQuantization? activation = null) =>
         (Resident, _activation) = (resident, activation);
     internal FrozenMatrix(ExpertMatrixFile expert, int index, GradientStep? step) =>

@@ -9,6 +9,7 @@ public static partial class WeightLayout
         int width = model.Width;
         string prefix = experts.Prefix(layer, model.LayerRoot);
         yield return new(prefix + "gate.weight", [experts.Count, width]);
+        if (experts.CorrectionBias) yield return new(prefix + "gate.e_score_correction_bias", [experts.Count]);
         int channels = experts.Channels;
         for (int i = 0; i < (experts.Stacked ? 1 : experts.Count); i++)
         {
@@ -18,10 +19,11 @@ public static partial class WeightLayout
             yield return new(keys.Down, Shape(width, channels));
         }
         if (experts.SharedChannels == 0) yield break;
-        yield return new(prefix + "shared_expert_gate.weight", [1, width]);
-        yield return new(prefix + "shared_expert.gate_proj.weight", [experts.SharedChannels, width]);
-        yield return new(prefix + "shared_expert.up_proj.weight", [experts.SharedChannels, width]);
-        yield return new(prefix + "shared_expert.down_proj.weight", [width, experts.SharedChannels]);
+        if (!experts.SharedAdditive) yield return new(prefix + "shared_expert_gate.weight", [1, width]);
+        prefix += experts.SharedPrefix;
+        yield return new(prefix + "gate_proj.weight", [experts.SharedChannels, width]);
+        yield return new(prefix + "up_proj.weight", [experts.SharedChannels, width]);
+        yield return new(prefix + "down_proj.weight", [width, experts.SharedChannels]);
 
         long[] Shape(long rows, long columns) =>
             experts.Stacked ? [experts.Count, rows, columns] : [rows, columns];

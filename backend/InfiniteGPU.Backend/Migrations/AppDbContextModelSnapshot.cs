@@ -16,7 +16,7 @@ namespace InfiniteGPU.Backend.Migrations
         // If you encounter a merge conflict in the line below, it means you need to
         // discard one of the migration branches and recreate its migrations on top of
         // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-        public override string LastMigrationId => "20261224220354_CooperativeMediaDecoder";
+        public override string LastMigrationId => "20261225105432_DirectPipelineActivations";
 
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
@@ -755,6 +755,9 @@ namespace InfiniteGPU.Backend.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ActivationOfferJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime?>("AssignedAt")
                         .HasColumnType("datetime2");
 
@@ -782,6 +785,9 @@ namespace InfiniteGPU.Backend.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<Guid?>("DeviceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("DirectActivationId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<double?>("DurationSeconds")
@@ -823,6 +829,9 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<string>("Params")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("PendingActivationId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<bool>("Pipeline")
                         .HasColumnType("bit");
@@ -911,6 +920,9 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("DeviceId");
 
                     b.HasIndex("NextHeartbeatDueAtUtc");
+
+                    b.HasIndex("PendingActivationId")
+                        .HasFilter("[PendingActivationId] IS NOT NULL");
 
                     b.HasIndex("RequiresReassignment");
 

@@ -79,6 +79,12 @@ public static partial class WeightLayout
         for (int i = layers.Start; i < layers.End; i++)
         {
             var prefix = model.LayerRoot + $"layers.{i}.";
+            if (model.Latent?.Loop is { } loop && loop.Start == i)
+                for (int cycle = 0; cycle < loop.Cycles; ++cycle)
+                {
+                    yield return new(loop.Gate(cycle) + "weight", [1, model.Width]);
+                    yield return new(loop.Gate(cycle) + "bias", [1]);
+                }
             if (model.Delta?.Streams is { } streams)
             {
                 if (streams.Lexical is { } lexical && lexical.Applies(i))
@@ -99,6 +105,10 @@ public static partial class WeightLayout
             if (model.Delta is { } delta && delta.Recurrent(i))
             {
                 foreach (var tensor in Recurrent(delta, prefix, model.Width)) yield return tensor;
+            }
+            else if (model.Latent is { } latent)
+            {
+                foreach (var tensor in Latent(model, latent, i, prefix + "self_attn.")) yield return tensor;
             }
             else
             {

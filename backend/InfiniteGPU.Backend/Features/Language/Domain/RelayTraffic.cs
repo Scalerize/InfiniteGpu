@@ -31,7 +31,7 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
         long positions = (prompts + tokens - 1 + replay.Positions) * routing.InferenceSequences;
         long calls = (Chunks(prompts, job.ChunkTokens) + tokens + replay.Calls) * routing.InferenceSequences;
         return Inference(job, shape, positions, calls, tokens * routing.InferenceSequences, routing.InferenceSequences)
-            .WithLookups(shape, positions, layers);
+            .WithLookups(shape, positions, layers, job, calls - routing.InferenceSequences, routing.InferenceSequences);
     }
 
     // Only mandatory bytes may prevent a relay from starting. Assume EOS on the first token,
@@ -57,16 +57,31 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
         if (job.Model.Config.CrossAttention is { } source)
             frames = checked(count * Chunks(source.PrefixTokens, work.ChunkTokens));
         return Inference(work, shape, positions, Math.Max(frames, count) + count, count, count,
-            job.ExplicitLanguageWindows).WithLookups(shape, positions, job.Layers);
+            job.ExplicitLanguageWindows).WithLookups(shape, positions, job.Layers, work, Math.Max(frames, count), count);
     }
 
-    // Addresses are never returned by a follower. Only the link owning a table pays for its rows.
-    private RelayTraffic WithLookups(TransformerShape model, long positions, ReadOnlySpan<LayerRange> layers)
+    private RelayTraffic WithLookups(TransformerShape model, long positions, ReadOnlySpan<LayerRange> layers,
+        Workload? work = null, long chunks = 0, int sequences = 0)
     {
-        if (layers.Length < 2 || model.Delta?.Streams?.Lexical is not { } lexical) return this;
+        var lexical = model.Delta?.Streams?.Lexical;
+        if (layers.Length < 2 || lexical == null && model.Latent == null) return this;
         var bytes = new long[layers.Length - 1];
         for (int i = 0; i < bytes.Length; ++i)
+        {
             bytes[i] = checked(positions * DecoderPayload.AddressesPerRow(lexical, layers[i + 1]) * sizeof(int));
+            if (model.Latent is not { } latent || work == null) continue;
+            var range = layers[i + 1];
+            long repeats = (latent.Loop?.Visits(range) ?? 1) - 1L;
+            long extra = checked(repeats * (Headers(chunks) - SocketHeader + 2L * model.Width * positions * work.WeightBytes));
+            if (latent.Index is { } index)
+            {
+                long ranked = Math.Max(0, positions - (long)sequences * index.Budget);
+                long selected = checked(ranked * index.Budget * sizeof(int));
+                if (latent.Shared(range.Start)) extra = checked(extra + selected);
+                if (range.End < model.Layers && latent.Shared(range.End)) extra = checked(extra + selected);
+            }
+            bytes[i] = extra;
+        }
         return this with { Lookups = bytes };
     }
 

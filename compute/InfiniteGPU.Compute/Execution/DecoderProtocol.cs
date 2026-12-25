@@ -30,7 +30,7 @@ public sealed record StageDefinition(DecoderConfig Config, Workload Workload, La
 
 public enum DecoderOp : byte
 {
-    Decode = 1, Project, Release, Forward, Loss, Backward, Prepare, Commit, Abort, Snapshot, Restore, Source
+    Decode = 1, Project, Release, Forward, Loss, Backward, Prepare, Commit, Abort, Snapshot, Restore, Source, Revisit
 }
 
 /// <summary>
@@ -61,6 +61,10 @@ public sealed record DecoderRequest(DecoderOp Op, Guid Session, int Position = 0
 
     public void ValidatePacking()
     {
+        if (Op == DecoderOp.Revisit && (Position < 0 || Activations is not { Length: > 0 } || Tokens != null ||
+            SkipProjection || StepSize != 0 || Checkpoint != null || SequenceLengths != null || RotaryPositions != null ||
+            LookupRows != null || ExtendedContext))
+            throw new InvalidDataException("A repeated decoder pass accepts only hidden states.");
         if (LookupRows != null && (Op is not (DecoderOp.Decode or DecoderOp.Forward) ||
             Tokens != null || Checkpoint != null || Activations is not { Length: > 0 } || LookupRows.Length == 0))
             throw new InvalidDataException("Unexpected lookup addresses.");

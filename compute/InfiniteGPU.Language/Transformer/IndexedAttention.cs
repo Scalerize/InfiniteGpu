@@ -81,7 +81,7 @@ internal sealed class IndexedAttention(IGatedWeights weights, string prefix, Gro
         return KeySelection.Rank(queries, compressed, position, index, ct);
     }
 
-    private static Tensor Gather(KeySelection selected, Tensor q, Tensor k, Tensor v, TransformerShape model,
+    internal static Tensor Gather(KeySelection selected, Tensor q, Tensor k, Tensor v, TransformerShape model,
         int count, CancellationToken ct)
     {
         using var scope = NewDisposeScope();

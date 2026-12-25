@@ -18,7 +18,7 @@ internal sealed record DispatchRow(Subtask Work, TaskEntity Parent, int Siblings
     }
 }
 
-internal sealed record Expiry(Guid SubtaskId, Guid TaskId, bool Api, int Attempts, bool Terminal, int CooperativeSize);
+internal sealed record Expiry(Guid SubtaskId, Guid TaskId, bool Api, int Attempts, bool Terminal, int CooperativeSize, bool Offered = false, Guid? PendingActivationId = null);
 internal sealed record CooperativeJob(Guid SubtaskId, Guid TaskId, int Attempts, bool Expired);
 
 /// <summary>Compiled SQL Server reads. Bounded Guid arrays are expanded to scalar SQL parameters by EF 10.</summary>
@@ -31,11 +31,24 @@ internal static class DispatchQueries
             db.ExecutionLeases.Where(l => l.ReleasedAtUtc == null && l.Subtask.Cooperative &&
                 l.Subtask.ShardIndex == 0).OrderBy(l => l.SubtaskId).Take(maximum).Count());
 
+    // Discover local demand before public jobs or devices can fill the dispatch window.
+    // Do not load any task payloads or enumerate public devices.
+    internal static readonly Func<AppDbContext, int, IAsyncEnumerable<string>> PersonalOwners =
+        EF.CompileAsyncQuery((AppDbContext db, int take) =>
+            db.Subtasks.TagWith("Dispatch.PersonalOwners").AsNoTracking()
+                .Where(s => s.PendingActivationId == null && s.Task.Personal && s.Task.User.IsActive &&
+                    (s.Status == SubtaskStatus.Pending || s.Status == SubtaskStatus.Failed && s.RequiresReassignment) &&
+                    (s.Task.Status == TaskState.Pending || s.Task.Status == TaskState.InProgress) &&
+                    db.Devices.Any(d => d.ProviderUserId == s.Task.UserId && d.IsConnected))
+                .GroupBy(s => s.Task.UserId)
+                .OrderBy(g => g.Min(s => s.CreatedAt)).ThenBy(g => g.Key)
+                .Select(g => g.Key).Take(take));
+
     // Reject incompatible jobs before TOP. This matters when an older, oversized model heads the queue.
-    internal static readonly Func<AppDbContext, Guid[], Guid, string, DateTime, int, int, int,
+    internal static readonly Func<AppDbContext, Guid[], Guid, string, DateTime, int, int, int, Guid?, bool,
         IAsyncEnumerable<Candidate>> Candidates =
         EF.CompileAsyncQuery((AppDbContext db, Guid[] devices, Guid jobId, string providerId,
-            DateTime retryBefore, int window, int maxPairs, int cooperativeLimit) =>
+            DateTime retryBefore, int window, int maxPairs, int cooperativeLimit, Guid? activationSource, bool personalOnly) =>
             (from d in db.Devices.AsNoTracking()
              join usage in db.Subtasks
                  .Where(s => s.DeviceId != null && devices.Contains(s.DeviceId.Value) &&
@@ -61,7 +74,8 @@ internal static class DispatchQueries
                    d.ProtocolVersion >= 2 && d.CapabilitiesMeasuredAtUtc != null && d.Provider.IsActive &&
                    (providerId == "" || d.ProviderUserId == providerId) && active < d.MaxConcurrentTasks
              from s in db.Subtasks
-                 .Where(s => (jobId == Guid.Empty || s.Id == jobId) &&
+                 .Where(s => s.PendingActivationId == activationSource && (jobId == Guid.Empty || s.Id == jobId) &&
+                     (!personalOnly || s.Task.Personal) &&
                      (s.Task.Personal
                          ? s.Task.UserId == d.ProviderUserId
                          : !d.PersonalOnly && s.Task.UserId != d.ProviderUserId && s.Task.User.Balance > 0 &&
@@ -136,7 +150,8 @@ internal static class DispatchQueries
                 l.ProviderUserId, l.Device.LastConnectionId), l.Subtask.Task.PricingJson != null,
             l.Device.TotalVideoMemoryBytes, l.Subtask.ExecutionStage == null ? 0 : l.Subtask.ExecutionStage.ModelSizeBytes,
             l.Subtask.RequiredRamBytes, l.Subtask.RequiredVideoMemoryBytes, l.Subtask.Pipeline,
-            l.Subtask.ExecutionStage != null && !l.Subtask.ExecutionStage.IsTerminal);
+            l.Subtask.ExecutionStage != null && !l.Subtask.ExecutionStage.IsTerminal,
+            l.Subtask.PendingActivationId, l.Subtask.ActivationOfferJson);
 
     internal static readonly Func<AppDbContext, Guid, Guid, Guid, string, string?, CancellationToken,
         Task<LeaseSnapshot?>> Lease =
@@ -201,7 +216,7 @@ internal static class DispatchQueries
             .Take(take)
             .Select(s => new Expiry(s.Id, s.TaskId, s.Task.FillBindingsViaApi, s.PriorAttempts + s.ExecutionLeases.Count(),
                 s.Task.Status == TaskState.Completed || s.Task.Status == TaskState.Failed,
-                s.Cooperative ? s.ShardCount : 0)));
+                s.Cooperative ? s.ShardCount : 0, s.ActivationOfferJson != null, s.PendingActivationId)));
 
     internal static readonly Func<AppDbContext, Guid[], DateTime, int, IAsyncEnumerable<CooperativeJob>> GroupJobs =
         EF.CompileAsyncQuery((AppDbContext db, Guid[] tasks, DateTime now, int take) => db.Subtasks.AsNoTracking()

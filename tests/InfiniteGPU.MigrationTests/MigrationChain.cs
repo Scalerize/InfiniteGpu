@@ -12,8 +12,9 @@ internal static partial class MigrationChain
     internal const string Newsletter = "20261222133602_NewsletterRegistrations";
     internal const string Acquisition = "20261223093557_AcquisitionAttribution";
     internal const string Personal = "20261223155537_PersonalExecution";
-    internal const string Release = "20261224220354_CooperativeMediaDecoder";
-    internal const int ReleaseCount = 18;
+    internal const string Decoder = "20261224220354_CooperativeMediaDecoder";
+    internal const string Release = "20261225105432_DirectPipelineActivations";
+    internal const int ReleaseCount = 19;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -24,15 +25,20 @@ internal static partial class MigrationChain
         var ids = assembly.Migrations.Keys.ToArray();
         Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
             ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition &&
-            ids[16] == Personal && ids[17] == Release);
+            ids[16] == Personal && ids[17] == Decoder && ids[18] == Release);
         var changes = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
-        var upgrade = changes[^6];
-        var templates = changes[^5];
-        var newsletter = changes[^4];
-        var acquisition = changes[^3];
-        var personal = changes[^2];
+        var upgrade = changes[^7];
+        var templates = changes[^6];
+        var newsletter = changes[^5];
+        var acquisition = changes[^4];
+        var personal = changes[^3];
         Require(changes[^1].UpOperations is [
+            AddColumnOperation { Table: "Subtasks", Name: "ActivationOfferJson", ColumnType: "nvarchar(max)", IsNullable: true },
+            AddColumnOperation { Table: "Subtasks", Name: "DirectActivationId", ColumnType: "uniqueidentifier", IsNullable: true },
+            AddColumnOperation { Table: "Subtasks", Name: "PendingActivationId", ColumnType: "uniqueidentifier", IsNullable: true },
+            CreateIndexOperation { Table: "Subtasks", Columns: ["PendingActivationId"], Filter: "[PendingActivationId] IS NOT NULL" }]);
+        Require(changes[^2].UpOperations is [
             AddColumnOperation { Table: "ExecutionPlans", Name: "MediaDecoderJson", ColumnType: "nvarchar(max)",
                 IsNullable: true, DefaultValue: null, DefaultValueSql: null, ComputedColumnSql: null }]);
         Require(personal.UpOperations is [
@@ -78,7 +84,7 @@ internal static partial class MigrationChain
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
         foreach (var (from, to) in new[]
-            { (Release, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
+            { (Release, Decoder), (Decoder, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
         {
             try
             {

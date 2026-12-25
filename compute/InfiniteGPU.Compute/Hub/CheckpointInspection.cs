@@ -19,12 +19,16 @@ public sealed partial class HubClient
             bool flax = Flax.HasSource(manifest);
             bool keras = Keras.HasSource(manifest) || manifest.Files.Any(f => !f.Remote.Contains('/') &&
                 f.Remote.EndsWith(Keras.Extension, StringComparison.Ordinal));
-            if (selected.Any(IsWeight))
+            // A worker with a pinned portable directory must replay that directory.
+            // Probing an unrelated .bin here reads weights even if the directory is corrupt.
+            bool portable = policy.CheckpointHeaders is { Count: > 0 } headers && headers.Keys.All(IsConverted);
+            if (selected.Any(IsWeight) && !portable)
             {
                 var native = SelectCheckpoint(selected.Where(IsWeight).ToArray()).ToArray();
                 // A portable array file has a direct index. Prefer it over a legacy torch.save
                 // stream when available, since the latter needs a separate scan of the storage keys.
-                if (!flax && !keras || await IsZipAsync(repository, manifest.Revision, native[0], ct)) return native;
+                if (!flax && !keras || policy.CheckpointHeaders?.ContainsKey(native[0].Remote) == true ||
+                    await IsZipAsync(repository, manifest.Revision, native[0], ct)) return native;
             }
             if (flax)
                 return await SelectConvertedAsync(repository, manifest, policy, Flax, ct);

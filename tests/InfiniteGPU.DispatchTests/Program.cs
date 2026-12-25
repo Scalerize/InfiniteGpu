@@ -16,6 +16,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(pipelines ?
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
 var scenarios = new DispatchScenarios(database);
+if (args is ["--activations"]) { await scenarios.ActivationsAsync(); return; }
 if (args is ["--task-results"]) { await scenarios.TaskResultsAsync(); return; }
 #if DISPATCH_REAL_PIPELINES
 if (pipelines)

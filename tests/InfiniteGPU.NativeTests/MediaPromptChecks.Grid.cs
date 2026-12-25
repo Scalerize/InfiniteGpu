@@ -21,6 +21,18 @@ internal static partial class MediaPromptChecks
         try
         {
             BatchToken[]? first = null;
+            var loop = temp.CreateSubdirectory("loop");
+            InfiniteGPU.HubTests.LatentFixture.Write(loop.FullName, vision: true);
+            HybridTextChecks.WriteTokenizer(loop.FullName);
+            File.WriteAllText(Path.Combine(loop.FullName, "processor_config.json"), """
+                {
+                  "image_processor":{"patch_size":2,"merge_size":2,"temporal_patch_size":2,
+                    "min_image_tokens":4,"max_image_tokens":128},
+                  "video_processor":{"patch_size":2,"merge_size":2,"temporal_patch_size":2,
+                    "min_image_tokens":4,"max_image_tokens":128,"min_frames":4,"max_frames":6}
+                }
+                """);
+            await CheckAsync(loop, "grid", false);
             foreach (bool channelsLast in new[] { false, true })
             {
                 var root = temp.CreateSubdirectory(channelsLast ? "last" : "first");

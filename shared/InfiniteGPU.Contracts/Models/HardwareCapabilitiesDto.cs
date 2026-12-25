@@ -19,6 +19,8 @@ public record HardwareCapabilitiesDto
     public decimal MinimumGrossHourly { get; init; }
     public bool PersonalOnly { get; init; }
     public bool SupportsPipelines { get; init; }
+    // Session opt-in. Older workers omit this field and use storage for every boundary.
+    public bool DirectActivations { get; init; }
     public string? PipelineRuntime { get; init; }
     public long LanguageCacheBytes { get; init; }
     public double? MemoryBandwidthGBps { get; init; }

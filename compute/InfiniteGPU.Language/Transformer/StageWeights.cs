@@ -137,8 +137,10 @@ internal sealed partial class StageWeights : IDisposable
                         slice.Name.EndsWith(".ple.norm_query.weight", StringComparison.Ordinal) ||
                         slice.Name.EndsWith(".ple.norm_conv.weight", StringComparison.Ordinal)));
                 bool decay = (raw || shape.StateSpace != null) && slice.Name.EndsWith(".A_log", StringComparison.Ordinal);
-                var target = decay && shape.StateSpace != null ? ScalarType.Float32 : _target;
-                bool canMap = mapFile && !unitOffset && !decay && device.type == DeviceType.CPU && _target == dtype &&
+                var target = decay && shape.StateSpace != null ||
+                    slice.Name.EndsWith(".e_score_correction_bias", StringComparison.Ordinal)
+                    ? ScalarType.Float32 : _target;
+                bool canMap = mapFile && !unitOffset && !decay && device.type == DeviceType.CPU && target == dtype &&
                     slice.Length >= 64 * 1024 && slice.Offset >= 0 && slice.Offset % definition.Workload.WeightBytes == 0;
                 var packed = compressed == null ? PackedDestination(definition, expected.Name, canMap) : null;
                 if (packed is null && canMap && TryMap(slice, expected, dtype)) continue;

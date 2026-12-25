@@ -24,14 +24,24 @@ public sealed partial class DispatchStore
         await LockParentsAsync([work.TaskId], Now, ct);
         var now = Now;
         await ReleaseAsync(lease, now, ct);
+        await WriteCompletionAsync(lease, work.TaskId, work.Version, work.Acquired, receipt, now, ct);
+        if (legacy != null) await SettleAsync(lease, work, receipt, legacy, now, ct);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private async Task WriteCompletionAsync(WorkerLease lease, Guid taskId, byte[] version, DateTime acquired,
+        AcceptedResult receipt, DateTime now, CancellationToken ct)
+    {
         Expect(await CurrentSubtask(lease)
-            .Where(s => !s.Cooperative && s.RowVersion == work.Version && s.TaskId == work.TaskId &&
+            .Where(s => !s.Cooperative && s.PendingActivationId == null && s.RowVersion == version && s.TaskId == taskId &&
                 !s.Earnings.Any() && !s.Withdrawals.Any())
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.ResultsJson, receipt.Json)
+                .SetProperty(s => s.ActivationOfferJson, (string?)null)
                 .SetProperty(s => s.Status, SubtaskStatus.Completed)
                 .SetProperty(s => s.CompletedAt, now)
-                .SetProperty(s => s.StartedAt, s => s.StartedAt ?? work.Acquired)
+                .SetProperty(s => s.StartedAt, s => s.StartedAt ?? acquired)
                 .SetProperty(s => s.LastHeartbeatAtUtc, now)
                 .SetProperty(s => s.LastCommandAtUtc, now)
                 .SetProperty(s => s.NextHeartbeatDueAtUtc, (DateTime?)null)
@@ -42,10 +52,7 @@ public sealed partial class DispatchStore
                 .SetProperty(s => s.CostUsd, receipt.MeterJson == null ? receipt.ProviderAmount : (decimal?)null)
                 .SetProperty(s => s.ExecutionStateJson, """{"phase":"completed","onnxModelReady":true}"""), ct));
 
-        if (legacy != null) await SettleAsync(lease, work, receipt, legacy, now, ct);
         Append(lease.SubtaskId, "completion", "Worker completed the subtask", now);
-        await db.SaveChangesAsync(ct);
-        return true;
     }
 
     private async Task SettleAsync(

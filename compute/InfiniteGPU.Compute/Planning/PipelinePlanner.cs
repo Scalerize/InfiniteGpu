@@ -97,6 +97,8 @@ public sealed partial record Workload(int ContextTokens, int ChunkTokens, int Co
             throw new InvalidDataException("Streamed projections do not use a matrix workspace.");
         if (AdapterRank != 0 && model.Hybrid?.Feedback != null)
             throw new NotSupportedException("This output requires a different training objective.");
+        if (AdapterRank != 0 && model.Latent != null)
+            throw new NotSupportedException("Latent attention requires an inference lease without query/value adapters.");
         if (model.CrossAttention is { } source && (AdapterRank != 0 || ContextTokens < source.PrefixTokens))
             throw new InvalidDataException("A conditional decoder requires its complete prefix and an inference lease.");
         if (ContextTokens < 1 || ContextTokens > model.Context || ChunkTokens < 1 || ChunkTokens > ContextTokens ||
@@ -178,10 +180,11 @@ public static partial class PipelinePlanner
             }
             // The first worker prepares the lookup addresses for the whole prompt.
             // Other workers see only the rows for their own layers.
-            long addresses = first ? m.LookupBytes :
+            long addresses = first || m.Latent != null ? m.LookupBytes :
                 (long)DecoderPayload.AddressesPerRow(m.Delta?.Streams?.Lexical, range) * sizeof(int);
             long shared = job.RuntimeBytes + weights + adapters + job.MatrixWorkspaceBytes + leader +
                 4L * tokens * (job.PositionBytes(m) + addresses);
+            if (m.Latent != null) shared += m.Latent.Workspace(m, job, range);
             if (projection && m.CrossAttention is { HistoryTokens: > 0 } filter)
                 shared += (long)Math.Min(filter.HistoryTokens, job.ContextTokens) * sizeof(long) * job.EvaluationSlots;
             long frame = capacity <= shared + head ? 0 : Math.Max(0,

@@ -20,14 +20,16 @@ public sealed record TransformerShape(
     AbsoluteProjection? Absolute = null)
 {
     public int? PartialRotation { get; init; }
-    public int RotaryChannels => Delta?.RotaryChannels ?? PartialRotation ?? HeadWidth;
+    public int RotaryChannels => Latent?.Rotary ?? Delta?.RotaryChannels ?? PartialRotation ?? HeadWidth;
     public int QueryWidth => checked(Heads * HeadWidth);
     public int ProjectedQueryWidth => checked(QueryWidth * (Delta == null ? 1 : 2));
-    public long LookupBytes => Delta?.Streams?.Lexical is { } rows
+    public long LookupBytes => Latent is { Index: { } index } latent && latent.Pattern.Contains('s')
+        ? (long)Math.Min(index.Budget, Context) * sizeof(int) : Delta?.Streams?.Lexical is { } rows
         ? checked((long)rows.Heads * rows.Layers.Length * sizeof(int)) : 0;
     public int StateWidth => checked(Width * (Delta?.Streams?.Count ?? 1));
     public DecoderStorage? Storage { get; init; }
     public ExpertGeometry? Experts { get; init; }
+    public LatentAttentionGeometry? Latent { get; init; }
     public ResidualNormalization? Residuals { get; init; }
     public DecoderTower? Tower { get; init; }
     internal long SharedWeightBytes => CrossAttention?.Relative is { } relative
@@ -84,6 +86,7 @@ public sealed record TransformerShape(
         Tower?.Validate(this);
         Gated?.Validate(Layers);
         Delta?.Validate(this);
+        Latent?.Validate(this);
         StateSpace?.Validate(this);
         if (PartialRotation != null && (Absolute != null || Delta != null || Hybrid != null || Gated != null ||
             PartialRotation is <= 0 || PartialRotation > HeadWidth || PartialRotation % 2 != 0 ||

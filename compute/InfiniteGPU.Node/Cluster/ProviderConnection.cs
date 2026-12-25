@@ -1,4 +1,3 @@
-using System.Net.WebSockets;
 using System.Text.Json;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Storage;
@@ -28,24 +27,9 @@ internal sealed partial class ProviderConnection(PeerIdentity identity, ComputeO
         return new ProviderConnection(identity, options);
     }
 
-    private async Task<SocketChannel> ConnectAsync(string path, int frame, int idleSeconds, CancellationToken ct)
-    {
-        var endpoint = new UriBuilder(identity.Api) { Path = path, Scheme = identity.Api.Scheme == "https" ? "wss" : "ws" }.Uri;
-        var socket = new ClientWebSocket();
-        try
-        {
-            socket.Options.SetRequestHeader(ClusterProtocol.Header, identity.Ticket);
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-            // Staging weights and running a kernel can occupy minutes without a pending read.
-            // Keep the connection alive with unsolicited PONGs. Stage and work deadlines still apply.
-            socket.Options.KeepAliveTimeout = Timeout.InfiniteTimeSpan;
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(options.ConnectTimeoutSeconds));
-            await socket.ConnectAsync(endpoint, timeout.Token);
-            return new SocketChannel(socket, TimeSpan.FromSeconds(idleSeconds), frame);
-        }
-        catch { socket.Dispose(); throw; }
-    }
+    private Task<SocketChannel> ConnectAsync(string path, int frame, int idleSeconds, CancellationToken ct) =>
+        PeerSocket.ConnectAsync(identity.Api, path, identity.Ticket, frame,
+            TimeSpan.FromSeconds(options.ConnectTimeoutSeconds), TimeSpan.FromSeconds(idleSeconds), ct);
 
     internal Task<SocketChannel> ControlAsync(CancellationToken ct) =>
         ConnectAsync(ClusterProtocol.Session, ClusterProtocol.ControlBytes, 86400, ct);
@@ -55,13 +39,8 @@ internal sealed partial class ProviderConnection(PeerIdentity identity, ComputeO
         var channel = await ConnectAsync(ClusterProtocol.Link + target, self.Job.FrameLimit, self.IdleSeconds, ct);
         try
         {
-            var hello = new InfiniteGPU.Compute.Cluster.PeerHello(ClusterProtocol.Version, self.Index, self.Job.TaskId, options.DirectConnections);
-            await channel.SendJsonAsync(MessageKind.Negotiate, hello, ct);
-            var peer = (await channel.ReceiveAsync(1024, ct)).Read<InfiniteGPU.Compute.Cluster.PeerHello>(MessageKind.Negotiate);
-            if (peer.TaskId != self.Job.TaskId || peer.Index != (self.Index == 0 ? target : 0) || peer.Protocol != ClusterProtocol.Version)
-                throw new InvalidDataException("Peer identity mismatch.");
-            if (!hello.Direct || !peer.Direct) return channel;
-            return await DirectNegotiation.TryUpgradeAsync(channel, self.Index == 0, options.StunServers,
+            return await DirectNegotiation.NegotiateAsync(channel, self.Job.TaskId, self.Index, target,
+                options.DirectConnections, options.StunServers,
                 TimeSpan.FromSeconds(options.NegotiationSeconds), TimeSpan.FromSeconds(self.IdleSeconds),
                 self.Job.FrameLimit, ct);
         }

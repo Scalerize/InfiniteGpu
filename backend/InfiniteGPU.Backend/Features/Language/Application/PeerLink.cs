@@ -14,7 +14,7 @@ internal sealed class PeerLink
     internal const int DirectPacket = 16384;
     internal static readonly int RequestBytes = RelayTraffic.RequestBytes;
     internal static readonly int ReplyBytes = RelayTraffic.ReplyBytes;
-    private const int SdpBytes = 65536;
+    internal const int SdpBytes = 65536;
     internal sealed record Traffic(bool Direct, int Exchanges, long ToWorker, long ToLeader,
         long SetupToWorker = 0, long SetupToLeader = 0);
 
@@ -38,8 +38,12 @@ internal sealed class PeerLink
     internal Task Closed => _closed.Task;
     internal Traffic? Receipt { get; private set; }
 
+    internal Task AttachDirectAsync(bool producer, IMessageChannel channel, Guid receiver, int seconds, CancellationToken ct) =>
+        AttachAsync(producer, channel, receiver, 1, seconds, 0, static () => 0,
+            static _ => throw new InvalidOperationException("Activations cannot be relayed."), null, ct);
+
     internal async Task AttachAsync(bool leader, IMessageChannel channel, Guid job, int target,
-        int idleSeconds, long maximumCalls, Func<int> frameAllowance, Action<int> charge, Task relayReady,
+        int idleSeconds, long maximumCalls, Func<int> frameAllowance, Action<int> charge, Task? relayReady,
         CancellationToken ct)
     {
         if (!_ends[leader ? 0 : 1].TrySetResult(channel)) throw new InvalidOperationException("Duplicate link.");
@@ -67,6 +71,7 @@ internal sealed class PeerLink
             }
 
             _direct.TrySetResult(false);
+            if (relayReady == null) return;
             await relayReady.WaitAsync(ct);
             // The wire protocol is ordered request/reply. Never start another request until this
             // response has been forwarded. Charge every relayed frame including its wire prefix.

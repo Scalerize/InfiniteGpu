@@ -230,7 +230,9 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
                 throw new AdmissionException(422, "The model exceeds the configured image resolution.");
             field.MeshSide(policy.MeshResolution);
         }
-        if (layout.Network.DualAttention is { } dual && (dual.Width > policy.MaxImageSide ||
+        if (layout.Network.ImageLayers?.Input is { } input && (input.Width > policy.MaxImageSide ||
+            input.Height > policy.MaxImageSide || (long)input.Width * input.Height > policy.MaxImagePixels) ||
+            layout.Network.DualAttention is { } dual && (dual.Width > policy.MaxImageSide ||
             dual.Height > policy.MaxImageSide || (long)dual.Width * dual.Height > policy.MaxImagePixels) ||
             layout.Network.DepthwiseImage is { } map && (map.Width > policy.MaxImageSide ||
             map.Height > policy.MaxImageSide || (long)map.Width * map.Height > policy.MaxImagePixels) ||
@@ -384,6 +386,7 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
                 ?? model.Triplane?.Workspace(tile, policy.SourcePixels, inputs.MaxBinaryBytes,
                     layout.Blocks[0].Resident, policy.MeshResolution)
                 ?? model.RecurrentVideo?.Workspace(inputs.MaxBinaryBytes, policy.SourcePixels)
+                ?? model.ImageLayers?.Workspace(inputs.MaxBinaryBytes, policy.SourcePixels)
                 ?? model.PatchVideo?.Workspace(tile, inputs.MaxBinaryBytes, policy.SourcePixels, task == "video-feature-extraction")
                 ?? model.DepthwiseImage?.Workspace(inputs.MaxBinaryBytes, policy.SourcePixels, tile, task == "image-feature-extraction")
                 ?? model.ResidualImage?.Workspace(inputs.MaxBinaryBytes, policy.SourcePixels, task == "image-feature-extraction")

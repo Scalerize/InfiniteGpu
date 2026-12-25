@@ -8,6 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../InfiniteGPU.HubTests/LatentFixture.cs" Link="LatentFixture.cs"/>
     <ProjectReference Include="../../compute/InfiniteGPU.DirectX/InfiniteGPU.DirectX.csproj" />
     <PackageReference Include="libtorch-cpu-win-x64" Version="2.10.0" />
   </ItemGroup>

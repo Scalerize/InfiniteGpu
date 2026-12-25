@@ -20,7 +20,8 @@ public sealed partial class DecoderPipeline
     private static (int Depth, long Bytes) PrefillPlan(TransformerShape shape, Workload job, int stages)
     {
         bool conditional = shape.CrossAttention != null;
-        if (job.TrainingOnly || stages <= 1 || !conditional && job.ContextTokens <= job.ChunkTokens) return (1, 0);
+        if (job.TrainingOnly || stages <= 1 || shape.Latent?.Loop != null ||
+            !conditional && job.ContextTokens <= job.ChunkTokens) return (1, 0);
         // Per additional chunk: a request, a reply and up to twice the activation size for the
         // encoded packet pool. Allow a further 128 KiB for message headers and transport fragments.
         const long limit = 16L << 20;
@@ -59,6 +60,8 @@ public sealed partial class DecoderPipeline
         public int Generated { get; set; }
         public BatchToken? Final { get; set; }
         public int Releases { get; set; }
+        public int Pass { get; set; }
+        public int[]? LoopPositions { get; set; }
     }
 
     private readonly record struct InferenceReply(int Stage, Guid Session, DecoderOp Op, int Offset, int Length,
@@ -169,18 +172,45 @@ public sealed partial class DecoderPipeline
                     continue;
                 }
 
-                if (operation == DecoderOp.Decode)
+                if (operation is DecoderOp.Decode or DecoderOp.Revisit)
                 {
-                    if (index < last)
+                    int next = index + 1;
+                    if (_loopEntry != _loopExit)
+                    {
+                        int cycles = _config.Latent!.Loop!.Cycles;
+                        if (index == _loopEntry && current.Pass == 0) current.LoopPositions = positions;
+                        if (index == _loopExit)
+                        {
+                            if (current.Pass < cycles)
+                            {
+                                current.Pass++;
+                                next = _loopEntry;
+                            }
+                            else
+                            {
+                                current.Pass = 0;
+                                positions = current.LoopPositions;
+                                current.LoopPositions = null;
+                            }
+                        }
+                        else if (index == _loopEntry && current.Pass == cycles) next = _loopExit;
+                    }
+                    if (next <= last)
                     {
                         if (reply.Activations?.Length != (long)length * _config.StateWidth)
                             throw new InvalidDataException("Invalid intermediate activation length.");
-                        ready[index + 1].Enqueue(new(DecoderOp.Decode, id, offset, _version,
+                        if (current.Pass > 0)
+                        {
+                            if (reply.LookupRows != null) throw new InvalidDataException("Unexpected repeat selections.");
+                            ready[next].Enqueue(new(DecoderOp.Revisit, id, offset, _version, Activations: reply.Activations));
+                            continue;
+                        }
+                        ready[next].Enqueue(new(DecoderOp.Decode, id, offset, _version,
                             Activations: reply.Activations,
-                            SkipProjection: index + 1 == last && offset + length < current.Prompt.Length)
+                            SkipProjection: next == last && offset + length < current.Prompt.Length)
                             {
                                 RotaryPositions = positions, ExtendedContext = current.Extended,
-                                LookupRows = lookups?.Forward(index + 1, id, offset, length, reply)
+                                LookupRows = _config.Latent != null ? reply.LookupRows : lookups?.Forward(next, id, offset, length, reply)
                             });
                         continue;
                     }

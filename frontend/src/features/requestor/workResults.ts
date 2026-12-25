@@ -35,16 +35,22 @@ export function workLabel(work: SubtaskDto) {
 export function visibleOutputs(work: SubtaskDto) {
   const spec = work.executionSpec;
   if (work.status !== "Completed" || spec?.runMode === "compile") return [];
-  // Each LoRA stage owns a different part of the adapter, including nonterminal stages.
-  if (spec?.language) return work.outputArtifacts.filter(output =>
-    (output.tensorName === "adapter" && !!output.fileUrl) ||
-    ((output.tensorName === "text" || output.tensorName === "texts") && output.payload != null));
-  if (work.partition?.isTerminal === false) return [];
   return work.outputArtifacts.filter(output => {
+    // Internal activations are never a user download, including older storage-backed runs.
+    if (output.payloadType === "Binary" && !output.fileUrl && output.payload == null) return false;
+    const url = output.fileUrl ?? "";
+    const extension = readArtifact(url)?.fileExtension.toLowerCase();
+    const format = output.fileFormat?.trim().toLowerCase().replace(/^\./, "");
+    if (format === "igpa" || extension === "igpa" || /\.igpa$/i.test(output.tensorName) ||
+        /(?:\.igpa(?:[?#]|$)|[?&]fileExtension=igpa(?:[&#]|$))/i.test(url)) return false;
+    // Each LoRA stage owns a different part of the adapter, including nonterminal stages.
+    if (spec?.language) return (output.tensorName === "adapter" && !!output.fileUrl) ||
+      ((output.tensorName === "text" || output.tensorName === "texts") && output.payload != null);
+    if (work.partition?.isTerminal === false) return false;
     const encoding = output.training?.encoding;
     if (encoding && encoding !== "ort-checkpoint") return false;
     if (spec?.trainingRound && (!spec.trainingRound.isFinal || spec.runMode !== "training-aggregate")) return false;
-    const ext = (output.fileFormat || readArtifact(output.fileUrl ?? "")?.fileExtension)?.toLowerCase();
+    const ext = format || extension;
     return ext !== "igt" && ext !== "trainable-f32-v1" && ext !== "global-f32-v1";
   });
 }

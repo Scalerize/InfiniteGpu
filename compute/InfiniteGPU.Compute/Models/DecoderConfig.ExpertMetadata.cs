@@ -32,6 +32,17 @@ public sealed partial record DecoderConfig
 
     private static void CheckExpertPattern(JsonElement description, ReadOnlySpan<char> layers)
     {
+        if (description.TryGetProperty("mlp_layer_types", out var kinds) && kinds.ValueKind != JsonValueKind.Null)
+        {
+            if (kinds.ValueKind != JsonValueKind.Array || kinds.GetArrayLength() != layers.Length)
+                throw new InvalidDataException("Invalid MLP layer schedule.");
+            for (int i = 0; i < layers.Length; i++)
+                if (kinds[i].GetString() != (layers[i] == 'e' ? "sparse" : "dense"))
+                    throw new InvalidDataException($"Expert routing metadata disagrees with layer {i}.");
+        }
+        if (description.TryGetProperty("first_k_dense_replace", out var first) && first.ValueKind != JsonValueKind.Null &&
+            (!first.TryGetInt32(out int prefix) || (uint)prefix > layers.Length || layers[..prefix].Contains('e')))
+            throw new InvalidDataException("Invalid dense layer prefix.");
         var dense = new HashSet<int>();
         if (description.TryGetProperty("mlp_only_layers", out var only) && only.ValueKind != JsonValueKind.Null)
         {
@@ -57,7 +68,7 @@ public sealed partial record DecoderConfig
         string prefix = config.Shape.LayerRoot + "layers.";
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var key in tensors.Keys)
-            if (key.StartsWith(prefix, StringComparison.Ordinal) &&
+            if (key.StartsWith(prefix, StringComparison.Ordinal) && !config.IsPredictionLayer(key) &&
                 (key.Contains(".mlp.", StringComparison.Ordinal) || key.Contains(".block_sparse_moe.", StringComparison.Ordinal)))
                 keys.Add(key);
         foreach (var expected in WeightLayout.Enumerate(config.Shape, new(0, config.NumHiddenLayers), false))

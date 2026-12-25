@@ -19,7 +19,7 @@ internal sealed record LeaseSnapshot(
     Guid? StageId, string Spec, string Parameters, SubtaskStatus Status, byte[] Version, int Attempts,
     string? PreviousResult, bool Cooperative, Guid? GroupId, bool RequiresGpu, bool RequiresNpu, WorkerLease Lease,
     bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes,
-    bool Pipeline = false, bool Intermediate = false)
+    bool Pipeline = false, bool Intermediate = false, Guid? PendingActivationId = null, string? ActivationOfferJson = null)
 {
     public bool Active(DateTime now) => Released is null && Expiry > now &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;
@@ -91,7 +91,7 @@ internal static class CompletionPolicy
     public static AcceptedResult? Validate(
         LeaseSnapshot work, Guid subtaskId, ExecutionMetricsDto metrics, string json, DateTime now)
     {
-        if (!work.Active(now) || work.Ram <= 0 ||
+        if (!work.Active(now) || work.PendingActivationId.HasValue || work.Ram <= 0 ||
             !double.IsFinite(metrics.DurationSeconds) || metrics.DurationSeconds < 0 ||
             metrics.DurationSeconds > (now - work.Acquired).TotalSeconds ||
             !double.IsFinite(metrics.MemoryGBytes) || metrics.MemoryGBytes < 0 ||
@@ -125,6 +125,8 @@ internal static class CompletionPolicy
             if (device is null) return null;
             using var result = JsonDocument.Parse(json);
             var outputs = result.RootElement.GetProperty("outputs");
+            if (work.ActivationOfferJson is { } offered && ActivationOffer.Read(offered).Result.Json != json)
+                return null;
             if (work.Cooperative && work.Intermediate && work.ShardIndex == 0)
             {
                 if (!ValidCodes(work, subtaskId, spec.RootElement, outputs)) return null;

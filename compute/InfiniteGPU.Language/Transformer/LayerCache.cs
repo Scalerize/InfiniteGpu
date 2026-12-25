@@ -40,7 +40,7 @@ internal sealed class LayerCache(TransformerShape model, int context, int window
     public (Tensor Key, Tensor Value) Append(Tensor keys, Tensor values, int position, int count)
     {
         // With no possible successor the live projections already contain the entire context.
-        if (position == 0 && count == context || window == 1) return (keys, values);
+        if (position == 0 && count == context && model.Latent?.Loop == null || window == 1) return (keys, values);
         _keys ??= Allocate(keys);
         _values ??= Allocate(values);
         if (position <= _capacity - count)
@@ -73,6 +73,12 @@ internal sealed class LayerCache(TransformerShape model, int context, int window
         // Native CPU size classes can double a large allocation at the boundary of a power of two.
         var cache = source.is_cpu() ? CpuStorage.Empty(shape, source.dtype) : empty(shape, source.dtype, source.device);
         return cache.DetachFromDisposeScope();
+    }
+
+    internal (Tensor Keys, Tensor Values) Stored(int offset, int rows)
+    {
+        if (_keys is null || _values is null) throw new InvalidDataException("Missing first-pass attention history.");
+        return (_keys.narrow(1, offset, rows), _values.narrow(1, offset, rows));
     }
 
     internal void StoreSource(Tensor keys, Tensor values, int position, int count, CancellationToken ct)
@@ -131,6 +137,7 @@ internal sealed class SequenceState : IDisposable
     internal LexicalState LookupHistory => _lookupHistory ??= new();
     public int Length { get; set; }
     public LayerCache[] Cache { get; }
+    internal LatentState? Latent { get; }
     public LayerCache[]? Encoder { get; }
     public int SourceRows { get; set; }
     public DecoderRestrictions? Restrictions { get; set; }
@@ -160,6 +167,7 @@ internal sealed class SequenceState : IDisposable
             Cache = [];
             return;
         }
+        if (model.Latent != null) Latent = new(model, layers, context, _history);
         Cache = new LayerCache[layers.Count];
         for (int i = 0; i < layers.Count; i++)
         {
@@ -177,6 +185,7 @@ internal sealed class SequenceState : IDisposable
         if (Encoder != null)
             foreach (var layer in Encoder) layer.Dispose();
         Hybrid?.Dispose();
+        Latent?.Dispose();
         foreach (var layer in Cache) layer.Dispose();
     }
 }

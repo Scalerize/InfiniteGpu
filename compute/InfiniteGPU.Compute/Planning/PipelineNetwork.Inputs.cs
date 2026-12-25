@@ -12,7 +12,7 @@ public sealed partial record PipelineNetwork
         if (Zipformer != null) return last && Zipformer.Decoder;
         if (Acoustic != null) return last && Acoustic.Decoder;
         if (TemporalEmbedding != null || CodecEncoder != null) return false;
-        if (AxialImage != null || Depth != null || PatchVideo != null) return false;
+        if (AxialImage != null || Depth != null || PatchVideo != null || ImageLayers != null) return false;
         if (Gated != null) return last || layers.Start <= Gated.Embedding && Gated.Embedding < layers.End;
         if (DualAttention != null) return last || layers.Start <= DualAttention.Embedding && DualAttention.Embedding < layers.End;
         bool bridge = layers.Start <= VisualLayers + 1 && VisualLayers + 1 < layers.End;

@@ -103,7 +103,7 @@ internal static class VideoInput
     /// convention belong to the checkpoint. The callback borrows the pixel buffer.</summary>
     internal static void Temporal(StageContext stage, VideoCapture source, ImageProcessor processor, int samples,
         int temporal, int patch, int height, int width, Func<int, int> index, Func<int, int, int> tenths,
-        Action<Tensor, HybridVisionGrid> consume)
+        Action<Tensor, HybridVisionGrid> consume, int? padMinimum = null)
     {
         if (samples < 1 || temporal < 1 || patch < 1 || height < 1 || width < 1 ||
             height % patch != 0 || width % patch != 0 || Math.Max(height, width) > stage.Limits.MaxImageSide ||
@@ -114,7 +114,7 @@ internal static class VideoInput
         var pixels = empty([temporal, 3, height, width], ScalarType.Float32);
         Read(stage, source, samples, index, (image, first, repeats) =>
         {
-            var normalized = processor.Process(image, width, targetHeight: height);
+            var normalized = processor.Process(image, width, targetHeight: height, padMinimum: padMinimum);
             for (int i = first; i < first + repeats; ++i)
             {
                 int row = i % temporal;

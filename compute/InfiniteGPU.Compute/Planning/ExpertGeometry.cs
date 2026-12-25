@@ -14,6 +14,13 @@ public sealed record ExpertGeometry(int Count, int Selected, int Channels, int S
     double Scale = 1)
 {
     internal const string Implementation = "routed_experts";
+    public bool Sigmoid { get; init; }
+    public bool CorrectionBias { get; init; }
+    public bool SharedAdditive { get; init; }
+    public bool FloatRouter { get; init; }
+    public int Groups { get; init; } = 1;
+    public int SelectedGroups { get; init; } = 1;
+    [JsonIgnore] public string SharedPrefix => SharedAdditive ? "shared_experts." : "shared_expert.";
     public bool Routed(int layer) => Pattern[layer] == 'e';
     [JsonIgnore] public bool Stacked => Packing is ExpertPacking.Stacked or ExpertPacking.FusedGateUp;
 
@@ -35,6 +42,9 @@ public sealed record ExpertGeometry(int Count, int Selected, int Channels, int S
     internal void Validate(TransformerShape model)
     {
         if (Count < 1 || Selected < 1 || Selected > Count || Channels < 1 || SharedChannels < 0 ||
+            Groups < 1 || SelectedGroups < 1 || SelectedGroups > Groups || Count % Groups != 0 ||
+            Selected > Count / Groups * SelectedGroups || Groups > 1 && CorrectionBias && Count / Groups < 2 ||
+            CorrectionBias && !Sigmoid || SharedAdditive && SharedChannels == 0 ||
             !double.IsFinite(Scale) || Scale <= 0 ||
             !Enum.IsDefined(Packing) || Pattern == null || Pattern.Length != model.Layers ||
             !Pattern.Contains('e') || Pattern.Any(c => c is not ('d' or 'e')) ||
@@ -71,6 +81,8 @@ public sealed record ExpertGeometry(int Count, int Selected, int Channels, int S
             // each token's selected experts may retain the graph until backward.
             long assignments = tokens * Selected;
             long routing = 2L * tokens * Count * sizeof(float) + 96 * assignments + 2L * (Count + 1L) * sizeof(int);
+            if (CorrectionBias || Groups > 1) routing += 6L * tokens * Count * sizeof(float);
+            if (FloatRouter) routing += (tokens + Count) * model.Width * sizeof(float);
             long slots = training ? assignments : tokens;
             long fields = Activation is "gelu_new" or "gelu_fast" or "gelu_pytorch_tanh" ? 11 :
                 Activation is "quick_gelu" or "mish" ? 6 : 4;

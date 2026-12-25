@@ -13,6 +13,10 @@ public sealed record MediaMarkers(bool HasChatTemplate, string? VisionStartToken
     public string? AudioStartToken { get; init; }
     public string? ImageThumbnail { get; init; }
     public bool EmptyThinking { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MaskedThinking { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MaxEffort { get; init; }
 
     public static MediaMarkers Read(JsonElement? tokenizerConfig, TextReader? template = null)
     {
@@ -31,12 +35,15 @@ public sealed record MediaMarkers(bool HasChatTemplate, string? VisionStartToken
             ? new StringReader(chat.GetString()!) : null;
         template ??= embedded;
         if (template?.Peek() == -1) template = null;
+        var format = template == null ? default : MediaTemplate.Read(template);
         return new(template != null, ReadToken("vision_start_token") ?? ReadToken("image_start_token"),
             ReadToken("vision_end_token") ?? ReadToken("image_end_token"))
         {
             AudioStartToken = ReadToken("audio_start_token"),
             ImageThumbnail = ReadToken("image_thumbnail_token") ?? ReadToken("image_thumbnail"),
-            EmptyThinking = template != null && MediaTemplate.EmptyThinking(template)
+            EmptyThinking = format.EmptyThinking,
+            MaskedThinking = format.MaskedThinking,
+            MaxEffort = format.MaxEffort
         };
     }
 }
@@ -53,6 +60,8 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     public ImageTiling? Tiling { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GridDelimiters? Delimiters { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GridDelimiters? VideoDelimiters { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RequiresPrompt { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -61,6 +70,7 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     [JsonIgnore]
     public int Token => Kind switch
     {
+        MediaKind.Video when VideoDelimiters != null => ImageToken ?? -1,
         MediaKind.Video or MediaKind.GatedVideo => VideoToken ?? -1,
         MediaKind.Audio => AudioToken ?? -1,
         MediaKind.Text => -1,
@@ -85,7 +95,7 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     public static MediaLayout ForGrid(GridPrompt grid, bool video, MediaMarkers markers) =>
         new(video ? MediaKind.Video : MediaKind.Image, grid.Boundary, grid.TextWidth, grid.Positions, null,
             grid.ImageToken, grid.VideoToken, null, grid.Merge, 0, markers)
-            { Delimiters = new(grid.StartToken, grid.EndToken) };
+            { Delimiters = new(grid.StartToken, grid.EndToken), VideoDelimiters = video ? grid.VideoDelimiters : null };
 
     public static MediaLayout ForPatches(PatchPrompt prompt, int frames) =>
         new(MediaKind.Patches, prompt.Boundary, prompt.Width, prompt.Positions, null,
@@ -150,6 +160,12 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
             patches && (model.Tower == null || Frames < 1 || FixedRows < 1 || Merge != 1 ||
                         (long)Frames * FixedRows > Positions) ||
             Tiling != null && (Kind != MediaKind.Image || Tiling.MaxTiles < 1) ||
+            VideoDelimiters is { } outer && (Kind != MediaKind.Video || Delimiters == null ||
+                VideoToken == null || (uint)VideoToken.Value >= (uint)model.Vocabulary || VideoToken == ImageToken ||
+                (uint)outer.Start >= (uint)model.Vocabulary || (uint)outer.End >= (uint)model.Vocabulary ||
+                outer.Start == outer.End || Reserved(outer.Start) || Reserved(outer.End) ||
+                outer.Start == Delimiters.Start || outer.Start == Delimiters.End ||
+                outer.End == Delimiters.Start || outer.End == Delimiters.End) ||
             Delimiters is { } ids && (model.Axes == null || Kind is not (MediaKind.Image or MediaKind.Video) ||
                 Tiling != null || (uint)ids.Start >= (uint)model.Vocabulary || (uint)ids.End >= (uint)model.Vocabulary ||
                 Reserved(ids.Start) || Reserved(ids.End) || ids.Start == ids.End) ||

@@ -7,6 +7,14 @@ namespace InfiniteGPU.Pipelines.Vision;
 /// <summary>Dense and grouped image projections with optional inference batch normalization.</summary>
 internal static class ImageConvolution
 {
+    internal static Tensor Apply(ModelWeights weights, Tensor input, ImageLayer layer)
+    {
+        using var scope = NewDisposeScope();
+        var (kernel, bias) = weights.Kernel(layer.Kernel!);
+        return nn.functional.conv2d(input, kernel, bias, layer.Stride.Values(), layer.Padding.Values(),
+            layer.Dilation.Values(), layer.Groups).MoveToOuterDisposeScope();
+    }
+
     internal static Tensor Apply(ModelWeights weights, Tensor input, string main, string? norm, int stride = 1,
         int dilation = 1, int groups = 1, ImagePadding padding = ImagePadding.Centered, double epsilon = 1e-5)
     {

@@ -89,7 +89,8 @@ internal sealed class ImageProcessor(StageContext stage, ImageSettings? settings
         return (w, h);
     }
 
-    internal Tensor Process(SKBitmap image, int target, bool keepRatio = false, int? targetHeight = null)
+    internal Tensor Process(SKBitmap image, int target, bool keepRatio = false, int? targetHeight = null,
+        int? padMinimum = null)
     {
         using var scope = NewDisposeScope();
         int width = target, height = targetHeight ?? target;
@@ -127,8 +128,16 @@ internal sealed class ImageProcessor(StageContext stage, ImageSettings? settings
         if (width <= 0 || height <= 0 || Math.Max(width, height) > stage.Limits.MaxImageSide ||
             (long)width * height > stage.Limits.MaxImagePixels)
             throw new InvalidDataException("Model input resolution exceeds image policy.");
-        var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var filtered = width == image.Width && height == image.Height ? null :
+        int contentWidth = width, contentHeight = height;
+        if (padMinimum is { } minimum)
+        {
+            double scale = Math.Min((double)width / image.Width, (double)height / image.Height);
+            if ((long)image.Width * image.Height >= minimum) scale = Math.Min(1, scale);
+            contentWidth = Math.Clamp((int)(scale * image.Width), 1, width);
+            contentHeight = Math.Clamp((int)(scale * image.Height), 1, height);
+        }
+        var info = new SKImageInfo(contentWidth, contentHeight, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        using var filtered = contentWidth == image.Width && contentHeight == image.Height ? null :
             ImageResampler.Resize(image, info, Settings.Resample, stage.Cancellation);
         var resized = filtered ?? image;
         int w = Settings.DoCenterCrop ? Math.Min(target, width) : width;
@@ -145,11 +154,14 @@ internal sealed class ImageProcessor(StageContext stage, ImageSettings? settings
             if (Settings.DoRescale && Settings.Offset) mean += 1;
             float std = Settings.DoNormalize ? Settings.ImageStd[c] : 1;
             int destination = c * h * w;
-            for (int y = 0; y < h; y++)
+            // Padding represents black input pixels before rescaling and normalization.
+            if (contentWidth < w || contentHeight < h) data.Slice(destination, h * w).Fill(-mean / std);
+            for (int y = 0; y < Math.Min(h, contentHeight); y++)
             {
                 int source = (y + top) * resized.RowBytes + 4 * left + c;
-                for (int x = 0; x < w; x++, source += 4)
-                    data[destination++] = (pixels[source] * factor - mean) / std;
+                for (int x = 0; x < Math.Min(w, contentWidth); x++, source += 4)
+                    data[destination + x] = (pixels[source] * factor - mean) / std;
+                destination += w;
             }
         }
         return result.MoveToOuterDisposeScope();

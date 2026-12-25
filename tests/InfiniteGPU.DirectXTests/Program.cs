@@ -52,6 +52,29 @@ using (var gpu = DirectXProjection.Open(null, 64 * MiB, 1, 8192))
     Console.WriteLine("PASS GPU identity, memory ceiling, transpose, split matrices and reuse.");
 }
 
+if (args is ["--latent"])
+{
+    var temp = Directory.CreateTempSubdirectory("directx-latent-");
+    try
+    {
+        InfiniteGPU.HubTests.LatentFixture.Write(temp.FullName);
+        var source = new SafeTensorArchive(temp.FullName);
+        var decoder = DecoderConfig.Read(temp.FullName, archive: source);
+        var task = new Workload(9, 7, InferenceOnly: true);
+        var definition = new StageDefinition(decoder, task, new(0, decoder.NumHiddenLayers));
+        using var accelerator = DirectXProjection.Open(null, 64 * MiB, 1);
+        await using var runner = new DecoderPipeline([new DecoderStage(definition, source, 512 * MiB,
+            deviceExtension: accelerator)]);
+        var actual = new List<PredictedToken>();
+        await foreach (var item in runner.GenerateAsync([3, 12, 4, 1, 8, 7, 9], 3, default)) actual.Add(item);
+        Require(actual.Select(t => t.Id).SequenceEqual([20, 8, 18]) &&
+            actual.Zip(new[] { .83559883, 1.38380790, .59690320 }, (t, r) => Math.Abs(t.Score - r)).Max() < 3e-5 &&
+            accelerator.ForwardCalls > 0 && accelerator.Failure == null, $"GPU mismatch: {string.Join(' ', actual)}");
+        Console.WriteLine($"PASS latent FP8 with {accelerator.ForwardCalls} DirectX projections.");
+    }
+    finally { temp.Delete(true); }
+    return;
+}
 if (args.Length != 1) return;
 var config = DecoderConfig.Read(args[0]);
 var archive = new SafeTensorArchive(args[0]);

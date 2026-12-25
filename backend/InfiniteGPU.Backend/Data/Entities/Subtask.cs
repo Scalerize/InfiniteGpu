@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 using InfiniteGPU.Contracts.Models;
 using SubtaskStatusEnum = InfiniteGPU.Contracts.Models.SubtaskStatus;
 
@@ -93,6 +94,14 @@ public class Subtask
     public Guid? PreviousDeviceId { get; set; }
     public bool Pipeline { get; set; }
     public Guid? ReplacedById { get; set; }
+
+    /// <summary>Uncommitted input. Only the producer's direct reservation can grant this stage.</summary>
+    public Guid? PendingActivationId { get; set; }
+    /// <summary>Source to regenerate if the only verified copy disappears with this worker.</summary>
+    public Guid? DirectActivationId { get; set; }
+    /// <summary>Commitment to the exact IGPA outputs advertised by an active producer.</summary>
+    [JsonIgnore]
+    public string? ActivationOfferJson { get; set; }
 
     [Column(TypeName = "decimal(28,12)")]
     public decimal? CostUsd { get; set; }

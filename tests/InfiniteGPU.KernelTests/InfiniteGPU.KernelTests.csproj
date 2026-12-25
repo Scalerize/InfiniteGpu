@@ -11,6 +11,7 @@
     <ProjectReference Include="../../compute/InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
     <Compile Include="../InfiniteGPU.HubTests/GgmlFixture*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <Compile Include="../InfiniteGPU.HubTests/GgufExpertFixture.cs" Link="Fixtures/GgufExpertFixture.cs" />
+    <Compile Include="../InfiniteGPU.HubTests/LatentFixture.cs" Link="Fixtures/LatentFixture.cs" />
     <PackageReference Include="libtorch-cpu-$(RuntimeIdentifier)" Version="2.10.0" />
   </ItemGroup>
 </Project>

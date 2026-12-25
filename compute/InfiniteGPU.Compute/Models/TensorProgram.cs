@@ -76,6 +76,14 @@ public sealed partial class TensorSchema
             return schema.Diffusion();
         if (GroupedCheckpoint.HasPacked(description, schema._tensors.Values))
             return GroupedCheckpoint.Bind(description, schema._tensors, audioCodec);
+        if (DecoderConfig.BindLatent(description, schema._tensors) is { } latent)
+        {
+            if (schema.BindGrid(latent) is { } grid) return grid;
+            var causal = new PipelineNetwork(PipelineFamily.Causal, latent.NumHiddenLayers, latent.HiddenSize,
+                latent.IntermediateSize, latent.NumAttentionHeads, latent.MaxPositionEmbeddings)
+                { LanguageRoot = latent.Tower, Latent = latent.Latent };
+            return new(new(latent.ModelType, ["text-generation"]), causal, null) { Decoder = latent };
+        }
         if (schema.BindImageWeights() is { } picture) return picture;
         if (DecoderConfig.BindStateSpace(description, schema._tensors) is { StateSpace: { } state } recurrent)
         {
@@ -95,7 +103,7 @@ public sealed partial class TensorSchema
         var program = schema.HybridProgram(audioCodec) ?? schema.GatedDecoder() ?? schema.Zipformer() ?? schema.SpatialFlow() ??
             schema.Triplane() ?? schema.RecurrentVideo() ?? schema.DualAttention() ?? schema.Composite() ?? schema.Speech() ??
             schema.Vision() ?? schema.Text();
-        if (program is null) throw new NotSupportedException(TensorProgram.Unknown);
+        if (program is null) return schema.BindLayers() ?? throw new NotSupportedException(TensorProgram.Unknown);
         if (schema._declared != program.Implementation) schema.Resolved["model_type"] = program.Implementation;
         byte[]? content = schema._resolved == null ? null : JsonSerializer.SerializeToUtf8Bytes(schema._resolved);
         var config = content == null ? description : JsonSerializer.Deserialize<JsonElement>(content);

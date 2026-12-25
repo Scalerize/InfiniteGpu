@@ -10,8 +10,9 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
     int window, int pageRows, int context)
 {
     internal Tensor Attend(Tensor queries, Tensor keys, Tensor values, TransformerShape shape, int position, int count,
-        CancellationToken ct, Func<int, int, Tensor>? bias = null, KeySelection? selection = null) =>
-        AttendCore(queries, keys, values, shape, position, count, ct, bias, selection);
+        CancellationToken ct, Func<int, int, Tensor>? bias = null, KeySelection? selection = null,
+        AttentionPages? prefix = null) =>
+        AttendCore(queries, keys, values, shape, position, count, ct, bias, selection, prefix);
 
     // The full encoder memory is visible to every decoder query. It is not appended
     // to the target history and is never masked by the current target offset.
@@ -36,7 +37,8 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
     }
 
     private Tensor AttendCore(Tensor queries, Tensor? keys, Tensor? values, TransformerShape shape, int position,
-        int count, CancellationToken ct, Func<int, int, Tensor>? bias = null, KeySelection? selection = null)
+        int count, CancellationToken ct, Func<int, int, Tensor>? bias = null, KeySelection? selection = null,
+        AttentionPages? prefix = null)
     {
         using var scope = NewDisposeScope();
         int kv = shape.KeyValueHeads, heads = shape.Heads, width = shape.HeadWidth;
@@ -44,7 +46,7 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
         var device = queries.device;
         var dtype = queries.dtype;
         int first = window == 0 ? 0 : Math.Max(0, position - (window - 1));
-        if (window == 1 && values is not null)
+        if (prefix == null && window == 1 && values is not null)
             return values.unsqueeze(1).expand(-1, heads / kv, -1, -1).reshape(heads, count, width).transpose(0, 1)
                 .reshape(count, shape.QueryWidth).MoveToOuterDisposeScope();
 
@@ -54,21 +56,26 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
         var total = zeros_like(peak);
         var output = zeros(heads, count, width, ScalarType.Float32, device);
         double scale = 1 / Math.Sqrt(width);
-        for (int i = first; i < position;)
+        // A later pass attends to selected global rows and its own causal
+        // window with one running softmax, including overlapping positions twice.
+        if (prefix != null) Read(prefix, 0, position + count, 0, selection);
+        Read(this, first, position, window, prefix == null ? selection : null);
+        void Read(AttentionPages source, int start, int end, int span, KeySelection? selected)
         {
-            ct.ThrowIfCancellationRequested();
-            using var block = NewDisposeScope();
-            int n = Math.Min(pageRows, position - i);
-            if (selection != null && !selection.Intersects(i, n))
+            for (int i = start; i < end;)
             {
+                ct.ThrowIfCancellationRequested();
+                using var block = NewDisposeScope();
+                int n = Math.Min(pageRows, end - i);
+                if (selected == null || selected.Intersects(i, n))
+                {
+                    var prior = page.narrow(0, 0, n);
+                    source.Load(i, prior);
+                    var loaded = queries.is_cpu() ? workspace.Convert(prior) : prior.to(ScalarType.Float32, device);
+                    Accumulate(loaded.select(1, 0).transpose(0, 1), loaded.select(1, 1).transpose(0, 1), i, n, span, selected);
+                }
                 i += n;
-                continue;
             }
-            var prior = page.narrow(0, 0, n);
-            history.Transfer(region, i, prior, write: false);
-            var loaded = queries.is_cpu() ? workspace.Convert(prior) : prior.to(ScalarType.Float32, device);
-            Accumulate(loaded.select(1, 0).transpose(0, 1), loaded.select(1, 1).transpose(0, 1), i, n);
-            i += n;
         }
         // Consume current projections without reading them back. Evict old ring entries only
         // after every query in this chunk has seen its own complete prefix.
@@ -78,26 +85,27 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
             using var block = NewDisposeScope();
             int n = Math.Min(pageRows, count - i);
             Accumulate(keys.narrow(1, i, n).to_type(ScalarType.Float32),
-                values!.narrow(1, i, n).to_type(ScalarType.Float32), position + i, n);
+                values!.narrow(1, i, n).to_type(ScalarType.Float32), position + i, n, window, prefix == null ? selection : null);
             i += n;
         }
-        if (keys is not null && count < context - position) Store(keys, values!, position, count, ct);
+        if (keys is not null && (count < context - position || shape.Latent?.Loop != null && window == 0))
+            Store(keys, values!, position, count, ct);
         return output.div_(total).transpose(0, 1).reshape(count, shape.QueryWidth).to_type(dtype)
             .MoveToOuterDisposeScope();
 
-        void Accumulate(Tensor key, Tensor value, int offset, int n)
+        void Accumulate(Tensor key, Tensor value, int offset, int n, int span, KeySelection? selected)
         {
             var product = workspace.Scores(q, key, count, n);
             var scores = shape.Residuals?.AttentionCap is { } cap
                 ? ScoreCap.Apply(product, (scale, cap)) : product.mul_(scale);
             if (bias != null) scores.add_(bias(offset, n));
             long diagonal = (long)position - offset;
-            if (selection != null) scores.add_(selection.Mask(offset, n, device));
-            else if (diagonal + 1 < n || window > 0 && diagonal + count > window)
+            if (selected != null) scores.add_(selected.Mask(offset, n, device));
+            else if (diagonal + 1 < n || span > 0 && diagonal + count > span)
             {
                 var mask = workspace.Mask(device, count, n).triu_(diagonal + 1);
-                if (window > 0 && diagonal + count > window)
-                    mask.add_(full_like(mask, float.NegativeInfinity).tril_(diagonal - window));
+                if (span > 0 && diagonal + count > span)
+                    mask.add_(full_like(mask, float.NegativeInfinity).tril_(diagonal - span));
                 scores.add_(mask);
             }
             // An early page may be entirely outside a sliding query's receptive field.
@@ -110,4 +118,6 @@ internal sealed class AttentionPages(AttentionHistory history, AttentionWorkspac
             peak.copy_(nextPeak);
         }
     }
+
+    private void Load(int offset, Tensor page) => history.Transfer(region, offset, page, write: false);
 }

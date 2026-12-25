@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 
@@ -6,6 +7,10 @@ public sealed record Assignment(Subtask Subtask, int Siblings, Guid LeaseId, str
 {
     internal StageCapacityDto[]? CompilerCapacities { get; init; }
     internal long? GraphBytes { get; init; }
+    internal ActivationLinkDto[]? ActivationLinks { get; init; }
+
+    internal WorkerLease ReceiverLease() => new(Subtask.Id, LeaseId, Subtask.DeviceId!.Value,
+        Subtask.AssignedProviderId!, ConnectionId);
 }
 public sealed record Completion(Subtask Subtask, int Siblings, bool TaskCompleted, bool Replay);
 public sealed record Failure(Subtask Subtask, int Siblings, bool WasReassigned, bool TaskFailed, string Reason);

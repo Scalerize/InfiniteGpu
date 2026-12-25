@@ -41,6 +41,81 @@ public sealed class ActivationTransferTests : IDisposable
         Assert.Equal(peers.Sender.SentBytes, peers.Receiver.ReceivedBytes);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(Block - 16)]
+    [InlineData(Block)]
+    [InlineData(3 * Block + 91)]
+    public async Task ReceiptTravelsWithTheFinalBlockAndNeverEntersTheFile(int size)
+    {
+        var data = Data(size);
+        var digest = Digest(data);
+        var receipt = Guid.NewGuid();
+        await using var peers = await LocalPeers.ConnectAsync(Token);
+        using var source = new ShortReads(data);
+        int deliveries = 0;
+        await Task.WhenAll(ActivationTransfer.SendAsync(peers.Sender, source, size, digest, Token, receipt),
+            ActivationTransfer.ReceiveAsync(peers.Receiver, Target, size, digest, Token, (proof, _) =>
+            {
+                Assert.Equal(receipt, proof);
+                Interlocked.Increment(ref deliveries);
+                return Task.FromResult(true);
+            }));
+        Assert.Equal(1, deliveries);
+        Assert.Equal(data, File.ReadAllBytes(Target));
+    }
+
+    [Fact]
+    public async Task ConfirmedCopySurvivesDisconnectBeforeFinalAck()
+    {
+        var proof = Guid.NewGuid();
+        await using var peers = await LocalPeers.ConnectAsync(Token);
+        var receive = ActivationTransfer.ReceiveAsync(peers.Receiver, Target, 1, Digest([9]), Token, async (id, _) =>
+        {
+            Assert.Equal(proof, id);
+            await peers.Sender.DisposeAsync();
+            return true;
+        });
+        (await peers.Sender.ReceiveAsync(64, Token)).Ensure(MessageKind.Execute);
+        await peers.Sender.SendAsync(MessageKind.Result, new byte[] { 9 }.Concat(proof.ToByteArray()).ToArray(), Token);
+        await receive;
+        Assert.Equal(new byte[] { 9 }, File.ReadAllBytes(Target));
+    }
+
+    [Fact]
+    public async Task ACommittedInputRemainsAvailableWhenTheSenderNeverFinishes()
+    {
+        await using var peers = await LocalPeers.ConnectAsync(Token);
+        var proof = Guid.NewGuid();
+        var receive = ActivationTransfer.ReceiveAsync(peers.Receiver, Target, 1, Digest([9]), Token,
+            (id, _) => Task.FromResult(id == proof), TimeSpan.FromMilliseconds(100));
+        (await peers.Sender.ReceiveAsync(64, Token)).Ensure(MessageKind.Execute);
+        await peers.Sender.SendAsync(MessageKind.Result, new byte[] { 9 }.Concat(proof.ToByteArray()).ToArray(), Token);
+        (await peers.Sender.ReceiveAsync(sizeof(long), Token)).Ensure(MessageKind.Execute);
+        await receive.WaitAsync(TimeSpan.FromSeconds(2), Token);
+        Assert.Equal(new byte[] { 9 }, File.ReadAllBytes(Target));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CorruptOrUnconfirmedTransfersNeverPublishAFile(bool corrupt)
+    {
+        await using var peers = await LocalPeers.ConnectAsync(Token);
+        bool called = false;
+        var receive = ActivationTransfer.ReceiveAsync(peers.Receiver, Target, 1, Digest([9]), Token, (_, _) =>
+        {
+            called = true;
+            return Task.FromResult(false);
+        });
+        (await peers.Sender.ReceiveAsync(64, Token)).Ensure(MessageKind.Execute);
+        var bytes = new byte[] { corrupt ? (byte)8 : (byte)9 }.Concat(Guid.NewGuid().ToByteArray()).ToArray();
+        await peers.Sender.SendAsync(MessageKind.Result, bytes, Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => receive);
+        Assert.False(File.Exists(Target));
+        Assert.Equal(!corrupt, called);
+    }
+
     [Fact]
     public async Task DirectFileTransferCanFinishWhileTheUploadReaderIsPaused()
     {

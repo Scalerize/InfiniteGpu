@@ -43,11 +43,12 @@ internal sealed class RotaryTable
         {
             if (axes == null || lengths != null || coordinates.Length != 3L * count)
                 throw new InvalidDataException("Invalid multiaxial position layout.");
+            var axis = Enumerable.Range(0, half).Select(axes.Axis).ToArray();
             for (int t = 0; t < count; t++)
             {
                 var row = angles.Slice(t * half, half);
                 for (int i = 0; i < half; i++)
-                    row[i] = frequencies[i] * coordinates[3 * t + axes.Axis(i)];
+                    row[i] = frequencies[i] * coordinates[3 * t + axis[i]];
             }
         }
         else if (lengths is null)
@@ -138,6 +139,8 @@ internal sealed class DecoderBlock
 {
     private readonly TransformerShape _shape;
     private readonly DeltaAttention? _delta;
+    private readonly LatentAttention? _latent;
+    private readonly int _layer;
     private readonly ExpertFeedForward? _experts;
     private readonly Tensor? _inputNorm, _postNorm;
     private readonly ResidualMixer? _attentionStreams, _feedForwardStreams;
@@ -158,6 +161,7 @@ internal sealed class DecoderBlock
         IFrozenLinearDevice? deviceExtension = null, bool indexedRows = false)
     {
         _shape = shape;
+        _layer = index;
         _matrix = matrix;
         _deviceExtension = deviceExtension;
         var prefix = FormattableString.Invariant($"{shape.LayerRoot}layers.{index}.");
@@ -218,6 +222,11 @@ internal sealed class DecoderBlock
             if (deviceExtension == null && !_gateUp.Present && !shape.FeedForwardBias &&
                 StackedProjectionRows.Local(_gate.Rows, _up.Rows) is { } pair)
                 _gateUp = new(pair, false, weights.Gradient);
+        }
+        if (shape.Latent != null)
+        {
+            _latent = new(weights, shape, prefix + "self_attn.", index, matrix, deviceExtension);
+            return;
         }
         if (shape.Delta is { } delta && delta.Recurrent(index))
         {
@@ -287,7 +296,7 @@ internal sealed class DecoderBlock
     }
 
     public Tensor Forward(Tensor input, RotaryTable? rotation, LayerCache? cache, int position, int count,
-        CancellationToken ct = default, ReadOnlySpan<int> lexical = default)
+        CancellationToken ct = default, ReadOnlySpan<int> lexical = default, LatentState? latent = null)
     {
         using var scope = NewDisposeScope();
         if (_lexical != null) input = _lexical.Apply(input, lexical, cache?.Lexical, ct);
@@ -303,7 +312,9 @@ internal sealed class DecoderBlock
         else
         {
             var normalized = Normalize(input, _inputNorm!, _inputBias);
-            residual = Attention(normalized, rotation, cache, position, count, ct).add_(input);
+            var update = _latent == null ? Attention(normalized, rotation, cache, position, count, ct) :
+                _latent.Forward(normalized, rotation!, cache!, position, count, latent!, _layer, ct);
+            residual = update.add_(input);
             ffn = Normalize(residual, _postNorm!, _postBias);
         }
         ct.ThrowIfCancellationRequested();

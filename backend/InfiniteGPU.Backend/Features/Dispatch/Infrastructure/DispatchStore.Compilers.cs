@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
@@ -20,7 +21,9 @@ public sealed partial class DispatchStore
         var since = now.AddMinutes(-_limits.MaxProfileAgeMinutes);
         var offers = new List<WorkerOffers.Offer>();
         var selection = new WorkerOffers.Request(WorkerOffers.Engine.Onnx, "", false, null, "");
-        await foreach (var offer in WorkerOffers.ReadAsync(db, since, ids, selection, ct))
+        var local = compilers.All(r => r.Parent.Personal)
+            ? LiveWorkers.OwnedBy(compilers.Select(r => r.Parent.UserId).Distinct()) : null;
+        await foreach (var offer in WorkerOffers.ReadAsync(db, since, ids, selection, ct, local))
             offers.Add(offer);
         return compilers.ToDictionary(r => r.Work.Id, r => EligibleCapacities(r, offers));
     }

@@ -63,7 +63,7 @@ internal static class DecoderPlacement
         }
 
         RelayTraffic Traffic(PlacementAttempt attempt) => RelayTraffic.Estimate(shape, attempt.Workload, routing,
-            shape.LookupBytes == 0 ? [] : attempt.Placement!.Stages.Select(s => s.Layers).ToArray());
+            shape.LookupBytes == 0 && shape.Latent?.Loop == null ? [] : attempt.Placement!.Stages.Select(s => s.Layers).ToArray());
     }
 
     private static WorkerOffer[] DirectPeers(WorkerOffer[] offers, Func<string, string, bool> direct)

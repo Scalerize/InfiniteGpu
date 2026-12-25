@@ -170,7 +170,7 @@ public sealed partial record PipelineBundle
             var text = Network.Gated != null ? Network.Gated.ForTask("text-generation").Network() :
                 new PipelineNetwork(PipelineFamily.Causal, config.NumHiddenLayers, config.HiddenSize, config.IntermediateSize,
                     config.NumAttentionHeads, config.MaxPositionEmbeddings)
-                    { LanguageRoot = new(config.Shape.LayerRoot, config.Shape.HeadName) };
+                    { LanguageRoot = new(config.Shape.LayerRoot, config.Shape.HeadName), Latent = config.Latent };
             text = text with { PackedRows = Network.PackedRows };
             var range = new LayerRange(0, text.Blocks);
             long bytes = Files.Where(f => !HubClient.IsCheckpointSource(f) &&

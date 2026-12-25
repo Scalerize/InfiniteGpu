@@ -58,9 +58,15 @@ internal sealed partial class DispatchScenarios
                 files[index] = files[index] with { Content = binding.ResolvedConfig, Bytes = binding.ResolvedConfig.Length };
             }
             var network = binding.Network;
-            var layout = network.Measure(archive.Tensors,
-                files.Where(f => !f.Name.EndsWith(".safetensors", StringComparison.Ordinal)).Sum(f => f.Bytes));
-            bundle = bundle with { Architecture = binding.Program.Implementation, Network = layout.Network, Layout = layout, Program = binding.Program };
+            // Exercise the same per-task output heads and stage index as Hub inspection.
+            var metadata = files.Where(f => !HubClient.IsCheckpointSource(f)).Sum(f => f.Bytes);
+            var tensors = network.StageIndex(archive.Tensors.ToArray());
+            var layout = network.Measure(tensors, metadata);
+            bundle = (bundle with
+            {
+                Architecture = binding.Program.Implementation, Network = layout.Network, Layout = layout,
+                Program = binding.Program, Index = tensors
+            }).MeasurePaths(tensors, metadata);
             Require(bundle.Bytes > 0);
             return (bundle, directory);
         }
@@ -136,10 +142,13 @@ internal sealed partial class DispatchScenarios
             ["--fixture", _, "speech", _, _, _] ? args[1..] : null;
         if (mediaCase != null || fixture != null) args = ["--split"];
         var selected = args.ToHashSet(StringComparer.Ordinal);
+        bool spare = selected.Remove("--spare");
+        bool direct = selected.Remove("--p2p");
+        bool fallback = selected.Remove("--p2p-fallback");
         bool longAudio = selected.Remove("--long-audio");
-        bool split = selected.Remove("--split") || longAudio || text != null || repeats > 1;
+        bool split = selected.Remove("--split") || direct || fallback || longAudio || text != null || repeats > 1;
         if (selected.Except(RealModels.Select(m => m.Name)).Any())
-            throw new ArgumentException("Expected --pipelines-real [azurite/main.js] [--corpus path.json] [--split] [--long-audio] " +
+            throw new ArgumentException("Expected --pipelines-real [azurite/main.js] [--corpus path.json] [--split] [--p2p|--p2p-fallback] [--spare] [--long-audio] " +
                 string.Join(' ', RealModels.Select(m => $"[{m.Name}]")));
         bool onlySample = !selected.Contains("vits") && selected.Count > 0;
         if (selected.Overlaps(["whisper", "parakeet", "wav2vec", "ast", "clap"])) selected.Add("vits");
@@ -153,6 +162,8 @@ internal sealed partial class DispatchScenarios
         {
             var path = Path.Combine(repo.FullName, "backend", "InfiniteGPU.Backend", "appsettings.json");
             using var server = JsonDocument.Parse(File.ReadAllBytes(path), new() { CommentHandling = JsonCommentHandling.Skip });
+            foreach (var name in new[] { "ActivationJoinMilliseconds", "ActivationNegotiationSeconds" })
+                cfg["Dispatch:" + name] = server.RootElement.GetProperty("Dispatch").GetProperty(name).ToString();
             foreach (var field in server.RootElement.GetProperty("TaskLimits").GetProperty("Pipelines").EnumerateObject())
             {
                 if (field.Value.ValueKind == JsonValueKind.Object)
@@ -216,13 +227,23 @@ internal sealed partial class DispatchScenarios
         {
             using var http = HostClient(app);
             await using var worker = Socket(app, Provider, "real-pipelines");
-            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct);
+            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct)
+            {
+                DirectActivations = direct || fallback, DeclineLink = fallback, HasSpare = spare
+            };
             if (mediaCase != null)
                 api.DecoderLimitMiB = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_MEDIA_WORKER_MIB"),
                     out int memory) ? memory : 768;
             await api.ConnectAsync();
             await using var second = Socket(app, EmptyWallet, "second-pipeline-device");
             if (split) await api.JoinSecondAsync(second);
+            await using var third = Socket(app, Provider, "pipeline-spare-a");
+            await using var fourth = Socket(app, EmptyWallet, "pipeline-spare-b");
+            if (spare)
+            {
+                await api.JoinSpareAsync(third, Provider);
+                await api.JoinSpareAsync(fourth, EmptyWallet);
+            }
             if (mediaCase != null)
             {
                 await api.MediaClusterAsync(mediaCase);
@@ -279,6 +300,9 @@ internal sealed partial class DispatchScenarios
             await RealModelAsync(model, catalog, directory, audio, true, null, false, language);
         }
 
+        internal Task JoinSpareAsync(HubConnection connection, string account) =>
+            JoinAsync(connection, account, Jwt(app, account));
+
         internal Task JoinSecondAsync(HubConnection connection)
         {
             _second = connection;
@@ -300,6 +324,7 @@ internal sealed partial class DispatchScenarios
             Require(signature.Pipeline == model.Pipeline && signature.Model == model.Repository &&
                 signature.Revision == model.Revision && signature.Runtime == PipelineBundle.Runtime &&
                 signature.ModelBytes == bundle.Bytes);
+            bundle = bundle.ForTask(model.Pipeline, model.Pipeline == "automatic-speech-recognition" ? 256 : 16);
             var example = RealPipelineExamples.Example(model.Name, audio);
             if (language != null) example.Inputs["language"] = JsonSerializer.SerializeToElement(language);
             bool speech = model.Name == "vits";
@@ -336,7 +361,7 @@ internal sealed partial class DispatchScenarios
                     }
                     ReportTrials(model.Name, baseline, partitioned);
                 }
-                if (model.Name == "minilm" && _fixtureHub == null)
+                if (model.Name == "minilm" && _fixtureHub == null && !HasSpare)
                 {
                     // After the 80% safety factor neither PC fits the complete model. An equal cut
                     // fits only the larger PC. The smaller PC can run the remaining encoder layers.
@@ -422,6 +447,7 @@ internal sealed partial class DispatchScenarios
                 Require(sql.Statements.Count(s => s.StartsWith("-- Dispatch.Offers", StringComparison.Ordinal)) == 2);
             sql.Reset();
             sql.CaptureSelectTag = "Dispatch.PassageResults";
+            int transfersBefore = _directTransfers, uploadsBefore = _activationUploads;
             var executions = new List<CompletedStage>();
             var output = signature.Outputs.Single();
             var timer = Stopwatch.StartNew();
@@ -460,13 +486,35 @@ internal sealed partial class DispatchScenarios
             int windows = stages > 2 ? executions[0].Response.Windows?.Length ?? 1 : 1;
             int branches = windows > 1 ? windows : passages;
             var statements = sql.Statements;
-            Require(statements.Count(s => s.StartsWith("-- Dispatch.PipelineSuccessor", StringComparison.Ordinal)) ==
-                executions.Count - 1);
-            Require(statements.Count(s => s.StartsWith("-- Dispatch.PassageCount", StringComparison.Ordinal)) ==
-                (branches > 1 ? branches : 0));
-            Require(statements.Count(s => s.StartsWith("-- Dispatch.PassageResults", StringComparison.Ordinal)) ==
-                (branches > 1 ? 1 : 0));
-            if (branches > 1)
+            int releases = statements.Count(s => s.StartsWith("-- Dispatch.PipelineSuccessor", StringComparison.Ordinal));
+            var joins = statements.Count(s => s.StartsWith("-- Dispatch.ActivationSplit", StringComparison.Ordinal));
+            var counts = statements.Count(s => s.StartsWith("-- Dispatch.PassageCount", StringComparison.Ordinal));
+            var scans = statements.Count(s => s.StartsWith("-- Dispatch.PassageResults", StringComparison.Ordinal));
+            Console.WriteLine($"Activation SQL: {releases} stage lookups, {joins} grouped joins, {counts} counts, {scans} scans.");
+            if (DirectActivations && stages > 1)
+            {
+                int received = _directTransfers - transfersBefore, stored = _activationUploads - uploadsBefore;
+                int expected = executions.Where(e => e.Timing.Index < stages - 1)
+                    .Sum(e => e.Response.Windows?.Length ?? 1);
+                Console.WriteLine($"Activation delivery: {received} direct, {stored} blob, {expected} total.");
+                Require(received + stored == expected);
+                if (DeclineLink) Require(received == 0);
+                else if (branches == 1 || HasSpare) Require(stored == 0);
+                // With two parallel passages both PCs may still own a lease at every handoff.
+                // A single producer splitting into multiple windows always has a free first peer.
+                else if (passages == 1) Require(received > 0);
+                if (windows > 1 && HasSpare) Require(joins == 1);
+                int logical = executions.Count - 1 - joins * (windows - 1);
+                Require(releases >= logical && releases <= logical + stored);
+            }
+            else Require(releases == executions.Count - 1 && joins == 0);
+            // Without a spare receiver each asynchronous window can also make one early
+            // attempt to join. A grouped handoff never reads previously stored reports.
+            var expectedCounts = branches > 1 ? branches : 0;
+            if (DirectActivations && windows > 1 && joins == 0)
+                Require(counts >= expectedCounts && counts <= 2 * expectedCounts && scans is 1 or 2);
+            else Require(counts == expectedCounts && scans == (branches > 1 && joins == 0 ? 1 : 0));
+            if (scans > 0)
             {
                 await using var scope = app.Services.CreateAsyncScope();
                 await sql.InspectPlanAsync("joined pipeline windows", scope.ServiceProvider.GetRequiredService<AppDbContext>(), ct);
@@ -554,6 +602,12 @@ internal sealed partial class DispatchScenarios
             }
             long publishing = Stopwatch.GetTimestamp();
             var output = index + 1 < stages ? new ModelField("activation", "binary", "igpa") : job.Pipeline.Outputs.Single();
+            if (DirectActivations && output.Format == "igpa")
+            {
+                await TransferActivationsAsync(assignment, response);
+                timing.Publishing = Stopwatch.GetElapsedTime(publishing).TotalSeconds;
+                return new(work.Subtask.Id, response, timing);
+            }
             var published = new List<OfflineOutput>();
             if (response.Windows is { } parts)
             {
@@ -607,9 +661,21 @@ internal sealed partial class DispatchScenarios
             var errors = sandbox.Error.CopyToAsync(Stream.Null, stop);
             var root = sandbox.TempDirectory;
             var target = Directory.CreateDirectory(Path.Combine(root, "model"));
+            _incoming.TryRemove(work.Subtask.Id, out var incoming);
             async Task FetchAsync(PipelineActivation part, string file)
             {
                 var transfer = Stopwatch.GetTimestamp();
+                if (incoming != null &&
+                    ArtifactReference.TryParse(part.FileUrl, out var address) &&
+                    (await incoming).Remove(address.SubtaskId, out var received))
+                {
+                    Require(!DeclineLink && received.LongLength == part.Bytes && Digest(received) == part.Sha256);
+                    await GetAsync(_owner, part.FileUrl, 403);
+                    await File.WriteAllBytesAsync(Path.Combine(root, file), received, stop);
+                    timing.ActivationBytes += part.Bytes;
+                    timing.ReadInputs += Stopwatch.GetElapsedTime(transfer).TotalSeconds;
+                    return;
+                }
                 await GetAsync(_outsider, part.FileUrl, 403);
                 var grant = await GetAsync(identity, part.FileUrl);
                 var data = await http.GetByteArrayAsync(Local(grant.GetProperty("downloadUrl").GetString()), stop);
@@ -642,6 +708,7 @@ internal sealed partial class DispatchScenarios
                     for (int i = 0; i < joined.Length; i++) await FetchAsync(joined[i], $"input.{i}.activation");
                 }
                 else if (partition.Input is { } input) await FetchAsync(input, "input.activation");
+                if (incoming != null) Require((await incoming).Count == 0);
             }
             else if (_fixtureHub != null)
                 await _fixtureHub.MaterializeAsync(bundle, new(0, Present(bundle.Network).Blocks), new(), target.FullName, stop);

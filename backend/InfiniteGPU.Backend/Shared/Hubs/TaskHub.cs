@@ -18,7 +18,8 @@ public sealed class TaskHub(
     AppDbContext db,
     WorkerRegistry registry,
     TaskAssignmentService assignmentService,
-    ILogger<TaskHub> logger) : Hub<ITaskHubClient>, ITaskHub
+    ILogger<TaskHub> logger,
+    ActivationBroker activations) : Hub<ITaskHubClient>, ITaskHub
 {
     private static readonly object WorkerKey = new();
     private static readonly object LastCapacityReport = new();
@@ -141,6 +142,60 @@ public sealed class TaskHub(
         var update = await assignmentService.UpdateProgressAsync(lease, progress, Context.ConnectionAborted);
         if (update is null) throw new HubException("The worker lease is no longer active.");
         if (update.Changed) await DispatchEvents.ProgressAsync(Clients, update.Subtask, lease.ProviderId);
+    }
+
+    public async Task<ActivationLinkDto[]> OfferActivations(SubmitResultDto result)
+    {
+        var source = RequireLease(result.SubtaskId, result.LeaseId);
+        var ct = Context.ConnectionAborted;
+        var proposal = await assignmentService.PrepareActivationsAsync(source, result, ct);
+        if (proposal == null) return [];
+        if (await activations.JoinAsync(proposal, async parts =>
+        {
+            var routes = await assignmentService.ReserveActivationJoinAsync(parts, ct);
+            if (routes == null) return null;
+            var links = routes.Select((route, i) => activations.Pair(parts[i].Work.Lease, route)).ToArray();
+            await NotifyActivationAsync(DispatchEvents.AssignedAsync(Clients, routes[0].Grant with
+            {
+                ActivationLinks = links.Select(pair => pair.Receiver).ToArray()
+            }));
+            return links.Select(pair => pair.Sender).ToArray();
+        }, ct) is { } joined) return joined;
+
+        var grants = await assignmentService.ReserveActivationsAsync(proposal, ct);
+        var pairs = grants.Select(g => (g.Grant, Link: activations.Pair(source, g))).ToArray();
+        await NotifyActivationAsync(Task.WhenAll(pairs.Select(p => DispatchEvents.AssignedAsync(Clients,
+            p.Grant with { ActivationLinks = [p.Link.Receiver] }))));
+        return pairs.Select(p => p.Link.Sender).ToArray();
+    }
+
+    public async Task<int[]> ClaimActivationUploads(Guid subtaskId, Guid leaseId) =>
+        await assignmentService.ClaimActivationUploadsAsync(RequireLease(subtaskId, leaseId), Context.ConnectionAborted)
+            ?? throw new HubException("The activation offer is no longer active.");
+
+    public async Task<bool> ActivationReady(Guid subtaskId, Guid leaseId) =>
+        await assignmentService.ActivationReadyAsync(RequireLease(subtaskId, leaseId), Context.ConnectionAborted)
+            ?? throw new HubException("The worker lease is no longer active.");
+
+    public async Task<bool> ConfirmActivation(ActivationReceiptDto receipt)
+    {
+        var receiver = RequireLease(receipt.SubtaskId, receipt.LeaseId);
+        var accepted = await assignmentService.ConfirmActivationAsync(receiver, receipt, Context.ConnectionAborted);
+        if (accepted?.Completed is { } result)
+            await NotifyActivationAsync(DispatchEvents.CompletedAsync(Clients, result, result.Subtask.AssignedProviderId!, null));
+        return accepted != null;
+    }
+
+    // The SQL reservation or receipt has already committed. A disconnected subscriber
+    // must not cause either endpoint to discard the only copy of a verified input.
+    private async Task NotifyActivationAsync(Task notification)
+    {
+        try { await notification; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(new EventId(7111, "ActivationNotificationFailed"),
+                "Activation notification ended with {ExceptionType} after commit", ex.GetType().Name);
+        }
     }
 
     public async Task SubmitResult(SubmitResultDto result)

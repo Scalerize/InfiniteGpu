@@ -372,7 +372,8 @@ internal sealed class ExecutionRoom
 
     private static long CallLimit(ClusterJob job, int work) => job.Epochs > 0
         ? checked(2L * work * (job.SequencesPerStep + 1))
-        : job.MaximumGenerationCalls();
+        : checked(job.MaximumGenerationCalls() * (job.Model.Config.Latent?.Loop is { } loop
+            ? job.Layers.Max(loop.Visits) : 1));
 
     private static long Chunks(long positions, int chunk) => 1 + (positions - 1) / chunk;
 
@@ -382,26 +383,33 @@ internal sealed class ExecutionRoom
         if (reports.Length != job.Layers.Length || reports.Length != links.Length + 1)
             throw new InvalidDataException("Incomplete execution group.");
         var leader = reports[0];
+        var loop = job.Model.Config.Latent?.Loop;
+        // A release occurs once per sequence. Each chunk crosses an unsplit
+        // stage once, while a split loop revisits its physical owners.
+        int visits = loop?.Visits(job.Layers[reports.Length > 1 ? 1 : 0]) ?? 1;
         int calls = reports.Length > 1 ? reports[1].Calls : leader.Calls;
+        if (visits > 1) calls = (calls - job.DecoderSequences) / visits + job.DecoderSequences;
+        int ExtraCalls(int index) => checked(((loop?.Visits(job.Layers[index]) ?? 1) - 1) * (calls - job.DecoderSequences));
         if (leader.Index != 0 || leader.TokenCount <= 0 || work < 1 || progress < 1 || progress > work ||
             reports.Any(r => r.Version != leader.Version || r.TokenCount != leader.TokenCount) ||
             leader.DirectLinks != links.Count(l => l.Direct) || leader.Paths != null && leader.Paths.Length != links.Length ||
             calls < 1 || calls > CallLimit(job, work))
             throw new InvalidDataException("The workers did not agree on the result.");
-        CheckCalls(job, work, progress, leader, calls);
+        var logicalLeader = loop == null ? leader : leader with { Calls = checked(leader.Calls - ExtraCalls(0)) };
+        CheckCalls(job, work, progress, logicalLeader, calls);
 
         long sent = 0, received = 0;
         for (int i = 0; i < links.Length; i++)
         {
             var link = links[i];
             var peer = reports[i + 1];
-            if (peer.Index != i + 1 || peer.Calls != calls || peer.Paths != null ||
+            if (peer.Index != i + 1 || peer.Calls != checked(calls + ExtraCalls(i + 1)) || peer.Paths != null ||
                 peer.DirectLinks != (link.Direct ? 1 : 0) || peer.InitialLoss != null || peer.Loss != null ||
-                leader.Paths != null && (uint)leader.Paths[i].Exchanges > calls)
+                leader.Paths != null && (uint)leader.Paths[i].Exchanges > peer.Calls)
                 throw new InvalidDataException("Incompatible peer report.");
-            if (!link.Direct && (link.Exchanges != calls || peer.SentBytes != link.ToLeader || peer.ReceivedBytes != link.ToWorker))
+            if (!link.Direct && (link.Exchanges != peer.Calls || peer.SentBytes != link.ToLeader || peer.ReceivedBytes != link.ToWorker))
                 throw new InvalidDataException("Relay traffic does not match the peer report.");
-            CheckTransfer(job, work, leader, peer, link);
+            CheckTransfer(job, work, logicalLeader, peer, link, calls);
             // The leader snapshots totals before disposing the pipeline. Followers include its final Finish frame.
             sent = checked(sent + peer.ReceivedBytes - (link.Direct ? PeerLink.DirectHeader : PeerLink.SocketHeader));
             received = checked(received + peer.SentBytes);
@@ -410,7 +418,8 @@ internal sealed class ExecutionRoom
             throw new InvalidDataException("Inconsistent aggregate transfer counts.");
     }
 
-    private static void CheckTransfer(ClusterJob job, int work, WorkerResult leader, WorkerResult peer, PeerLink.Traffic link)
+    private static void CheckTransfer(ClusterJob job, int work, WorkerResult leader, WorkerResult peer, PeerLink.Traffic link,
+        int logicalCalls)
     {
         // No activation data is retained. The model fixes the number of hidden-state elements per
         // position even if a particular BF16 packet needs the full FP32 representation.
@@ -419,11 +428,28 @@ internal sealed class ExecutionRoom
         var config = job.Model.Config;
         long states = checked(positions * config.StateWidth);
         long inputs = checked(states + job.SourcePositions() * config.HiddenSize);
-        long outputs = last ? checked((long)(leader.Calls - peer.Calls) * config.HiddenSize) : states;
+        long outputs = last ? checked((long)(leader.Calls - logicalCalls) * config.HiddenSize) : states;
         // A projected rotary grid sends an exact time, row and column for every position.
         // This payload is independent of BF16 compression and is never echoed by a follower.
         int addresses = DecoderPayload.AddressesPerRow(config.Delta?.Streams?.Lexical, job.Layers[peer.Index]);
         long sideBytes = checked(positions * (job.Workload.PositionBytes(config.Shape) + (long)addresses * sizeof(int)));
+        long returned = 0;
+        if (config.Latent is { } latent)
+        {
+            var layers = job.Layers[peer.Index];
+            long repeated = checked(states * ((latent.Loop?.Visits(layers) ?? 1) - 1));
+            inputs = checked(inputs + repeated);
+            outputs = checked(outputs + repeated);
+            if (latent.Index is { } index && (latent.Shared(layers.Start) || !last && latent.Shared(layers.End)))
+            {
+                if (leader.Usage is not { PromptTokensBySequence: { } prompts } usage)
+                    throw new InvalidDataException("Missing lengths for shared attention.");
+                long ranked = prompts.Select((n, i) => Math.Max(0, (long)n + usage.GeneratedTokens[i] - 1 - index.Budget)).Sum();
+                long bytes = checked(ranked * index.Budget * sizeof(int));
+                if (latent.Shared(layers.Start)) sideBytes = checked(sideBytes + bytes);
+                if (!last && latent.Shared(layers.End)) returned = bytes;
+            }
+        }
         long packedBytes = 0;
         if (job.Epochs > 0)
         {
@@ -436,7 +462,7 @@ internal sealed class ExecutionRoom
         }
         var finish = link.Direct ? PeerLink.DirectHeader : PeerLink.SocketHeader;
         Check(peer.ReceivedBytes - link.SetupToWorker - finish, PeerLink.RequestBytes, inputs, sideBytes, packedBytes);
-        Check(peer.SentBytes - link.SetupToLeader, PeerLink.ReplyBytes, outputs, 0, 0);
+        Check(peer.SentBytes - link.SetupToLeader, PeerLink.ReplyBytes, outputs, returned, 0);
 
         void Check(long bytes, int header, long elements, long extra, long optional)
         {

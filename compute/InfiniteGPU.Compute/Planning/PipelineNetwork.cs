@@ -18,7 +18,9 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
     public GroupedRows? PackedRows { get; init; }
     public PatchPrompt? PatchPrompt { get; init; }
     public GridPrompt? GridPrompt { get; init; }
+    public ImageLayers? ImageLayers { get; init; }
     internal DecoderTower? LanguageRoot { get; init; }
+    internal LatentAttentionGeometry? Latent { get; init; }
     private int? VisualBoundary => PatchPrompt?.Boundary ?? GridPrompt?.Boundary;
     public TextEncoderGeometry? TextEncoder { get; init; }
     public SpeechEncoderGeometry? SpeechEncoder { get; init; }
@@ -70,6 +72,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
         }
         var architecture = root.GetProperty("model_type").GetString();
         if (architecture == GridPrompt.Implementation) return GridPrompt.Read(root).Network();
+        if (architecture == ImageLayers.Implementation) return ImageLayers.Read(root).Network();
         if (architecture == HybridModel.Implementation) return HybridModel.Read(root).ForTask("text-generation", 1).Network();
         if (architecture == SequenceClassifierGeometry.Implementation) return SequenceClassifierGeometry.Read(root);
         if (architecture == CodecEncoderGeometry.Implementation) return CodecEncoderGeometry.Read(root);
@@ -253,13 +256,15 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
         if (Gated != null) return GatedBlock(name, Gated);
         if (Family == PipelineFamily.Causal)
         {
+            if (Latent?.Loop is { } loop && name.StartsWith(loop.GatePrefix, StringComparison.Ordinal)) return 1 + loop.Start;
             if (RotaryWeights.Includes(name)) return Shared;
             if (LanguageRoot != null && !name.StartsWith(LanguageRoot.Root, StringComparison.Ordinal) &&
                 name != LanguageRoot.Head) return Unused;
             string root = LanguageRoot?.Root ?? "model.";
             if (name.StartsWith(root, StringComparison.Ordinal) &&
                 name.AsSpan(root.Length) is "embed_tokens.weight" or "embeddings.weight" or "embed_tokens.scales" or "embed_tokens.biases") return 0;
-            if (Layer(name, root + "layers.") is int index) return checked(1 + index);
+            if (Layer(name, root + "layers.") is int index)
+                return Latent != null && (uint)(index - Layers) < Latent.PredictionLayers ? Unused : checked(1 + index);
             return Blocks - 1;
         }
         if (Zipformer != null) return Zipformer.BlockOf(name);

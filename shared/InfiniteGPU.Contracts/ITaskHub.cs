@@ -16,6 +16,10 @@ public interface ITaskHub
     Task ReportProgress(Guid subtaskId, int progress);
     Task ReportLeaseProgress(Guid subtaskId, Guid leaseId, int progress);
     Task AcknowledgeExecutionStart(Guid subtaskId);
+    Task<ActivationLinkDto[]> OfferActivations(SubmitResultDto result);
+    Task<bool> ConfirmActivation(ActivationReceiptDto receipt);
+    Task<int[]> ClaimActivationUploads(Guid subtaskId, Guid leaseId);
+    Task<bool> ActivationReady(Guid subtaskId, Guid leaseId);
     Task SubmitResult(SubmitResultDto result);
     Task FailedResult(FailedResultDto result);
     Task ReportCachedModels(IReadOnlyList<string> modelUrls);
