@@ -7,7 +7,10 @@ using InfiniteGPU.Backend.Features.Inference.Application;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
-internal sealed record EditTemplate(string Name, TemplateDefinition Definition, Guid? KeyId = null, int Revision = 0);
+internal sealed record EditTemplate(string Name, TemplateDefinition Definition, Guid? KeyId = null, int Revision = 0)
+{
+    internal TemplateKind Kind { get; init; }
+}
 internal sealed record PublishTemplate(int Revision, Guid? KeyId = null, int? Version = null);
 internal sealed record TemplateSummaryDto(Guid Id, string Name, TemplateState State, Guid? KeyId, int Revision, int? PublishedVersion,
         int LatestVersion, DateTime UpdatedAtUtc, long Runs, Guid? LegacyTaskId);
@@ -55,7 +58,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         return estimate.WorkloadRamBytes;
     }
 
-    internal async Task<TemplateDefinition> ValidateAsync(string owner, TemplateDefinition definition, CancellationToken ct)
+    internal async Task<TemplateDefinition> ValidateAsync(string owner, TemplateDefinition definition, CancellationToken ct, bool studio = false)
     {
         if (definition == null || !Enum.IsDefined(definition.Target) || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
             definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
@@ -83,7 +86,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         }
 
         var signature = await inspector.InspectAsync(owner, new InspectModel(definition.Model, definition.Revision,
-            definition.Pipeline, definition.Source), ct);
+            definition.Pipeline, definition.Source, Studio: studio), ct);
         if (definition.Inputs.Length != signature.Inputs.Length || signature.Inputs.Any(f =>
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
@@ -112,7 +115,12 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
     {
         if (request.Name?.Trim() is not { Length: > 0 and <= 128 } name || name.Any(char.IsControl) ||
             id != null && request.Revision is < 1 or int.MaxValue) throw new AdmissionException(400, "Invalid name or revision.");
-        var definition = await ValidateAsync(user, request.Definition, ct);
+        if (request.Kind == TemplateKind.Studio && (request.KeyId != null ||
+            string.Equals(request.Definition?.Pipeline?.Trim(), "any-to-any", StringComparison.OrdinalIgnoreCase)))
+            throw new AdmissionException(422, "Studio does not support API keys or Any-to-Any models.");
+        var definition = await ValidateAsync(user, request.Definition!, ct, request.Kind == TemplateKind.Studio);
+        if (request.Kind == TemplateKind.Studio && definition.Pipeline == "any-to-any")
+            throw new AdmissionException(422, "Any-to-Any models are unavailable in Studio.");
         if (definition.Source == "onnx")
             workloads.Remember(user, definition.Model, definition.Resources!.WorkloadRamBytes);
         return await admin.SaveAsync(user, id, request with { Name = name, Definition = definition }, ct);

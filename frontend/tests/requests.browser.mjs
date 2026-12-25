@@ -159,8 +159,8 @@ async function checkDialog(page) {
   assert.equal(clipped, false, "Modal overflows its viewport");
   if (page.viewportSize().width < 768) {
     const box = await form.boundingBox();
-    assert.ok([box.x, box.y, box.width - page.viewportSize().width, box.height - page.viewportSize().height]
-      .every(n => Math.abs(n) < 1), "Dialog does not fill the mobile viewport: " + JSON.stringify(box));
+    assert.ok([box.x, box.y - 48, box.width - page.viewportSize().width, box.height + 48 - page.viewportSize().height]
+      .every(n => Math.abs(n) < 1), "Dialog does not fill the area below the title bar: " + JSON.stringify(box));
   }
   return form;
 }

@@ -17,7 +17,10 @@ public sealed record FinanceSummaryDto(
     IReadOnlyList<FinanceLedgerEntryDto> LedgerEntries,
     UserInfoDto UserInfo,
     decimal WithdrawableBalance,
-    int MinimumSettlementUsd, decimal ReservedUsd = 0m, decimal AvailableBalance = 0m);
+    int MinimumSettlementUsd, decimal ReservedUsd = 0m, decimal AvailableBalance = 0m,
+    string? NextCursor = null);
+
+public sealed record FinanceLedgerPage(IReadOnlyList<FinanceLedgerEntryDto> LedgerEntries, string? NextCursor);
 
 public sealed record UserInfoDto(string? Country, bool HasConnectedAccount);
 

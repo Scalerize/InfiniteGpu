@@ -1,0 +1,220 @@
+import { Message } from "../../shared/components/Message";
+import { formatDuration, taskCost } from "../../shared/utils/taskDisplay";
+import { ProgressBar } from "../../shared/components/ProgressBar";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Loader2, RotateCcw, Square, Pencil } from "lucide-react";
+import { apiRequest } from "../../shared/utils/apiClient";
+import type { TemplateDefinition } from "../access/contracts";
+import { iconAction, shortDate, utc } from "../access/presentation";
+import { hintStyle } from "../requestor/components/request/formStyles";
+import { requestKeys } from "../requestor/queries/pages";
+import type { TaskActivity } from "../requestor/taskActivity";
+import { invalidateMyTasksQueryKey } from "../requestor/queries/useMyTasksQuery";
+import { Output, Preview, TextActions } from "./Output";
+import { compatible, validateFile } from "./files";
+import { finished, fresh, restoreInput, path, post, type Draft, type Media, type Result, type Turn } from "./api";
+
+function Elapsed({ start }: { start: string }) {
+  const [seconds, set] = useState(0);
+  useEffect(() => {
+    const tick = () => set(Math.max(0, Math.floor((Date.now() - utc(start).getTime()) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [start]);
+  return <span className="text-xs tabular-nums">{formatDuration(seconds)}</span>;
+}
+
+export function Exchange({
+  account,
+  id,
+  thread,
+  model,
+  turn,
+  reuse,
+}: {
+  account: string;
+  id: string;
+  thread: string;
+  model: TemplateDefinition;
+  turn: Turn;
+  reuse?: (draft: Draft) => void;
+}) {
+  const cache = useQueryClient();
+  const base = path(id, thread);
+  const url = base + "/turns/" + turn.taskId;
+  const key = ["studio-result", account, turn.taskId];
+  const refresh = () => {
+    void cache.invalidateQueries({ queryKey: ["studios", account, id] });
+    void cache.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
+    void cache.invalidateQueries({ queryKey: ["financeSummary", account] });
+  };
+  const result = useQuery({
+    queryKey: key,
+    queryFn: async ({ signal }) => {
+      const data = await apiRequest<Result>(url, { signal });
+      if (data.terminal && !finished(turn.status)) refresh();
+      return data;
+    },
+    refetchInterval: (q) => (q.state.data?.terminal ? false : 2000),
+    staleTime: 60000,
+  });
+  const stop = useMutation({
+    mutationFn: () => post(url + "/cancel", {}),
+    onSuccess: () => cache.invalidateQueries({ queryKey: key }),
+  });
+  const retryId = useRef<string | null>(null);
+  const regenerate = useMutation({
+    mutationFn: async () => {
+      const request = {
+        requestId: (retryId.current ??= crypto.randomUUID()),
+        inputs: turn.inputs,
+        position: (await apiRequest<{ turns: Turn[] }>(base)).turns.length,
+      };
+      const quote = await post<{ quoteId: string }>(base + "/quote", request);
+      return post(base + "/turns", { ...request, quoteId: quote.quoteId });
+    },
+    onSuccess: () => {
+      retryId.current = null;
+    },
+    onSettled: refresh,
+    retry: false,
+  });
+  const [fileError, setError] = useState("");
+  async function attach(file: Media) {
+    try {
+      const field = model.inputs.find((f) => compatible(f, file.format));
+      if (!field) return;
+      const response = await fetch(file.url, { credentials: "omit", referrerPolicy: "no-referrer" });
+      if (!response.ok) throw new Error("Cannot download this result.");
+      const input = new File([await response.blob()], file.name + "." + file.format);
+      await validateFile(field, input);
+      reuse?.({ ...fresh(), files: { [field.name]: input } });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  const live = useQuery<TaskActivity>({ queryKey: requestKeys.progress(account, turn.taskId), enabled: false }).data;
+  const data = result.data;
+  const outputs = data?.items.flatMap((item) => Object.entries(item.outputs)) ?? [];
+  const text = outputs.length === 1 && typeof outputs[0][1] === "string" ? outputs[0][1] : undefined;
+  const progress = Object.values(live?.steps ?? {});
+  const image = turn.files.find((f) => model.inputs.some((i) => i.kind === "image" && i.name === f.name))?.url;
+  const error = result.error || stop.error || regenerate.error;
+  return (
+    <article className="space-y-2.5">
+      <div className="group ml-auto w-fit max-w-[88%]">
+        <div className="space-y-2 rounded-2xl rounded-br-md bg-indigo-50 px-4 py-2.5 text-[15px] leading-6 dark:bg-indigo-950">
+          {turn.files.map((file) => (
+            <Preview key={file.name} {...file} />
+          ))}
+          {Object.entries(turn.inputs)
+            .filter(([name]) => !turn.files.some((f) => f.name === name))
+            .map(([name, value]) => (
+              <div key={name} className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {!["prompt", "text", "question"].includes(name) && <span className={hintStyle}>{name} · </span>}
+                {typeof value === "string" ? (
+                  value
+                ) : (
+                  <details>
+                    <summary>View input</summary>
+                    {JSON.stringify(value)}
+                  </details>
+                )}
+              </div>
+            ))}
+          {!Object.keys(turn.inputs).length && "Generate"}
+        </div>
+        <div className={hintStyle + " mt-1 flex items-center justify-end gap-1"}>
+          {shortDate(turn.createdAt)}
+          {reuse && (
+            <button
+              aria-label="Edit and resend"
+              className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-slate-800"
+              onClick={() => reuse(restoreInput(turn, fresh()))}
+            >
+              <Pencil size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="truncate text-sm font-semibold">
+        {model.source === "onnx" ? "ONNX model" : model.model.split("/").pop()}
+      </div>
+      {turn.contextTrimmed && <p className={hintStyle}>Only recent exchanges fit in this model’s context.</p>}
+      {data?.items.flatMap((item) =>
+        Object.entries(item.outputs).map(([name, value]) => (
+          <Output
+            separateActions={text !== undefined}
+            fileOutput={model.outputs.some((f) => f.name === name && ["binary", "image", "audio"].includes(f.kind))}
+            key={name}
+            value={value}
+            name={name}
+            image={image}
+            pipeline={model.pipeline}
+            onUseFile={
+              reuse && model.inputs.some((f) => compatible(f, (value as Media)?.format ?? "")) ? attach : undefined
+            }
+          />
+        )),
+      )}
+      {data?.status === "Failed" && (
+        <Message variant="warning" compact announce={false}>
+          This task stopped without a result. Open the task for details.
+        </Message>
+      )}
+      {!data?.terminal && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
+      {!data?.terminal && !result.error && (live?.language || progress.length > 0) && (
+        <ProgressBar
+          label="Task progress"
+          className="h-1.5 w-full"
+          value={
+            live?.language
+              ? (live.language.completed / live.language.total) * 100
+              : progress.reduce((sum, p) => sum + p.percent, 0) / progress.length
+          }
+        />
+      )}
+      {!data?.terminal && !result.error && (
+        <div role="status" className="flex items-center gap-2 text-sm">
+          <Loader2 size={16} className="animate-spin" />
+          {data?.status === "Pending"
+            ? "Waiting for a device…"
+            : data?.status === "InProgress"
+              ? "In progress"
+              : (data?.status ?? "Loading…")}
+          <Elapsed start={turn.createdAt} />
+          <button className={iconAction} disabled={stop.isPending} onClick={() => stop.mutate()}>
+            <Square size={13} />
+            Cancel
+          </button>
+        </div>
+      )}
+      {(error || fileError) && (
+        <Message variant="danger" compact>
+          {error?.message || fileError}
+        </Message>
+      )}
+      <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
+        {text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
+        {data?.terminal && reuse && (
+          <button className={iconAction} disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
+            <RotateCcw size={14} />
+            Regenerate
+          </button>
+        )}
+        <Link to={"/requests?task=" + turn.taskId} className={iconAction}>
+          View task
+        </Link>
+        {data?.chargedUsd && (
+          <span className="ml-auto tabular-nums">
+            {Number(data.chargedUsd) ? taskCost(Number(data.chargedUsd)) : "No charge"}
+          </span>
+        )}
+        {data?.usage?.outputTokens && <span> · {data.usage.outputTokens} tokens</span>}
+      </div>
+    </article>
+  );
+}

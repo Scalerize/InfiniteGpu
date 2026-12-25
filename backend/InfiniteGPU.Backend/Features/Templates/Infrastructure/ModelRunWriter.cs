@@ -30,7 +30,8 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         PersistAsync(() => onnx.CreateAsync(owner, name, definition, request, binaryBytes, price, ct, id));
 
     public Task LanguageAsync(string owner, LanguageTaskRequest command, CancellationToken ct) =>
-        PersistAsync(() => languages.AdmitAsync(command, owner, scope.RequestHash, ct));
+        // Studio uses the desktop progress channel. RunAdmission still records RequestHash for replay.
+        PersistAsync(() => languages.AdmitAsync(command, owner, scope.StudioTurn == null ? scope.RequestHash : null, ct));
 
     public Task PipelineAsync(string owner, Guid id, string name, TemplateDefinition definition, BoundInputs data,
         ModelSignature signature, PipelineSchedule schedule, FrozenPrice price, CancellationToken ct) =>

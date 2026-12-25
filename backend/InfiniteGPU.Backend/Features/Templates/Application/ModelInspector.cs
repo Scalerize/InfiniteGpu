@@ -5,7 +5,7 @@ using InfiniteGPU.Compute.Hub;
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
 internal sealed record InspectModel(string Model, string? Revision = null, string? Pipeline = null,
-    string? Source = null, ModelField[]? Inputs = null, ModelField[]? Outputs = null);
+    string? Source = null, ModelField[]? Inputs = null, ModelField[]? Outputs = null, bool Studio = false);
 
 internal interface IModelCatalogReader
 {
@@ -80,6 +80,9 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             !HubLocation.Valid(request.Model) || request.Revision != null && !HubRevision.ValidCommit(request.Revision) ||
             request.Pipeline?.Length > 80) throw new ArgumentException("Use owner/model and an optional full commit.");
         var bundle = await catalog.ReadAsync(request.Model, request.Revision, ct);
+        if (request.Studio && (string.Equals(bundle.Tag, "any-to-any", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Pipeline?.Trim(), "any-to-any", StringComparison.OrdinalIgnoreCase)))
+            throw new AdmissionException(422, "Any-to-Any models are unavailable in Studio.");
         var task = (request.Pipeline ?? bundle.Tag) switch
         {
             "text-to-speech" => "text-to-audio",

@@ -184,24 +184,25 @@ export function UpdatePrompt() {
   return (
     <Dialog.Root open>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-sm" />
-        <Dialog.Content className="ig-dialog fixed left-1/2 top-1/2 z-[81] max-h-[92dvh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl bg-white p-6 text-slate-900 shadow-xl dark:bg-slate-800 dark:text-white">
-          <div className="flex items-center gap-3">
-            <span className="grid size-11 shrink-0 place-items-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
-              <ArrowDownToLine size={22} />
-            </span>
-            <div>
-              <Dialog.Title className="text-lg font-semibold">Update InfiniteGPU</Dialog.Title>
-              <Dialog.Description className="text-sm text-slate-500 dark:text-slate-400">
-                Version {requiredDesktopVersion} is required to continue.
-              </Dialog.Description>
+        <Dialog.Overlay className="ig-dialog-frame fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-sm">
+          <Dialog.Content className="ig-dialog relative w-[calc(100%-2rem)] max-w-md overflow-auto rounded-xl bg-white p-6 text-slate-900 shadow-xl dark:bg-slate-800 dark:text-white">
+            <div className="flex items-center gap-3">
+              <span className="grid size-11 shrink-0 place-items-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+                <ArrowDownToLine size={22} />
+              </span>
+              <div>
+                <Dialog.Title className="text-lg font-semibold">Update InfiniteGPU</Dialog.Title>
+                <Dialog.Description className="text-sm text-slate-500 dark:text-slate-400">
+                  Version {requiredDesktopVersion} is required to continue.
+                </Dialog.Description>
+              </div>
             </div>
-          </div>
-          <div className="my-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-700/50 dark:text-slate-300">
-            <span>Installed version</span><span className="font-mono">{current.version}</span>
-          </div>
-          <InstallerDownload />
-        </Dialog.Content>
+            <div className="my-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-700/50 dark:text-slate-300">
+              <span>Installed version</span><span className="font-mono">{current.version}</span>
+            </div>
+            <InstallerDownload />
+          </Dialog.Content>
+        </Dialog.Overlay>
       </Dialog.Portal>
     </Dialog.Root>
   );

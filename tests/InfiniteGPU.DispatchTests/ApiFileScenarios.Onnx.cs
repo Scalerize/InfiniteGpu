@@ -187,6 +187,41 @@ internal sealed partial class DispatchScenarios
             return id;
         }
 
+        internal async Task StudioOnnxAsync()
+        {
+            var model = await UploadAsync(_owner, new ArtifactAddress(Guid.NewGuid(), Guid.NewGuid(),
+                TaskUploadFileType.Model, "model", "onnx"), Model);
+            var definition = Onnx(model) with { MaxCostUsd = 1m };
+            var saved = await PostAsync(_owner, "/api/studios", 200, new { name = "Tensor lab", definition });
+            var id = saved.GetProperty("id").GetGuid();
+            var path = $"/api/studios/{id}";
+            await GetAsync(_outsider, path, 404);
+            var thread = await PostAsync(_owner, path + "/conversations", 200, new { title = "Tensor example" });
+            path += "/conversations/" + thread.GetProperty("id").GetGuid();
+            var bytes = Tensor(7);
+            var address = new ArtifactAddress(id, Guid.NewGuid(), TaskUploadFileType.Input, "x", "npy");
+            var input = await UploadAsync(_owner, address, bytes);
+            await GetAsync(_provider, input, 403);
+            var request = new { requestId = Guid.NewGuid(), position = 0, inputs = new { x = input } };
+            var quote = await PostAsync(_owner, path + "/quote", 200, request);
+            var result = await PostAsync(_owner, path + "/turns", 200,
+                new { request.requestId, request.position, request.inputs, quoteId = quote.GetProperty("quoteId") });
+            var task = result.GetProperty("taskId").GetGuid();
+            var work = await ReceiveAsync(task);
+            Require(Binding(work) == input);
+            await ReadAsProviderAsync(input, bytes);
+            await ReadAsProviderAsync(model, Model);
+            await BinaryResultAsync(work, "y", "npy", bytes);
+            await GetAsync(_provider, input, 403);
+            await GetAsync(_outsider, path, 404);
+            await GetAsync(_outsider, path + "/turns/" + task, 404);
+            var history = await GetAsync(_owner, path);
+            await DownloadAsync(history.GetProperty("turns")[0].GetProperty("files")[0].GetProperty("url").GetString(), bytes);
+            var completed = await GetAsync(_owner, path + "/turns/" + task);
+            await DownloadAsync(completed.GetProperty("items")[0].GetProperty("outputs").GetProperty("y").GetProperty("url").GetString(), bytes);
+            Console.WriteLine("PASS Studio ONNX, private NumPy input, provider lease and binary result.");
+        }
+
         internal async Task TemplateOnnxAsync()
         {
             var source = new ArtifactAddress(Guid.NewGuid(), Guid.NewGuid(), TaskUploadFileType.Model, "model", "onnx");

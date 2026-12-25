@@ -23,7 +23,7 @@ interface DialogShellProps {
 }
 
 const baseOverlayClassName =
-  "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 md:p-4 max-md:!p-0 backdrop-blur dark:bg-slate-950/80";
+  "ig-dialog-frame fixed inset-0 z-50 bg-slate-950/60 md:px-4 backdrop-blur dark:bg-slate-950/80";
 const baseContainerClassName =
   "ig-dialog relative w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-800 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 const baseCloseButtonClassName =
@@ -70,7 +70,7 @@ export const DialogShell = ({
         >
           {closeIcon ?? <X className="h-4 w-4" />}
         </button>
-        <div className="max-h-dvh overflow-y-auto overscroll-contain max-md:h-dvh md:max-h-[calc(100dvh-2rem)]">
+        <div className="max-h-[calc(var(--dialog-height)-2px)] overflow-y-auto overscroll-contain max-md:h-full max-md:max-h-full">
           <div
             className={mergeClassNames(
               baseContentWrapperClassName,

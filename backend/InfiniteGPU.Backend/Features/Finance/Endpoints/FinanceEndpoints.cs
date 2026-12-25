@@ -23,6 +23,7 @@ public static class FinanceEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(4096))
             .AddEndpointFilter(AuditAsync);
         group.MapGet("/summary", SummaryAsync).WithName("GetFinanceSummary");
+        group.MapGet("/ledger", LedgerAsync).WithName("GetFinanceLedger");
         group.MapPost("/topup", StartTopUpAsync).WithName("ProcessTopUp");
         group.MapPost("/topup/{id:guid}/confirm", ConfirmTopUpAsync).WithName("ConfirmTopUp");
         group.MapPost("/connect", SetupAsync).WithName("SetupStripeConnect");
@@ -36,6 +37,16 @@ public static class FinanceEndpoints
         if (string.IsNullOrWhiteSpace(user)) return Results.Unauthorized();
         var summary = await handler.Handle(new GetFinanceSummaryQuery(user), ct);
         return summary is null ? Results.Forbid() : Results.Ok(summary);
+    }
+
+    private static async Task<IResult> LedgerAsync(ClaimsPrincipal principal, GetFinanceSummaryQueryHandler handler,
+        string cursor, CancellationToken ct)
+    {
+        var user = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(user)) return Results.Unauthorized();
+        if (cursor.Length is 0 or > 1024) return Results.BadRequest();
+        var page = await handler.NextPage(user, cursor, ct);
+        return page is null ? Results.BadRequest() : Results.Ok(page);
     }
 
     private static async Task<IResult> StartTopUpAsync(ClaimsPrincipal principal, [FromBody] AmountRequest request,

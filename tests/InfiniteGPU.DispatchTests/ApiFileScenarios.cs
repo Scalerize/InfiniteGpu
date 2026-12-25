@@ -54,6 +54,8 @@ internal sealed partial class DispatchScenarios
             await api.PaginationAsync();
             await api.CooperativePaginationAsync();
             await api.JournalAsync(journal);
+            await api.StudioOnnxAsync();
+            await api.StudioChatAsync();
         }
         finally { await app.StopAsync(CancellationToken.None); }
     }

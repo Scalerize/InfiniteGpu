@@ -28,9 +28,10 @@ interface ModelStepProps {
   draft: RequestDraft;
   onChange: (draft: RequestDraft) => void;
   editing?: boolean;
+  studio?: boolean;
 }
 
-export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
+export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) {
   const { mode, onnx, language, source, inference } = draft;
   const modeId = useId();
   const fileId = useId();
@@ -47,7 +48,7 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
   return (
     <section className="space-y-5">
       <div className={splitGrid}>
-        <Field type="text" label={template ? "Template name" : "Name"} value={draft.name} maxLength={training ? 256 : 128}
+        <Field type="text" label={studio ? "Studio name" : template ? "Template name" : "Name"} value={draft.name} maxLength={training ? 256 : 128}
           placeholder={source === "onnx" ? "Image classifier" : "Next token test"}
           onChange={name => onChange({ ...draft, name })} />
         <div className="space-y-1.5">
@@ -154,14 +155,16 @@ export function ModelStep({ draft, onChange, editing }: ModelStepProps) {
   );
 }
 
-export function DeliveryStep({ template, onChange }: { template: boolean; onChange: (api: boolean) => void }) {
+type DeliveryMode = "single" | "template" | "studio";
+export function DeliveryStep({ mode, onChange }: { mode: DeliveryMode; onChange: (mode: DeliveryMode) => void }) {
   return <fieldset className="space-y-2">
     <legend className={labelStyle}>How will you run this model?</legend>
     <div className={splitGrid}>
-      {[{ api: false, label: "Run now", help: "Run inference or training once." },
-        { api: true, label: "Request template", help: "Save a model for repeated inference via API." }].map(({ api, label, help }) =>
+      {([{ api: "single", label: "Run now", help: "Run inference or training once." },
+        { api: "template", label: "Request template", help: "Save a model for repeated inference via API." },
+        { api: "studio", label: "Studio", help: "Chat, create and explore with this model anytime." }] as const).map(({ api, label, help }) =>
         <label key={label} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 has-focus-visible:outline-2 has-focus-visible:outline-indigo-500 has-checked:border-indigo-400 has-checked:bg-indigo-50/60 dark:border-slate-700 dark:has-checked:border-indigo-500 dark:has-checked:bg-indigo-950">
-          <input type="radio" name="delivery" checked={template === api} className="mt-1 accent-indigo-600"
+          <input type="radio" name="delivery" checked={mode === api} className="mt-1 accent-indigo-600"
             onChange={() => onChange(api)} />
           <span><span className={labelStyle}>{label}</span><span className={`block ${hintStyle}`}>{help}</span></span>
         </label>)}

@@ -55,6 +55,7 @@ public static partial class ProgrammaticAccess
         services.AddScoped<ITemplateAdministration, TemplateAdministration>();
         services.AddScoped<ITemplateCatalog>(sp => sp.GetRequiredService<TemplateStore>());
         services.AddScoped<IModelRunWriter, ModelRunWriter>();
+        services.AddScoped<Studio.StudioService>();
         services.AddScoped<IRunHistory, RunHistory>();
         services.AddScoped<IModelCatalogReader, ModelCatalogReader>();
         services.AddScoped<IPipelineCapacityReader, PipelineCapacityReader>();
@@ -85,6 +86,7 @@ public static partial class ProgrammaticAccess
             .WithMetadata(body).AddEndpointFilter(TranslateAsync);
         Errors(app);
         Evidence(app.MapGroup("/tasks"));
+        MapStudio(app);
         var manage = app.MapGroup("/request-templates");
         manage.MapGet("", ListAsync);
         manage.MapGet("/{id:guid}", ReadAsync);

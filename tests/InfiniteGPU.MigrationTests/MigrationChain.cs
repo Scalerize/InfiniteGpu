@@ -13,8 +13,10 @@ internal static partial class MigrationChain
     internal const string Acquisition = "20261223093557_AcquisitionAttribution";
     internal const string Personal = "20261223155537_PersonalExecution";
     internal const string Decoder = "20261224220354_CooperativeMediaDecoder";
-    internal const string Release = "20261225105432_DirectPipelineActivations";
-    internal const int ReleaseCount = 19;
+    internal const string Release = "20261225201726_StudioConversations";
+    internal const string Direct = "20261225105432_DirectPipelineActivations";
+    internal const string Mixed = "20261225192049_MixedExecution";
+    internal const int ReleaseCount = 21;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -25,20 +27,29 @@ internal static partial class MigrationChain
         var ids = assembly.Migrations.Keys.ToArray();
         Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
             ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition &&
-            ids[16] == Personal && ids[17] == Decoder && ids[18] == Release);
+            ids[16] == Personal && ids[17] == Decoder && ids[18] == Direct && ids[19] == Mixed && ids[20] == Release);
         var changes = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
-        var upgrade = changes[^7];
-        var templates = changes[^6];
-        var newsletter = changes[^5];
-        var acquisition = changes[^4];
-        var personal = changes[^3];
         Require(changes[^1].UpOperations is [
+            AddColumnOperation { Table: "RequestTemplates", Name: "Kind", DefaultValue: 0 },
+            CreateTableOperation { Name: "StudioConversations" }, CreateTableOperation { Name: "StudioTurns" },
+            CreateIndexOperation, CreateIndexOperation, CreateIndexOperation ]);
+        var mixed = changes[^2];
+        Require(mixed.UpOperations is [
+            DropCheckConstraintOperation { Table: "Tasks", Name: "CK_Tasks_Personal" },
+            AddColumnOperation { Table: "Tasks", Name: "Mixed", DefaultValue: false },
+            AddCheckConstraintOperation { Table: "Tasks", Name: "CK_Tasks_Personal" }]);
+        var upgrade = changes[^9];
+        var templates = changes[^8];
+        var newsletter = changes[^7];
+        var acquisition = changes[^6];
+        var personal = changes[^5];
+        Require(changes[^3].UpOperations is [
             AddColumnOperation { Table: "Subtasks", Name: "ActivationOfferJson", ColumnType: "nvarchar(max)", IsNullable: true },
             AddColumnOperation { Table: "Subtasks", Name: "DirectActivationId", ColumnType: "uniqueidentifier", IsNullable: true },
             AddColumnOperation { Table: "Subtasks", Name: "PendingActivationId", ColumnType: "uniqueidentifier", IsNullable: true },
             CreateIndexOperation { Table: "Subtasks", Columns: ["PendingActivationId"], Filter: "[PendingActivationId] IS NOT NULL" }]);
-        Require(changes[^2].UpOperations is [
+        Require(changes[^4].UpOperations is [
             AddColumnOperation { Table: "ExecutionPlans", Name: "MediaDecoderJson", ColumnType: "nvarchar(max)",
                 IsNullable: true, DefaultValue: null, DefaultValueSql: null, ComputedColumnSql: null }]);
         Require(personal.UpOperations is [
@@ -49,6 +60,7 @@ internal static partial class MigrationChain
             foreach (var operation in migration.UpOperations)
                 Require(operation is AddColumnOperation or CreateTableOperation or CreateIndexOperation or
                     AddForeignKeyOperation or DropIndexOperation or SqlOperation { SuppressTransaction: false } ||
+                    migration == mixed && operation is AddCheckConstraintOperation or DropCheckConstraintOperation ||
                     migration == personal && operation is AddCheckConstraintOperation ||
                     migration == templates && operation is AlterColumnOperation
                     { ColumnType: "decimal(28,12)", OldColumn.ColumnType: "decimal(18,6)" or "decimal(18,2)" });
@@ -84,7 +96,7 @@ internal static partial class MigrationChain
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
         foreach (var (from, to) in new[]
-            { (Release, Decoder), (Decoder, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
+            { (Release, Mixed), (Direct, Decoder), (Decoder, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
         {
             try
             {

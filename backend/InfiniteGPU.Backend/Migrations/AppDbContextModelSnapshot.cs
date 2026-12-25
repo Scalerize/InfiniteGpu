@@ -16,7 +16,7 @@ namespace InfiniteGPU.Backend.Migrations
         // If you encounter a merge conflict in the line below, it means you need to
         // discard one of the migration branches and recreate its migrations on top of
         // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-        public override string LastMigrationId => "20261225192049_MixedExecution";
+        public override string LastMigrationId => "20261225201726_StudioConversations";
 
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
@@ -640,6 +640,9 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Property<Guid?>("ApiKeyId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("Kind")
+                        .HasColumnType("int");
+
                     b.Property<Guid?>("LegacyTaskId")
                         .HasColumnType("uniqueidentifier");
 
@@ -747,6 +750,76 @@ namespace InfiniteGPU.Backend.Migrations
                     b.HasIndex("UserId", "Status", "CreatedAtUtc");
 
                     b.ToTable("Settlements");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.StudioConversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("TemplateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TemplateId", "Archived", "UpdatedAtUtc");
+
+                    b.ToTable("StudioConversations");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.StudioTurn", b =>
+                {
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.PrimitiveCollection<string>("Artifacts")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("ContextTrimmed")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("InputsJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ConversationId", "RequestId");
+
+                    b.HasIndex("TaskId")
+                        .IsUnique();
+
+                    b.HasIndex("ConversationId", "Position")
+                        .IsUnique();
+
+                    b.ToTable("StudioTurns");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Subtask", b =>
@@ -1758,6 +1831,36 @@ namespace InfiniteGPU.Backend.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.StudioConversation", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.RequestTemplate", "Studio")
+                        .WithMany()
+                        .HasForeignKey("TemplateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Studio");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.StudioTurn", b =>
+                {
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.StudioConversation", "Conversation")
+                        .WithMany("Turns")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("InfiniteGPU.Backend.Data.Entities.Task", "Task")
+                        .WithMany()
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+
+                    b.Navigation("Task");
+                });
+
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Subtask", b =>
                 {
                     b.HasOne("InfiniteGPU.Backend.Data.Entities.ApplicationUser", "AssignedProvider")
@@ -2034,6 +2137,11 @@ namespace InfiniteGPU.Backend.Migrations
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.RequestTemplate", b =>
                 {
                     b.Navigation("Versions");
+                });
+
+            modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.StudioConversation", b =>
+                {
+                    b.Navigation("Turns");
                 });
 
             modelBuilder.Entity("InfiniteGPU.Backend.Data.Entities.Subtask", b =>

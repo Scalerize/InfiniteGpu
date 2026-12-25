@@ -26,7 +26,7 @@ async function checkMobile(name) {
     await page.setViewportSize({ width, height });
     if (await dialog.count()) {
       const box = await dialog.boundingBox();
-      assert.ok(Math.abs(box.x) < 1 && Math.abs(box.y) < 1 && Math.abs(box.width - width) < 1 && Math.abs(box.height - height) < 1);
+      assert.ok(Math.abs(box.x) < 1 && Math.abs(box.y - 48) < 1 && Math.abs(box.width - width) < 1 && Math.abs(box.height + 48 - height) < 1);
     }
     const clipped = await page.evaluate(() => [...document.querySelectorAll("main, [role=dialog], [role=dialog]>div, article")]
       .filter(el => el.scrollWidth > el.clientWidth + 2).map(el => el.tagName));
@@ -140,7 +140,9 @@ async function templates() {
   await click("Publish v2", dialog);
   await hidden();
   await page.getByText("Published v2").waitFor();
-  await click("Pause");
+  await click("More actions for Catalogue captions");
+  await page.getByRole("menuitem", { name: "Change key" }).waitFor();
+  await page.getByRole("menuitem", { name: "Pause" }).click();
   await click("Pause template", dialog);
   await hidden();
   await page.getByText("Paused v2").waitFor();
@@ -185,10 +187,13 @@ async function templates() {
   assert.equal(graph.partitioning.requestedStageCount, 2);
   assert.deepEqual(graph.inputs.map(f => f.name), ["x"]);
   assert.equal(state.creates.length, 0);
-  await page.getByRole("button", { name: "Fraud score" }).waitFor();
+  await button("Fraud score").waitFor();
   await shot("api-templates");
   await checkMobile("api-templates");
-  await click("Archive", page.getByRole("article").filter({ hasText: "Fraud score" }));
+  await click("More actions for Fraud score");
+  await page.getByRole("menuitem", { name: "Runs" }).waitFor();
+  await shot("api-template-actions");
+  await page.getByRole("menuitem", { name: "Archive" }).click();
   await click("Archive template", dialog);
   await hidden();
   await button("Fraud score").waitFor({ state: "hidden" });

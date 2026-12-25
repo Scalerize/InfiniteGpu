@@ -26,6 +26,8 @@ export function readTask(row: RequestorTaskDto): RequestorTaskDto {
     personal: row.personal === true,
     mixed: row.mixed === true,
     viaApi: row.viaApi,
+    templateId: row.templateId,
+    studioConversationId: row.studioConversationId,
     templateVersion: row.templateVersion,
     synthetic: row.synthetic,
     inference: row.inference,

@@ -29,6 +29,7 @@ public class TaskDto
 
     public decimal EstimatedCost { get; set; }
 
+    public Guid? StudioConversationId { get; set; }
     public Guid? TemplateId { get; set; }
     public int? TemplateVersion { get; set; }
     public bool Synthetic { get; set; }

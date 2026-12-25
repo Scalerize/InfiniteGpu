@@ -17,6 +17,7 @@ public sealed class RunContext
     internal Domain.FrozenPrice PriceForTarget(Domain.FrozenPrice price) =>
         Personal ? price with { InputRate = 0m, OutputRate = 0m } : price;
 
+    internal StudioTurn? StudioTurn { get; set; }
     internal Guid? KeyId { get; set; }
     internal bool TemplatesOnly { get; set; }
     internal bool Synthetic { get; set; }

@@ -91,7 +91,7 @@ internal sealed partial class DispatchScenarios
         Require((await FinanceQueries.ByOwner(db, historical.Id, Manual, _ct))?.Status == Entity.SettlementStatus.Processing);
         Require(await SendAsync(http, "payout.paid", notice, _ct, "acct_manual") == HttpStatusCode.OK);
         var options = services.GetRequiredService<IOptions<FinanceOptions>>();
-        var handler = new GetFinanceSummaryQueryHandler(db, database.Clock, options);
+        var handler = new GetFinanceSummaryQueryHandler(db, database.Clock, options, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
         var statement = Present(await handler.Handle(new GetFinanceSummaryQuery(Manual), _ct));
         Require(statement.NextPayout is { Amount: 30m, NeedsReview: true });
         Require(statement.PreviousPayout is { Amount: 35m, Status: Entity.SettlementStatus.Completed });

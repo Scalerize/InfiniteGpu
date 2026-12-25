@@ -65,8 +65,9 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
                     (l.Subtask.Status == SubtaskStatus.Assigned || l.Subtask.Status == SubtaskStatus.Executing) &&
                     (l.Subtask.OnnxModelBlobUri == uri ||
                      l.Subtask.Params.Contains(quoted) &&
+                        (d.StudioTurns.Any(turn => turn.TaskId == l.Subtask.TaskId && turn.Artifacts.Contains(uri)) ||
                         d.TemplateUploads.Any(u => u.TaskId == l.Subtask.TaskId && u.TemplateId == sourceId &&
-                            u.ApiKeyId == l.Subtask.Task.BillingKeyId && u.Artifact == uri)))
+                            u.ApiKeyId == l.Subtask.Task.BillingKeyId && u.Artifact == uri))))
                 .Select(l => new Scope(l.Subtask.Task.UserId, null, null)).FirstOrDefault());
 
     private static ArtifactAddress Validate(Guid task, Guid subtask, TaskUploadFileType type, string name, string extension)

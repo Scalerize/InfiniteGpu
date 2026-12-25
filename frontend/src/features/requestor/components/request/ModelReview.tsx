@@ -7,8 +7,8 @@ import { Field } from "./Fields";
 import { MaximumCharge } from "./MaximumCharge";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
-export function ModelReview({ draft, prepared, quote, editing, onChange }: {
-  draft: RequestDraft; prepared: Prepared; quote?: Quote; editing?: boolean; onChange: (draft: RequestDraft) => void;
+export function ModelReview({ draft, prepared, quote, editing, studio, onChange }: {
+  draft: RequestDraft; prepared: Prepared; quote?: Quote; editing?: boolean; studio?: boolean; onChange: (draft: RequestDraft) => void;
 }) {
   const { definition: model } = prepared;
   const { inference } = draft;
@@ -39,8 +39,8 @@ export function ModelReview({ draft, prepared, quote, editing, onChange }: {
         {draft.target !== "personal" && <Field label="Max cost per call (USD)" min={1e-12} max={100000} step="any" placeholder="Use the quoted maximum"
           value={inference.ceiling} onChange={ceiling => change({ ceiling })} />}
       </div>
-      {!editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
-      <p className={hintStyle}>{editing ? "The published version and its key stay active until you publish this revision." :
+      {!studio && !editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
+      <p className={hintStyle}>{studio ? "Each send creates one task using these settings." : editing ? "The published version and its key stay active until you publish this revision." :
         "Save a draft, then publish it with an active key from API access."} Saving does not launch a task or reserve funds.</p>
     </> : quote && <MaximumCharge quote={quote} target={draft.target}>
       {quote.unit === "token" ?

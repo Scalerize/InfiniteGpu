@@ -244,6 +244,7 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
                 throw new AdmissionException(422, "Upload assigned to another field.");
             positions[n] = position;
         }
+        if (scope.StudioTurn is { } turn) turn.Artifacts = lookup.Keys.ToList();
         var measurements = new InputMeasurement[files.Count];
         var headerBytes = definition.Source == "pipeline" ? pipelines.Value.MediaProbeKiB << 10 : 0;
         await Parallel.ForEachAsync(Enumerable.Range(0, files.Count),

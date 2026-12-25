@@ -20,7 +20,7 @@ interface Layout {
 }
 
 /** Accept the little-endian numeric format emitted by the desktop. Never evaluate Python literals. */
-function layout(bytes: Uint8Array): Layout {
+export function layout(bytes: Uint8Array): Layout {
   const match = format.exec(new TextDecoder().decode(bytes));
   if (!match || bytes.at(-1) !== 10) invalid();
   const dtype = match[1];

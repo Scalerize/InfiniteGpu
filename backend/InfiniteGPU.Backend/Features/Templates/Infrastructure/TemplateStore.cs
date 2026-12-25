@@ -12,12 +12,12 @@ namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<InferenceOptions> limits) : ITemplateCatalog
 {
     private sealed record VersionRow(string Name, int Version, string Json, bool Imported);
-    private static readonly Func<AppDbContext, string, Guid, Guid, CancellationToken, Task<VersionRow?>> Active =
-        EF.CompileAsyncQuery((AppDbContext d, string user, Guid id, Guid key, CancellationToken ct) =>
+    private static readonly Func<AppDbContext, string, Guid, Guid?, CancellationToken, Task<VersionRow?>> Active =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid id, Guid? key, CancellationToken ct) =>
             (from t in d.RequestTemplates
              from v in t.Versions
              where t.Id == id && t.UserId == user && t.State == TemplateState.Published &&
-                t.PublishedVersion == v.Version && t.ApiKeyId == key
+                t.PublishedVersion == v.Version && t.ApiKeyId == key && t.Kind == (key == null ? TemplateKind.Studio : TemplateKind.Api)
              select new VersionRow(t.Name, v.Version, v.DefinitionJson, t.LegacyTaskId == t.Id)).SingleOrDefault());
 
     private static readonly Func<AppDbContext, string, Guid?, string, CancellationToken, Task<RunTicket?>> ByReplay =
@@ -26,8 +26,8 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
                 .Select(t => new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
                     t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic)).SingleOrDefault());
 
-    private static readonly Func<AppDbContext, string, Guid, Guid, CancellationToken, Task<RunTicket?>> ById =
-        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid key, Guid id, CancellationToken ct) =>
+    private static readonly Func<AppDbContext, string, Guid?, Guid, CancellationToken, Task<RunTicket?>> ById =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, Guid id, CancellationToken ct) =>
             d.Tasks.TagWith("ProgrammaticAccess.Ticket").Where(t => t.Id == id && t.UserId == owner && t.BillingKeyId == key)
                 .Select(t => new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
                     t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic)).SingleOrDefault());
@@ -35,7 +35,7 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
     public async Task<Blueprint> ResolveAsync(string owner, Guid id, CancellationToken ct)
     {
         // Keep unknown IDs and templates assigned to other keys indistinguishable.
-        if (scope.KeyId is not Guid key || await Active(db, owner, id, key, ct) is not { } result)
+        if (scope.KeyId == null && scope.StudioTurn == null || await Active(db, owner, id, scope.KeyId, ct) is not { } result)
             throw new AdmissionException(404, "Template unavailable. Check the template ID and make sure it is published with this API key.");
         scope.TemplateId = id;
         scope.TemplateQueueLimit = limits.Value.MaxQueuedPerTask;
@@ -57,7 +57,7 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
     }
 
     public async Task<RunTicket> TicketAsync(string owner, Guid id, CancellationToken ct) =>
-        await ById(db, owner, scope.KeyId ?? Guid.Empty, id, ct) ?? throw new KeyNotFoundException();
+        await ById(db, owner, scope.KeyId, id, ct) ?? throw new KeyNotFoundException();
 
     public async Task<RunTicket?> ReplayAsync(string owner, CancellationToken ct)
     {

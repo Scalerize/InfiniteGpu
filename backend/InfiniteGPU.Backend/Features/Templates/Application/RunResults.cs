@@ -12,7 +12,7 @@ internal sealed record StoredActivity(Guid TaskId, string? Name, Guid? TemplateI
 internal interface IRunHistory
 {
     ValueTask<StoredActivity[]> ListAsync(string owner, Guid? templateId, Guid? keyId, int offset, CancellationToken ct);
-    ValueTask<StoredOutput[]> ReadAsync(string owner, Guid key, Guid id, int offset, int take, CancellationToken ct);
+    ValueTask<StoredOutput[]> ReadAsync(string owner, Guid? key, Guid id, int offset, int take, CancellationToken ct);
     Task<bool> CancelAsync(string owner, Guid id, CancellationToken ct);
     string Download(ArtifactAddress address, string owner, Guid lease);
 }
@@ -60,7 +60,7 @@ internal sealed class RunResults(IRunHistory history, ITemplateCatalog templates
         var ticket = await templates.TicketAsync(owner, id, ct);
         bool terminal = ticket.Status is State.Completed or State.Failed;
         var rows = ticket.Status == State.Completed
-            ? await history.ReadAsync(owner, scope.KeyId!.Value, id, offset, PageSize + 1, ct) : [];
+            ? await history.ReadAsync(owner, scope.KeyId, id, offset, PageSize + 1, ct) : [];
         var items = new List<RunItemDto>(rows.Length);
         bool more = rows.Length > PageSize;
         GenerationUsage? usage = null;

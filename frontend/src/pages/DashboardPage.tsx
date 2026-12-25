@@ -3,7 +3,7 @@ import { RequestorIntakeCard } from "../features/requestor/components/RequestorI
 import { WorkspacePage } from "../shared/components/WorkspacePage";
 
 export const DashboardPage = () => (
-  <WorkspacePage title="Dashboard">
+  <WorkspacePage title="Dashboard" description="See how your PCs and the InfiniteGPU network are performing.">
     <div className="@container space-y-6">
       <ProviderThroughputCard />
       <RequestorIntakeCard />

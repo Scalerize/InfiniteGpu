@@ -46,11 +46,13 @@ async function capture(page, name, variants = sizes) {
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const overflow = [];
-      if (innerWidth < 768) {
-        for (const dialog of document.querySelectorAll(".ig-dialog")) {
-          const box = dialog.getBoundingClientRect();
-          if (!box.width || !box.height) continue;
-          if (Math.abs(box.left) > 1 || Math.abs(box.top) > 1 ||
+      for (const dialog of document.querySelectorAll(".ig-dialog-frame > *")) {
+        const box = dialog.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        if (box.top < 47.99 || box.bottom > innerHeight + 1)
+          overflow.push({ tag: "dialog-frame", height: innerHeight, box: box.toJSON() });
+        if (innerWidth < 768 && dialog.matches(".ig-dialog")) {
+          if (Math.abs(box.left) > 1 || Math.abs(box.top - 48) > 1 ||
               Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1)
             overflow.push({ tag: "mobile-dialog", width: innerWidth, height: innerHeight, box: box.toJSON() });
         }
@@ -267,7 +269,7 @@ try {
     assert.equal(await page.getByRole("checkbox").count(), 0);
     assert.ok(await button(page, "Top Up").isEnabled());
     assert.equal(state.allRequests.some(request => /topup|settlement/i.test(request)), false);
-    state.financeSummary = { ledgerEntries: Array.from({ length: 30 }, (_, index) => ({
+    state.financeSummary = { nextCursor: "older", ledgerEntries: Array.from({ length: 30 }, (_, index) => ({
       entryId: crypto.randomUUID(), source: "escrow", kind: "Debit", title: "Compute charge",
       detail: "Task " + index, amount: 0.0007, occurredAtUtc: new Date().toISOString(),
     })) };
@@ -282,6 +284,15 @@ try {
       assert.ok(await lastEntry.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
     }
     await resize(page, sizes[0]);
+    const more = button(page, "Load more transactions");
+    await page.route("**/api/finance/ledger?cursor=older", route => route.fulfill({ json: {
+      ledgerEntries: [{ ...state.financeSummary.ledgerEntries[0], entryId: crypto.randomUUID(), detail: "Task 30" }],
+      nextCursor: null,
+    } }));
+    await more.click();
+    await page.getByText("Task 30", { exact: true }).waitFor();
+    assert.equal(await lastEntry.count(), 1);
+    assert.equal(await more.count(), 0);
     state.financeSummary = { availableBalance: 0, reservedUsd: 137.25, withdrawableBalance: 0,
       ledgerEntries: [], nextPayout: { amount: 4.50 } };
     await page.reload();

@@ -78,7 +78,7 @@ internal static class RunAdmission
         int bulkItemCount = 0)
     {
         var scope = context ?? new RunContext();
-        if (scope.Target != RunTarget.Network && (scope.KeyId.HasValue != scope.TemplateId.HasValue || task.FillBindingsViaApi))
+        if (scope.Target != RunTarget.Network && ((scope.KeyId.HasValue || scope.StudioTurn != null) != scope.TemplateId.HasValue || task.FillBindingsViaApi))
             throw new AdmissionException(403, "Use a signed-in session or a published template for this destination.");
         if (scope.Quote is { } accepted)
         {
@@ -145,6 +145,19 @@ internal static class RunAdmission
                         .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.TaskId, task.Id), token);
                     if (changed != uploads.Length) throw new AdmissionException(409, "An input is no longer available.");
                 }
+            }
+            if (scope.StudioTurn is { } turn && !wallet.Duplicate)
+            {
+                if (await Pending(db, task.UserId, scope.TemplateId!.Value, token) >= scope.TemplateQueueLimit)
+                    throw new AdmissionException(429, "Too many queued requests in this studio.");
+                var updated = await db.StudioConversations.Where(c => c.Id == turn.ConversationId && !c.Archived &&
+                        c.TemplateId == scope.TemplateId && c.Version == scope.Version && c.Studio.UserId == task.UserId &&
+                        c.Studio.Kind == TemplateKind.Studio && c.Studio.State == TemplateState.Published &&
+                        c.Studio.PublishedVersion == c.Version && c.Turns.Count == turn.Position)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.UpdatedAtUtc, task.CreatedAt), token);
+                if (updated != 1) throw new AdmissionException(409, "Studio or conversation changed. Refresh and retry.");
+                turn.TaskId = task.Id;
+                db.StudioTurns.Add(turn);
             }
             db.Tasks.Add(task);
             await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, token);

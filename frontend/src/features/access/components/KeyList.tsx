@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Activity, KeyRound, Plus, RefreshCw, ShieldOff } from "lucide-react";
+import { Activity, KeyRound, RefreshCw, ShieldOff } from "lucide-react";
 import { PageActions } from "../../../shared/components/PageActions";
 import { EmptyState } from "../../../shared/components/EmptyState";
 import { ListPanel } from "../../../shared/components/ListPanel";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
-import { hintStyle, primaryButton, textButton } from "../../requestor/components/request/formStyles";
+import { hintStyle, textButton } from "../../requestor/components/request/formStyles";
 import type { KeyInfo } from "../contracts";
 import { useApiKeys } from "../queries";
 import { actions, canUse, card, keyState, iconAction, money, rowHeading, shortDate } from "../presentation";
@@ -19,14 +19,9 @@ export function KeyList() {
   const [dialog, open] = useState<Operation>();
   const byId = new Map(keys.data?.map(item => [item.id, item]));
   return <section aria-label="API keys" className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 className={rowHeading}>API keys</h2>
-        <p className={hintStyle}>Monthly usage includes pending reservations. Limits reset on the first day of each month, in UTC.</p>
-      </div>
-      <button className={`inline-flex items-center gap-2 ${primaryButton}`} onClick={() => open({ type: "create" })}>
-        <Plus size={16}/> Create API key
-      </button>
+    <div>
+      <h2 className={rowHeading}>API keys</h2>
+      <p className={hintStyle}>Monthly usage includes pending reservations. Limits reset on the first day of each month, in UTC.</p>
     </div>
     <ListPanel busy={keys.isLoading}>
       {keys.isLoading && <LoadingText className={card}>Loading keys…</LoadingText>}

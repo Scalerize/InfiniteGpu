@@ -18,6 +18,7 @@ const ForgotPasswordPage = lazy(() => import('./features/auth/components/ForgotP
 const ResetPasswordPage = lazy(() => import('./features/auth/components/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then(m => ({ default: m.TasksPage })));
 const RequestsPage = lazy(() => import('./pages/RequestsPage').then(m => ({ default: m.RequestsPage })));
+const StudioPage = lazy(() => import("./pages/StudioPage"));
 const AccessPage = lazy(() => import('./pages/AccessPage').then(m => ({ default: m.AccessPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then(m => ({ default: m.FinancePage })));
@@ -46,6 +47,9 @@ function App() {
               <Route element={<RouteContent />}>
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="requests" element={<RequestsPage />} />
+                <Route path="studio" element={<StudioPage />} />
+                <Route path="studio/:studioId" element={<StudioPage />} />
+                <Route path="studio/:studioId/conversations/:threadId" element={<StudioPage />} />
                 <Route path="api-access" element={<AccessPage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="finance" element={<FinancePage />} />

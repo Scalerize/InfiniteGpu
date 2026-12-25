@@ -136,6 +136,53 @@ internal sealed partial class DispatchScenarios
                 await Send(other, $"/v1/runs/{taskId}/cancel", 200, new { });
             }
             Console.WriteLine("PASS personal and mixed template quotes and destination.");
+            var studio = TemplateStore.ConvertLegacy(legacy, null);
+            studio.Kind = Entity.TemplateKind.Studio;
+            studio.LegacyTaskId = null;
+            studio.Id = Guid.NewGuid();
+            studio.Versions.Single().TemplateId = studio.Id;
+            db.RequestTemplates.Add(studio);
+            await SaveAsync(db);
+            var workspace = $"/api/studios/{studio.Id}";
+            await Send(user, "/api/studios", 200);
+            await Send(user, workspace, 200);
+            await Send(user, $"/api/request-templates/{studio.Id}", 404);
+            await Send(other, $"/v1/templates/{studio.Id}", 404);
+            await Send(user, "/api/studios", 422, new { name = "Unsupported", definition = new
+                { source = "pipeline", model = "example", pipeline = "any-to-any", inputs = Array.Empty<object>(), outputs = Array.Empty<object>() } });
+            var thread = await Send(user, workspace + "/conversations", 200, new { title = "Test" });
+            var conversation = workspace + "/conversations/" + thread.GetProperty("id").GetGuid();
+            var ask = new { requestId = Guid.NewGuid(), position = 0, payload.inputs };
+            var price = await Send(user, conversation + "/quote", 200, ask);
+            var send = new { ask.inputs, ask.position, ask.requestId, quoteId = price.GetProperty("quoteId") };
+            var answers = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Send(user, conversation + "/turns", 200, send)));
+            var taskIdStudio = answers.Select(a => a.GetProperty("taskId").GetGuid()).Distinct().Single();
+            var history = await Send(user, conversation, 200);
+            Require(history.GetProperty("turns").GetArrayLength() == 1);
+            Require((await Send(user, $"/api/tasks/{taskIdStudio}", 200)).GetProperty("studioConversationId").GetGuid() ==
+                thread.GetProperty("id").GetGuid());
+            await Send(user, conversation + "/turns/" + taskIdStudio, 200);
+            await Send(user, conversation + "/turns/" + taskIdStudio + "/cancel", 200, new { });
+            await Send(user, workspace + "/state", 200, new { action = "pause", revision = 1 });
+            await Send(user, conversation + "/quote", 409, new { requestId = Guid.NewGuid(), position = 1, payload.inputs });
+            await Send(user, conversation + "/turns", 200, send);
+            await Send(user, workspace + "/state", 200, new { action = "resume", revision = 2 });
+            await Send(user, workspace + "/state", 200, new { action = "rename", name = "Renamed", revision = 3 });
+            var renamed = await Send(user, workspace, 200);
+            Require(renamed.GetProperty("version").GetInt32() == 1);
+            var administration = new TemplateAdministration(db, TimeProvider.System);
+            var source = TemplateStore.ReadDefinition(studio.Versions.Single().DefinitionJson, 1, false);
+            var edited = await administration.SaveAsync(Requester, studio.Id,
+                new EditTemplate("Renamed", source with { MaxCostUsd = 0.000001m }, Revision: 4) { Kind = Entity.TemplateKind.Studio }, _ct);
+            Require(edited.Version == 2);
+            await Send(user, conversation + "/quote", 409, new { requestId = Guid.NewGuid(), position = 1, payload.inputs });
+            Require((await Send(user, conversation, 200)).GetProperty("version").GetInt32() == 1);
+            var fresh = await Send(user, workspace + "/conversations", 200, new { title = "Version 2" });
+            var revised = workspace + "/conversations/" + fresh.GetProperty("id").GetGuid();
+            var revisedPrice = await Send(user, revised + "/quote", 200, ask);
+            await Send(user, revised + "/turns", 402, new { ask.inputs, ask.position, ask.requestId, quoteId = revisedPrice.GetProperty("quoteId") });
+            Require((await Send(user, revised, 200)).GetProperty("turns").GetArrayLength() == 0);
+            Console.WriteLine("PASS Studio session, API isolation, persisted turns, concurrent replay, cancellation, pause, versions and ceiling.");
             if (!liveMetadata) return;
             foreach (var model in new[] { "Qwen/Qwen2.5-0.5B-Instruct", "HuggingFaceTB/SmolVLM-256M-Instruct",
                          "kakao-enterprise/vits-ljs", "Qwen/Qwen4-35B-A3B", "sentence-transformers/all-MiniLM-L6-v2" })

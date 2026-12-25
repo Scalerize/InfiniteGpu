@@ -31,9 +31,8 @@ export function TasksPage() {
   </div>;
 
   return (
-    <WorkspacePage title="Provider Tasks" actions={picker}>
+    <WorkspacePage title="Provider Tasks" description="Work performed by your PCs, including devices that are now offline." actions={picker}>
       <div className="@container space-y-4">
-        <p className="text-sm text-slate-600 dark:text-slate-300">Work performed by your PCs, including devices that are now offline.</p>
         {devices.isError && <Message variant="warning" compact>
           Couldn’t refresh your devices.{" "}
           <button type="button" className="font-semibold underline" onClick={() => void devices.refetch()}>Retry</button>

@@ -3,6 +3,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @custom-variant light (&:where(.light, .light *));
 :root {
+  --dialog-top: max(48px, env(titlebar-area-height, 0px));
+  --dialog-height: calc(100dvh - var(--dialog-top) - 1rem);
   -webkit-user-select: none;
   -ms-user-select: none;
   user-select: none;
@@ -119,14 +121,36 @@ label,
   display: none;
 }
 
-/* Mobile dialogs fill the visual viewport, including nested dialogs. Keep internal padding for readability. */
+/* Equal tracks center short dialogs. Tall ones stop below the Windows controls. */
+.ig-dialog-frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(var(--dialog-top), 1fr) auto minmax(1rem, 1fr);
+  justify-items: center;
+}
+
+.ig-dialog-frame > * {
+  grid-row: 2;
+  max-height: var(--dialog-height);
+}
+
+@media (width < 48rem) {
+  :root {
+    --dialog-height: calc(100dvh - var(--dialog-top));
+  }
+
+  .ig-dialog-frame {
+    grid-template-rows: minmax(var(--dialog-top), 1fr) auto 1fr;
+  }
+}
+
 @layer mobile-dialogs {
   @media (width < 48rem) {
     .ig-dialog {
       width: 100% !important;
       max-width: none !important;
-      height: 100dvh !important;
-      max-height: 100dvh !important;
+      height: var(--dialog-height) !important;
+      max-height: var(--dialog-height) !important;
       margin: 0 !important;
       border: 0 !important;
       border-radius: 0 !important;

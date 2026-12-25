@@ -1,13 +1,14 @@
+import { PageActions } from "../../../shared/components/PageActions";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import type { FinanceNotice } from "./FinanceDialog";
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { formatUtcToLocal } from '../../../shared/utils/dateTime';
 import { taskCost } from '../../../shared/utils/taskDisplay';
 import { useAuthStore } from '../../auth/stores/authStore';
-import { getFinanceSummary } from '../api/financeApi';
+import { getFinancePage } from '../api/financeApi';
 import { TopUpDialog } from './TopUpDialog';
 import { SettlementDialog } from './SettlementDialog';
 import { WalletSummary } from './WalletSummary';
@@ -22,13 +23,18 @@ function AccountPanel({ userId }: { userId: string }) {
   const [notice, setNotice] = useState<FinanceNotice>();
   const queryClient = useQueryClient();
   const queryKey = ['financeSummary', userId] as const;
-  const { data: financeSummary, isLoading, error } = useQuery({
+  const history = useInfiniteQuery({
     queryKey,
-    queryFn: ({ signal }) => getFinanceSummary(userId, signal),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => getFinancePage(userId, pageParam, signal),
+    getNextPageParam: page => page.nextCursor,
     refetchInterval: 30000,
     gcTime: 0,
   });
 
+  const first = history.data?.pages[0];
+  const financeSummary = first && 'balance' in first ? first : undefined;
+  const error = history.isError && !history.isFetchNextPageError;
   const refresh = () => { void queryClient.invalidateQueries({ queryKey, exact: true }); };
   const close = (message?: FinanceNotice) => {
     setDialog(null);
@@ -36,7 +42,7 @@ function AccountPanel({ userId }: { userId: string }) {
     refresh();
   };
 
-  if (isLoading) {
+  if (history.isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
         <LoadingText>Loading financial data…</LoadingText>
@@ -56,11 +62,12 @@ function AccountPanel({ userId }: { userId: string }) {
     return null;
   }
 
-  const { creditsLast24Hours, debitsLast24Hours, nextPayout, ledgerEntries } = financeSummary;
+  const { creditsLast24Hours, debitsLast24Hours, nextPayout } = financeSummary;
+  const ledgerEntries = history.data?.pages.flatMap(page => page.ledgerEntries) ?? [];
   return (
     <>
       <div className="space-y-5 sm:space-y-6" data-clarity-mask="true">
-        <WalletSummary summary={financeSummary} stale={!!error}
+        <WalletSummary summary={financeSummary} stale={error}
           onTopUp={() => setDialog('topup')} onWithdraw={() => setDialog('settlement')} />
         {notice && <Message variant={notice.variant}>{notice.message}</Message>}
         {nextPayout?.needsReview && <Message variant="warning">
@@ -123,6 +130,7 @@ function AccountPanel({ userId }: { userId: string }) {
             })}
           </ul>
           {!ledgerEntries.length && <p className="pt-4 text-sm text-slate-600 dark:text-slate-400">No transactions yet.</p>}
+          {!error && <PageActions query={history} label="transactions" />}
         </section>
       </div>
 

@@ -16,6 +16,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<AcquisitionTouchpoint> AcquisitionTouchpoints { get; set; }
     public DbSet<AcquisitionEvent> AcquisitionEvents { get; set; }
     public DbSet<NewsletterRegistration> NewsletterRegistrations { get; set; }
+    public DbSet<StudioConversation> StudioConversations { get; set; }
+    public DbSet<StudioTurn> StudioTurns { get; set; }
     public DbSet<RequestTemplate> RequestTemplates { get; set; }
     public DbSet<TemplateVersion> TemplateVersions { get; set; }
     public DbSet<TemplateUpload> TemplateUploads { get; set; }
@@ -72,6 +74,18 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ApiKey>().WithMany().HasForeignKey(t => t.ApiKeyId).OnDelete(DeleteBehavior.Restrict);
             entity.HasMany(t => t.Versions).WithOne().HasForeignKey(v => v.TemplateId);
+        });
+        builder.Entity<StudioConversation>(entity =>
+        {
+            entity.HasOne(c => c.Studio).WithMany().HasForeignKey(c => c.TemplateId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(c => new { c.TemplateId, c.Archived, c.UpdatedAtUtc });
+        });
+        builder.Entity<StudioTurn>(entity =>
+        {
+            entity.HasKey(t => new { t.ConversationId, t.RequestId });
+            entity.HasIndex(t => new { t.ConversationId, t.Position }).IsUnique();
+            entity.HasIndex(t => t.TaskId).IsUnique();
+            entity.HasOne(t => t.Task).WithMany().HasForeignKey(t => t.TaskId).OnDelete(DeleteBehavior.Restrict);
         });
         builder.Entity<TemplateVersion>().HasKey(t => new { t.TemplateId, t.Version });
         builder.Entity<TemplateUpload>().HasIndex(t => new { t.TaskId, t.ExpiresUtc });

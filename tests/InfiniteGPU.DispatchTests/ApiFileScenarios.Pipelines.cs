@@ -70,6 +70,35 @@ internal sealed partial class DispatchScenarios
             }
         }
 
+        internal async Task StudioChatAsync()
+        {
+            var definition = await InspectAsync("gpt2", "text-generation");
+            var studio = await PostAsync(_owner, "/api/studios", 200, new { name = "Chat", definition });
+            var conversations = "/api/studios/" + studio.GetProperty("id").GetGuid() + "/conversations";
+            var thread = await PostAsync(_owner, conversations, 200, new { title = "Memory" });
+            var path = conversations + "/" + thread.GetProperty("id").GetGuid();
+            for (var position = 0; position < 3; position++)
+            {
+                var request = new { requestId = Guid.NewGuid(), position, inputs = new { prompt = $"Question {position}" } };
+                var quote = await PostAsync(_owner, path + "/quote", 200, request);
+                var accepted = await PostAsync(_owner, path + "/turns", 200,
+                    new { request.requestId, position, request.inputs, quoteId = quote.GetProperty("quoteId") });
+                var taskId = accepted.GetProperty("taskId").GetGuid();
+                var work = await ReceiveAsync(taskId);
+                var input = Present(JsonSerializer.Deserialize<PipelineParameters>(work.Subtask.ParametersJson, JsonSerializerOptions.Web));
+                var prompt = Present(input.Inputs["prompt"].GetString());
+                for (int i = 0; i < position; i++)
+                    Require(prompt.Contains($"Question {i}") && prompt.Contains($"Answer {i}"));
+                Require(prompt.Contains(request.inputs.prompt));
+                Require(quote.GetProperty("units").GetInt32() >= System.Text.Encoding.UTF8.GetByteCount(prompt));
+                await CompleteAsync(work, new[] { new { tensorName = "text", payloadType = "Text", payload = $"Answer {position}" } }, true);
+            }
+            var history = await GetAsync(_owner, path);
+            var turns = history.GetProperty("turns");
+            Require(turns.GetArrayLength() == 3 && turns[2].GetProperty("inputs").GetProperty("prompt").GetString() == "Question 2");
+            Console.WriteLine("PASS Studio three-turn context, quote and original inputs.");
+        }
+
         internal async Task PipelinesAsync(string? flac)
         {
             HeaderChecks();

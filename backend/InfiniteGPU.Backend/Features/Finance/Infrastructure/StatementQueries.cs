@@ -60,8 +60,8 @@ internal static class StatementQueries
                 .Select(s => new Snapshot(s.Id, s.Amount, s.CreatedAtUtc, s.CompletedAtUtc, s.Status, false))
                 .FirstOrDefault());
 
-    internal static readonly Func<AppDbContext, string, int, IAsyncEnumerable<LedgerLine>> Ledger =
-        EF.CompileAsyncQuery((AppDbContext db, string user, int take) =>
+    internal static readonly Func<AppDbContext, string, DateTime?, Guid, int, int, IAsyncEnumerable<LedgerLine>> Ledger =
+        EF.CompileAsyncQuery((AppDbContext db, string user, DateTime? before, Guid id, int source, int take) =>
             db.Earnings.Where(e => e.ProviderUserId == user && e.Status == EarningStatus.Paid)
                 .Select(e => new { e.Id, e.Amount, At = e.PaidAtUtc ?? e.CreatedAtUtc, Source = 0,
                     TaskId = (Guid?)e.TaskId, Status = (int)e.Status, ProviderCost = (decimal?)null })
@@ -75,6 +75,9 @@ internal static class StatementQueries
                         (s.Status != SettlementStatus.Pending || s.ReservedAtUtc != null))
                     .Select(s => new { s.Id, s.Amount, At = s.ReservedAtUtc ?? s.CreatedAtUtc, Source = 3,
                         TaskId = (Guid?)null, Status = (int)s.Status, ProviderCost = (decimal?)null }))
+                .Where(x => before == null || db.Users.Any(u => u.Id == user && u.IsActive))
+                .Where(x => before == null || x.At < before || x.At == before &&
+                    (x.Id.CompareTo(id) < 0 || x.Id == id && x.Source > source))
                 .OrderByDescending(item => item.At).ThenByDescending(item => item.Id).ThenBy(item => item.Source)
                 .Take(take)
                 .Select(x => new LedgerLine(x.Id, x.Amount, x.At, x.Source, x.TaskId, x.Status, x.ProviderCost)));

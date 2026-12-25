@@ -9,8 +9,8 @@ namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 
 internal sealed class RunHistory(AppDbContext db, TaskArtifactStorage storage, TaskAssignmentService assignment) : IRunHistory
 {
-    private static readonly Func<AppDbContext, string, Guid, Guid, int, int, IAsyncEnumerable<StoredOutput>> ResultsPage =
-        EF.CompileAsyncQuery((AppDbContext d, string user, Guid key, Guid id, int offset, int take) =>
+    private static readonly Func<AppDbContext, string, Guid?, Guid, int, int, IAsyncEnumerable<StoredOutput>> ResultsPage =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid? key, Guid id, int offset, int take) =>
             d.Subtasks.TagWith("ProgrammaticAccess.ResultsPage").Where(s => s.TaskId == id && s.Task.UserId == user && s.Task.BillingKeyId == key &&
                     s.Task.Status == State.Completed && s.Status == SubtaskStatus.Completed &&
                     (s.Cooperative && s.ShardIndex == 0 && (offset == 0 || s.Task.Items.Any(i => i.Position == offset)) ||
@@ -34,7 +34,7 @@ internal sealed class RunHistory(AppDbContext db, TaskArtifactStorage storage, T
     public ValueTask<StoredActivity[]> ListAsync(string owner, Guid? templateId, Guid? keyId, int offset, CancellationToken ct) =>
         Runs(db, owner, templateId, keyId, offset).ToArrayAsync(ct);
 
-    public ValueTask<StoredOutput[]> ReadAsync(string owner, Guid key, Guid id, int offset, int take, CancellationToken ct) =>
+    public ValueTask<StoredOutput[]> ReadAsync(string owner, Guid? key, Guid id, int offset, int take, CancellationToken ct) =>
         ResultsPage(db, owner, key, id, offset, take).ToArrayAsync(ct);
 
     public Task<bool> CancelAsync(string owner, Guid id, CancellationToken ct) =>

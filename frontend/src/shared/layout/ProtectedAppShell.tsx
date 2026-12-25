@@ -160,7 +160,9 @@ export const ProtectedAppShell = () => {
         onSignOut={handleSignOut}
       />
 
-      <main className="flex-1 overflow-hidden p-6 md:p-8">
+      <main className={`flex-1 overflow-hidden px-6 pt-[calc(1.5rem+10px)] pb-6 md:px-8 md:pt-[calc(2rem+10px)] md:pb-8 ${
+        mobileNavOpen ? "hidden md:block" : ""
+      }`}>
         <Outlet />
       </main>
 

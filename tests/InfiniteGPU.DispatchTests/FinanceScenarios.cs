@@ -183,7 +183,7 @@ internal sealed partial class DispatchScenarios
         foreach (var size in new[] { 1, 100 })
         {
             var handler = new GetFinanceSummaryQueryHandler(db, database.Clock,
-                Options.Create(new FinanceOptions { LedgerPageSize = size, MinimumSettlementUsd = 30, ReplayHours = 12 }));
+                Options.Create(new FinanceOptions { LedgerPageSize = size, MinimumSettlementUsd = 30, ReplayHours = 12 }), new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
             database.Sql.Reset();
             database.Sql.SelectsToSkip = size == 1 ? 0 : 3;
             database.Sql.CaptureNextSelect = true;
@@ -197,8 +197,23 @@ internal sealed partial class DispatchScenarios
                 q.Contains("StripeExternalAccountId", StringComparison.Ordinal) || q.Contains("PasswordHash", StringComparison.Ordinal)));
             Require(summary.WithdrawableBalance == summary.Balance);
             await database.Sql.InspectPlanAsync(size == 1 ? "Account" : "Ledger", db, _ct);
+            if (size == 1)
+            {
+                var token = Present(summary.NextCursor);
+                Require(await handler.NextPage(Requester, token, _ct) is null);
+                var older = Present(await handler.NextPage(Seller, token, _ct)).LedgerEntries.Single();
+                var first = summary.LedgerEntries.Single();
+                Require(older.EntryId != first.EntryId && older.OccurredAtUtc <= first.OccurredAtUtc);
+                Require(older.BalanceAfter == first.BalanceAfter +
+                    (first.Kind == FinanceLedgerEntryKind.Credit ? -first.Amount : first.Amount));
+            }
             if (size == 100)
             {
+                var tail = Present(await handler.NextPage(Seller, Present(summary.NextCursor), _ct));
+                Require(tail.NextCursor is null && tail.LedgerEntries.Count > 0);
+                var all = summary.LedgerEntries.Concat(tail.LedgerEntries).ToArray();
+                Require(all.DistinctBy(e => (e.Source, e.EntryId)).Count() == all.Length);
+                Require(all.Count(e => e.Title == "Compute earnings") == 120);
                 var buyer = Present(await handler.Handle(new GetFinanceSummaryQuery(Requester), _ct));
                 Require(buyer.LedgerEntries.Any(entry => entry.Kind == FinanceLedgerEntryKind.Debit &&
                     entry.Amount == 0.00312m && entry.Detail!.EndsWith("$0.0026 × 1.2", StringComparison.Ordinal)));

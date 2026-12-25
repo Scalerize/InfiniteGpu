@@ -33,7 +33,7 @@ export function TaskReceiptPanel({ receipt, plan, personal, mixed }: ReceiptProp
         {receipt.rateVersion && <span>Maximum {taskCost(Number(receipt.maximumUsd))}</span>}
       </>}
       {training}
-      {receipt.templateId && <span>API · v{receipt.version}</span>}
+      {receipt.templateId && <span>Template · v{receipt.version}</span>}
       {receipt.synthetic && <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">Synthetic run</span>}
     </div>
     <button type="button" className={textButton} onClick={() => setOpen(true)}>

@@ -23,8 +23,9 @@ export const revokeKey = ({ key, replacement }: { key: string; replacement?: str
   apiRequest<{ templates: number }>(`${keys}/${id(key)}/revoke${replacement ? "?replacement=" + id(replacement) : ""}`, { method: "POST" });
 export const readTemplate = (template: string, version: number | undefined, signal: AbortSignal) =>
   apiRequest<TemplateDetails>(`${templates}/${id(template)}${version ? "?version=" + version : ""}`, { signal });
-export function saveTemplate(name: string, definition: TemplateDefinition, keyId?: string, editing?: Template, signal?: AbortSignal) {
-  return apiRequest<{ id: string; version: number; revision: number }>(editing ? `${templates}/${id(editing.id)}` : templates,
+export function saveTemplate(name: string, definition: TemplateDefinition, keyId?: string, editing?: Template, signal?: AbortSignal, studio = false) {
+  const endpoint = studio ? "/api/studios" : templates;
+  return apiRequest<{ id: string; version: number; revision: number }>(editing ? endpoint + "/" + id(editing.id) : endpoint,
     { method: editing ? "PATCH" : "POST", body: { name, definition, keyId, revision: editing?.revision ?? 0 }, signal });
 }
 export interface PublishChange {
@@ -37,7 +38,7 @@ export const changeTemplate = ({ action, template, keyId, version }: PublishChan
   apiRequest<{ id: string; revision: number; state: string }>(`${templates}/${id(template.id)}/${action}`,
     { method: "POST", body: { keyId, version, revision: template.revision } });
 export const inspectModel = (model: string, revision: string | undefined, pipeline: string | undefined, signal: AbortSignal,
-  source?: "language" | "pipeline") =>
-  apiRequest<ModelSignature>("/api/models/inspect", { method: "POST", signal, body: { model, revision, pipeline, source } });
+  source?: "language" | "pipeline", studio?: boolean) =>
+  apiRequest<ModelSignature>("/api/models/inspect", { method: "POST", signal, body: { model, revision, pipeline, source, studio: studio || undefined } });
 export const quoteUnits = (profile: string, items: number, signal: AbortSignal, inputTokens?: number, outputTokens?: number) =>
   apiRequest<Quote>("/api/quotes", { method: "POST", signal, body: { profile, items, inputTokens, outputTokens } });

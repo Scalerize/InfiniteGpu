@@ -4,7 +4,12 @@ import { getAuthUser } from '../../auth/stores/authStore';
 
 export const paymentMode = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith('pk_live_') ? 'live' : 'test';
 
-export interface FinanceSummary {
+interface LedgerPage {
+  ledgerEntries: LedgerEntry[];
+  nextCursor?: string | null;
+}
+
+export interface FinanceSummary extends LedgerPage {
   balance: number;
   availableBalance?: number;
   reservedUsd?: number;
@@ -18,7 +23,6 @@ export interface FinanceSummary {
   nextPayout: PayoutSnapshot | null;
   previousPayout: PayoutSnapshot | null;
   generatedAtUtc: string;
-  ledgerEntries: LedgerEntry[];
   userInfo: { country: string | null; hasConnectedAccount: boolean };
 }
 
@@ -56,10 +60,13 @@ const requireOwner = (userId: string) => {
   if (getAuthUser()?.id !== userId) throw new Error('Account changed');
 };
 
-export const getFinanceSummary = (userId: string, signal: AbortSignal) => {
+export function getFinancePage(userId: string, cursor: string | null, signal: AbortSignal): Promise<FinanceSummary | LedgerPage> {
   requireOwner(userId);
+  if (cursor) {
+    return apiRequest<LedgerPage>(`/api/finance/ledger?cursor=${encodeURIComponent(cursor)}`, { signal });
+  }
   return apiRequest<FinanceSummary>('/api/finance/summary', { signal });
-};
+}
 
 // Retain only the operation ID while the outcome is uncertain. Retrying the same amount
 // after a lost response must reconcile the previous request, including after a page reload.

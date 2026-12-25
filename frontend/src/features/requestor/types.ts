@@ -93,6 +93,7 @@ export interface RequestorTaskDto {
   estimatedCost: number;
   viaApi?: boolean;
   synthetic?: boolean;
+  studioConversationId?: string;
   templateId?: string;
   templateVersion?: number;
   createdAt: string;

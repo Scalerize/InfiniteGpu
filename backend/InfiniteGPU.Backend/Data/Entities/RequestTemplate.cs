@@ -3,6 +3,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace InfiniteGPU.Backend.Data.Entities;
 
+public enum TemplateKind { Api, Studio }
 public enum TemplateState { Draft, Published, Paused, Archived }
 
 public sealed class RequestTemplate
@@ -11,6 +12,7 @@ public sealed class RequestTemplate
     [MaxLength(450)] public required string UserId { get; set; }
     [MaxLength(128)] public required string Name { get; set; }
     public Guid? ApiKeyId { get; set; }
+    public TemplateKind Kind { get; set; }
     public TemplateState State { get; set; }
     public int Revision { get; set; }
     public int? PublishedVersion { get; set; }

@@ -23,6 +23,7 @@ public static class FinanceExtensions
                 "The settlement recovery interval must be shorter than the replay window.")
             .ValidateOnStart();
 
+        services.AddDataProtection();
         services.TryAddSingleton(TimeProvider.System);
         var concurrency = finance.Get<FinanceOptions>()!;
         services.AddRateLimiter(options =>

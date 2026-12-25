@@ -20,7 +20,7 @@ internal sealed class TemplateAdministration(AppDbContext db, TimeProvider time)
 
     private static readonly Func<AppDbContext, string, Guid?, int, IAsyncEnumerable<TemplateSummaryDto>> List =
         EF.CompileAsyncQuery((AppDbContext d, string user, Guid? id, int skip) =>
-            d.RequestTemplates.Where(t => t.UserId == user && (id == null ? t.State != TemplateState.Archived : t.Id == id))
+            d.RequestTemplates.Where(t => t.UserId == user && t.Kind == TemplateKind.Api && (id == null ? t.State != TemplateState.Archived : t.Id == id))
                 .OrderByDescending(t => t.UpdatedAtUtc).ThenBy(t => t.Id).Skip(skip).Take(51)
                 .Select(t => new TemplateSummaryDto(t.Id, t.Name, t.State, t.ApiKeyId, t.Revision, t.PublishedVersion,
                     t.Versions.Max(v => v.Version), t.UpdatedAtUtc, d.Tasks.LongCount(r => r.TemplateId == t.Id &&
@@ -70,14 +70,17 @@ internal sealed class TemplateAdministration(AppDbContext db, TimeProvider time)
             {
                 db.RequestTemplates.Add(new RequestTemplate
                 {
+                    Kind = request.Kind, State = request.Kind == TemplateKind.Studio ? TemplateState.Published : TemplateState.Draft,
+                    PublishedVersion = request.Kind == TemplateKind.Studio ? 1 : null,
                     Id = template, UserId = user, Name = name, ApiKeyId = request.KeyId, UpdatedAtUtc = now, Revision = revision
                 });
             }
             else
             {
-                var changed = await db.RequestTemplates.Where(t => t.UserId == user && t.Id == template &&
+                var changed = await db.RequestTemplates.Where(t => t.UserId == user && t.Id == template && t.Kind == request.Kind &&
                         t.Revision == request.Revision && t.State != TemplateState.Archived)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Revision, revision)
+                        .SetProperty(t => t.PublishedVersion, t => t.Kind == TemplateKind.Studio ? t.PublishedVersion + 1 : t.PublishedVersion)
                         .SetProperty(t => t.Name, name).SetProperty(t => t.UpdatedAtUtc, now)
                         .SetProperty(t => t.ApiKeyId, t => t.PublishedVersion == null ? request.KeyId : t.ApiKeyId), token);
                 if (changed != 1) throw new AdmissionException(409, "Template version or state changed.");
@@ -99,7 +102,7 @@ internal sealed class TemplateAdministration(AppDbContext db, TimeProvider time)
             if (!await ApiKeyAdministration.LockOwnerAsync(db, user, token)) throw new UnauthorizedAccessException();
             if (state == TemplateState.Published && (request.KeyId is not Guid key || !request.Version.HasValue ||
                 !await ValidKey(db, user, key, now, token))) throw new AdmissionException(400, "Choose an active key and version.");
-            var changed = await db.RequestTemplates.Where(t => t.UserId == user && t.Id == id && t.Revision == request.Revision &&
+            var changed = await db.RequestTemplates.Where(t => t.UserId == user && t.Id == id && t.Kind == TemplateKind.Api && t.Revision == request.Revision &&
                     t.State != TemplateState.Archived &&
                     (state != TemplateState.Published || t.Versions.Any(v => v.Version == request.Version)))
                 .ExecuteUpdateAsync(setters =>

@@ -20,7 +20,7 @@ function RequestsWorkspace() {
     <Plus size={16} aria-hidden /> New request
   </button>;
 
-  return <WorkspacePage title="Requests" actions={create} inlineActions>
+  return <WorkspacePage title="Requests" description="Run models on your PCs or use the InfiniteGPU network." actions={create}>
     <RequestHistoryPanel onResume={(adapter, mode) => setDialog({ adapter, mode })} />
     {dialog && <NewTaskRequestDialog open {...dialog} onDismiss={() => setDialog(null)} />}
   </WorkspacePage>;

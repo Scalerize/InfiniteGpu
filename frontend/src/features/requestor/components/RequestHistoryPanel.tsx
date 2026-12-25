@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { getTask } from "../api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, ClipboardList, Clock, Copy, Square } from "lucide-react";
 import { EmptyState } from "../../../shared/components/EmptyState";
 import { ListPanel } from "../../../shared/components/ListPanel";
@@ -159,6 +161,8 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
       </div>
       <span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-400">
         {task.personal ? "My PCs" : task.mixed ? "Mixed" : "Network"}
+        {task.studioConversationId && task.templateId && <Link className="text-indigo-600 hover:underline dark:text-indigo-300"
+          to={"/studio/"+task.templateId+"/conversations/"+task.studioConversationId}> · Studio · v{task.templateVersion}</Link>}
         {task.viaApi && <span className="text-indigo-700 dark:text-indigo-300">
           {" · API"}{task.templateVersion ? ` · v${task.templateVersion}` : ""}{task.synthetic ? " · Synthetic" : ""}
         </span>}
@@ -201,7 +205,12 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
   const history = useMyTasksQuery();
   const { data: totals, isPending: totalsPending } = useRequestTotals();
   const { data } = history;
-  const selected = data?.find(row => row.id === selection?.id) ?? selection;
+  const [params, setParams] = useSearchParams();
+  const linked = params.get("task");
+  const account = useAuthStore(s=>s.user?.id);
+  const detail = useQuery({queryKey:["linked-task",account,linked],enabled:!!linked,
+    queryFn:({signal})=>getTask(linked!,signal), retry:false});
+  const selected = data?.find(row => row.id === selection?.id) ?? selection ?? detail.data;
   const recent = useMemo(() => {
     const rows = data ?? [];
     const cutoff = Date.now() - 86_400_000;
@@ -220,7 +229,6 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
   const known = !!totals || !!data;
 
   return <div className="@container space-y-5">
-    <p className="text-sm text-slate-600 dark:text-slate-300">Run models on your PCs or use the InfiniteGPU network.</p>
     <dl aria-label="Request summary" aria-busy={totalsPending}
       className="flex flex-wrap justify-between gap-2 @md:grid @md:grid-cols-3 @md:gap-4">
       <SummaryMetric label="Active" value={known ? recent.active.toLocaleString() : "—"} helper="Waiting or running" />
@@ -254,7 +262,7 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
       <PageActions query={history} label="requests" />
     </ListPanel>
     {selected && <SubtasksDialog key={selected.id} task={selected} taskLabel={taskLabel(selected)}
-      onDismiss={() => select(null)}
-      onResume={(adapter, mode) => { select(null); onResume(adapter, mode); }} />}
+      onDismiss={() => {select(null);if(linked)setParams({}, {replace:true});}}
+      onResume={(adapter, mode) => { select(null); if(linked)setParams({}, {replace:true}); onResume(adapter, mode); }} />}
   </div>;
 }

@@ -42,6 +42,7 @@ interface NewTaskRequestDialogProps {
   adapter?: AdapterSource;
   mode?: Mode;
   template?: boolean;
+  studio?: boolean;
   editing?: TemplateDetails;
 }
 
@@ -56,10 +57,11 @@ export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogPro
   return <RequestWizard key={account} {...props} limits={limits.data ?? defaultTaskLimits} loading={limits.isFetching} />;
 }
 
-function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, editing, limits, loading }:
+function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, studio: initialStudio, editing, limits, loading }:
   Omit<NewTaskRequestDialogProps, "open"> & { limits: TaskLimits; loading: boolean }) {
   const navigate = useNavigate();
   const account = useAuthStore(state => state.user?.id);
+  const [studio, setStudio] = useState(!!initialStudio);
   const [taskId] = useState(() => crypto.randomUUID());
   const [fields, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
   const draft = fields.limits === limits ? fields : { ...fields, limits };
@@ -90,14 +92,14 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   const renewing = step === 3 && training && !!expiredQuote;
   const shared = universal(draft);
   const template = isTemplate(draft);
-  const submitLabel = template ? (editing ? "Save version" : "Save draft") :
+  const submitLabel = studio ? (editing ? "Save version" : "Create studio") : template ? (editing ? "Save version" : "Save draft") :
     personal ? "Run on my PCs" : "Request execution";
   const action = step !== 3 ? "Next" : renewing ? (personal ? "Refresh plan" : "Refresh quote") : submitLabel;
   const samples = useTrainingSamples(draft);
   const steps = [
     ...(adapter ? [] : ["Request"]), "Run on",
     "Model", shared ? "Inputs" : training ? language ? "Corpus" : "Data" : "Prompt",
-    template ? "Template" : "Review",
+    studio ? "Studio" : template ? "Template" : "Review",
   ];
   const currentStep = step === "delivery" ? 1 : step + (adapter ? 1 : 2);
   const review = useMutation({
@@ -169,11 +171,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
       const { prepared, quote } = review.data;
       if (template) {
         const settings = draft.inference;
-        await saveTemplate(draft.name.trim(), { ...prepared.definition, maxItems: +settings.maxItems,
+        return saveTemplate(draft.name.trim(), { ...prepared.definition, maxItems: +settings.maxItems,
           target: personal ? "Personal" : draft.target === "mixed" ? "Mixed" : "Network",
-          maxCostUsd: !personal && settings.ceiling ? +settings.ceiling : undefined }, editing ? undefined : settings.keyId || undefined,
-          editing?.template, signal);
-        return;
+          maxCostUsd: !personal && settings.ceiling ? +settings.ceiling : undefined }, editing || studio ? undefined : settings.keyId || undefined,
+          editing?.template, signal, studio);
       }
       if (!prepared.request || !quote?.quoteId || !validMaximum(draft.target, quote.maximumUsd) ||
           !quote.expiresAtUtc || !(Date.parse(quote.expiresAtUtc) > Date.now()))
@@ -235,8 +236,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           const previous = draft.inference.savedDefinition;
           const signature = await inspectModel(settings.model.trim(), settings.revision.trim().toLowerCase() || undefined,
             draft.inference.pipeline.trim() || undefined, controller.signal,
-            previous?.model === settings.model && previous.source !== "onnx" ? previous.source : undefined);
+            previous?.model === settings.model && previous.source !== "onnx" ? previous.source : undefined, studio);
           controller.signal.throwIfAborted();
+          if (studio && signature.pipeline === "any-to-any") throw new Error("Choose a specific modality for Studio.");
           setDraft({ ...draft, inference: { ...draft.inference, signature },
             language: { ...settings, maxNewTokens: signature.source === "pipeline" && !draft.inference.signature &&
               !editing && settings.maxNewTokens === "1" ? "128" : settings.maxNewTokens } });
@@ -262,14 +264,17 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
         controller.signal.throwIfAborted();
         setStep(3);
       } else {
-        setBusy(template ? "Saving template…" : "Preparing request…");
-        await create.mutateAsync(controller.signal);
+        setBusy(studio ? "Saving studio…" : template ? "Saving template…" : "Preparing request…");
+        const saved = await create.mutateAsync(controller.signal);
         if (controller.signal.aborted) return;
         if (account) void queries.invalidateQueries({ queryKey: accessKey(account) });
         if (!template && !personal && account) void queries.invalidateQueries({ queryKey: ["financeSummary", account] });
         if (!template) void queries.invalidateQueries({ queryKey: invalidateMyTasksQueryKey });
         onDismiss();
-        if (template) navigate("/api-access?tab=templates");
+        if (studio && saved) {
+          void queries.invalidateQueries({ queryKey: ["studios", account] });
+          navigate("/studio/" + saved.id);
+        } else if (template) navigate("/api-access?tab=templates");
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
@@ -290,11 +295,11 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
   return (
     <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={create.isPending}
       closeLabel="Close new task request dialog"
-      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={template ? "Request template" : "New task request"}
-      title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : template ? editing ? "Edit request template" : "New request template" : language
+      badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={studio ? "Studio" : template ? "Request template" : "New task request"}
+      title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : studio ? editing ? "Edit studio" : "New studio" : template ? editing ? "Edit request template" : "New request template" : language
         ? (training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model")
         : training ? "Train an ONNX model" : "Run an ONNX model"}
-      containerClassName="md:max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
+      containerClassName="!overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
       contentWrapperClassName="pb-0 max-sm:space-y-5 max-sm:px-4 max-sm:pt-4">
       <form noValidate onSubmit={advance} className="space-y-5" aria-busy={!!busy}>
         <div ref={heading} tabIndex={-1} aria-label={`Step ${currentStep} of ${steps.length}, ${steps[currentStep - 1]}`}
@@ -302,7 +307,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
           <StepIndicator step={currentStep} labels={steps} />
         </div>
         <fieldset disabled={!!busy} className="min-w-0 space-y-4">
-          {step === "delivery" && <DeliveryStep template={template} onChange={api => {
+          {step === "delivery" && <DeliveryStep mode={studio ? "studio" : template ? "template" : "single"} onChange={delivery => {
+            setStudio(delivery === "studio");
+            const api = delivery !== "single";
             const onnx = training ? { ...draft.onnx, inputs: [], targets: [], outputs: [] } : draft.onnx;
             edit({ ...draft, mode: "inference", onnx: { ...onnx, fillBindingsViaApi: api } });
           }} />}
@@ -313,7 +320,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
             trainingReview.reset();
             edit({ ...draft, target });
           }} />}
-          {step === 1 && <ModelStep draft={draft} editing={!!editing} onChange={edit} />}
+          {step === 1 && <ModelStep studio={studio} draft={draft} editing={!!editing} onChange={edit} />}
           {step === 2 && !language && <>
             {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
             <TensorStep limits={limits.onnx} step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
@@ -329,7 +336,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, ed
             <LanguagePreview plan={preview.data.plan} draft={draft.language} mode={draft.mode}
               sequences={preview.data.digest?.sequences} />
           )}
-          {step === 3 && shared && review.data && <ModelReview draft={draft} onChange={edit}
+          {step === 3 && shared && review.data && <ModelReview studio={studio} draft={draft} onChange={edit}
             editing={!!editing} prepared={review.data.prepared} quote={review.data.quote} />}
         </fieldset>
         {step === 2 && shared && (!language || draft.inference.signature?.inputs.some(f => f.kind === "image" || f.kind === "audio")) &&
