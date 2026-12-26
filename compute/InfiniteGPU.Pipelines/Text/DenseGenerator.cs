@@ -10,11 +10,11 @@ namespace InfiniteGPU.Pipelines.Text;
 /// <summary>Reuse the node's decoder, fused projections, rotation table, KV cache and row-wise embedding reads.</summary>
 internal static class DenseGenerator
 {
-    internal static PipelineReply Text(StageContext stage, DecoderConfig config)
+    internal static PipelineReply Text(StageContext stage, DecoderConfig config, string prefix = "model.")
     {
         using var tokenizer = new CheckpointTokenizer(stage.Model, stage.Directory);
-        var ids = tokenizer.Ids(stage.Text("prompt"), true).Select(id => checked((int)id)).ToArray();
-        return Generate(stage, config, tokenizer, ids, "model.");
+        var ids = tokenizer.TextIds(stage.Text("prompt"));
+        return Generate(stage, config, tokenizer, ids, prefix);
     }
 
     internal static PipelineReply Generate(StageContext stage, DecoderConfig config, CheckpointTokenizer tokenizer,

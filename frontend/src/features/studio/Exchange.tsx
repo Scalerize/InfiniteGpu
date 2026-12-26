@@ -10,7 +10,7 @@ import type { TemplateDefinition } from "../access/contracts";
 import { iconAction, shortDate, utc } from "../access/presentation";
 import { hintStyle } from "../requestor/components/request/formStyles";
 import { requestKeys } from "../requestor/queries/pages";
-import type { TaskActivity } from "../requestor/taskActivity";
+import { activityPercent, type TaskActivity } from "../requestor/taskActivity";
 import { invalidateMyTasksQueryKey } from "../requestor/queries/useMyTasksQuery";
 import { Output, Preview, TextActions } from "./Output";
 import { compatible, validateFile } from "./files";
@@ -100,7 +100,7 @@ export function Exchange({
   const data = result.data;
   const outputs = data?.items.flatMap((item) => Object.entries(item.outputs)) ?? [];
   const text = outputs.length === 1 && typeof outputs[0][1] === "string" ? outputs[0][1] : undefined;
-  const progress = Object.values(live?.steps ?? {});
+  const progress = activityPercent(live);
   const image = turn.files.find((f) => model.inputs.some((i) => i.kind === "image" && i.name === f.name))?.url;
   const error = result.error || stop.error || regenerate.error;
   return (
@@ -166,15 +166,11 @@ export function Exchange({
         </Message>
       )}
       {!data?.terminal && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
-      {!data?.terminal && !result.error && (live?.language || progress.length > 0) && (
+      {!data?.terminal && !result.error && progress != null && (
         <ProgressBar
           label="Task progress"
           className="h-1.5 w-full"
-          value={
-            live?.language
-              ? (live.language.completed / live.language.total) * 100
-              : progress.reduce((sum, p) => sum + p.percent, 0) / progress.length
-          }
+          value={progress}
         />
       )}
       {!data?.terminal && !result.error && (

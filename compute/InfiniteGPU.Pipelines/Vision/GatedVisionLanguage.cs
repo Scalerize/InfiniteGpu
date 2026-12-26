@@ -14,27 +14,36 @@ internal sealed partial class GatedVisionLanguage(StageContext stage, GatedDecod
     internal PipelineReply Run()
     {
         model.Validate();
+        bool omitted = OptionalImage.Omitted(stage, model.Embedding, checked(model.Projection + 1));
+        if (omitted && !stage.Runs(model.Embedding)) return new(Format: "igpa");
         var text = model.TextConfig;
         var decoder = new GatedDecoder(stage.Weights, text);
         Tensor? current = null;
         bool video = stage.Task == "video-text-to-text";
         bool adaptive = video || stage.Task == "image-text-to-text" && stage.Limits.InputGridRows > 0;
         MediaSpan[] media = [];
-        if (adaptive && stage.Start <= model.Embedding)
+        if (!omitted && adaptive && stage.Start <= model.Embedding)
         {
             (current, media) = Media(decoder, video);
             if (!stage.Runs(model.Embedding)) return new(Format: "igpa");
         }
-        else if (!stage.First)
+        else if (!omitted && !stage.First)
         {
             using var source = new ActivationStream(stage, false);
-            var input = source.Read(1)[0];
+            var limit = stage.Start > model.Embedding || model.VisionConfig is not { } towerConfig
+                ? ActivationLimit.Floats(2, text.MaxPositionEmbeddings, text.HiddenSize)
+                : stage.Start == model.Embedding
+                    ? ActivationLimit.Floats(2, towerConfig.Tokens, text.HiddenSize)
+                    : ActivationLimit.Floats(2, towerConfig.Patches, towerConfig.HiddenSize);
+            bool legacy = stage.Start <= model.Embedding && OptionalImage.Legacy(stage);
+            var input = legacy ? source.Read(1)[0] : source.ReadBounded(limit)[0];
             source.ExpectEnd();
             if (input.dtype == ScalarType.Float32) current = input;
-            else if (stage.Start > model.Embedding || input.dtype != ScalarType.Int32 || input.shape is not [1] ||
+            else if (!legacy ||
+                input.dtype != ScalarType.Int32 || input.shape is not [1] ||
                 input.item<int>() != 0) throw new InvalidDataException("Invalid media activation.");
         }
-        if (!adaptive && stage.Start < model.Embedding && model.VisionConfig is { } vision)
+        if (!omitted && !adaptive && stage.Start < model.Embedding && model.VisionConfig is { } vision)
         {
             var tower = new AxialPatchTower(stage, vision);
             if (stage.First && stage.Task == "image-text-to-text" && File.Exists(Path.Combine(stage.Directory, "input.image")))

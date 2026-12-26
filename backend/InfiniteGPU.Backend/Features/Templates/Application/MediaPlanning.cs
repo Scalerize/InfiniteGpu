@@ -136,22 +136,36 @@ internal static class MediaPlanning
         if (definition.Pipeline == "automatic-speech-recognition" && bundle.Decoder?.Config.CrossAttention != null)
             return Transcription(definition, inputs, bundle, policy);
         if (definition.Pipeline == "text-to-audio") return Speech(definition, inputs, bundle, policy);
-        if (definition.MaxNewTokens <= 1 && network.PatchPrompt == null && network.GridPrompt == null || bundle.Decoder is not { } decoder ||
+        // Even a single projection can exceed every provider's memory. Prefer the
+        // existing local pass when it fits, but retain an independent decoder cut.
+        if (bundle.Decoder is not { } decoder ||
             definition.Pipeline is not ("image-text-to-text" or "video-text-to-text" or "audio-text-to-text" or
                 "automatic-speech-recognition"))
             return null;
-        int maximum = 0;
-        foreach (var values in inputs.Items)
+        bool optional = definition.Pipeline == "image-text-to-text" &&
+            definition.Inputs.Any(f => f is { Name: "image", Optional: true });
+        int maximum = 0, textTokens = 0, projected = inputs.Items.Length;
+        bool[]? textOnly = null;
+        for (int i = 0; i < inputs.Items.Length; i++)
         {
+            var values = inputs.Items[i];
             if (!values.TryGetValue("prompt", out var prompt) || prompt.ValueKind != JsonValueKind.String) continue;
-            maximum = Math.Max(maximum, Encoding.UTF8.GetByteCount(prompt.GetString()!));
-            if (maximum >= ClusterProtocol.ControlBytes) return null;
+            int length = Encoding.UTF8.GetByteCount(prompt.GetString()!);
+            if (length >= ClusterProtocol.ControlBytes) return null;
+            if (optional && !values.ContainsKey("image"))
+            {
+                (textOnly ??= new bool[inputs.Items.Length])[i] = true;
+                textTokens = Math.Max(textTokens, ModelRuns.TextPromptLimit(length));
+                projected--;
+            }
+            else maximum = Math.Max(maximum, length);
         }
+        if (projected == 0) return null;
 
         MediaLayout layout;
         int tokens;
         long bytes;
-        if (network.Hybrid is { Feedback: true } path && (path.Visual || path.Listening))
+        if (network.Hybrid is { } path && (path.Visual || path.Listening))
         {
             layout = MediaLayout.ForHybrid(path, bundle.Markers);
             var estimate = Workspace(path, PromptBytes(layout, maximum), definition.MaxNewTokens,
@@ -188,17 +202,17 @@ internal static class MediaPlanning
                 9L * (Math.Min(layout.Frames, policy.MaxParallelWindows) - 1));
         }
         else if (network.Gated is { VisionConfig: { } vision } gated &&
-            definition.Pipeline == "image-text-to-text" && inputs.Items.All(row => row.ContainsKey("image")))
+            definition.Pipeline == "image-text-to-text")
         {
             layout = MediaLayout.ForGated(gated, inputGridRows: policy.InputGridRows);
             tokens = (int)Math.Min(layout.Positions, 3L + maximum + layout.FixedRows);
             bytes = gated.TransferBytes(gated.Embedding - 1, 0, 0, policy.InputGridRows);
         }
         else return null;
-        if (bytes > (long)policy.MaxActivationMiB << 20) return null;
-        return new(decoder, layout, tokens, checked(bytes * inputs.Items.Length), inputs.Items.Length,
+        if (bytes > (long)policy.MaxActivationMiB << 20 || textOnly != null && !layout.SupportsTextOnly) return null;
+        return new(decoder, layout, Math.Max(tokens, textTokens), checked(bytes * projected), inputs.Items.Length,
             definition.MaxNewTokens, definition.ContextTokens, definition.Precision,
-            options?.TargetStageMemoryBytes ?? 0, definition.WorkerCount);
+            options?.TargetStageMemoryBytes ?? 0, definition.WorkerCount) { TextOnly = textOnly };
     }
 
     // Each recording can require a different number of language generations. A

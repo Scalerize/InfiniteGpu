@@ -21,6 +21,7 @@ internal static class PromptRouteScenarios
 
     internal static void Verify()
     {
+        DecoderRoutingChecks.Verify();
         VerifyMediaLimits();
         VerifyTextWindows();
         BoundInputs batch = new([Prompt("first"), Prompt("second")], 0);
@@ -148,7 +149,16 @@ internal static class PromptRouteScenarios
     private static void VerifyMediaAdmission(TemplateDefinition definition, PipelineBundle bundle,
         BoundInputs known, PipelineLimits policy)
     {
-        var (measured, _) = MediaPlanning.Prepare(definition, bundle, known, policy);
+        var language = bundle.Network!.Gated!.TextConfig;
+        var decoder = new HubRevision(bundle.Repository, bundle.Revision, false, new()
+        {
+            ModelType = "llama", NumHiddenLayers = language.NumHiddenLayers, HiddenSize = language.HiddenSize,
+            IntermediateSize = language.IntermediateSize, NumAttentionHeads = language.NumAttentionHeads,
+            MaxPositionEmbeddings = language.MaxPositionEmbeddings, VocabSize = language.VocabSize
+        });
+        var (measured, budget) = MediaPlanning.Prepare(definition with { MaxNewTokens = 1 },
+            bundle with { Decoder = decoder }, known, policy);
+        Require(budget is { OutputTokens: 1, FileBytes: > 0 } && budget.Model == decoder);
         Require(measured.InputGridRows == 34 * 46);
         if (definition.Pipeline == "video-text-to-text") Require(measured.VideoFramesPerPrompt == 5);
         var tower = bundle.Network!.Gated!.VisionConfig!;

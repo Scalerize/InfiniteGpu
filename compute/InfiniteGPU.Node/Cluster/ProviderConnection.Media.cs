@@ -46,7 +46,8 @@ internal sealed partial class ProviderConnection
             var prompt = (await control.ReceiveAsync(ClusterProtocol.ControlBytes, ct)).Read<MediaPrompt>(MessageKind.Media);
             var input = MediaInput.Describe(definition, prompt);
             remaining -= input.Bytes;
-            if (remaining < 0 || (remaining == 0) != (row == inputs.Length - 1))
+            // The final rows may be text-only. They keep their position but have no artifact to fetch.
+            if (remaining < 0 || row == inputs.Length - 1 && remaining != 0)
                 throw new InvalidDataException("Unexpected media resource size.");
             var addresses = Array.ConvertAll(prompt.Files, file => ValidateStorage(file.Url));
             for (int part = 0; part < prompt.Files.Length; part++)

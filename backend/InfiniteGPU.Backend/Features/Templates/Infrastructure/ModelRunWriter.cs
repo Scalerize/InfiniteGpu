@@ -29,9 +29,10 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         long binaryBytes, FrozenPrice price, CancellationToken ct) =>
         PersistAsync(() => onnx.CreateAsync(owner, name, definition, request, binaryBytes, price, ct, id));
 
-    public Task LanguageAsync(string owner, LanguageTaskRequest command, CancellationToken ct) =>
+    public Task LanguageAsync(string owner, DecoderSubmission decoder, CancellationToken ct) =>
         // Studio uses the desktop progress channel. RunAdmission still records RequestHash for replay.
-        PersistAsync(() => languages.AdmitAsync(command, owner, scope.StudioTurn == null ? scope.RequestHash : null, ct));
+        PersistAsync(() => languages.AdmitAsync(decoder.Command, owner, scope.StudioTurn == null ? scope.RequestHash : null,
+            ct, decoder.Pipeline));
 
     public Task PipelineAsync(string owner, Guid id, string name, TemplateDefinition definition, BoundInputs data,
         ModelSignature signature, PipelineSchedule schedule, FrozenPrice price, CancellationToken ct) =>
@@ -92,6 +93,12 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         for (int i = 0; i < schedule.Inputs.Length; i++)
         {
             var row = schedule.Inputs[i];
+            if (schedule.Decoder?.TextOnly?[i] == true)
+            {
+                // Keep the original result position but do not reserve a vision worker for this row.
+                job.Items.Add(new TaskItem { TaskId = id, Position = row.Position });
+                continue;
+            }
             var fields = row.Fields;
             if (inputName != null && fields.ContainsKey(inputName))
             {

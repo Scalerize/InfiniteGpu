@@ -114,7 +114,8 @@ public static class NodeApplication
         await using var pool = processes == 0 ? null : await ProcessPool.StartAsync(configuration, options, processes, ct, directory);
         var paired = startup.Elapsed;
         // Only the offline, local-file benchmark is portable. All Windows jobs use the packaged AppContainer.
-        using var portableTokenizer = OperatingSystem.IsWindows() ? null : new DecoderTokenizer(directory);
+        using var portableTokenizer = OperatingSystem.IsWindows() ? null :
+            new DecoderTokenizer(directory, bos: job.Training ? null : cfg.Gated?.BosTokenId);
         IDecoderTokenizer? tokenizer = portableTokenizer;
         if (!OperatingSystem.IsWindows() && pool == null) torch.set_num_threads(options.Threads);
         using var accelerator = !OperatingSystem.IsWindows() && pool == null ? ProjectionRuntime.Open(options, cfg, job, stageBytes) : null;

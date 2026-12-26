@@ -129,6 +129,12 @@ public sealed record WorkerAssignment(ClusterJob Job, int Index, Guid SubtaskId,
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? StorageLimitBytes { get; init; }
 
+    /// <summary>Only data links can wait for reloads during a forward pass.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int WeightReadSeconds { get; init; }
+
+    [JsonIgnore] public int LinkSeconds => Math.Max(IdleSeconds, WeightReadSeconds);
+
     public StageDefinition Definition => new(Job.Model.Config, Job.Workload, Job.Layers[Index]);
 }
 public sealed record WorkerReady(long AssignedBytes, long DownloadedBytes, int Tensors, long WorkingSet, int ProcessId,

@@ -27,6 +27,9 @@ internal static partial class MediaPromptChecks
             Reject(() => MediaInput.Validate(definition, null));
             Reject(() => MediaInput.Validate(definition with { Layers = new(1, 1) }, descriptors));
             Reject(() => MediaInput.Validate(definition, [photo, movie]));
+            // Required media cannot be silently reinterpreted as a text-only request.
+            foreach (var row in rows)
+                Reject(() => MediaInput.Describe(definition, row.Prompt with { Text = "v4", Files = [] }));
             Reject(() => MediaInput.Describe(definition, rows[0].Prompt with { Files = [new("file", 1, "bad")] }));
             Reject(() => MediaInput.Describe(definition, rows[0].Prompt with { Layout = photo.Layout with { Width = 1 } }));
             Reject(() => Open(photo with { Bytes = photo.Bytes - 1 }));

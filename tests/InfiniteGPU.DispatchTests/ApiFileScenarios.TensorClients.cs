@@ -9,7 +9,7 @@ internal sealed partial class DispatchScenarios
     private sealed partial class FileScenarios
     {
         private enum TensorClient { Api, Studio, Desktop }
-        private sealed record TensorRun(Guid Id, TensorClient Client, string? Thread = null);
+        private sealed record TensorRun(Guid Id, TensorClient Client, JsonElement Quote, string? Thread = null);
 
         private async Task CompareTargetsAsync(Func<RunTarget, Task> compare,
             Func<HubConnection, Task>? configure = null)
@@ -48,7 +48,7 @@ internal sealed partial class DispatchScenarios
                 var id = ticket.GetProperty("taskId").GetGuid();
                 var replay = await PostAsync(_owner, path + "/turns", 200, turn);
                 Require(replay.GetProperty("taskId").GetGuid() == id);
-                return new(id, client, path);
+                return new(id, client, quote, path);
             }
             if (client == TensorClient.Desktop)
             {
@@ -66,7 +66,7 @@ internal sealed partial class DispatchScenarios
                 run = run with { QuoteId = quote.GetProperty("quoteId").GetString() };
                 var ticket = await PostAsync(_owner, path, 202, new { taskId, definition, run }, name);
                 Require(ticket.GetProperty("taskId").GetGuid() == taskId);
-                return new(taskId, client);
+                return new(taskId, client, quote);
             }
             else
             {
@@ -78,18 +78,34 @@ internal sealed partial class DispatchScenarios
                 {
                     QuoteId = quote.GetProperty("quoteId").GetString()
                 }, Guid.NewGuid().ToString("N"));
-                return new(ticket.GetProperty("taskId").GetGuid(), client);
+                return new(ticket.GetProperty("taskId").GetGuid(), client, quote);
             }
         }
 
-        private async Task<JsonElement> TensorResultAsync(TensorRun run, string field, RunTarget target, int stages)
+        private async Task CheckTensorReceiptAsync(TensorRun run, RunTarget target, int stages, int items = 1)
         {
             string task = $"/api/tasks/{run.Id}";
             var receipt = run.Client == TensorClient.Api
                 ? await GetAsync(_restricted, $"/v1/runs/{run.Id}/receipt")
                 : await GetAsync(_owner, task + "/receipt");
-            Require(Amount(receipt, "reservedUsd") == 0 && receipt.GetProperty("lines").GetArrayLength() == stages);
-            Require((Amount(receipt, "chargedUsd") == 0) == (target == RunTarget.Personal));
+            var lines = receipt.GetProperty("lines").EnumerateArray().ToArray();
+            var charged = Amount(receipt, "chargedUsd");
+            Require(Amount(receipt, "reservedUsd") == 0 && lines.Length == stages && !receipt.GetProperty("transfersBilled").GetBoolean());
+            Require((charged == 0) == (target == RunTarget.Personal) && charged <= Amount(run.Quote, "maximumUsd"));
+            Require(charged == Amount(receipt, "providerUsd") + Amount(receipt, "feeUsd") &&
+                charged == lines.Sum(line => Amount(line, "chargedUsd")));
+            var local = lines.Where(line => line.GetProperty("ownDevice").GetBoolean()).ToArray();
+            Require(local.All(line => Amount(line, "chargedUsd") == 0 && Amount(line, "providerUsd") == 0));
+            if (target == RunTarget.Personal) Require(local.Length == stages);
+            if (target == RunTarget.Network) Require(local.Length == 0);
+            if (run.Quote.GetProperty("outputUnits").GetInt32() == items)
+                Require(lines.Sum(line => line.GetProperty("outputUnits").GetInt32()) == items);
+        }
+
+        private async Task<JsonElement> TensorResultAsync(TensorRun run, string field, RunTarget target, int stages)
+        {
+            await CheckTensorReceiptAsync(run, target, stages);
+            string task = $"/api/tasks/{run.Id}";
             if (run.Client == TensorClient.Desktop)
             {
                 await GetAsync(_outsider, task + "/results", 404);
@@ -109,7 +125,9 @@ internal sealed partial class DispatchScenarios
                 items = completed.GetProperty("items");
             }
             else items = await ResultsAsync(_restricted, run.Id, 1);
-            return items.EnumerateArray().Single().GetProperty("outputs").GetProperty(field);
+            var output = items.EnumerateArray().Single().GetProperty("outputs").EnumerateObject().Single();
+            Require(output.Name == field);
+            return output.Value;
         }
     }
 }

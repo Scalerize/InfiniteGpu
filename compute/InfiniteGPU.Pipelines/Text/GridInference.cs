@@ -18,11 +18,13 @@ internal sealed class GridInference(StageContext stage, GridInference.Config con
         var grid = config.GridPrompt;
         var decoder = config.TextConfig;
         decoder.Validate();
-        if (stage.Task == "text-generation") return DenseGenerator.Text(stage, decoder);
+        if (stage.Task == "text-generation") return DenseGenerator.Text(stage, decoder, grid.Text);
         if (stage.Start < 0 || stage.Start > grid.Boundary || stage.End <= stage.Start ||
             stage.Last != (stage.End > grid.Boundary) || stage.Last && stage.End != int.MaxValue &&
             stage.End != grid.Boundary + 1)
             throw new InvalidDataException("Invalid grid stage boundaries.");
+        if (OptionalImage.Omitted(stage, grid.Boundary, checked(grid.Boundary + 1)))
+            return stage.Last ? DenseGenerator.Text(stage, decoder, grid.Text) : new(Format: "igpa");
         bool video = stage.Task == "video-text-to-text";
         using var media = new MediaSequence(grid.TextWidth, grid.Positions);
         media.EncodeVision(stage, new GridPatchEncoder(stage, grid), grid.Boundary, grid.Merge, video);

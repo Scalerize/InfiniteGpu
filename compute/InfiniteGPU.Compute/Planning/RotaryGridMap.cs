@@ -10,6 +10,12 @@ public sealed class RotaryGridMap
     private readonly SpanInfo[] _spans;
     private readonly int _finalOffset;
 
+    // Every rank of a mixed batch expects the same three coordinates per token.
+    // Text advances by one on each axis, with no visual offsets.
+    public static RotaryGridMap Text { get; } = new();
+
+    private RotaryGridMap() => _spans = [];
+
     public RotaryGridMap(ReadOnlySpan<RotaryGrid> grids)
     {
         if (grids.IsEmpty) throw new InvalidDataException("A visual rotary map needs a grid.");

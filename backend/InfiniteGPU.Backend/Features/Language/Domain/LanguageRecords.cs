@@ -29,7 +29,11 @@ internal sealed record ProjectedFile(Guid Producer, Guid Lease, long Bytes, stri
 /// <summary>The request as accepted, before optional concurrency, tiling and precision adjustments.
 /// Only the leader needs these private hints. Old queued requests default to automatic placement.</summary>
 internal sealed record DeferredPlacement(int InputTokens, bool AllowNativeBfloat16,
-    int RequestedWorkers = 0, bool Queued = true, Workload? Original = null);
+    int RequestedWorkers = 0, bool Queued = true, Workload? Original = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DecoderPreference? Preference { get; init; }
+}
 internal sealed record MemberRow(Guid JobId, string Owner, int Index, int Count, string Spec, string Parameters,
     Guid Subtask, Guid LeaseId, Guid Device, string Provider, string Connection, long Ram, DateTime Acquired);
 internal sealed record ReservedMember(string Owner, WorkerLease Lease, WorkerAssignment Assignment, long Ram,

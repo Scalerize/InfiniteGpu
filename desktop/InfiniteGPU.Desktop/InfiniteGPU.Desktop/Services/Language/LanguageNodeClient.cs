@@ -120,6 +120,7 @@ public sealed class LanguageNodeClient
             stage.PeakBytes > MemoryBytes || stage.DiskBytes > CacheBytes || grant.LeaseId == Guid.Empty)
             throw new InvalidOperationException("The assigned language stage is not supported on this device.");
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        long requestedAt = Stopwatch.GetTimestamp();
         lifetime.CancelAfter(TimeSpan.FromSeconds(_limits.MaxSeconds));
         var affected = lifetime.Token;
         using var lease = new HttpRequestMessage(HttpMethod.Post, "/api/tasks/language/lease")
@@ -132,6 +133,13 @@ public sealed class LanguageNodeClient
         await response.Content.LoadIntoBufferAsync(8192, affected);
         var join = await response.Content.ReadFromJsonAsync<LanguageTicketDto>(affected);
         if (join?.Ticket is not { Length: 64 }) throw new InvalidDataException("No cluster ticket.");
+        if (join.AdditionalTransferSeconds > 0 && _limits.AdditionalTransferSeconds > 0)
+        {
+            int extra = Math.Min(join.AdditionalTransferSeconds, _limits.AdditionalTransferSeconds);
+            var remaining = TimeSpan.FromSeconds(_limits.MaxSeconds + extra) - Stopwatch.GetElapsedTime(requestedAt);
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException("The assignment expired during admission.");
+            lifetime.CancelAfter(remaining);
+        }
 
         var start = CreateProcess();
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Cannot start the language worker.");

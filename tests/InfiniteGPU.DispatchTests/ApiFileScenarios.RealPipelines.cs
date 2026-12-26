@@ -249,6 +249,13 @@ internal sealed partial class DispatchScenarios
             if (mediaCase != null || tensorDecoder != null)
                 api.DecoderLimitMiB = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_MEDIA_WORKER_MIB"),
                     out int memory) ? memory : 768;
+            if (mediaCase is [var optionalRoot, "text-generation", "--optional-image"])
+            {
+                api.DecoderLimitMiB = 4096;
+                await api.ConnectAsync();
+                await api.OptionalImageAsync(new DirectoryInfo(optionalRoot));
+                return;
+            }
             await api.ConnectAsync();
             if (tensorDecoder != null)
             {

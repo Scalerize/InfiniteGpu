@@ -548,16 +548,17 @@ public sealed partial record PipelineLayout(PipelineNetwork Network, BlockFootpr
         bool sequence = Network.Family == PipelineFamily.Sequence && Network.SequenceClassifier == null;
         int? split = Network.Hybrid?.Bridge ?? Network.Gated?.Embedding ?? Network.PatchPrompt?.Boundary ??
             Network.GridPrompt?.Boundary ?? (Network.SpeechEncoder is { UsesDecoder: true } || sequence ? Blocks.Length - 1 : (int?)null);
-        if (boundary < 1 || boundary >= Blocks.Length || Tied != default && !sequence || boundary != split)
+        if (boundary < 1 || boundary >= Blocks.Length || Tied != default && !sequence && Network.TiedStart < boundary ||
+            boundary != split)
             throw new ArgumentOutOfRangeException(nameof(boundary));
-        // The encoder's input table still occupies its original block. The independent
-        // decoder cohort reserves its own copy, so there is no tied tail on this slice.
+        // A sequence encoder keeps its own input table. If the table belongs to
+        // both ends of a text decoder, neither occurrence belongs to the media tower.
         int EncoderBlock(int block) => block == PipelineNetwork.BothEnds ? Network.TiedStart : block;
         return this with
         {
             Blocks = Blocks[..boundary], Feedback = null, ProjectsWindows = true, Tied = default,
-            Matrices = Matrices.Where(m => m.Block < boundary).Select(m => m with { Block = EncoderBlock(m.Block) }).ToArray(),
-            Projections = Projections.Where(p => p.Block < boundary).Select(p => p with { Block = EncoderBlock(p.Block) }).ToArray()
+            Matrices = Matrices.Where(m => EncoderBlock(m.Block) < boundary).Select(m => m with { Block = EncoderBlock(m.Block) }).ToArray(),
+            Projections = Projections.Where(p => EncoderBlock(p.Block) < boundary).Select(p => p with { Block = EncoderBlock(p.Block) }).ToArray()
         };
     }
 

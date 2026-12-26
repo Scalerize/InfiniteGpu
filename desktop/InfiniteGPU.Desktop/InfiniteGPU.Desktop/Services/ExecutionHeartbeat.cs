@@ -22,6 +22,7 @@ public sealed class LanguageNodeSettings
     public int DirectXMiB { get; set; } = 1024;
     public int ContextTokens { get; set; }
     public int MaxSeconds { get; set; }
+    public int AdditionalTransferSeconds { get; set; }
     public bool DirectConnections { get; set; }
     public string[] StunServers { get; set; } = [];
 
@@ -46,7 +47,8 @@ public sealed class LanguageNodeSettings
             ProjectionDevice is not ("cpu" or "auto" or "directx") || DirectXMiB < 32 ||
             ExpandedMemoryMiB != 0 && (ExpandedMemoryMiB < MemoryMiB || ExpandedCacheMiB < CacheMiB ||
                 ExpandedThreads < Threads || ExpandedThreads > 1024) ||
-            Threads is < 1 or > 1024 || ContextTokens is < 128 or > 16777216 || MaxSeconds is < 30 or > 604800))
+            Threads is < 1 or > 1024 || ContextTokens is < 128 or > 16777216 || MaxSeconds is < 30 or > 604800 ||
+            AdditionalTransferSeconds is < 0 or > 86400))
             throw new InvalidDataException("Invalid language worker limits.");
     }
 }

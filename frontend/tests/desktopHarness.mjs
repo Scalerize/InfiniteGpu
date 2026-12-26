@@ -565,6 +565,7 @@ async function serveApi(route, url, state) {
       return route.fulfill({ json: [{ name: "text", format: "txt", payload: " time" }] });
     }
     if (path.endsWith("/topology")) {
+      if (state.topology?.taskId === taskId) return route.fulfill({ json: state.topology });
       const items = state.rows.get(taskId) ?? [];
       const stages = items.map((item, index) => {
         const language = item.executionSpec?.language;

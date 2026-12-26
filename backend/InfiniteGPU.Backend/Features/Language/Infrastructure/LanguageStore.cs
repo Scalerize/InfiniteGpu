@@ -10,6 +10,7 @@ using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.EntityFrameworkCore;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
@@ -35,7 +36,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 .SingleOrDefault());
 
     internal sealed record Reservation(Guid Job, string Owner, int Index, int Count, WorkerLease Lease, DateTime Expires);
-    private sealed record Slot(MemberRow Member, DateTime Expires, TaskType Type, bool ApiCompletion);
+    private sealed record Slot(MemberRow Member, DateTime Expires, TaskType Type, bool ApiCompletion, double? NetworkMbps);
 
     private static readonly Expression<Func<ExecutionLease, bool>> Current =
         l => l.ReleasedAtUtc == null && l.Subtask.Cooperative && l.Subtask.BatchGroupId == l.Subtask.TaskId &&
@@ -69,7 +70,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                     l.Subtask.ShardIndex, l.Subtask.ShardCount, l.Subtask.ExecutionSpecJson,
                     l.Subtask.ShardIndex == 0 ? l.Subtask.Params : "", l.SubtaskId, l.Id, l.DeviceId, l.ProviderUserId,
                     l.Device.LastConnectionId!, l.Device.TotalRamBytes, l.AcquiredAtUtc), l.ExpiresAtUtc, l.Subtask.Task.Type,
-                    l.Subtask.Task.Type == TaskType.Inference && l.Subtask.Task.SubmissionSha256 != null)));
+                    l.Subtask.Task.Type == TaskType.Inference && l.Subtask.Task.SubmissionSha256 != null, l.Device.NetworkMbps)));
 
     private static readonly Func<AppDbContext, Guid, string, IAsyncEnumerable<AdapterRow>> Checkpoints =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner) =>
@@ -147,6 +148,8 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             entries.DistinctBy(e => e.Member.Device).Count() != entries.Length)
             throw new UnauthorizedAccessException();
         var result = new ReservedMember[entries.Length];
+        var deadlines = settings.AdditionalTransferSeconds > 0 && entries[0].Type == TaskType.Inference
+            ? new DecoderDeadlines(settings) : null;
         ClusterJob? canonical = null;
         var cursor = 0;
         for (int i = 0; i < entries.Length; i++)
@@ -176,6 +179,13 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 throw new InvalidDataException("Incompatible language stage.");
             if (range.Slice == null || i == entries.Length - 1) cursor = checked(cursor + range.Count);
             var source = i == 0 ? JsonSerializer.Deserialize<LanguageParameters>(row.Parameters, Json) : null;
+            if (deadlines != null)
+            {
+                var shape = canonical.Model.Config.Shape;
+                var reads = PipelinePlanner.ColdReads(shape, canonical.Workload, range, stage.DiskBytes);
+                int passes = shape.Latent?.Loop is { } loop && loop.Overlap(range) > 0 ? loop.Cycles : 1;
+                deadlines.Include(reads, entries[i].NetworkMbps, passes);
+            }
             result[i] = new(row.Owner, new WorkerLease(row.Subtask, row.LeaseId, row.Device, row.Provider, row.Connection),
                 new WorkerAssignment(canonical, i, row.Subtask, source?.Prompt, settings.StartupSeconds,
                     settings.WorkSeconds, settings.IdleSeconds, source?.Stop)
@@ -187,11 +197,18 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         var expiry = entries.Min(e => e.Expires);
         if (cursor != canonical!.Model.Config.NumHiddenLayers || result[authorized.Index].Lease != authorized.Lease ||
             expiry <= time.GetUtcNow().UtcDateTime) throw new UnauthorizedAccessException();
+        if (deadlines != null)
+        {
+            // Releasing a completed sequence does not read any weights.
+            long calls = canonical.Workload.PhaseWeights ? canonical.MaximumGenerationCalls() - canonical.DecoderSequences : 0;
+            for (int i = 0; i < result.Length; i++)
+                result[i] = result[i] with { Assignment = deadlines.Apply(result[i].Assignment, calls) };
+        }
         return (result, expiry);
     }
 
     internal async Task<JobEntity> InsertAsync(string user, LanguageTaskRequest command, PreparedJob prepared,
-        CancellationToken ct, string? submissionSha256 = null)
+        CancellationToken ct, string? submissionSha256 = null, PipelineDecoder? pipeline = null)
     {
         var job = prepared.Job;
         var now = time.GetUtcNow().UtcDateTime;
@@ -222,8 +239,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 (trainingPrices ?? throw new AdmissionException(503, "Training prices unavailable."))
                     .Accept(user, command.TaskId, "language", limit, task.RequiredRamBytes, command.QuoteId, command.MaxCostUsd),
             TaskType.Train => rates.Compute(Math.Max(1, job.Epochs), task.RequiredRamBytes, 0, false, false, true),
-            _ => rates.Tokens(checked(job.Workload.ContextTokens * job.SequenceCount),
-                checked(job.MaxNewTokens * job.SequenceCount), task.RequiredRamBytes)
+            _ => prepared.Plan.Inference(rates, job.MaxNewTokens, pipeline)
         };
         var leader = task.Subtasks.Single(s => s.ShardIndex == 0).Id;
         if (job.SequenceCount > 1)

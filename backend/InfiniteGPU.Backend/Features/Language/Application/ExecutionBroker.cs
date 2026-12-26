@@ -107,7 +107,7 @@ public sealed class ExecutionBroker(
         var seat = active.Seats[access.Index];
         if (!seat.Room.CanJoin(seat.Index) || access.Expires <= clock.GetUtcNow().UtcDateTime)
             throw new UnauthorizedAccessException();
-        return new(seat.Ticket, seat.Room.ExpiresUtc);
+        return new(seat.Ticket, seat.Room.ExpiresUtc) { AdditionalTransferSeconds = seat.Room.AdditionalTransferSeconds };
     }
 
     private async Task<Reservation> AuthorizeAsync(LanguageStore store, LanguageTicketRequest request,
@@ -238,8 +238,7 @@ public sealed class ExecutionBroker(
             {
                 KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = Timeout.InfiniteTimeSpan
             });
-            var seconds = target != null ? _limits.IdleSeconds :
-                _limits.ConnectSeconds + _limits.StartupSeconds + _limits.WorkSeconds;
+            var seconds = target != null ? seat.Room.LinkSeconds : seat.Room.ControlSeconds;
             var channel = new SocketChannel(socket, TimeSpan.FromSeconds(seconds),
                 target != null ? _limits.FrameBytes : ClusterProtocol.ControlBytes);
             try { await seat.Room.AttachAsync(seat.Index, target, channel, context.RequestAborted); }

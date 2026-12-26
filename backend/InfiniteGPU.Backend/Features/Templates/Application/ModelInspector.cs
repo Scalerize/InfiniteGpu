@@ -14,17 +14,31 @@ internal interface IModelCatalogReader
     Task<PipelineBundle> ReadAsync(string model, string? revision, CancellationToken ct);
 }
 
+internal sealed record PipelineSelection(ModelSignature Signature, PipelineBundle Bundle)
+{
+    internal HubRevision? TextDecoder => Signature.Pipeline == "text-generation" &&
+        Bundle.Supports("text-generation") && Signature.Inputs is [{ Name: "prompt", Kind: "text" }] &&
+        Signature.Outputs is [{ Name: "text", Kind: "text" }] ? Bundle.Decoder : null;
+}
+
 internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceEstimator resources,
     Microsoft.Extensions.Options.IOptions<PipelineLimits> options,
     Microsoft.Extensions.Options.IOptions<Language.Domain.LanguageOptions> language, IPipelineCapacityReader capacity,
     RunContext scope, Language.Application.LanguageTaskHandler languages, IActivationLinkBudget links)
 {
-    internal async Task<PipelineSchedule> PlanAsync(string owner, Guid task, TemplateDefinition definition, ModelSignature signature,
+    internal async Task<PipelineSelection> SelectAsync(TemplateDefinition definition, BoundInputs inputs, CancellationToken ct)
+    {
+        var request = new InspectModel(definition.Model, definition.Revision, definition.Pipeline, "pipeline");
+        var bundle = await InspectCheckpointAsync(request, ct);
+        var signature = Describe(request, bundle);
+        return new(bundle.Supports("text-generation") ? ForInputs(signature, inputs) : signature, bundle);
+    }
+
+    internal async Task<PipelineSchedule> PlanAsync(string owner, Guid task, TemplateDefinition definition, PipelineSelection model,
         BoundInputs inputs, Func<PipelineRuntimeLimits, PipelineRates> estimateRates, CancellationToken ct)
     {
-        if (definition.Pipeline == "image-text-to-text" && signature.Pipeline == "text-generation")
-            definition = definition with { Pipeline = signature.Pipeline };
-        var bundle = await catalog.ReadAsync(signature.Model, signature.Revision, ct);
+        var (signature, bundle) = model;
+        definition = definition with { Pipeline = signature.Pipeline };
         var selected = bundle.ForTask(signature.Pipeline ?? bundle.Tag, definition.MaxNewTokens);
         var (policy, budget) = MediaPlanning.Prepare(definition, selected, inputs, options.Value);
         var rates = estimateRates(policy);
@@ -113,10 +127,19 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             ValidateFields(signature.Inputs, signature.Outputs);
             return signature;
         }
+        return Describe(request, await InspectCheckpointAsync(request, ct));
+    }
+
+    private Task<PipelineBundle> InspectCheckpointAsync(InspectModel request, CancellationToken ct)
+    {
         if (request.Source is not (null or "huggingface" or "language" or "pipeline") ||
             !HubLocation.Valid(request.Model) || request.Revision != null && !HubRevision.ValidCommit(request.Revision) ||
             request.Pipeline?.Length > 80) throw new ArgumentException("Use owner/model and an optional full commit.");
-        var bundle = await catalog.ReadAsync(request.Model, request.Revision, ct);
+        return catalog.ReadAsync(request.Model, request.Revision, ct);
+    }
+
+    private ModelSignature Describe(InspectModel request, PipelineBundle bundle)
+    {
         if (request.Studio && (string.Equals(bundle.Tag, "any-to-any", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(request.Pipeline?.Trim(), "any-to-any", StringComparison.OrdinalIgnoreCase)))
             throw new AdmissionException(422, "Any-to-Any models are unavailable in Studio.");
@@ -192,12 +215,12 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             distributed ? "native" : PipelineBundle.Runtime, distributed || bundle.Layout is { Blocks.Length: > 1 });
     }
 
-    // The catalog marks an image optional only when the checkpoint can also run
-    // text generation. Keep the published fields and output contract for mixed lots.
+    // Resolve the operation from the entire bound batch. Keep the public signature,
+    // revision and outputs, and never elide a required field or a supplied modality.
     internal static ModelSignature ForInputs(ModelSignature signature, BoundInputs inputs)
     {
-        if (signature.Pipeline != "image-text-to-text" || inputs.Items.Length == 0 ||
-            signature.Inputs.Length != 2 || !signature.Inputs.Any(f => f is { Name: "image", Kind: "image", Optional: true }) ||
+        if (inputs.Items.Length == 0 || signature.Outputs is not [{ Name: "text", Kind: "text" }] ||
+            signature.Inputs.Any(f => f.Name != "prompt" && !f.Optional) ||
             signature.Inputs.FirstOrDefault(f => f is { Name: "prompt", Kind: "text" }) is not { } prompt ||
             inputs.Items.Any(row => row.Count != 1 || !row.TryGetValue("prompt", out var value) ||
                 value.ValueKind != System.Text.Json.JsonValueKind.String))

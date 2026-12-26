@@ -29,10 +29,14 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
     [LoggerMessage(4706, LogLevel.Information, "Created model task {TaskId} for {Stages} workers. Queued {Queued}, reserved bytes {Memory}")]
     private static partial void ModelTaskCreated(ILogger logger, Guid taskId, int stages, bool queued, long memory);
 
-    public async Task<LanguagePlanDto> PreviewAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
+    public Task<LanguagePlanDto> PreviewAsync(LanguageTaskRequest request, string owner, CancellationToken ct) =>
+        PreviewAsync(request, owner, null, ct);
+
+    internal async Task<LanguagePlanDto> PreviewAsync(LanguageTaskRequest request, string owner, PipelineDecoder? pipeline,
+        CancellationToken ct)
     {
         if (await TaskAccounts.ActiveBalance(db, owner, ct) == null) throw new UnauthorizedAccessException();
-        return (await PrepareAsync(request, owner, ct)).Plan;
+        return (await PrepareAsync(request, owner, pipeline, ct)).Plan;
     }
 
     public async Task<TaskDto> CreateAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
@@ -50,7 +54,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
     }
 
     internal async Task<(TaskDto Job, bool Replayed)> AdmitAsync(LanguageTaskRequest request, string owner,
-        string? submissionSha256, CancellationToken ct)
+        string? submissionSha256, CancellationToken ct, PipelineDecoder? pipeline = null)
     {
         if (request.TaskId == Guid.Empty) throw new ArgumentException("Task ID is required.");
         var account = await TaskAccounts.Submission(db, owner, request.TaskId, ct) ?? throw new UnauthorizedAccessException();
@@ -61,7 +65,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             return (Replay(request, existing, submissionSha256), true);
         }
         if (!store.Personal && account.Balance <= 0) throw new InsufficientFundsException();
-        var prepared = await PrepareAsync(request, owner, ct);
+        var prepared = await PrepareAsync(request, owner, pipeline, ct);
         if (request.DatasetBytes > 0)
         {
             if (request.DatasetSha256 is not { Length: 64 } hash || !hash.All(char.IsAsciiHexDigit) ||
@@ -74,7 +78,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         }
         try
         {
-            var job = await store.InsertAsync(owner, request, prepared, ct, submissionSha256);
+            var job = await store.InsertAsync(owner, request, prepared, ct, submissionSha256, pipeline);
             wakeup.Signal();
             ModelTaskCreated(logger, job.Id, prepared.Job.Layers.Length, prepared.Plan.Queued, job.RequiredRamBytes);
             var result = TaskHub.BuildTaskDto(job);
@@ -144,7 +148,8 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         };
     }
 
-    private async Task<PreparedJob> PrepareAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
+    private async Task<PreparedJob> PrepareAsync(LanguageTaskRequest request, string owner, PipelineDecoder? pipeline,
+        CancellationToken ct)
     {
         if (!Enum.IsDefined(request.Type) || request.WorkerCount < 0 || request.WorkerCount > _limits.MaxWorkers ||
             request.Name?.Length > 256 || request.Prompt == null ||
@@ -192,7 +197,9 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             }
             catch (InvalidDataException e) { throw new ArgumentException(e.Message); }
         }
-        var model = await catalog.ResolveAsync(request.Model, request.Revision, ct);
+        var model = pipeline?.Model ?? await catalog.ResolveAsync(request.Model, request.Revision, ct);
+        if (pipeline != null && (training || request.Model != model.Repository || request.Revision != model.Commit))
+            throw new InvalidDataException("The selected decoder no longer matches the pipeline.");
         var config = model.Config;
         var shape = config.Shape;
         bool nativeBfloat16 = DecoderWorkload.NativeBfloat16(config);
@@ -235,12 +242,12 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         var routing = Routing(inputTokens, sequenceCount);
         bool allowBfloat16 = nativeBfloat16 && request.Precision == "auto" && request.ResumeFromTaskId == null;
         var fit = DecoderPlacement.Fit(model, work, offers, request.WorkerCount, routing, allowBfloat16,
-            _limits, routes.Any ? routes.Direct : null, ct);
+            _limits, routes.Any ? routes.Direct : null, ct, pipeline?.Preference);
         bool queued = fit.Placement == null;
         // Keep the accepted request separate from the current cut. A worker can leave or
         // change its budget between this preview and the atomic grant of the entire cohort.
         var deferred = new DeferredPlacement(inputTokens, allowBfloat16, request.WorkerCount, queued,
-            !queued && fit.Workload != work ? work : null);
+            !queued && fit.Workload != work ? work : null) { Preference = pipeline?.Preference };
         if (!queued) work = fit.Workload;
         var parts = fit.Placement?.Stages.ToArray() ??
             PipelinePlanner.WaitingStages(shape, work, offers, Math.Max(1, request.WorkerCount), _limits.MaxWorkers);

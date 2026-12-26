@@ -59,4 +59,8 @@ public sealed record LanguageStageDto(string Model, string Revision, int Index, 
 public sealed record LanguageProgressDto(string Phase, int Completed, int Total, int Version,
     double? Loss, double? GradientNorm, string? Text);
 public sealed record LanguageTicketRequest(Guid SubtaskId, Guid LeaseId);
-public sealed record LanguageTicketDto(string Ticket, DateTime ExpiresUtc);
+public sealed record LanguageTicketDto(string Ticket, DateTime ExpiresUtc)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int AdditionalTransferSeconds { get; init; }
+}

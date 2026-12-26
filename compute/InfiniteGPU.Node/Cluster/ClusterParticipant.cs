@@ -43,7 +43,9 @@ internal static class ClusterParticipant
                 job.MaximumOutputSteps() > 8192) ||
             job.Epochs > 0 && !job.Workload.Training || job.Epochs == 0 && job.MaxNewTokens is < 1 or > 8192 ||
             self.Index != 0 && self.Prompt != null || self.StartupSeconds is < 1 or > 86400 ||
-            self.WorkSeconds is < 1 or > 604800 || self.IdleSeconds is < 1 or > 3600)
+            self.WorkSeconds is < 1 or > 604800 || self.IdleSeconds is < 1 or > 3600 ||
+            self.WeightReadSeconds < 0 || self.WeightReadSeconds > self.WorkSeconds ||
+            self.WeightReadSeconds > 0 && (!self.Job.Workload.PhaseWeights || self.Job.Epochs > 0))
             throw new InvalidDataException("This assignment exceeds provider limits.");
         long memory = options.MemoryCeilingMiB * 1048576L;
         var definition = self.Definition;

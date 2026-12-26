@@ -1,14 +1,14 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "1.2.10",
-  "requiredDesktopVersion": "1.2.10.0",
+  "version": "1.2.11",
+  "requiredDesktopVersion": "1.2.11.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test:requests": "node --experimental-strip-types --test tests/requests.test.mjs tests/npy.test.mjs",
+    "test:requests": "node --experimental-strip-types --test tests/requests.test.mjs tests/npy.test.mjs tests/taskActivity.test.mjs",
     "test:browser": "node tests/requests.browser.mjs",
     "test:provider": "node tests/provider.browser.mjs",
     "test:studio": "node tests/studio.browser.mjs",

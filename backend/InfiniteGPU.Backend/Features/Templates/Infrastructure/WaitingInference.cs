@@ -179,6 +179,8 @@ internal sealed partial class WaitingInference(AppDbContext db, TimeProvider tim
                     AND [ShardCount] = {row.Count}
                 """, token);
             if (changed != row.Count) return false;
+            if (schedule.Decoder?.TextOnly is { } textOnly &&
+                !await SkipTextEncodersAsync(row.Task, stageId!.Value, textOnly, token)) return false;
             await tx.CommitAsync(token);
             return true;
         }, ct);

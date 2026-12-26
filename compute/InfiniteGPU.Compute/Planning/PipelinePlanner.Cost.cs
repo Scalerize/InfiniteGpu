@@ -1,7 +1,23 @@
 namespace InfiniteGPU.Compute.Planning;
 
+/// <summary>Cold preparation and one subsequent forward pass. Only the latter repeats during generation.</summary>
+public readonly record struct WeightReads(long PreparationBytes, long PassBytes);
+
 public static partial class PipelinePlanner
 {
+    public static WeightReads ColdReads(TransformerShape model, Workload job, LayerRange range, long disk)
+    {
+        long weights = range.Slice is { } slice
+            ? TensorStorage.Measure(model, job.SourceWeightBytes ?? job.WeightBytes).NetworkBytes(slice)
+            : StoredBytes(model, job, range);
+        var reload = job.PhaseWeights ? Reload(model, job, range, disk) : default;
+        long other = range.Start == 0 && range.Slice is not { Index: > 0 }
+            ? checked(job.LeaderTokenizerFileBytes + job.LeaderMediaFileBytes) : 0;
+        if (reload.Bytes > weights || reload.OmittedBytes > weights - reload.Bytes)
+            throw new InvalidDataException("A weight phase exceeds the stage storage budget.");
+        return new(checked(weights - reload.Bytes - reload.OmittedBytes + other), reload.Bytes);
+    }
+
     // All workers fetch in parallel before the first frame. Subsequent frames are limited by
     // both the slowest stage and the number of independent sequences circulating in the pipeline.
     private readonly record struct PathCost(double Load, double Chain, double Bottleneck)

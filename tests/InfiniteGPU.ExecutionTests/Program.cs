@@ -25,6 +25,11 @@ var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
+if (args is ["--decoder-route", var repository, var revision])
+{
+    await DecoderRouteScenarios.CheckAsync(database, repository, revision);
+    return;
+}
 if (args is ["--prompt-route"]) { await PromptRouteScenarios.RunAsync(database); return; }
 if (args is ["--acquisition"]) { await AcquisitionScenarios.RunAsync(database); return; }
 if (args is ["--availability"]) { await AvailabilityScenarios.RunAsync(database); return; }

@@ -20,6 +20,12 @@ if (args is ["tensor-sections"])
     return;
 }
 
+if (args is ["delta-ple-phases", .. var deltaPhaseOptions])
+{
+    await WeightPhaseChecks.DeltaAsync(deltaPhaseOptions.SingleOrDefault(), CancellationToken.None);
+    return;
+}
+
 if (args is ["byte-level-tokens", var tokenizerFolder, .. var variants])
 {
     await ByteLevelChecks.VerifyAsync(tokenizerFolder, variants.SingleOrDefault());

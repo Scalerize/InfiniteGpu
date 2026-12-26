@@ -50,6 +50,9 @@ public sealed partial class DispatchStore
         int maximum = checked(count * windows);
         if (count < 1 || windows < 1 || maximum != work.ShardCount)
             throw new InvalidDataException("Invalid media batch dimensions.");
+        var textOnly = schedule.TextOnly;
+        if (textOnly != null && (textOnly.Length != count || schedule.Layout?.SupportsTextOnly != true))
+            throw new InvalidDataException("Invalid image selection.");
         var files = new List<ProjectedFile>?[count];
         long bytes = 0;
         var outputs = Projections(db, work.TaskId, plan, work.StageId!.Value, checked(maximum + 1));
@@ -58,6 +61,7 @@ public sealed partial class DispatchStore
             if ((uint)row.Shard >= (uint)maximum || !row.Lease.HasValue || row.Result == null)
                 throw new InvalidDataException("Missing encoder output.");
             int item = Math.DivRem(row.Shard, windows, out int index);
+            if (textOnly?[item] == true) throw new InvalidDataException("Unexpected image projection.");
             var sequence = files[item] ??= [];
             var file = Artifact(row.Result);
             if (index != sequence.Count || !ArtifactReference.IsFor(file.FileUrl, work.TaskId, row.Id,
@@ -67,9 +71,16 @@ public sealed partial class DispatchStore
             bytes = checked(bytes + file.Bytes);
             sequence.Add(new(row.Id, row.Lease.Value, file.Bytes, file.Sha256));
         }
-        if (bytes > schedule.Job.Workload.LeaderMediaFileBytes || files.Any(f => f is not { Count: > 0 }))
+        if (bytes <= 0 || bytes > schedule.Job.Workload.LeaderMediaFileBytes)
             throw new InvalidDataException("The projected inputs differ from the admitted batch.");
-        var rows = decoder.Prompts.Select((prompt, i) => new ProjectedInput(prompt, files[i]!.ToArray())).ToArray();
+        var rows = new ProjectedInput[count];
+        for (int i = 0; i < count; i++)
+        {
+            var prompt = decoder.Prompts[i];
+            if (textOnly?[i] == true ? string.IsNullOrWhiteSpace(prompt) : files[i] is not { Count: > 0 })
+                throw new InvalidDataException("Missing input for the admitted batch.");
+            rows[i] = new(prompt, files[i]?.ToArray() ?? []);
+        }
         var group = LanguageStages.Projected(schedule, terminal, rows, bytes, Now);
         db.Subtasks.AddRange(group);
         await db.SaveChangesAsync(ct);

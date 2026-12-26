@@ -65,6 +65,7 @@ internal sealed partial class WeightPhasePlan
         long room = allocation.Remaining;
         Permanent = permanent.ToArray();
         units.RemoveAll(u => !_matrices.Contains(tensors[u.Start].Name));
+        if (!stage.Workload.Training) OrderForInference(shape, tensors, units);
         var cuts = CheckpointCuts(shape, stage.Workload, stage.Layers, units, room);
         var groups = new List<TensorShape[]>();
         var intervals = new List<(TensorShape[] Tensors, long Stride, int Rows)>();

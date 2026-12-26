@@ -12,14 +12,24 @@ public interface IDecoderTokenizer
 public sealed class DecoderTokenizer : IDecoderTokenizer, IDisposable
 {
     private readonly Tokenizer _tokenizer;
-    public DecoderTokenizer(string directory, string? scratchDirectory = null) =>
-        _tokenizer = TokenizerSource.Open(directory, scratchDirectory ?? Path.GetTempPath());
+    private readonly int? _bos;
 
-    public int[] Encode(string text)
+    public DecoderTokenizer(string directory, string? scratchDirectory = null, int? bos = null)
+    {
+        _tokenizer = TokenizerSource.Open(directory, scratchDirectory ?? Path.GetTempPath());
+        _bos = bos;
+    }
+
+    public int[] Encode(string text) => EncodeText(_tokenizer, text, _bos);
+
+    // Gated checkpoints declare their own BOS. A saved tokenizer may already add it.
+    internal static int[] EncodeText(Tokenizer tokenizer, string text, int? bos)
     {
         ArgumentException.ThrowIfNullOrEmpty(text);
-        var encoding = _tokenizer.Encode(text, addSpecialTokens: true).Single();
-        return encoding.Ids.Select(i => checked((int)i)).ToArray();
+        var encoding = tokenizer.Encode(text, addSpecialTokens: true).Single();
+        var ids = encoding.Ids.Select(i => checked((int)i)).ToArray();
+        if (bos is { } first && (ids.Length == 0 || ids[0] != first)) return [first, .. ids];
+        return ids;
     }
 
     public string Decode(IEnumerable<int> tokens) => _tokenizer.Decode(tokens.Select(i => checked((uint)i)), true);

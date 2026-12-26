@@ -74,7 +74,8 @@ public sealed partial class DevicePlanner
         catch (StageCapacityException error)
         {
             var stage = Restore(error.Stage);
-            throw new StageCapacityException(stage.Range.Start, stage, error.MaximumMemory);
+            throw new StageCapacityException(stage.Range.Start, stage, error.MaximumMemory)
+                { RequiredDisk = error.RequiredDisk, MaximumDisk = error.MaximumDisk };
         }
         for (int i = 0; i < stages.Length; i++)
             stages[i] = stages[i] with { Stage = Restore(stages[i].Stage) };

@@ -5,6 +5,7 @@ using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
 using InfiniteGPU.Backend.Features.Language.Application;
+using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Templates.Domain;
@@ -20,7 +21,7 @@ internal interface IModelRunWriter
     Definition Describe(Guid id, TemplateDefinition definition);
     Task OnnxAsync(string owner, Guid id, string name, TemplateDefinition definition, Submission request, long binaryBytes,
         FrozenPrice price, CancellationToken ct);
-    Task LanguageAsync(string owner, LanguageTaskRequest command, CancellationToken ct);
+    Task LanguageAsync(string owner, DecoderSubmission decoder, CancellationToken ct);
     Task PipelineAsync(string owner, Guid id, string name, TemplateDefinition definition, BoundInputs data,
         ModelSignature signature, PipelineSchedule schedule, FrozenPrice price, CancellationToken ct);
 }
@@ -180,29 +181,22 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                     break;
                 }
                 case "language":
-                {
-                    var prompts = data.Items.Select(i => i["prompt"].GetString()!).ToArray();
-                    var command = new LanguageTaskRequest
-                    {
-                        TaskId = id, Name = name, Model = definition.Model, Revision = definition.Revision,
-                        WorkerCount = definition.WorkerCount, Precision = definition.Precision, ContextTokens = definition.ContextTokens,
-                        JsonLines = count > 1, MaxNewTokens = definition.MaxNewTokens,
-                        Prompt = count == 1 ? prompts[0] : string.Join('\n', prompts.Select(p => JsonSerializer.Serialize(p)))
-                    };
-                    if (quote)
-                    {
-                        var plan = await languages.PreviewAsync(command, owner, ct);
-                        return new RunDecision(quotes.Issue(card.Tokens(checked(plan.ContextTokens * count),
-                            checked(definition.MaxNewTokens * count), plan.Stages.Sum(s => s.PeakBytes)), binding));
-                    }
-                    await writer.LanguageAsync(owner, command, ct);
-                    break;
-                }
                 case "pipeline":
                 {
-                    var signature = await inspector.InspectAsync(owner, new InspectModel(definition.Model, definition.Revision,
-                        definition.Pipeline, "pipeline"), ct);
-                    signature = ModelInspector.ForInputs(signature, data);
+                    var model = definition.Source == "pipeline" ? await inspector.SelectAsync(definition, data, ct) : null;
+                    if (DecoderSubmission.Create(id, name, definition, data, model, language.Value) is { } decoder)
+                    {
+                        if (quote)
+                        {
+                            var plan = await languages.PreviewAsync(decoder.Command, owner, decoder.Pipeline, ct);
+                            return new RunDecision(quotes.Issue(plan.Inference(card, definition.MaxNewTokens, decoder.Pipeline),
+                                binding));
+                        }
+                        await writer.LanguageAsync(owner, decoder, ct);
+                        break;
+                    }
+                    if (model == null) throw new InvalidDataException("Missing pipeline for the selected operation.");
+                    var signature = model.Signature;
                     bool text = UsesTokenPricing(definition.Pipeline);
                     int Inputs(PipelineRuntimeLimits policy) => text ? data.Items.Sum(row => PromptLimit(row, policy)) : 0;
                     FrozenPrice Budget(long peak, int positions) => text
@@ -215,7 +209,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                         decimal standard = Budget(1, Inputs(policy)).ConservativeHourly;
                         return new(standard, text ? standard : Budget(RateCard.StandardMemoryPerItem + 1, 0).ConservativeHourly);
                     }
-                    var schedule = await inspector.PlanAsync(owner, id, definition, signature, data, Rates, ct);
+                    var schedule = await inspector.PlanAsync(owner, id, definition, model, data, Rates, ct);
                     // Bound every item by its own text and media positions. The decoder
                     // context also contains output slots, already reserved separately.
                     // Switching between local and cooperative execution keeps the quote.

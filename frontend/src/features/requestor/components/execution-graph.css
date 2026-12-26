@@ -16,6 +16,13 @@
   overflow-wrap: anywhere;
   transition: background-color .15s, border-color .15s;
 }
+.execution-node:focus-visible {
+  outline: 2px solid var(--color-indigo-500);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .execution-node { transition: none; }
+}
 .execution-node[data-lane="left"] { justify-self: start; }
 .execution-node[data-lane="right"] { justify-self: end; }
 .execution-node[data-replaced="true"] { border-style: dashed; }
@@ -71,6 +78,7 @@
   .graph-stage .request-model { width: 100%; }
   .graph-stage .execution-node-wrap { padding-inline: 1.05rem; }
   .graph-stage .execution-node { padding: .4rem .1rem; }
+  .graph-stage .execution-node > span { flex-wrap: wrap; row-gap: 0; }
 }
 @container requests (max-width: 20rem) {
   .graph-stage .execution-node svg { display: none; }

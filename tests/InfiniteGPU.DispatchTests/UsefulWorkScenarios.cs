@@ -179,6 +179,7 @@ internal sealed partial class DispatchScenarios
         Require(batch.Nodes.Count == 1024 && database.Sql.Statements.Length == commands && batch.Devices == 0);
         await CheckpointLeaseAsync(db, first, second);
         Console.WriteLine($"PASS isolated cooperative failure and replacement on spare PC, owner/key isolation, topology 3/1024 = {commands} SQL commands each.");
+        await DecoderEvidenceAsync(db, evidence);
     }
 
     private static void CheckCapturedMemory(RateCard card)

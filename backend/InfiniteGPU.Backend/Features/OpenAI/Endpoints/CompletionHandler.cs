@@ -95,7 +95,8 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
                         // A request waiting for its first reservation still has a bounded queue timeout.
                         computing = true;
                         var limits = language.Value;
-                        deadline.CancelAfter(TimeSpan.FromSeconds(limits.ConnectSeconds + limits.StartupSeconds + limits.WorkSeconds));
+                        deadline.CancelAfter(TimeSpan.FromSeconds(limits.ConnectSeconds + limits.StartupSeconds +
+                            limits.WorkSeconds + limits.AdditionalTransferSeconds));
                     }
                     if (stream.HasNewText(snapshot) && time.GetUtcNow() >= recheckAt)
                     {

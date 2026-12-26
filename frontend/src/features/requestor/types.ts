@@ -320,7 +320,7 @@ export interface ExecutionSpec {
 }
 
 export interface SubtaskProgressUpdate {
-  subtask: Pick<SubtaskDto, 'taskId' | 'id'>;
+  subtask: Pick<SubtaskDto, 'taskId' | 'id' | 'assignedAtUtc'>;
   progress: number;
   language?: LanguageProgress | null;
   lastHeartbeatAtUtc?: string;

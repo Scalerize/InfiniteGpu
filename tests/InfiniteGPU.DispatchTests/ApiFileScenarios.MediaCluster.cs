@@ -199,7 +199,7 @@ internal sealed partial class DispatchScenarios
             }
         }
 
-        private async Task ReconnectMediaAsync(Guid id)
+        private async Task ReconnectMediaAsync(Guid id, long availableRam = 16 * GiB, int maxWakeups = 1)
         {
             await using var scope = app.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -208,10 +208,23 @@ internal sealed partial class DispatchScenarios
                 queued.All(s => s.Batch == null) && _work.Reader.Count == 0);
             sql.Reset();
             await Task.WhenAll(worker.StartAsync(ct), _second!.StartAsync(ct));
-            await Task.WhenAll(RegisterProviderAsync(worker, Provider), RegisterProviderAsync(_second, EmptyWallet));
+            await Task.WhenAll(RegisterProviderAsync(worker, Provider, availableRam),
+                RegisterProviderAsync(_second, EmptyWallet, availableRam));
             Require(await _work.Reader.WaitToReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct));
-            Require(sql.Statements.Count(s => s.StartsWith("-- Dispatch.WaitingMedia")) == 1);
-            Console.WriteLine($"PASS offline media refit of {queued.Length} inputs using one batch read.");
+            // Separate registrations can wake the dispatcher independently. Each
+            // planning pass must still fetch all inputs in at most one query.
+            int reads = 0;
+            bool probing = false;
+            foreach (string command in sql.Statements)
+            {
+                if (command.StartsWith("-- Dispatch.WaitingInference")) probing = true;
+                if (!command.StartsWith("-- Dispatch.WaitingMedia")) continue;
+                Require(probing, "Expected a single batch read per waiting inference probe.");
+                probing = false;
+                reads++;
+            }
+            Require(reads >= 1 && reads <= maxWakeups, $"Unexpected number of waiting media reads: {reads}.");
+            Console.WriteLine($"PASS offline media refit of {queued.Length} inputs, one batch read per probe ({reads}).");
         }
 
         private async Task CheckDecoderPlanAsync(Guid id, ExecutionPlanStatus state, bool pending)

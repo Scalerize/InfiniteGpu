@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { chooseNetwork, launch, mockedDesktop, model, revision } from "./desktopHarness.mjs";
 import { checkBackgroundUpdates } from "./updates.browser.mjs";
+import { tensorGraph } from "./tensorGraph.browser.mjs";
 import { personal } from "./personal.browser.mjs";
 import { trainingArray } from "./training.fixture.mjs";
 
@@ -1215,6 +1216,7 @@ async function desktopUpdates(native, signedIn = true) {
 }
 
 async function run() {
+  if (process.argv.includes("--tensor-graph")) return tensorGraph(browser, files, shot);
   const requesterOnly = process.argv.includes("--requester");
   const sharingOnly = process.argv.includes("--sharing");
   if (!requesterOnly && !sharingOnly) {
@@ -1225,6 +1227,7 @@ async function run() {
     if (process.argv.includes("--updates")) return;
     await expiredSession();
   }
+  if (!sharingOnly) await tensorGraph(browser, files, shot);
   // Both screens are open to every authenticated account regardless of registration role.
   for (const [role, route, run, legacy] of [
     ["Provider", "/requests", requester], ["Requestor", "/requests", personal],

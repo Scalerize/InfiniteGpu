@@ -11,7 +11,7 @@ import type { AdapterSource, RequestorTaskDto, SubtaskDto } from "../types";
 import type { Mode } from "../requestDraft";
 import { languageReport, outputLabel, visibleOutputs } from "../workResults";
 import { useTaskEvidence } from "../queries/useTaskEvidence";
-import { graphLayout, type PlacedNode } from "../subtaskGraph";
+import { decoderDetail, graphLayout, type PlacedNode } from "../subtaskGraph";
 import { ExecutionEdges, ExecutionNodeCell } from "./ExecutionGraph";
 import { TaskReceiptPanel } from "./TaskReceiptPanel";
 import { displayMessage } from "../../../shared/utils/displayMessage";
@@ -62,7 +62,7 @@ function Results({ row }: { row: SubtaskDto }) {
   const stage = languageReport(row);
   const outputs = visibleOutputs(row);
   const files = outputs.filter(output => !row.executionSpec?.language || output.tensorName === "adapter");
-  if (!files.length && !report && !stage) return <span className={hintStyle}>—</span>;
+  if (!files.length && !report && !stage) return <span className={hintStyle} data-empty-result>—</span>;
   return (
     <div className="min-w-32 space-y-1">
       {report && <p className={hintStyle}>{report.sampleCount.toLocaleString()} samples · Loss {report.meanLoss.toPrecision(4)}</p>}
@@ -127,10 +127,10 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
   ], [plan, showGraph, task.personal]);
 
   return (
-    <DialogShell open managedFocus onDismiss={onDismiss} closeLabel="Close subtasks dialog"
+    <DialogShell open managedFocus pinnedTitle onDismiss={onDismiss} closeLabel="Close subtasks dialog"
       badgeIcon={<Receipt className="h-3.5 w-3.5" />} badgeLabel="Subtasks"
       title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
-      <TaskSummary task={task} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
+      <TaskSummary task={task} parts={plan.parts} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
       {task.status === "Completed" && <FinalResults key={task.id} taskId={task.id} />}
       {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} mixed={task.mixed} />}
       {plan.byId.size > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
@@ -144,6 +144,9 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
               <Icon size={14} /> {label}
             </button>)}
         </div>
+        {plan.parts > 1 && <p className={`basis-full ${hintStyle}`}>
+          Each PC works on a different part of the same layers.{plan.sectioned && " Large parts load in sections."}
+        </p>}
       </div>}
       {!!errors.length && <section aria-label="Failed attempts"
         className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
@@ -171,6 +174,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
         <PageActions query={query} label="subtasks" />
       </div>
       {detail && <TimelineEventsDialog taskId={task.id} subtaskId={detail} onDismiss={() => setDetail(null)}
+        assignment={decoderDetail(current?.decoder)}
         nodeLabel={current && [`S${current.ordinal}`, current.pc, current.incident].filter(Boolean).join(" · ")} />}
     </DialogShell>
   );

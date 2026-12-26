@@ -30,6 +30,8 @@ public sealed class LanguageOptions
     [Range(10, 86400)] public int StartupSeconds { get; set; }
     [Range(10, 604800)] public int WorkSeconds { get; set; }
     [Range(1, 3600)] public int IdleSeconds { get; set; }
+    [Range(0, 86400)] public int AdditionalTransferSeconds { get; set; }
+    [Range(.01, 100000)] public double WeightTransferMbps { get; set; } = 20;
     [Range(1, 32)] public int ConcurrentLookups { get; set; } = 4;
     [Range(1, 300)] public int ModelLookupSeconds { get; set; }
     public bool AllowWeightPhases { get; set; } = true;

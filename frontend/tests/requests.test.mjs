@@ -11,6 +11,7 @@ import { trainingArray } from "./training.fixture.mjs";
 import { readArtifact, storageUrl, artifactName, languageModel } from "../src/features/requestor/artifacts.ts";
 import { displayMessage } from "../src/shared/utils/displayMessage.ts";
 import { readSubtask, readTask } from "../src/features/requestor/taskStatus.ts";
+import { decoderPart, decoderDetail, graphLayout, routeEdges } from "../src/features/requestor/subtaskGraph.ts";
 import { adapterSource, languageReport, visibleOutputs, workLabel } from "../src/features/requestor/workResults.ts";
 import { recordProgress } from "../src/features/requestor/taskActivity.ts";
 import { inspectDataset } from "../src/features/requestor/datasetDigest.ts";
@@ -572,6 +573,11 @@ test("resume requires the complete set of stage adapters and pins the same base 
   assert.equal(visibleOutputs(rows[0]).length, 1);
   assert.equal(adapterSource(task, [rows[0], rows[0]]), undefined);
   const adapter = adapterSource(task, rows);
+  assert.deepEqual(adapterSource({ ...task, subtasksCount: 3 }, rows), adapter, "exclude replaced attempts");
+  assert.equal(adapterSource(task, rows.slice(0, 1)), undefined);
+  const inconsistent = structuredClone(rows);
+  inconsistent[1].executionSpec.language.count = 3;
+  assert.equal(adapterSource(task, inconsistent), undefined);
   const next = initialDraft(adapter, "training");
   next.language.workerCount = "3";
   const request = languageRequest(next, crypto.randomUUID());
@@ -670,4 +676,29 @@ test("hardware measurements preserve real zeros and reject impossible or unavail
   assert.equal(current.networkDownlinkMbps, null);
   assert.equal(current.networkUplinkMbps, null);
   assert.equal(current.networkLatencyMs, 0);
+});
+
+test("parallel decoder parts have no serial edge, keep their real parent and ignore replaced parts", () => {
+  const part = { part: 1, parts: 2, neurons: 64, heads: 1 };
+  const nodes = [
+    { subtaskId: "encoder", level: 0, predecessors: [] },
+    { subtaskId: "a", level: 1, predecessors: ["encoder"], decoder: part },
+    { subtaskId: "b", level: 1, predecessors: ["encoder"], decoder: { ...part, part: 2 } },
+    { subtaskId: "prior", level: 1, predecessors: [], replacedBy: "b", decoder: { ...part, parts: 4 } },
+  ];
+  const plan = graphLayout(nodes, [{ id: "b" }, { id: "a" }, { id: "encoder" }]);
+  assert.equal(plan.parts, 2);
+  assert.deepEqual(plan.ordered.map(r => r.id), ["encoder", "a", "b"]);
+  assert.deepEqual(plan.parents("a"), plan.parents("b"));
+  const boxes = new Map(plan.ordered.map(({id}, i) =>
+    [id, { x: 10, y: i * 50, right: 90, bottom: i * 50 + 25, center: 50 }]));
+  assert.deepEqual(routeEdges(plan, boxes, [0, 100]).map(link => link.id), ["encodera", "encoderb"]);
+  assert.equal(decoderPart(part).label, "Part 1 of 2");
+  assert.equal(decoderPart({ ...part, part: 3 }), undefined);
+  assert.equal(decoderDetail(part), "Part 1 of 2 · 1 attention head · 64 channels");
+  assert.equal(decoderDetail({ sliceWeightRows: true }), "Reads the model a few rows at a time");
+  const solo = graphLayout([{ level: 0, predecessors: [], subtaskId: "one", decoder: { phaseWeights: true } }], [{ id: "one" }]);
+  assert.equal(solo.parts, 0);
+  assert.equal(solo.sectioned, true);
+  assert.equal(solo.byId.size, 1);
 });

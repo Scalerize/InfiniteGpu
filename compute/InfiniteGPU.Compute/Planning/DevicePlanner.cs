@@ -171,7 +171,13 @@ public sealed partial class DevicePlanner(PipelineLayout layout, long runtime, l
             if (next == start)
             {
                 if (copies == 1 && peakLimit == long.MaxValue)
-                    throw new StageCapacityException(start, Measure(start, start + 1), devices.Max(d => d.MemoryBytes));
+                {
+                    var minimum = Measure(start, start + 1);
+                    throw new StageCapacityException(start, minimum, devices.Max(d => d.MemoryBytes))
+                    {
+                        RequiredDisk = Disk(minimum), MaximumDisk = devices.Max(d => d.DiskBytes)
+                    };
+                }
                 return int.MaxValue;
             }
             if (result != null)
@@ -265,4 +271,6 @@ public sealed class StageCapacityException(int block, BlockStage stage, long max
     public int Block { get; } = block;
     public BlockStage Stage { get; } = stage;
     public long MaximumMemory { get; } = maximum;
+    public long RequiredDisk { get; init; }
+    public long MaximumDisk { get; init; }
 }

@@ -15,7 +15,7 @@ export function useTaskSubtasksQuery(taskId: string, enabled = true) {
     select: flattenPages,
     staleTime: 5_000,
     gcTime: 30_000,
-    refetchInterval: query => query.state.data?.pages[0]?.every(row => hasFinished(row.status))
+    refetchInterval: query => query.state.data?.pages.every(rows => rows.every(row => hasFinished(row.status)))
       ? 60_000 : 20_000,
   });
 }

@@ -40,21 +40,26 @@ internal static partial class MixedPrecisionChecks
             var omitted = await Forward(3, [0], image: false);
             var prompt = await Forward(3, [0], image: false, textOnly: true);
             var omittedSingle = await Forward(1, [0], image: false);
+            var omittedSplit = await Forward(1, [0, 1, 3, 4, 5, 7, 9], image: false);
             var splitText = await Forward(1, [0, 1, 3], image: false, textOnly: true);
             if (prompt.Text != omitted.Text || prompt.InputUnits != omitted.InputUnits ||
-                splitText.Text != omittedSingle.Text || splitText.InputUnits != omittedSingle.InputUnits)
+                splitText.Text != omittedSingle.Text || splitText.InputUnits != omittedSingle.InputUnits ||
+                splitText.Text != omittedSplit.Text || splitText.InputUnits != omittedSplit.InputUnits ||
+                splitText.InputUnits != 3 || single.InputUnits <= splitText.InputUnits)
                 throw new InvalidDataException("Text-only routing changed the prompt or output.");
             Console.WriteLine("PASS text-only prompts match the optional image path, with no tower weights.");
             var flexible = await Forward(3, [0], adaptive: true);
             var cut = await Forward(3, [0, 1, 2, 3, 4], threshold: ProjectionTiles.All, adaptive: true);
             var empty = await Forward(3, [0, 1, 3, 4], image: false, adaptive: true);
+            var legacy = await Forward(3, [0, 1, 3, 4], image: false, adaptive: true, legacy: true);
             if (flexible.InputUnits != 9 || flexible.Text != cut.Text || flexible.InputUnits != cut.InputUnits ||
-                empty.Text != prompt.Text || empty.InputUnits != prompt.InputUnits)
+                empty.Text != prompt.Text || empty.InputUnits != prompt.InputUnits ||
+                legacy.Text != prompt.Text || legacy.InputUnits != prompt.InputUnits)
                 throw new InvalidDataException("A rectangular grid or a missing optional image changed the prompt.");
             Console.WriteLine("PASS 24 rectangular patches, one or five stages, native and streamed over partial attention windows.");
 
             async Task<PipelineReply> Forward(int count, int[] starts, bool image = true, bool textOnly = false,
-                long threshold = 0, bool adaptive = false)
+                long threshold = 0, bool adaptive = false, bool legacy = false)
             {
                 string task = textOnly ? "text-generation" : "image-text-to-text";
                 var route = bundle.ForTask(task, count);
@@ -62,7 +67,7 @@ internal static partial class MixedPrecisionChecks
                 var catalog = bundle.ForCatalog().ForTask(task, count);
                 if (catalog.Network!.Blocks != network.Blocks || catalog.Layout!.Blocks.Length != network.Blocks)
                     throw new InvalidDataException("Prompt route not preserved by the compact catalog.");
-                var stageDirectory = root.CreateSubdirectory($"{count}_{starts.Length}_{image}_{textOnly}_{threshold}_{adaptive}");
+                var stageDirectory = root.CreateSubdirectory($"{count}_{starts.Length}_{image}_{textOnly}_{threshold}_{adaptive}_{legacy}");
                 var stages = starts.Select((first, i) => new PipelineStage(first,
                     (i + 1 == starts.Length ? network.Blocks : starts[i + 1]) - first, 0, 0)
                     { StreamFromBytes = threshold }).ToArray();
@@ -76,7 +81,8 @@ internal static partial class MixedPrecisionChecks
                     limits = limits with { InputGridRows = rows };
                 }
                 var job = new PipelineJob(bundle.Repository, bundle.Revision, task, bundle.Bytes,
-                    [], [], count, PipelineBundle.Runtime, limits);
+                    legacy || textOnly ? [] : [new("image", "image", Optional: true), new("prompt", "text", Optional: true)],
+                    [], count, PipelineBundle.Runtime, limits);
                 var seen = new HashSet<string>();
                 PipelineReply reply = new(false);
                 for (int i = 0; i < starts.Length; i++)
@@ -101,8 +107,15 @@ internal static partial class MixedPrecisionChecks
                     }
                     else if (i > 0) File.Move(Path.Combine(stageDirectory.FullName, (i - 1).ToString(), "result.bin"),
                         Path.Combine(path, "input.activation"));
-                    var parameters = new PipelineParameters(job,
-                        new() { ["prompt"] = JsonSerializer.SerializeToElement("v5 v31") }, new(stages, i));
+                    var parameters = new PipelineParameters(job, [], new(stages, i));
+                    int embedding = network.Gated!.Embedding;
+                    if (stage.First <= embedding && stage.First + stage.Count > embedding)
+                        parameters.Inputs["prompt"] = JsonSerializer.SerializeToElement("v5 v31");
+                    if (image)
+                        parameters.Inputs["image"] = i == 0 ? JsonSerializer.SerializeToElement(true) :
+                            JsonSerializer.SerializeToElement("image-reference");
+                    else if (!textOnly && !legacy && starts.Length > 1 && stage.First <= embedding)
+                        CheckOmittedImage(path, parameters, stage.First, embedding);
                     reply = PipelineRunner.Run(path, new(1, parameters));
                     if (!reply.Ok) throw new InvalidDataException(reply.Error);
                 }
@@ -112,6 +125,39 @@ internal static partial class MixedPrecisionChecks
             }
         }
         finally { root.Delete(true); }
+    }
+
+    private static void CheckOmittedImage(string path, PipelineParameters parameters, int start, int embedding)
+    {
+        void Reject(PipelineParameters invalid)
+        {
+            try { PipelineRunner.Run(path, new(1, invalid)); }
+            catch (InvalidDataException)
+            {
+                // A video-capable encoder opens its output stream before reading the first frame.
+                File.Delete(Path.Combine(path, "result.bin"));
+                return;
+            }
+            throw new InvalidDataException("A missing or invalid image was accepted.");
+        }
+
+        var bound = new Dictionary<string, JsonElement>(parameters.Inputs) { ["image"] = JsonSerializer.SerializeToElement(true) };
+        Reject(parameters with { Inputs = bound });
+        Reject(parameters with { Pipeline = parameters.Pipeline with { Inputs = [new("image", "image")] } });
+        if (start == 0) return;
+        if (start == embedding) Reject(parameters with { Inputs = [] });
+        string file = Path.Combine(path, "input.activation");
+        var frame = File.ReadAllBytes(file);
+        // IGPA header followed by two zero Int32 vectors of length one.
+        if (frame.Length != 45 || BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(5)) != start)
+            throw new InvalidDataException("Unexpected empty image activation.");
+        File.WriteAllBytes(file, [.. frame, 0]);
+        Reject(parameters);
+        frame[^1] = 1;
+        File.WriteAllBytes(file, frame);
+        Reject(parameters);
+        frame[^1] = 0;
+        File.WriteAllBytes(file, frame);
     }
 
     private static async Task CheckRouteCacheAsync(DirectoryInfo root, HubClient hub, PipelineBundle bundle)

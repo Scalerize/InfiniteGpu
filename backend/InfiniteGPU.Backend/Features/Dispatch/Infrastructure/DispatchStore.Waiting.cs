@@ -117,7 +117,7 @@ public sealed partial class DispatchStore
                 _language.PlacementSearchSteps);
             var original = pending.Original ?? job.Workload;
             var fit = DecoderPlacement.Fit(job.Model, original, offers, pending.RequestedWorkers,
-                routing, pending.AllowNativeBfloat16, _language, routes is { Any: true } ? routes.Direct : null, ct);
+                routing, pending.AllowNativeBfloat16, _language, routes is { Any: true } ? routes.Direct : null, ct, pending.Preference);
             if (fit.Placement is not { Stages: var parts }) continue;
 
             var stages = LanguageStages.Describe(job.Model, fit.Workload, parts, offers);

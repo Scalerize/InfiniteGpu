@@ -56,6 +56,11 @@ internal sealed class ExecutionRoom
 
     public ReservedMember[] Members { get; }
     public Guid JobId => Members[0].Assignment.Job.TaskId;
+    private WorkerAssignment Schedule => Members[0].Assignment;
+    internal int LinkSeconds => Schedule.LinkSeconds;
+    internal int ControlSeconds => _limits.ConnectSeconds + Schedule.StartupSeconds + Schedule.WorkSeconds;
+    internal int AdditionalTransferSeconds => Math.Max(0, Schedule.StartupSeconds - _limits.StartupSeconds +
+        Schedule.WorkSeconds - _limits.WorkSeconds);
     public DateTime ExpiresUtc { get; }
     public CancellationToken Lifetime { get; }
 
@@ -125,7 +130,7 @@ internal sealed class ExecutionRoom
                 if (missing.Length == 1) RecordDisconnect(missing[0]);
                 throw;
             }
-            _stop.CancelAfter(TimeSpan.FromSeconds(_limits.StartupSeconds));
+            _stop.CancelAfter(TimeSpan.FromSeconds(Schedule.StartupSeconds));
             var readyTasks = _ready.Select(r => r.Task).ToArray();
             var ready = await Task.WhenAll(readyTasks).WaitAsync(Lifetime);
             var job = Members[0].Assignment.Job;
@@ -133,7 +138,7 @@ internal sealed class ExecutionRoom
                 ready.Skip(1).Any(w => w.TotalSteps != 0) || job.Epochs > 0 && ready[0].TotalSteps % job.Epochs != 0)
                 throw new InvalidDataException("Workers did not restore the same version.");
             await _checkLeases(Members, Lifetime);
-            _stop.CancelAfter(TimeSpan.FromSeconds(_limits.WorkSeconds));
+            _stop.CancelAfter(TimeSpan.FromSeconds(Schedule.WorkSeconds));
             _beginTimestamp = Stopwatch.GetTimestamp();
             _maximumCalls = CallLimit(job, ready[0].TotalSteps);
             _started.TrySetResult();

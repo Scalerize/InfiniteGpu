@@ -41,6 +41,12 @@ internal sealed class ProjectedPromptTokenizer : IDecoderTokenizer, IDecoderMedi
     public int[] Encode(string text)
     {
         if (_encoded >= _inputs.Length) throw new InvalidOperationException("Unexpected media prompt.");
+        if (_inputs[_encoded].Parts == 0)
+        {
+            var ids = _tokenizer.TextIds(text, _definition.Config.Gated?.BosTokenId);
+            _lengths[_encoded++] = ids.Length;
+            return ids;
+        }
         var (media, tokens) = Read(_encoded, text, _cancellation);
         _lengths[_encoded++] = tokens.Length;
         if (_inputs.Length == 1) _active = media;
@@ -60,7 +66,8 @@ internal sealed class ProjectedPromptTokenizer : IDecoderTokenizer, IDecoderMedi
 
     public string Decode(IEnumerable<int> tokens) => _tokenizer.Decode(tokens.Select(x => (long)x));
 
-    public RotaryGridMap? Coordinates => _definition.Config.Axes == null ? null : _active?.Coordinates();
+    public RotaryGridMap? Coordinates => _definition.Config.Axes == null ? null :
+        _active?.Coordinates() ?? (_row < _encoded && _inputs[_row].Parts == 0 ? RotaryGridMap.Text : null);
 
     public void Apply(DecoderRequest request, Tensor input, CancellationToken ct)
     {
@@ -68,7 +75,7 @@ internal sealed class ProjectedPromptTokenizer : IDecoderTokenizer, IDecoderMedi
         {
             if (_row >= _encoded || request.Position != 0) throw new InvalidDataException("Unbound media session.");
             // Every media slot precedes user text. Rebuild only this prefix for long batches.
-            _active ??= Read(_row, "", ct).Media;
+            if (_inputs[_row].Parts != 0) _active ??= Read(_row, "", ct).Media;
             _session = request.Session;
         }
         if (_session != request.Session) throw new InvalidDataException("Out-of-order media session.");
@@ -76,7 +83,7 @@ internal sealed class ProjectedPromptTokenizer : IDecoderTokenizer, IDecoderMedi
         if (request.Position >= length) return;
         var tokens = request.Tokens!;
         if (tokens.Length > length - request.Position) throw new InvalidDataException("Mixed prompt and generation rows.");
-        _active!.Copy(request.Position, tokens, input, ct);
+        _active?.Copy(request.Position, tokens, input, ct);
     }
 
     public void Release(Guid session)

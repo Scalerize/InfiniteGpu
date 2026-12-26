@@ -67,6 +67,10 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VariableGrid { get; init; }
 
+    // Only image towers with a standalone text path can omit a projection in a mixed batch.
+    [JsonIgnore]
+    public bool SupportsTextOnly => Kind == MediaKind.GatedImage || Kind == MediaKind.Image && Delimiters != null;
+
     [JsonIgnore]
     public int Token => Kind switch
     {

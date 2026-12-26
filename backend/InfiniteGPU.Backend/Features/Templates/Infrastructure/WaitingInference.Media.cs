@@ -12,6 +12,23 @@ internal sealed partial class WaitingInference
     private sealed record SourceRow(int Position, string Parameters);
     private sealed record SourceFields(Dictionary<string, JsonElement> Inputs);
 
+    // Already under the task and grant locks. Fold untouched text rows into the first image
+    // producer in one statement, keeping the original result positions for the decoder.
+    private async Task<bool> SkipTextEncodersAsync(Guid task, Guid stage, bool[] textOnly, CancellationToken ct)
+    {
+        int first = Array.IndexOf(textOnly, false);
+        if (first < 0) return false;
+        int[] skipped = Enumerable.Range(0, textOnly.Length).Where(i => textOnly[i]).ToArray();
+        var rows = db.Subtasks.Where(s => s.TaskId == task && s.ExecutionStageId == stage && s.Pipeline &&
+            s.Status == SubtaskStatus.Pending && s.ShardCount == textOnly.Length && s.DeviceId == null);
+        var folded = from row in rows.Where(s => skipped.Contains(s.ShardIndex))
+                     join image in rows.Where(s => s.ShardIndex == first) on row.TaskId equals image.TaskId
+                     select new { Row = row, Image = image.Id };
+        return await folded.ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.Row.ReplacedById, x => x.Image)
+            .SetProperty(x => x.Row.ExecutionStateJson, """{"phase":"repartitioned"}"""), ct) == skipped.Length;
+    }
+
     // Only a group consuming all prompts needs the ordered batch. Reuse the
     // original admission checks, without fetching input files or signed links.
     private static readonly Func<AppDbContext, Guid, string, int, IAsyncEnumerable<SourceRow>> MediaInputs =

@@ -20,7 +20,7 @@ import { requestKeys } from "../queries/pages";
 import { useMyTasksQuery, useRequestTotals } from "../queries/useMyTasksQuery";
 import { useTaskActivity } from "../queries/useTaskActivity";
 import type { Mode } from "../requestDraft";
-import { progressPercent } from "../taskActivity";
+import { activityPercent, progressPercent } from "../taskActivity";
 import { hasFinished } from "../taskStatus";
 import { RequestorTaskType, type AdapterSource, type RequestorTaskDto } from "../types";
 import { livePercent } from "../workResults";
@@ -56,8 +56,7 @@ function RequestState({ task }: { task: RequestorTaskDto }) {
 function LiveStatus({ task }: { task: RequestorTaskDto }) {
   const activity = useTaskActivity(task.id);
   const latest = activity?.language;
-  const single = task.subtasksCount === 1 && activity ? Object.values(activity.steps)[0]?.percent : undefined;
-  const percent = progressPercent(livePercent(task, latest ? 100 * latest.completed / latest.total : single));
+  const percent = progressPercent(livePercent(task, activityPercent(activity, task.subtasksCount)));
   if (!percent && !latest && task.status === "Pending") return null;
   return (
     <div className="space-y-1 text-xs tabular-nums text-slate-600 dark:text-slate-300">
@@ -207,10 +206,17 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
   const { data } = history;
   const [params, setParams] = useSearchParams();
   const linked = params.get("task");
-  const account = useAuthStore(s=>s.user?.id);
-  const detail = useQuery({queryKey:["linked-task",account,linked],enabled:!!linked,
-    queryFn:({signal})=>getTask(linked!,signal), retry:false});
-  const selected = data?.find(row => row.id === selection?.id) ?? selection ?? detail.data;
+  const account = useAuthStore(state => state.user?.id) ?? "";
+  const taskId = selection?.id ?? linked ?? "";
+  const listed = data?.find(row => row.id === taskId);
+  const detail = useQuery({
+    queryKey: requestKeys.detail(account, taskId),
+    enabled: !!account && !!taskId && !listed,
+    queryFn: ({ signal }) => getTask(taskId, signal),
+    retry: false,
+    refetchInterval: query => query.state.data && !hasFinished(query.state.data.status) ? 15_000 : false,
+  });
+  const selected = listed ?? detail.data ?? selection;
   const recent = useMemo(() => {
     const rows = data ?? [];
     const cutoff = Date.now() - 86_400_000;

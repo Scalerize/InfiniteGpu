@@ -12,6 +12,7 @@ internal sealed record MediaBudget(HubRevision Model, MediaLayout? Layout, int P
 {
     internal int SourceWindows { get; init; }
     internal int[]? ExpectedWindows { get; init; }
+    internal bool[]? TextOnly { get; init; }
     internal int DecoderSequences => SourceWindows == 0 ? Sequences : SourceWindows;
 }
 
@@ -22,6 +23,10 @@ internal sealed record MediaDecoder(ClusterJob Job, MediaLayout? Layout, Guid?[]
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int[]? ExpectedWindows { get; init; }
+
+    // The server binds omitted images before dispatch. A worker cannot opt out of a projection.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool[]? TextOnly { get; init; }
 
     internal bool PredictsCodes => Job.Model.Config.Hybrid?.Feedback != null;
     [JsonIgnore] internal string? PromptField => Job.Model.Config.CrossAttention is { } source
@@ -57,19 +62,9 @@ internal sealed record MediaDecoder(ClusterJob Job, MediaLayout? Layout, Guid?[]
         var work = DecoderWorkload.Create(budget.Model, policy, context, 1, precision, budget.OutputTokens,
             mediaBytes: budget.FileBytes);
         var shape = config.Shape;
-        // An explicit stage preference is honoured when the fleet can meet it. A smaller
-        // live cohort or a larger required cut must not prevent a feasible request.
-        int ranks = budget.RequestedWorkers > shape.Layers && budget.Model.HasTensorRanges
-            ? Math.Max(shape.Layers, TensorSlice.MaximumRanks(shape)) : shape.Layers;
-        int requested = Math.Min(budget.RequestedWorkers, Math.Min(routing.MaximumStages, Math.Min(offers.Length, ranks)));
-        bool allowBfloat16 = native && budget.Precision == "auto";
-        var devices = budget.TargetMemory <= 0 ? offers : offers.Select(o => o with
-        {
-            MemoryBytes = Math.Min(o.MemoryBytes, budget.TargetMemory)
-        }).ToArray();
-        var attempt = DecoderPlacement.Fit(budget.Model, work, devices, requested, routing, allowBfloat16, policy, direct, ct);
-        if (attempt.Placement == null && requested > 0)
-            attempt = DecoderPlacement.Fit(budget.Model, work, devices, 0, routing, allowBfloat16, policy, direct, ct);
+        var preference = new DecoderPreference(budget.RequestedWorkers, budget.TargetMemory);
+        var attempt = DecoderPlacement.Fit(budget.Model, work, offers, 0, routing, native && budget.Precision == "auto",
+            policy, direct, ct, preference);
         if (attempt.Placement is not { Stages: var stages }) return null;
         var job = new ClusterJob(task, budget.Model, attempt.Workload, stages.Select(s => s.Layers).ToArray(),
             budget.OutputTokens, 0, 0, policy.MaxTrainingSteps, policy.FrameBytes,
@@ -77,8 +72,8 @@ internal sealed record MediaDecoder(ClusterJob Job, MediaLayout? Layout, Guid?[]
         job.ValidatePurpose(estimate: true);
         return new(job, budget.Layout, WorkerProfile.Preferred(stages))
         {
-            ExpectedWindows = budget.ExpectedWindows,
-            DiskReservations = WorkerProfile.StorageReservations(shape, job.Workload, stages, devices)
+            ExpectedWindows = budget.ExpectedWindows, TextOnly = budget.TextOnly,
+            DiskReservations = WorkerProfile.StorageReservations(shape, job.Workload, stages, offers)
         };
     }
 }

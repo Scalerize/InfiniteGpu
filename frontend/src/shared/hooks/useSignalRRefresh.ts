@@ -77,12 +77,18 @@ export function useSignalRRefresh() {
       }
       const key = requestKeys.progress(account, event.subtask.taskId);
       // Do not retain streaming text when nobody is viewing the request.
-      if (appQueryClient.getQueryState(key)) {
+      if (appQueryClient.getQueryCache().find({ queryKey: key })?.getObserversCount()) {
         appQueryClient.setQueryData<TaskActivity>(key, previous => recordProgress(previous, event));
       }
     });
 
-    for (const name of ["TaskUpdated", "TaskCompleted", "TaskFailed"]) connection.on(name, reloadRequests);
+    connection.on("TaskUpdated", (task?: { id: string; status: string | number }) => {
+      if (!disposed && task?.id && (task.status === "Pending" || task.status === 0)) {
+        void appQueryClient.resetQueries({ queryKey: requestKeys.progress(owner, task.id), exact: true });
+      }
+      reloadRequests();
+    });
+    for (const name of ["TaskCompleted", "TaskFailed"]) connection.on(name, reloadRequests);
     if (observeQueue) connection.on("OnAvailableSubtasksChanged", reloadQueue);
 
     const observe = async () => {

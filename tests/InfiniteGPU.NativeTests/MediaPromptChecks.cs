@@ -49,6 +49,20 @@ internal static partial class MediaPromptChecks
         var revision = await hub.ResolveAsync(RepositoryFixture.Repository, RepositoryFixture.Revision, default);
         var config = revision.Config;
         var rows = await PrepareAsync(model, hub, kind is "gated" or "grid");
+        if (!save && kind is "gated" or "grid")
+        {
+            // A text row after the last media file must not reuse its coordinates or embeddings.
+            using var plain = new DecoderTokenizer(directory, bos: config.Gated?.BosTokenId);
+            var prompt = rows[0].Prompt with { Text = "v5 v7", Files = [] };
+            var text = plain.Encode(prompt.Text);
+            if (config.Gated != null)
+            {
+                using var local = new CheckpointTokenizer(directory, directory);
+                var expected = MediaPromptTokens.Encode(local, prompt.Layout, prompt.Text, config.VocabSize, []);
+                if (!expected.SequenceEqual(text)) throw new InvalidDataException("Local and cooperative BOS differ.");
+            }
+            rows = [.. rows, new(prompt, [], text, null)];
+        }
         var archive = new SafeTensorArchive(directory);
         int context = rows.Max(row => row.Ids.Length) + Count;
         var dense = new Workload(context, context, InferenceOnly: true);
@@ -143,8 +157,9 @@ internal static partial class MediaPromptChecks
             DecoderReply reply;
             using (NewDisposeScope())
             {
-                var features = tensor(row.Values).view(-1, row.Prompt.Layout.Width);
-                reply = stage.PrefillPrompt(session, row.Ids, row.Prompt.Layout.Token, features, default, row.Coordinates);
+                var features = row.Values.Length == 0 ? null : tensor(row.Values).view(-1, row.Prompt.Layout.Width);
+                reply = stage.PrefillPrompt(session, row.Ids, features is null ? -1 : row.Prompt.Layout.Token,
+                    features, default, row.Coordinates);
             }
             for (int n = 0; n < Count; n++)
             {

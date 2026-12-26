@@ -8,6 +8,8 @@ interface DialogShellProps {
   closeLabel: string;
   /** Opt in when the dialog contains no third-party portal that manages focus. */
   managedFocus?: boolean;
+  /** Keep a compact title and the close button outside long scrolling content. */
+  pinnedTitle?: boolean;
   dismissDisabled?: boolean;
   children: ReactNode;
   title?: ReactNode;
@@ -49,6 +51,7 @@ export const DialogShell = ({
   contentWrapperClassName,
   closeIcon,
   managedFocus = false,
+  pinnedTitle = false,
   dismissDisabled = false,
 }: DialogShellProps) => {
   const Title = managedFocus ? Dialog.Title : "h2";
@@ -57,7 +60,7 @@ export const DialogShell = ({
     return null;
   }
 
-  const shouldRenderHeader = Boolean(badgeIcon || badgeLabel || title || helperText);
+  const shouldRenderHeader = Boolean((!pinnedTitle && (badgeIcon || badgeLabel || title)) || helperText);
 
   const content = (
     <>
@@ -70,6 +73,19 @@ export const DialogShell = ({
         >
           {closeIcon ?? <X className="h-4 w-4" />}
         </button>
+        {pinnedTitle && (
+          <header className="flex min-h-[4.125rem] shrink-0 items-center gap-3 border-b border-slate-200 py-3 pl-4 pr-16 sm:pl-8 dark:border-slate-700">
+            {(badgeIcon || badgeLabel) && (
+              <span className="inline-flex shrink-0 items-center gap-2 rounded-full bg-indigo-50 p-2 text-xs font-semibold text-indigo-700 sm:px-3 sm:py-1 dark:bg-indigo-950 dark:text-indigo-300">
+                {badgeIcon}
+                <span className={badgeIcon ? "max-sm:sr-only" : undefined}>{badgeLabel}</span>
+              </span>
+            )}
+            <Title className="line-clamp-2 min-w-0 text-lg font-semibold leading-5 text-slate-900 [overflow-wrap:anywhere] dark:text-white">
+              {title}
+            </Title>
+          </header>
+        )}
         <div className="max-h-[calc(var(--dialog-height)-2px)] overflow-y-auto overscroll-contain max-md:h-full max-md:max-h-full">
           <div
             className={mergeClassNames(
@@ -79,13 +95,13 @@ export const DialogShell = ({
           >
             {shouldRenderHeader && (
               <header className="flex flex-col gap-2">
-                {(badgeIcon || badgeLabel) && (
+                {!pinnedTitle && (badgeIcon || badgeLabel) && (
                   <span className="inline-flex items-center gap-2 self-start rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:border-indigo-900/50 dark:bg-indigo-950/50 dark:text-indigo-400">
                     {badgeIcon}
                     {badgeLabel}
                   </span>
                 )}
-                {title && (
+                {!pinnedTitle && title && (
                   <Title className="pr-10 text-2xl font-semibold text-slate-900 [overflow-wrap:anywhere] dark:text-white">{title}</Title>
                 )}
                 {helperText && (
@@ -102,7 +118,7 @@ export const DialogShell = ({
   );
 
   const overlay = mergeClassNames(baseOverlayClassName, overlayClassName);
-  const container = mergeClassNames(baseContainerClassName, containerClassName);
+  const container = mergeClassNames(baseContainerClassName, containerClassName) + (pinnedTitle ? " flex flex-col" : "");
   if (!managedFocus) {
     return <div className={overlay}><div className={container}>{content}</div></div>;
   }

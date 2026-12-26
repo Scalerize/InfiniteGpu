@@ -17,7 +17,8 @@ internal static class ProjectedMedia
         long total = 0;
         foreach (var row in batch.Items)
         {
-            if (row.Files.Length == 0) throw new InvalidDataException("Missing projected input.");
+            if (row.Files.Length == 0 && (!batch.Layout.SupportsTextOnly || string.IsNullOrWhiteSpace(row.Prompt)))
+                throw new InvalidDataException("Missing projected input.");
             foreach (var file in row.Files)
             {
                 if (file.Producer == Guid.Empty || file.Lease == Guid.Empty || file.Bytes <= 0 ||
@@ -27,7 +28,7 @@ internal static class ProjectedMedia
             }
         }
         var windows = Windows(job, batch.Items);
-        if (job.Workload.LeaderMediaFileBytes != total || windows.Count != job.SourceWindows ||
+        if (total == 0 || job.Workload.LeaderMediaFileBytes != total || windows.Count != job.SourceWindows ||
             windows.Explicit != job.ExplicitLanguageWindows ||
             !windows.Rows.AsSpan().SequenceEqual(job.SourceRowsByWindow) ||
             !windows.PerItem.AsSpan().SequenceEqual(job.WindowsByItem))

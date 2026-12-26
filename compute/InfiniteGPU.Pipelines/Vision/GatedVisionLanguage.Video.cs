@@ -35,11 +35,15 @@ internal sealed partial class GatedVisionLanguage
         else
         {
             using var source = new ActivationStream(stage, false);
+            var limit = stage.Start == model.Embedding
+                ? ActivationLimit.Floats(2, tower.OutputRows(gridRows), hidden)
+                : ActivationLimit.Floats(2, gridRows, tower.HiddenSize);
             while (!source.End)
             {
                 stage.Cancellation.ThrowIfCancellationRequested();
                 using var scope = NewDisposeScope();
-                var frame = source.Read(2);
+                var frame = OptionalImage.Legacy(stage) ? source.Read(2) :
+                    source.ReadBounded(limit, ActivationLimit.Integers(5));
                 if (!video && count == 0 && frame.All(t => t.dtype == ScalarType.Int32 && t.shape is [1] && t.item<int>() == 0))
                 {
                     source.ExpectEnd();
@@ -54,13 +58,9 @@ internal sealed partial class GatedVisionLanguage
 
         (Tensor?, MediaSpan[]) EmptyImage()
         {
-            if (stage.Parameters.Inputs.ContainsKey("image"))
+            if (!OptionalImage.Legacy(stage))
                 throw new InvalidDataException("A bound image is missing from this stage.");
-            if (output != null)
-            {
-                var none = tensor(new int[] { 0 });
-                output.Write(none, none);
-            }
+            if (output != null) OptionalImage.WriteEmpty(output);
             return (null, []);
         }
 

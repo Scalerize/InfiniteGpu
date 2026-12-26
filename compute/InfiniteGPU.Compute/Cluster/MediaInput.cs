@@ -9,7 +9,8 @@ public sealed record MediaInput(MediaLayout Layout, int Parts, long Bytes)
 
     public static MediaInput Describe(StageDefinition definition, MediaPrompt prompt)
     {
-        if (prompt is not { Text: not null, Files.Length: > 0, Layout: not null })
+        if (prompt is not { Text: not null, Files: not null, Layout: not null } ||
+            prompt.Files.Length == 0 && (!prompt.Layout.SupportsTextOnly || string.IsNullOrWhiteSpace(prompt.Text)))
             throw new InvalidDataException("Incomplete media prompt.");
         _ = prompt.Layout.ResolveText(prompt.Text);
         long bytes = 0;
@@ -33,6 +34,11 @@ public sealed record MediaInput(MediaLayout Layout, int Parts, long Bytes)
 
     private void Validate(StageDefinition definition)
     {
+        if (Parts == 0 && Bytes == 0 && Layout is { SupportsTextOnly: true })
+        {
+            Layout.Validate(definition.Config.Shape);
+            return;
+        }
         if (Layout is { Kind: MediaKind.Encoder })
         {
             Layout.Validate(definition.Config.Shape);

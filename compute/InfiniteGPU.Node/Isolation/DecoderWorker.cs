@@ -32,7 +32,9 @@ internal static class DecoderWorker
             ? new EncoderPromptTokenizer(Environment.CurrentDirectory, definition, setup.Media) : null;
         using var media = setup.Media != null && source == null
             ? new ProjectedPromptTokenizer(Environment.CurrentDirectory, definition, setup.Media, ct) : null;
-        using var plain = setup.Tokenizer && setup.Media == null && !codes ? new DecoderTokenizer(Environment.CurrentDirectory, Environment.CurrentDirectory) : null;
+        using var plain = setup.Tokenizer && setup.Media == null && !codes
+            ? new DecoderTokenizer(Environment.CurrentDirectory, Environment.CurrentDirectory,
+                definition.Workload.Training ? null : definition.Config.Gated?.BosTokenId) : null;
         var options = new ComputeOptions
         {
             Threads = Math.Min(setup.Threads, Environment.ProcessorCount),

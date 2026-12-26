@@ -37,12 +37,12 @@ internal sealed partial class ProviderConnection(PeerIdentity identity, ComputeO
 
     internal async Task<IMessageChannel> LinkAsync(WorkerAssignment self, int target, CancellationToken ct)
     {
-        var channel = await ConnectAsync(ClusterProtocol.Link + target, self.Job.FrameLimit, self.IdleSeconds, ct);
+        var channel = await ConnectAsync(ClusterProtocol.Link + target, self.Job.FrameLimit, self.LinkSeconds, ct);
         try
         {
             return await DirectNegotiation.NegotiateAsync(channel, self.Job.TaskId, self.Index, target,
                 options.DirectConnections, options.StunServers,
-                TimeSpan.FromSeconds(options.NegotiationSeconds), TimeSpan.FromSeconds(self.IdleSeconds),
+                TimeSpan.FromSeconds(options.NegotiationSeconds), TimeSpan.FromSeconds(self.LinkSeconds),
                 self.Job.FrameLimit, ct);
         }
         catch

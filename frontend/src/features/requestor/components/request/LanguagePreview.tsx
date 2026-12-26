@@ -17,6 +17,8 @@ export function LanguagePreview({ plan, draft, mode, sequences }: LanguagePrevie
   const stages = plan.stages;
   const count = stages.length;
   const training = mode === "training";
+  const shared = !training && count > 1 && stages.every(stage =>
+    stage.firstLayer === 0 && stage.layerCount === stage.totalLayers);
   const quantity = training ? draft.epochs : draft.maxNewTokens;
   const unit = training ? "epoch" : "new token";
   return (
@@ -42,18 +44,21 @@ export function LanguagePreview({ plan, draft, mode, sequences }: LanguagePrevie
       </div>
       <div className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <h4 className={labelStyle}>{stages[0]?.totalLayers} layers on {count} {count === 1 ? "device" : "devices"}</h4>
+          <h4 className={labelStyle}>
+            {stages[0]?.totalLayers} {stages[0]?.totalLayers === 1 ? "layer" : "layers"} on {count} {count === 1 ? "device" : "devices"}
+          </h4>
           <span className={hintStyle}>{bytes(plan.totalModelBytes)} of weights</span>
         </div>
-        <div aria-hidden className="flex h-3 gap-0.5 overflow-hidden rounded-md">
-          {stages.map(stage => <span key={stage.index}
-            className={stageTone[stage.index % stageTone.length]}
-            style={{ flex: stage.layerCount }} />)}
-        </div>
+        {shared ? <p className={hintStyle}>Each device works on a different part of the same layers in parallel.</p> :
+          <div aria-hidden className="flex h-3 gap-0.5 overflow-hidden rounded-md">
+            {stages.map(stage => <span key={stage.index}
+              className={stageTone[stage.index % stageTone.length]}
+              style={{ flex: stage.layerCount }} />)}
+          </div>}
         <div className="max-h-48 overflow-y-auto">
           <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
             <thead className="sticky top-0 bg-white dark:bg-slate-900">
-              <tr><th className="pb-2">Device</th><th className="pb-2">Layers</th>
+              <tr><th className="pb-2">Device</th><th className="pb-2">{shared ? "Part" : "Layers"}</th>
                 <th className="pb-2 text-right">Peak RAM</th><th className="pb-2 text-right">Disk</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -63,7 +68,8 @@ export function LanguagePreview({ plan, draft, mode, sequences }: LanguagePrevie
                     <span aria-hidden className={`mr-2 inline-block h-2 w-2 rounded-full ${stageTone[stage.index % stageTone.length]}`} />
                     {stage.index + 1}
                   </th>
-                  <td>{stage.firstLayer + 1}{stage.layerCount > 1 && `–${stage.firstLayer + stage.layerCount}`}</td>
+                  <td>{shared ? `${stage.index + 1} of ${count}` : stage.layerCount > 1
+                    ? `${stage.firstLayer + 1}–${stage.firstLayer + stage.layerCount}` : stage.firstLayer + 1}</td>
                   <td className="text-right tabular-nums">{bytes(stage.peakBytes)}</td>
                   <td className="text-right tabular-nums">{bytes(stage.diskBytes)}</td>
                 </tr>

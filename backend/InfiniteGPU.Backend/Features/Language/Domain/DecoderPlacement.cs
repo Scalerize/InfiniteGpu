@@ -4,17 +4,37 @@ using InfiniteGPU.Compute.Transport;
 
 namespace InfiniteGPU.Backend.Features.Language.Domain;
 
+/// <summary>Stage counts in a pipeline are preferences. A memory ceiling is a hard limit,
+/// including when a waiting group is fitted again on a different set of workers.</summary>
+internal sealed record DecoderPreference(int Stages, long MemoryBytes);
+
 /// <summary>Prefer a placement that can finish over recent direct paths or the configured
 /// relay. A missing route sample never invalidates an otherwise feasible placement.</summary>
 internal static class DecoderPlacement
 {
     internal static PlacementAttempt Fit(HubRevision revision, Workload job, WorkerOffer[] offers, int requested,
         PlacementOptions routing, bool allowBfloat16, LanguageOptions policy, Func<string, string, bool>? direct,
-        CancellationToken ct)
+        CancellationToken ct, DecoderPreference? preference = null)
     {
         var shape = revision.Config.Shape;
         if (shape.RequiresTensorProtocol)
             offers = Array.FindAll(offers, o => o.SupportsTensorSlices);
+        if (preference != null)
+        {
+            if (preference.MemoryBytes > 0)
+                offers = Array.ConvertAll(offers, o => o with { MemoryBytes = Math.Min(o.MemoryBytes, preference.MemoryBytes) });
+            if (preference.Stages > 0)
+            {
+                int ranks = preference.Stages > shape.Layers && revision.HasTensorRanges
+                    ? Math.Max(shape.Layers, TensorSlice.MaximumRanks(shape)) : shape.Layers;
+                int count = Math.Min(Math.Min(preference.Stages, offers.Length), Math.Min(routing.MaximumStages, ranks));
+                if (count > 0)
+                {
+                    var preferred = Fit(revision, job, offers, count, routing, allowBfloat16, policy, direct, ct);
+                    if (preferred.Placement != null) return preferred;
+                }
+            }
+        }
         // A stored request may have outlived its original workers or the old
         // frame limit. Losing eligibility must not abort the dispatch cycle.
         if (offers.Length == 0 || requested > offers.Length || requested > routing.MaximumStages ||

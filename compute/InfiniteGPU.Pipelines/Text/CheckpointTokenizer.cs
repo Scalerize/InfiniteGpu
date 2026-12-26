@@ -17,6 +17,8 @@ internal sealed class CheckpointTokenizer : IDisposable
 
     public long[] Ids(string text, bool special = false) => Encode(text, special).Ids.Select(i => (long)i).ToArray();
 
+    internal int[] TextIds(string text, int? bos = null) => DecoderTokenizer.EncodeText(_tokenizer, text, bos);
+
     public string Decode(IEnumerable<long> ids, bool skipSpecial = true) =>
         _tokenizer.Decode(ids.Select(i => checked((uint)i)), skipSpecial);
 

@@ -67,12 +67,13 @@ export function adapterSource(task: RequestorTaskDto, rows: SubtaskDto[]): Adapt
   const model = languageModel(task.modelUrl);
   const stage = rows[0]?.executionSpec?.language;
   if (!model || !stage || stage.adapterRank < 1 || task.type !== RequestorTaskType.Train ||
-    task.status !== "Completed" || stage.count !== rows.length || rows.length !== task.subtasksCount) return;
+    task.status !== "Completed" || stage.count !== rows.length) return;
   const seen = new Set<number>();
   for (const work of rows) {
     const part = work.executionSpec?.language;
     if (work.taskId !== task.id || !part || part.model !== model.model || part.revision !== model.revision ||
-      part.index < 0 || part.index >= stage.count || seen.has(part.index) || part.adapterRank !== stage.adapterRank ||
+      part.count !== stage.count || !Number.isInteger(part.index) || part.index < 0 || part.index >= stage.count ||
+      seen.has(part.index) || part.adapterRank !== stage.adapterRank ||
       !visibleOutputs(work).some(output => output.tensorName === "adapter")) return;
     seen.add(part.index);
   }

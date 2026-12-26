@@ -14,6 +14,7 @@ interface TimelineEventsDialogProps {
   onDismiss: () => void;
   subtaskId: string;
   nodeLabel?: string;
+  assignment?: string;
 }
 
 const formatDate = (iso: string) => {
@@ -75,7 +76,7 @@ function Metadata({ event, goBack }: { event: SubtaskTimelineEventDto; goBack: (
   </section>;
 }
 
-export function TimelineEventsDialog({ taskId, onDismiss, subtaskId, nodeLabel }: TimelineEventsDialogProps) {
+export function TimelineEventsDialog({ taskId, onDismiss, subtaskId, nodeLabel, assignment }: TimelineEventsDialogProps) {
   const query = useSubtaskDetails(taskId, subtaskId);
   const [selected, setSelected] = useState<string>();
   const [showDetails, setShowDetails] = useState(false);
@@ -88,9 +89,12 @@ export function TimelineEventsDialog({ taskId, onDismiss, subtaskId, nodeLabel }
     requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
   };
 
-  return <DialogShell open managedFocus onDismiss={onDismiss} closeLabel="Close timeline events dialog"
+  return <DialogShell open managedFocus pinnedTitle onDismiss={onDismiss} closeLabel="Close timeline events dialog"
     badgeIcon={<ScrollText className="h-3.5 w-3.5" />} badgeLabel={nodeLabel ?? "Activity"} title="Subtask timeline"
-    helperText={<span className="select-text [overflow-wrap:anywhere]">{subtaskId}</span>}
+    helperText={<span className="select-text [overflow-wrap:anywhere]">
+      {assignment && <span className="block font-medium text-slate-700 dark:text-slate-200">{assignment}</span>}
+      {subtaskId}
+    </span>}
     containerClassName="!max-w-6xl" contentWrapperClassName="max-sm:!p-4 max-sm:!space-y-4">
     <div className="grid h-[min(57dvh,33rem)] min-h-48 grid-cols-1 grid-rows-1 overflow-hidden rounded-xl border border-slate-200 text-sm text-slate-700 md:grid-cols-[52%_48%] dark:border-slate-700 dark:text-slate-200">
       <div className={`min-h-0 min-w-0 overflow-y-auto md:block md:border-r md:border-slate-200 dark:md:border-slate-700 ${showDetails ? "hidden" : ""}`}>

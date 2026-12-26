@@ -91,8 +91,9 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
             if (stages.Length < 3) windowsPerItem = 1;
             var rows = new List<PipelineInput>(inputs.Items.Length);
             long runs = checked(passages * stages.Length + assemblies);
-            if (decoder != null) runs = checked(runs - inputs.Items.Length + decoder.Job.Layers.Length);
-            windowsPerItem = LimitWindows(stages.Length, inputs.Items.Length, runs, windowsPerItem, policy);
+            int projected = decoder?.TextOnly?.Count(text => !text) ?? inputs.Items.Length;
+            if (decoder != null) runs = checked((long)projected * (stages.Length - 1) + decoder.Job.Layers.Length);
+            windowsPerItem = LimitWindows(stages.Length, projected, runs, windowsPerItem, policy);
             for (int i = 0; i < inputs.Items.Length; i++)
             {
                 if (!join)
@@ -143,14 +144,30 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
         }
         catch (StageCapacityException e)
         {
-            throw new AdmissionException(503, $"No available PC can currently run block {e.Block + 1} with " +
-                $"{(e.Stage.MemoryBytes + 1048575) >> 20} MiB of memory and the required disk space. " +
-                "Try again when a larger worker is available.");
+            throw new AdmissionException(503, CapacityMessage(e));
         }
         catch (Exception e) when (e is InvalidDataException or ArgumentException or OverflowException or InvalidOperationException)
         {
             throw new AdmissionException(422, "This partition does not fit the model or the configured pipeline limits.");
         }
+    }
+
+    internal static string CapacityMessage(StageCapacityException error)
+    {
+        static long MiB(long bytes) => bytes == 0 ? 0 : 1 + ((bytes - 1) >> 20);
+        long memory = error.Stage.MemoryBytes;
+        long disk = error.RequiredDisk;
+        bool shortRam = memory > error.MaximumMemory;
+        bool shortDisk = disk > error.MaximumDisk;
+        string block = $"Block {error.Block + 1}";
+        if (shortRam && !shortDisk)
+            return $"{block} needs {MiB(memory)} MiB of usable RAM. " +
+                $"Available PCs offer up to {error.MaximumMemory >> 20} MiB after reserves. Free RAM or add a compatible PC.";
+        if (shortDisk && !shortRam)
+            return $"{block} needs {MiB(disk)} MiB of usable storage. " +
+                $"Available PCs offer up to {error.MaximumDisk >> 20} MiB. Free disk space or increase the cache allowance.";
+        return $"{block} needs {MiB(memory)} MiB of usable RAM and {MiB(disk)} MiB of storage on the same PC. " +
+            (shortRam ? "Both exceed the available capacity." : "No available PC has both resources together.");
     }
 
     private sealed record StagePlan(PipelineStage[] Stages, Guid?[] Preferences, PipelineLimits Limits,

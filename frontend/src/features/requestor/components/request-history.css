@@ -83,6 +83,7 @@
 
   .request-title { grid-area: title; }
   .request-model { grid-area: model; }
+  .request-subtasks .request-model:has([data-empty-result]) { display: none; }
   .request-state { grid-area: state; }
   .request-duration { grid-area: duration; }
   .request-cost { grid-area: cost; text-align: right; }

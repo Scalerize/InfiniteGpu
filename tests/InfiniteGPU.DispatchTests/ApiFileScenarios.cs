@@ -203,9 +203,9 @@ internal sealed partial class DispatchScenarios
 
         private async Task<ExecutionRequestedDto> ReceiveAsync(Guid taskId) => (await NextAsync(taskId)).Work;
 
-        private async Task<Assignment> NextAsync(Guid taskId)
+        private async Task<Assignment> NextAsync(Guid taskId, HubConnection? wake = null)
         {
-            await worker.InvokeAsync("BroadcastAvailableTasks", ct);
+            await (wake ?? worker).InvokeAsync("BroadcastAvailableTasks", ct);
             var assignment = await _work.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
             var work = assignment.Work;
             Require(work.Subtask.TaskId == taskId && work.LeaseId != Guid.Empty);

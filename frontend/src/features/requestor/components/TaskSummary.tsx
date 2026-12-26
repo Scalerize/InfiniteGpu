@@ -6,7 +6,7 @@ import { useAuthStore } from "../../auth/stores/authStore";
 import { getTask } from "../api";
 import { artifactName, languageModel } from "../artifacts";
 import { useTaskActivity } from "../queries/useTaskActivity";
-import { progressPercent } from "../taskActivity";
+import { activityPercent, progressPercent } from "../taskActivity";
 import { hasFinished } from "../taskStatus";
 import { RequestorTaskType, type AdapterSource, type RequestorTaskDto, type SubtaskDto } from "../types";
 import { adapterSource, languageReport, livePercent } from "../workResults";
@@ -18,6 +18,7 @@ import { hintStyle, primaryButton, secondaryButton } from "./request/formStyles"
 interface TaskSummaryProps {
   task: RequestorTaskDto;
   rows: SubtaskDto[];
+  parts: number;
   onResume: (source: AdapterSource, mode: Mode) => void;
 }
 
@@ -72,7 +73,7 @@ function Sources({ taskId }: { taskId: string }) {
   );
 }
 
-export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
+export function TaskSummary({ task, rows, parts, onResume }: TaskSummaryProps) {
   const live = useTaskActivity(task.id);
   const language = languageModel(task.modelUrl);
   const isTraining = task.type === RequestorTaskType.Train;
@@ -87,7 +88,11 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
   const sync = currentRows?.find(row => row.executionSpec?.runMode === "training-aggregate");
   const count = part?.executionSpec?.trainConfig?.distributed?.workerCount ?? part?.executionSpec?.shard?.count;
   const done = currentRows?.filter(row => row !== sync && row.status === "Completed").length ?? 0;
-  const progress = progressPercent(livePercent(task, report ? 100 * report.completed / report.total : undefined));
+  const stages = leader?.executionSpec?.language?.count ?? rows.find(r => r.executionSpec?.language)?.executionSpec?.language?.count;
+  const stageProgress = stages && stages === rows.length && rows.every(row => row.executionSpec?.language)
+    ? rows.reduce((total, row) => total + progressPercent(row.progress), 0) / stages : undefined;
+  const reported = active ? activityPercent(live, stages ?? task.subtasksCount) ?? stageProgress : undefined;
+  const progress = progressPercent(livePercent(task, reported));
 
   const losses = language
     ? active ? live?.losses ?? [] : [result?.initialLoss, result?.loss].filter((n): n is number => n != null)
@@ -102,8 +107,9 @@ export function TaskSummary({ task, rows, onResume }: TaskSummaryProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         {language ? (
           <span className="text-sm font-medium text-slate-700 [overflow-wrap:anywhere] dark:text-slate-300">
-            {language.model}{task.modelUrl.endsWith("#pipeline") ? " · Hugging Face" :
-              ` · ${task.subtasksCount} ${task.subtasksCount === 1 ? "stage" : "stages"}`}
+            {language.model}{parts > 1 ? ` · ${parts} parallel parts` :
+              task.modelUrl.endsWith("#pipeline") ? " · Hugging Face" :
+              stages ? ` · ${stages} ${stages === 1 ? "stage" : "stages"}` : ""}
           </span>
         ) : <Sources taskId={task.id} />}
         <span className="flex items-center gap-2 text-sm tabular-nums text-slate-600 dark:text-slate-300">

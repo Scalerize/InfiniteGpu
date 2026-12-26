@@ -4,7 +4,19 @@ import type { TaskResultFile } from "../taskResults";
 export const getTaskResults = (taskId: string, signal: AbortSignal) =>
   apiRequest<TaskResultFile[]>(`/api/tasks/${encodeURIComponent(taskId)}/results`, { signal });
 
+export interface DecoderNode {
+  streamWeights: boolean;
+  phaseWeights: boolean;
+  sliceWeightRows: boolean;
+  part?: number | null;
+  parts?: number | null;
+  heads?: number | null;
+  neurons?: number | null;
+  tokens?: number | null;
+}
+
 export interface ExecutionNode {
+  decoder?: DecoderNode | null;
   subtaskId: string;
   pc?: string | null;
   incident?: "Error" | "Interrupted" | "Cancelled" | "Stopped" | null;
