@@ -20,6 +20,9 @@ internal sealed partial class StageWeights : IDisposable
     internal FrozenMatrix.GradientStep? Gradient { get; }
     internal int DeltaSegment { get; }
     internal int StateSegment { get; }
+    internal TransformerShape LocalShape { get; }
+    internal bool TensorFollower { get; }
+    internal bool AdjacentRotary { get; }
 
     public StageWeights(IWeights source, StageDefinition definition, Device device, CancellationToken ct,
         bool deviceExtension = false)
@@ -38,10 +41,13 @@ internal sealed partial class StageWeights : IDisposable
         try
         {
             var shape = definition.Config.Shape;
+            LocalShape = definition.Layers.Slice?.Local(shape) ?? shape;
+            TensorFollower = definition.Layers.Slice is { Index: > 0 };
+            AdjacentRotary = shape.Storage?.AdjacentRotary == true;
             var workspace = device.type == DeviceType.CPU && !deviceExtension
                 ? GgmlProjectionWorkspace.Create(shape, definition.Workload) : null;
             _tokens = WeightLayout.Tokens(shape);
-            var retained = definition.Workload.ResidentProjections;
+            var retained = definition.Layers.SliceRetention ?? definition.Workload.ResidentProjections;
             if (retained is { ExpertReaders: true } && !definition.Workload.Training)
             {
                 _heldExperts = new(StringComparer.Ordinal);
@@ -59,7 +65,10 @@ internal sealed partial class StageWeights : IDisposable
             // Windows charges a private mapping for the complete file, even when only a small
             // convolution or norm is used. Mapping is safe only when that storage is budgeted here.
             var feedback = shape.Hybrid?.Feedback;
-            bool lookupEmbedding = definition.First && (feedback != null || !definition.Config.TieWordEmbeddings || !definition.Projects);
+            var tiedPart = shape.Tied && definition.First && definition.Layers.Slice is { TokenCount: > 0 } local
+                ? local : null;
+            bool lookupEmbedding = definition.First &&
+                (feedback != null || !definition.Config.TieWordEmbeddings || !definition.Projects || tiedPart != null);
             string? codes = feedback != null ? feedback.Prefix + "codebook_embedding.weight" : null;
             bool mapFile = !definition.Workload.StreamWeights && compressed == null &&
                 (!OperatingSystem.IsWindows() || !lookupEmbedding && shape.Delta == null && shape.StateSpace == null &&
@@ -91,11 +100,13 @@ internal sealed partial class StageWeights : IDisposable
                 }
                 bool expert = shape.Experts != null && slice.Name.Contains(".experts.", StringComparison.Ordinal);
                 if (expected.Auxiliary) continue;
-                bool stream = definition.Workload.StreamWeights && (retained == null ||
-                    !retained.Includes(expected.Packing?.LogicalName(expected.Name) ?? expected.Name, block, head));
+                string key = expected.Packing?.LogicalName(expected.Name) ?? expected.Name;
+                bool lookupOnly = key == _tokens && lookupEmbedding || key == codes ||
+                    shape.Delta?.Streams?.Lexical != null && PerLayerEmbedding.IsTable(key);
+                bool stream = definition.Workload.StreamWeights && (retained == null || !retained.Includes(key, block, head));
                 if (expected.Packing is { } format)
                 {
-                    LoadPacked(expected, format, source, definition, expert, lookupEmbedding, stream, ct);
+                    LoadPacked(expected, format, key, source, definition, expert, lookupOnly || stream, ct);
                     continue;
                 }
                 if (expert && stream)
@@ -104,8 +115,6 @@ internal sealed partial class StageWeights : IDisposable
                     continue;
                 }
                 if (OpenCompressed(compressed, slice)) continue;
-                bool lookupOnly = expected.Name == _tokens && lookupEmbedding || expected.Name == codes ||
-                    shape.Delta?.Streams?.Lexical != null && PerLayerEmbedding.IsTable(expected.Name);
                 if (expected.Encoding is { } encoding && slice.DType == "U8")
                 {
                     if (expert && slice.Dimensions is [var count, var rows, var stride])
@@ -168,6 +177,10 @@ internal sealed partial class StageWeights : IDisposable
                 var value = flat.view(expected.Dimensions);
                 _values.Add(expected.Name, value.DetachFromDisposeScope());
             }
+            // Prompt lookup stays private and can address the entire file. When the tied
+            // classifier is resident, materialize only the assigned vocabulary interval.
+            if (tiedPart != null && (!definition.Workload.StreamWeights || retained?.Head == true))
+                Materialize(_readers[_tokens], definition, _tokens, ct, tiedPart.FirstToken, tiedPart.TokenCount);
         }
         catch
         {

@@ -59,6 +59,7 @@ public static partial class ProgrammaticAccess
         services.AddScoped<IRunHistory, RunHistory>();
         services.AddScoped<IModelCatalogReader, ModelCatalogReader>();
         services.AddScoped<IPipelineCapacityReader, PipelineCapacityReader>();
+        services.AddScoped<IWaitingInference, WaitingInference>();
         services.AddSingleton<IActivationLinkBudget, ActivationLinkBudget>();
         services.AddScoped<ModelInspector>();
         services.AddScoped<ManageTemplates>();
@@ -107,7 +108,7 @@ public static partial class ProgrammaticAccess
                     p.MaxItems, p.MaxNewTokens },
                 language = new { l.MaxWorkers, l.MaxPromptBytes, l.MaxContext, l.MaxNewTokens,
                     l.MaxInferenceSequences, l.MaxDatasetMiB, l.MaxTrainingSteps, l.MaxSequencesPerStep, l.MaxAdapterRank },
-                onnx = new { config.MaxModelMiB, config.MaxInputMiB, config.MaxStages, config.MaxMicroBatches,
+                onnx = new { config.MaxModelMiB, config.MaxExternalModelGiB, config.MaxInputMiB, config.MaxStages, config.MaxMicroBatches,
                     config.MaxStageRuns, config.MaxItems, config.MaxTrainingWorkers, config.MaxTensorTextMiB,
                     config.MaxEpochs, config.MaxLocalEpochs, config.MaxGradientAccumulationSteps, config.MaxTrainingSteps },
                 inference = new { config.MaxBodyMiB, config.MaxBinaryFiles }

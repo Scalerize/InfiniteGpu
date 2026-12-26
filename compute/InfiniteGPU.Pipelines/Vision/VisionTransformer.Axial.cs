@@ -19,17 +19,21 @@ internal sealed partial class VisionTransformer
         return sequence.MoveToOuterDisposeScope();
     }
 
-    private Tensor AxialProjection(Tensor input, string prefix, AxialImageGeometry model, AxialRotation? rotation)
+    private Tensor AxialProjection(Tensor input, string prefix, AxialImageGeometry model, AxialRotation? rotation,
+        int partialHeads)
     {
         using var scope = NewDisposeScope();
         var names = model.Projections;
         var (q, k, v) = _weights.Triple(input, prefix + names.Query, prefix + names.Key, prefix + names.Value);
+        int heads = partialHeads == 0 ? model.Heads : partialHeads;
         if (model.Rotary)
         {
-            RotatePatches(q, model, rotation, model.Heads, model.Patches);
-            RotatePatches(k, model, rotation, model.Heads, model.Patches);
+            int tile = partialHeads == 0 ? model.Patches : stage.Limits.PrefillChunkTokens;
+            RotatePatches(q, model, rotation, heads, tile);
+            RotatePatches(k, model, rotation, heads, tile);
         }
-        return _weights.Linear(Attend(q, k, v), prefix + names.Output).MoveToOuterDisposeScope();
+        var attended = Neural.AttentionRows(q, k, v, heads, stage.Limits.PrefillChunkTokens, stage.Cancellation);
+        return _weights.Linear(attended, prefix + names.Output).MoveToOuterDisposeScope();
     }
 
     private void RotatePatches(Tensor values, AxialImageGeometry model, AxialRotation? grid, int heads, int tile)

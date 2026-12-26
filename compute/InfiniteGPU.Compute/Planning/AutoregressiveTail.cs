@@ -16,7 +16,10 @@ public sealed record AutoregressiveTail(int FirstBlock, TransformerShape Decoder
     }
 }
 
-public readonly record struct GenerationBudget(int PromptTokens, int MaxNewTokens, int PrefillChunkTokens);
+public readonly record struct GenerationBudget(int PromptTokens, int MaxNewTokens, int PrefillChunkTokens)
+{
+    public int Labels { get; init; }
+}
 
 public sealed partial class DevicePlanner
 {

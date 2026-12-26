@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using Google.Protobuf;
+using InfiniteGPU.Contracts.Models;
 using Onnx;
 
 namespace InfiniteGPU.Desktop.Services.Inference;
@@ -20,6 +21,7 @@ internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, Can
     private const int MaxNodes = 65536;
     private const int MaxMetadataBytes = 32 * 1024 * 1024;
     private const int MaxTypedBytes = 64 * 1024 * 1024;
+    internal const int MaxCompilationHeaderBytes = OnnxPackageDto.MaxGraphBytes;
     private int _metadata, _typed, _nodes, _messages, _fields, _dimensions, _connections;
 
     internal ModelProto Read(byte[] bytes)

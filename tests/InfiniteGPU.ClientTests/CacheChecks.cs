@@ -58,6 +58,26 @@ internal static class CacheChecks
             await reopened.GetOrFetchAsync(third, null, (_, _) => Task.FromResult(new byte[700 * 1024]), ct);
             Check(reopened.GetCachedModelUrls().SequenceEqual([third]));
             Check(Directory.GetFiles(path, "*.onnx").Length == 1 && Directory.GetFiles(path, "*.part").Length == 0);
+            string stage = Model();
+            int expansions = 0;
+            Task<byte[]> Expand(byte[] source, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                Check(source.SequenceEqual(payload));
+                expansions++;
+                return Task.FromResult<byte[]>([1, 2, 3]);
+            }
+            try
+            {
+                await reopened.GetOrFetchAsync(stage, new string('0', 64), Fetch, ct, Expand, 3);
+                throw new InvalidOperationException("Expanded an unverified stage.");
+            }
+            catch (InvalidDataException) { }
+            Check(expansions == 0);
+            var expanded = await reopened.GetOrFetchAsync(stage, correct, Fetch, ct, Expand, 3);
+            var repeated = await new ModelCacheService(limits, path).GetOrFetchAsync(stage, correct, Fetch, ct, Expand, 3);
+            Check(expansions == 1 && expanded.Bytes is [1, 2, 3] && repeated.Bytes.SequenceEqual(expanded.Bytes) &&
+                expanded.Hash.SequenceEqual(SHA256.HashData(expanded.Bytes)) && repeated.Hash.SequenceEqual(expanded.Hash));
             Console.WriteLine("PASS verified cache: 12 readers one fetch, deduplication, eviction, no SAS/checkpoints, corruption repaired.");
         }
         finally

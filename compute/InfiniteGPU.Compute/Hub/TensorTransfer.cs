@@ -13,7 +13,11 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
     private const int Tile = PipelinePlanner.ConversionBufferBytes / 2;
     private readonly TensorPart[]? _parts = tensor.SourceLayout?.Parts;
     private int _index;
-    private long _remaining = tensor.SourceLayout?.Parts?[0].Length ?? tensor.Length;
+    private long _remaining = tensor.SourceLayout?.Parts?[0].Length ?? tensor.SourceLayout?.SpanBytes(tensor) ?? tensor.Length;
+    private readonly long _stride = tensor.SourceLayout?.Stride ?? 0;
+    private long _rows;
+    private long _rowRemaining;
+    private byte[]? _gap;
 
     internal static bool NeedsScratch(WeightSlice weight) =>
         weight.SourceLayout?.Kernel == true && weight.Dimensions.Length > 2 && weight.Length > Tile;
@@ -26,6 +30,8 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
         byte[]? output = null;
         try
         {
+            if (tensor.SourceLayout?.Split == true)
+                reader.Select(tensor.Offset, checked(tensor.Offset + _remaining - 1));
             await SkipAsync(tensor.Offset, input);
             if (!transpose)
             {
@@ -77,6 +83,8 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
         {
             ArrayPool<byte>.Shared.Return(input);
             if (output != null) ArrayPool<byte>.Shared.Return(output);
+            if (_gap != null) ArrayPool<byte>.Shared.Return(_gap, clearArray: true);
+            await reader.FinishRowsAsync();
         }
     }
 
@@ -131,7 +139,51 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
         }
     }
 
-    private async ValueTask ReadAsync(Memory<byte> data)
+    private ValueTask ReadAsync(Memory<byte> data) =>
+        _stride == 0 ? ReadPhysicalAsync(data) : ReadColumnsAsync(data);
+
+    private async ValueTask ReadColumnsAsync(Memory<byte> data)
+    {
+        long height = tensor.SourceLayout!.StrideRows;
+        long width = tensor.Length / height;
+        long gap = _stride - width;
+        // Avoid thousands of HTTP round trips for narrow rows. For short
+        // matrices or widely spaced stripes request only the assigned bytes.
+        bool separate = _parts == null && (height <= TensorSource.SeparateRows || gap >= TensorSource.SeparateGap);
+        while (!data.IsEmpty)
+        {
+            if (_rowRemaining == 0)
+            {
+                if (_rows >= height || gap <= 0) throw TensorSource.Invalid();
+                if (separate)
+                {
+                    long start = checked(tensor.Offset + _rows * _stride);
+                    if (_rows == 0 && height > TensorSource.SeparateRows)
+                        reader.ScheduleRows(start, _stride, width, height);
+                    reader.Select(start, checked(start + width - 1));
+                    _remaining = width;
+                }
+                else if (_rows > 0)
+                {
+                    _gap ??= ArrayPool<byte>.Shared.Rent((int)Math.Min(gap, 256 * 1024));
+                    for (long left = gap; left > 0;)
+                    {
+                        int skip = (int)Math.Min(left, _gap.Length);
+                        await ReadPhysicalAsync(_gap.AsMemory(0, skip));
+                        left -= skip;
+                    }
+                }
+                _rows++;
+                _rowRemaining = width;
+            }
+            int count = (int)Math.Min(_rowRemaining, data.Length);
+            await ReadPhysicalAsync(data[..count]);
+            _rowRemaining -= count;
+            data = data[count..];
+        }
+    }
+
+    private async ValueTask ReadPhysicalAsync(Memory<byte> data)
     {
         while (!data.IsEmpty)
         {
@@ -140,7 +192,8 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
                 if (_parts == null || ++_index >= _parts.Length) throw TensorSource.Invalid();
                 var part = _parts[_index];
                 _remaining = part.Length;
-                await SkipAsync(part.Start, data);
+                if (tensor.SourceLayout?.Split == true) reader.Select(part.Start, checked(part.Start + _remaining - 1));
+                else await SkipAsync(part.Start, data);
             }
             int read = await reader.ReadAsync(data[..(int)Math.Min(_remaining, data.Length)]);
             _remaining -= read;

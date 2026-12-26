@@ -75,4 +75,28 @@ internal sealed class VisionLevels(StageContext stage, VisionConfiguration confi
         if (_retained.Count != _levels.Length) throw new InvalidDataException("Incomplete image features.");
         return _retained;
     }
+
+    internal PipelineReply Section(int tokens, ActivationLimit auxiliary, Func<Tensor, int> patches)
+    {
+        var grid = config.AxialImage ?? throw new InvalidDataException("Missing image section geometry.");
+        grid.Validate();
+        int index = stage.Start - 1;
+        bool capture = _levels.Contains(index) && stage.Section is { Attention: true, Starts: true };
+        int previous = _levels.Count(i => i <= index) - (capture ? 1 : 0);
+        var metadata = new ActivationLimit[checked(1 + previous)];
+        metadata[0] = auxiliary;
+        metadata.AsSpan(1).Fill(ActivationLimit.Floats(3, tokens, grid.Channels));
+        var transformer = Bind(null);
+        return TensorSectionRunner.Run(stage, config.NumHiddenLayers, grid.Channels, tokens, grid.Heads, grid.Expansion,
+            transformer.SectionProjection, static (x, update) => update.add_(x),
+            metadata, Validate, hiddenIndex: 1, retainInput: capture);
+
+        void Validate(Tensor[] frame)
+        {
+            long length = checked(grid.Prefix + patches(frame[0]));
+            for (int i = 1; i < frame.Length; ++i)
+                if (!frame[i].shape.AsSpan().SequenceEqual([1L, length, grid.Channels]))
+                    throw new InvalidDataException("Incompatible image section level.");
+        }
+    }
 }

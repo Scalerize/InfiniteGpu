@@ -4,6 +4,25 @@ namespace InfiniteGPU.Compute.Models;
 
 public static partial class WeightLayout
 {
+    private static TensorComponent ConditionalProjection(ReadOnlySpan<char> role, bool bias) => role switch
+    {
+        "self_attn.q_proj" or "encoder_attn.q_proj" or "layer.0.SelfAttention.q" or "layer.1.EncDecAttention.q"
+            => TensorComponent.QueryRows,
+        "self_attn.k_proj" or "self_attn.v_proj" or "encoder_attn.k_proj" or "encoder_attn.v_proj" or
+            "layer.0.SelfAttention.k" or "layer.0.SelfAttention.v" or "layer.1.EncDecAttention.k" or
+            "layer.1.EncDecAttention.v" => TensorComponent.KeyValueRows,
+        "self_attn.out_proj" or "encoder_attn.out_proj" or "layer.0.SelfAttention.o" or "layer.1.EncDecAttention.o"
+            => bias ? TensorComponent.Leader : TensorComponent.AttentionInputs,
+        "self_attn_layer_norm" or "encoder_attn_layer_norm" or "layer.0.layer_norm" or "layer.1.layer_norm"
+            => TensorComponent.AttentionShared,
+        "layer.0.SelfAttention.relative_attention_bias" => TensorComponent.RelativeBias,
+        "fc1" or "layer.2.DenseReluDense.wi" or "layer.2.DenseReluDense.wi_0" or "layer.2.DenseReluDense.wi_1"
+            => TensorComponent.FeedForwardRows,
+        "fc2" or "layer.2.DenseReluDense.wo" => bias ? TensorComponent.Leader : TensorComponent.FeedForwardInputs,
+        "final_layer_norm" or "layer.2.layer_norm" => TensorComponent.Shared,
+        _ => throw TensorSource.Invalid()
+    };
+
     private static IEnumerable<TensorShape> Conditional(TransformerShape model, CrossAttentionGeometry cross,
         LayerRange layers, bool returnToEmbedding)
     {

@@ -1,10 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Sas;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Compute.Hub;
 using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
@@ -53,7 +55,12 @@ public sealed partial class TaskArtifactStorage : IDisposable
         return _container.GetBlobClient(path);
     }
 
-    internal async Task<long> SizeAsync(ArtifactAddress key, string owner, CancellationToken ct)
+    internal async Task<long> SizeAsync(ArtifactAddress key, string owner, CancellationToken ct) =>
+        (await DescribeAsync(key, owner, ct)).Bytes;
+
+    internal readonly record struct Source(long Bytes, OnnxPackageDto? Package);
+
+    internal async Task<Source> DescribeAsync(ArtifactAddress key, string owner, CancellationToken ct)
     {
         if (!IsSource(key.FileType)) throw new ArgumentException("Expected an uploaded input artifact.");
         try
@@ -61,7 +68,23 @@ public sealed partial class TaskArtifactStorage : IDisposable
             var response = await Resolve(key, owner, null).GetPropertiesAsync(cancellationToken: ct);
             if (response.Value.ContentLength is <= 0 or > int.MaxValue)
                 throw new ArgumentException("An ONNX artifact is empty or too large. Use sharded weights for larger models.");
-            return response.Value.ContentLength;
+            long bytes = response.Value.ContentLength;
+            if (!response.Value.Metadata.TryGetValue(OnnxPackageDto.MetadataKey, out var metadata))
+                return new(bytes, null);
+            if (key.FileType != TaskUploadFileType.Model || key.InputName != "model" ||
+                !key.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) || metadata.Length > 4096)
+                throw new ArgumentException("Expected ONNX source metadata.");
+            var package = JsonSerializer.Deserialize<OnnxPackageDto>(Convert.FromBase64String(metadata), JsonSerializerOptions.Web);
+            if (package == null || !HubRevision.ValidName(package.Repository) || !HubRevision.ValidCommit(package.Revision) ||
+                package.File is not { Length: > 0 and <= 1024 } || !HubClient.IsGraphPath(package.File) ||
+                package.GraphBytes != bytes || bytes > OnnxPackageDto.MaxGraphBytes || package.WeightBytes <= 0 ||
+                package.Digest != null && (package.Digest.Length != 64 || !package.Digest.All(char.IsAsciiHexDigit)))
+                throw new ArgumentException("Invalid pinned ONNX export.");
+            return new(bytes, package);
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            throw new ArgumentException("Invalid ONNX source metadata.");
         }
         catch (Azure.RequestFailedException ex) when (ex.Status == 404)
         {

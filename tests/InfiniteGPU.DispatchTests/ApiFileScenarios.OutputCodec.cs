@@ -12,9 +12,9 @@ internal sealed partial class DispatchScenarios
     private sealed partial class FileScenarios
     {
         [SupportedOSPlatform("windows")]
-        private async Task CodecAsync(DirectoryInfo directory, int stages, int items)
+        private async Task CodecAsync(DirectoryInfo directory, int stages, int items, bool queued, int workers)
         {
-            Require(stages >= 2 && items is 1 or 2 && _second != null);
+            Require(stages >= 2 && items is 1 or 2 && workers is 1 or 2 && _second != null);
             const string task = "text-to-audio";
             const int output = 5;
             using var hub = new HubClient(new RepositoryFixture(directory.FullName));
@@ -32,7 +32,7 @@ internal sealed partial class DispatchScenarios
             var signature = Present(raw.Deserialize<ModelSignature>(JsonSerializerOptions.Web));
             Require(signature.Pipeline == task && signature.Source == "pipeline" && signature.Outputs is [{ Name: "audio" }]);
             var definition = new TemplateDefinition("pipeline", signature.Model, signature.Inputs, signature.Outputs,
-                signature.Revision, task, MaxNewTokens: output, WorkerCount: 2, MaxItems: items,
+                signature.Revision, task, MaxNewTokens: output, WorkerCount: workers, MaxItems: items,
                 Partitioning: new PartitioningOptionsDto { Enabled = true, RequestedStageCount = stages, MicroBatchCount = 1 });
             var template = await PublishAsync($"codes-{Guid.NewGuid():N}", definition);
             string route = $"/v1/templates/{template}";
@@ -40,6 +40,7 @@ internal sealed partial class DispatchScenarios
             for (int i = 0; i < items; i++)
                 rows[i] = new() { ["text"] = JsonSerializer.SerializeToElement(i == 0 ? "v6 v7 v8" : "v5 v9 v2") };
             var run = items == 1 ? new ModelRun(rows[0], Version: 1) : new ModelRun(Items: rows, Version: 1);
+            if (queued) await DisconnectMediaAsync();
             var quote = await PostAsync(_restricted, route + "/quotes", 200, run);
             var ceiling = Amount(quote, "maximumUsd");
             run = run with { QuoteId = quote.GetProperty("quoteId").GetString(), MaxCostUsd = ceiling };
@@ -47,10 +48,11 @@ internal sealed partial class DispatchScenarios
             var timer = Stopwatch.StartNew();
             var ticket = await PostAsync(_restricted, route + "/runs", 202, run, key);
             var id = ticket.GetProperty("taskId").GetGuid();
+            if (queued) await ReconnectMediaAsync(id);
             await CheckDecoderPlanAsync(id, ExecutionPlanStatus.Running, true);
             sql.Reset();
             sql.CaptureSelectTag = "Dispatch.OutputCodec";
-            var (layers, reports) = await RunGroupAsync(id, hub, decoder);
+            var (layers, reports) = await RunGroupAsync(id, hub, decoder, workers);
             Console.WriteLine($"Code predictor complete in {timer.Elapsed.TotalSeconds:F2}s, {items} matrices.");
             Require(sql.Statements.Count(s => s.StartsWith("-- Dispatch.OutputCodec", StringComparison.Ordinal)) == 1);
             await using (var scope = app.Services.CreateAsyncScope())

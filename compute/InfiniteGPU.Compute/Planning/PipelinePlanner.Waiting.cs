@@ -24,6 +24,15 @@ public static partial class PipelinePlanner
         model.Validate();
         job.Validate(model);
         int limit = Math.Min(model.Layers, maximum);
+        if (requested > model.Layers && requested <= maximum && !job.Training &&
+            requested <= TensorSlice.MaximumRanks(model))
+        {
+            var pending = new StagePlacement[requested];
+            var estimate = job with { MatrixWorkspaceBytes = 0 };
+            foreach (var range in EqualSlices(model, requested))
+                pending[range.Slice!.Index] = new(string.Empty, range, Footprint(model, estimate, range), 0);
+            return pending;
+        }
         if (requested < 0 || requested > limit || limit < 1) throw new ArgumentOutOfRangeException(nameof(requested));
         var all = new LayerRange(0, model.Layers);
         int count = requested;

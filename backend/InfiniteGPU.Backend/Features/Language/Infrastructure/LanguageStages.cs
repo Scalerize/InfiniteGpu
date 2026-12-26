@@ -59,6 +59,7 @@ internal static class LanguageStages
         Guid? resume = null, DeferredPlacement? deferred = null, LanguageParameters? source = null)
     {
         int index = stage.Index;
+        var slice = job.Layers[index].Slice;
         bool training = job.Workload.Training;
         bool codes = job.Model.Config.Hybrid?.Feedback != null;
         var partition = new SubtaskDto.PartitionDto
@@ -72,14 +73,20 @@ internal static class LanguageStages
         var spec = new LanguageSpec("language-stage", stage, job,
             new SubtaskDto.ExecutionSpecDto.ShardDescriptorDto
             {
-                Index = index, Count = stage.Count, Fraction = (decimal)stage.LayerCount / stage.TotalLayers
+                Index = index, Count = stage.Count, Fraction = slice == null
+                    ? (decimal)stage.LayerCount / stage.TotalLayers
+                    : slice.Fraction(job.Model.Config.Shape)
             },
             partition, resume, index == 0 ? deferred : null);
+        if (slice != null) spec = spec with { TensorEffort = spec.Shard.Fraction * stage.TotalLayers };
         if (job.Workload.LeaderMediaFileBytes > 0 || codes)
         {
             // The upstream media stages are weighted by bytes of assigned model data per input.
             // Keep the same unit for the shared decoder. Downloads and activations earn no credit.
-            long bytes = PipelinePlanner.StoredBytes(job.Model.Config.Shape, job.Workload, job.Layers[index]);
+            var shape = job.Model.Config.Shape;
+            long bytes = slice == null ? PipelinePlanner.StoredBytes(shape, job.Workload, job.Layers[index]) :
+                Math.Max(1L, (long)decimal.Round(PipelinePlanner.ModelBytes(shape,
+                    job.Workload.SourceWeightBytes ?? job.Workload.WeightBytes) * spec.Shard.Fraction));
             spec = spec with { MediaEffort = checked(bytes * job.DecoderSequences),
                 CodebookFiles = codes && index == 0 ? job.SequenceCount : null };
         }
@@ -90,6 +97,10 @@ internal static class LanguageStages
             RequiredDiskBytes = stage.DiskBytes, ResourceSafetyFactor = 0.8m,
             PreferredDeviceId = preferred,
             OnnxModelBlobUri = deferred is { Queued: true } ? null
+                : slice != null ? LanguageStageDto.TensorKey(stage.Model, stage.Revision, slice.Index == 0,
+                    slice.FirstHead, slice.Heads, slice.FirstNeuron, slice.Neurons, slice.FirstToken, slice.TokenCount)
+                : job.Model.Config.Shape.RequiresTensorProtocol
+                    ? LanguageStageDto.TensorLayerKey(stage.Model, stage.Revision, stage.FirstLayer, stage.LayerCount)
                 : LanguageStageDto.CacheKey(stage.Model, stage.Revision, stage.FirstLayer, stage.LayerCount),
             Params = JsonSerializer.Serialize(source ?? new LanguageParameters(null), LanguageStore.Json),
             ExecutionSpecJson = JsonSerializer.Serialize(spec, LanguageStore.Json)

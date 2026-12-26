@@ -38,8 +38,23 @@ internal sealed class DepthEstimator(StageContext stage, DepthConfiguration conf
         {
             long pixels = Math.Min(stage.Limits.DepthInputPixels, stage.Limits.MaxImagePixels);
             long rows = checked(1L + _vision.NumRegisterTokens + pixels / config.PatchSize / config.PatchSize);
+            if (stage.Section != null)
+                return encoder.Section(checked((int)rows), ActivationLimit.Integers(4), metadata => Raster(metadata).Patches);
             (size, state) = encoder.Resume(rows, ActivationLimit.Integers(4));
         }
+        var (height, width, outputH, outputW, patches) = Raster(size);
+        var features = encoder.Encode(size, state, patches, stage.Last);
+        if (features == null) return new(Format: "igpa");
+        using var section = encoder.Head();
+        var head = section == null ? this : new DepthEstimator(stage with { Weights = section }, config);
+        var prediction = head.Reconstruct(features, height, width);
+        var restored = nn.functional.interpolate(prediction, [outputH, outputW], mode: InterpolationMode.Bicubic,
+            align_corners: false);
+        return RasterOutput.Grayscale(stage, restored, outputH, outputW);
+    }
+
+    private (int Height, int Width, int OutputHeight, int OutputWidth, int Patches) Raster(Tensor size)
+    {
         if (size.dtype != ScalarType.Int32 || !size.shape.AsSpan().SequenceEqual([4L]))
             throw new InvalidDataException("Invalid depth raster metadata.");
         var dimensions = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(size.bytes);
@@ -50,14 +65,7 @@ internal sealed class DepthEstimator(StageContext stage, DepthConfiguration conf
             (long)Math.Max(height, width) * config.PatchSize > stage.Limits.MaxImageSide ||
             checked((long)patches * config.PatchSize * config.PatchSize) > Math.Min(stage.Limits.DepthInputPixels, stage.Limits.MaxImagePixels))
             throw new InvalidDataException("Invalid depth raster dimensions.");
-        var features = encoder.Encode(size, state, patches, stage.Last);
-        if (features == null) return new(Format: "igpa");
-        using var section = encoder.Head();
-        var head = section == null ? this : new DepthEstimator(stage with { Weights = section }, config);
-        var prediction = head.Reconstruct(features, height, width);
-        var restored = nn.functional.interpolate(prediction, [outputH, outputW], mode: InterpolationMode.Bicubic,
-            align_corners: false);
-        return RasterOutput.Grayscale(stage, restored, outputH, outputW);
+        return (height, width, outputH, outputW, patches);
     }
 
     private Tensor Reconstruct(List<Tensor> features, int h, int w)

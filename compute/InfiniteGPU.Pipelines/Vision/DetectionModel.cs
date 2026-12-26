@@ -28,6 +28,7 @@ internal sealed class DetectionModel(StageContext stage, DetectionConfiguration 
 
     public PipelineReply Run()
     {
+        _weights.UseFilters(PipelineFamily.Detection);
         if (config.PositionEmbeddingType != "sine") throw new NotSupportedException("Unsupported DETR positions.");
         if (_groups <= 0) throw new InvalidDataException("Empty residual backbone.");
         var blocks = new ResidualBlocks(stage, ResidualTopology.Backbone, "relu", true);
@@ -63,8 +64,7 @@ internal sealed class DetectionModel(StageContext stage, DetectionConfiguration 
         if (stage.Runs(EncoderStart))
         {
             using var scope = NewDisposeScope();
-            var projected = nn.functional.conv2d(features, _weights["model.input_projection.weight"],
-                _weights["model.input_projection.bias"]);
+            var projected = _weights.Convolve(features, "model.input_projection", [1, 1], [0, 0], hasBias: true);
             features.Dispose();
             position = Positions(projected).MoveToOuterDisposeScope();
             features = projected.flatten(2).transpose(1, 2).MoveToOuterDisposeScope();

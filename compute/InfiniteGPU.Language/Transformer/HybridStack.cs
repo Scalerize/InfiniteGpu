@@ -69,10 +69,7 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
                 if (model.Axial) axial ??= new(model, height, width, x);
                 else if (!tables.TryGetValue(op, out table))
                 {
-                    int window = model.WindowFor(i);
-                    int retained = window > 0 ? Math.Min(window - 1, position) : position;
-                    table = new(Frequencies(op), x, position, count, lengths, window, cachedPrefix: retained,
-                        paged: state?.Attention(i)?.Pages != null);
+                    table = Rotation(x, i, position, state, lengths);
                     tables.Add(op, table);
                 }
             }
@@ -82,6 +79,14 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
         }
         state?.Advance(count);
         return x.MoveToOuterDisposeScope();
+    }
+
+    private RotaryTable Rotation(Tensor input, int layer, int position, HybridState? state, int[]? lengths)
+    {
+        int window = model.WindowFor(layer);
+        int retained = window > 0 ? Math.Min(window - 1, position) : position;
+        return new(Frequencies(model.Operators[layer]), input, position, checked((int)input.size(0)), lengths, window,
+            cachedPrefix: retained, paged: state?.Attention(layer)?.Pages != null);
     }
 
     private float[] Frequencies(char op)
@@ -101,13 +106,8 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
     {
         using var scope = NewDisposeScope();
         string root = prefix + $"layers.{layer}.";
-        var normalized = Normalize(x, root + "operator_norm");
-        var y = model.Operators[layer] == 'c' ?
-            Convolve(normalized, root + "conv.", layer, state, height, width, lengths, ct) :
-            Attention(normalized, root + "self_attn.", layer, position, state, causal, height, width, table, axial, chunkRows, ct);
-        normalized.Dispose();
-        if (model.SandwichNorm) y = Normalize(y, root + "post_operator_norm");
-        y.add_(x);
+        var partial = ProjectOperator(x, root, layer, position, state, causal, height, width, table, axial, chunkRows, lengths, ct);
+        var y = PostNorm(partial, root, true).add_(x);
         // Backward needs the normalized input's original residual. Training batches already fit one tile.
         if (y.requires_grad)
             return (y + FeedForward(y, root, ct)).MoveToOuterDisposeScope();
@@ -122,13 +122,42 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
         return y.MoveToOuterDisposeScope();
     }
 
-    private Tensor FeedForward(Tensor input, string root, CancellationToken ct)
+    internal Tensor OperatorPart(Tensor input, int layer, int position, HybridState state, CancellationToken ct)
+    {
+        using var scope = NewDisposeScope();
+        var table = model.Operators[layer] == 'c' ? null : Rotation(input, layer, position, state, null);
+        return ProjectOperator(input, prefix + $"layers.{layer}.", layer, position, state, true,
+            0, 0, table, null, int.MaxValue, null, ct).MoveToOuterDisposeScope();
+    }
+
+    private Tensor ProjectOperator(Tensor input, string root, int layer, int position, HybridState? state,
+        bool causal, int height, int width, RotaryTable? table, AxialRotation? axial, int chunkRows, int[]? lengths,
+        CancellationToken ct)
+    {
+        using var normalized = Normalize(input, root + "operator_norm");
+        return model.Operators[layer] == 'c'
+            ? Convolve(normalized, root + "conv.", layer, state, height, width, lengths, ct)
+            : Attention(normalized, root + "self_attn.", layer, position, state, causal, height, width, table, axial, chunkRows, ct);
+    }
+
+    internal Tensor AddResidual(Tensor sum, Tensor residual, int layer, bool self) =>
+        PostNorm(sum, prefix + $"layers.{layer}.", self).add_(residual);
+
+    private Tensor PostNorm(Tensor sum, string root, bool self) => model.SandwichNorm
+        ? Normalize(sum, root + (self ? "post_operator_norm" : "post_ffn_norm")) : sum;
+
+    internal Tensor FeedForwardPart(Tensor input, int layer, CancellationToken ct) =>
+        ProjectFeedForward(input, prefix + $"layers.{layer}.", ct);
+
+    private Tensor FeedForward(Tensor input, string root, CancellationToken ct) =>
+        PostNorm(ProjectFeedForward(input, root, ct), root, false);
+
+    private Tensor ProjectFeedForward(Tensor input, string root, CancellationToken ct)
     {
         var hidden = Normalize(input, root + "ffn_norm");
         var (gate, up) = weights.Pair(hidden, root + "feed_forward.w1", root + "feed_forward.w3", ct);
         var activated = gate.requires_grad ? F.silu(gate) * up : gate.silu_().mul_(up);
-        var output = weights.Project(activated, root + "feed_forward.w2", ct);
-        return model.SandwichNorm ? Normalize(output, root + "post_ffn_norm") : output;
+        return weights.Project(activated, root + "feed_forward.w2", ct);
     }
 
     private Tensor Convolve(Tensor x, string path, int layer, HybridState? state, int height, int width,
@@ -137,9 +166,12 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
         using var scope = NewDisposeScope();
         var parts = weights.Project(x, path + "in_proj", ct).chunk(3, -1);
         var gated = parts[0] * parts[2];
+        // A tensor rank owns the same interval of each band. Its convolution
+        // and causal history both use those channels, independent of residual width.
+        int channels = checked((int)gated.size(-1));
         string kernel = path + (model.Axial ? "spatial_conv" : "conv");
         var filter = weights[kernel + ".weight"];
-        if (model.ChannelsLast) filter = filter.view(model.Width, 1, model.Kernel);
+        if (model.ChannelsLast) filter = filter.view(channels, 1, model.Kernel);
         var bias = model.ConvolutionBias ? weights[kernel + ".bias"] : null;
         Tensor y;
         if (model.Axial)
@@ -166,7 +198,7 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
                 y = (sequence * filter.squeeze(1).transpose(0, 1)).sum(0, keepdim: true);
                 if (bias is not null) y.add_(bias);
             }
-            else y = F.conv1d(sequence.transpose(0, 1).unsqueeze(0), filter, bias, groups: model.Width)
+            else y = F.conv1d(sequence.transpose(0, 1).unsqueeze(0), filter, bias, groups: channels)
                 .squeeze(0).transpose(0, 1);
         }
         var output = y.requires_grad ? y * parts[1] : y.mul_(parts[1]);

@@ -20,6 +20,18 @@ public sealed class PartitioningOptionsDto
     public int WarmReplicaCount { get; init; }
 }
 
+/// <summary>A public Hub graph at an immutable revision. No authorization data or URL is accepted.</summary>
+public sealed record OnnxPackageDto(string Repository, string Revision, string File, long GraphBytes,
+    string? Digest, long WeightBytes)
+{
+    public const string MetadataKey = "onnxpackage";
+    public const int MaxGraphBytes = 128 << 20;
+}
+
+/// <summary>Limits for a disk-backed compiler or a worker assembling a pinned stage.</summary>
+public sealed record OnnxCompilationDto(long MaxStageModelBytes, int MaxStages,
+    OnnxPackageDto? Package = null, long MaxTransferBytes = 0);
+
 public sealed class DistributedTrainingOptionsDto
 {
     public bool Enabled { get; init; }

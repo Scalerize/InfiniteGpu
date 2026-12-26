@@ -16,13 +16,14 @@ internal static class WorkerOffers
 
     internal sealed record Offer(Guid Id, string Owner, bool PersonalOnly, decimal MinimumHourly,
         long Ram, long Video, long Disk, long ProcessLimit, double? Bandwidth, double? Network, double? Latency,
-        double? Tops, bool Gpu, bool Npu, string? Provider, long CacheLimit, string? Cached)
+        double? Tops, bool Gpu, bool Npu, string? Provider, long CacheLimit, string? Cached, int ProtocolVersion = 0)
     {
         internal bool Eligible(string owner, bool personal, bool mixed, decimal hourly) =>
             Owner == owner ? personal || mixed : !personal && !PersonalOnly && MinimumHourly <= hourly;
 
         internal Language.Domain.WorkerProfile LanguageProfile() =>
-            new(Id, Ram, Disk, ProcessLimit, CacheLimit, Bandwidth, Network, Latency, Cached);
+            new(Id, Ram, Disk, ProcessLimit, CacheLimit, Bandwidth, Network, Latency, Cached,
+                ProtocolVersion >= Hardware.TensorProtocol, LiveWorkers.DirectLanguage(Id));
     }
 
     // Keep filters and reservations consistent with DispatchQueries.Candidates. Compilers release their
@@ -69,9 +70,9 @@ internal static class WorkerOffers
                      d.CachedModels.Where(m => m.ModelUrl.StartsWith(checkpoint))
                          .OrderByDescending(m => m.LastAccessedAtUtc).ThenBy(m => m.ModelUrl)
                          .Select(m => m.ModelUrl).FirstOrDefault() :
-                     d.CachedModels.Any(m => m.ModelUrl == checkpoint) ? checkpoint : null)).Take(PageSize));
+                     d.CachedModels.Any(m => m.ModelUrl == checkpoint) ? checkpoint : null, d.ProtocolVersion)).Take(PageSize));
 
-    private const int PageSize = 512;
+    internal const int PageSize = 512;
 
     internal static async IAsyncEnumerable<Offer> ReadAsync(AppDbContext db, DateTime since,
         Guid[] compilers, Request selection,

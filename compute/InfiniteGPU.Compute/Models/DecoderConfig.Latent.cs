@@ -26,7 +26,7 @@ public sealed partial record DecoderConfig
         var rope = config.RopeParameters ?? config.RopeScaling ?? text;
         if (config.LayerTypes != null && (config.LayerTypes.Length != depth ||
             config.LayerTypes.Any(t => t is not ("full_attention" or "indexed_attention"))) ||
-            config.UseSlidingWindow || config.Scaling() is { Kind: not "linear" } ||
+            config.UseSlidingWindow || config.Scaling() is { Kind: not ("linear" or "yarn") } ||
             config.RotationWidth() != null || config.Delta != null || config.Experts != null ||
             config.Storage != null || config.Latent != null || config.Residuals != null || config.Hybrid != null)
             throw new NotSupportedException(TensorProgram.Unknown);
@@ -61,6 +61,8 @@ public sealed partial record DecoderConfig
             loop = new(start, length, cycles, Number("loop_swa_window"), gates);
             loop.Validate(depth);
         }
+        if ((index != null || loop != null) && config.Scaling() is { Kind: "yarn" })
+            throw new NotSupportedException(TensorProgram.Unknown);
 
         bool interleave = Flag("rope_interleave", Flag("rope_interleaved", true));
         var geometry = new LatentAttentionGeometry(Number("q_lora_rank", 0), Number("kv_lora_rank"), content,

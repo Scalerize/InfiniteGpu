@@ -24,7 +24,7 @@ public sealed partial class DecoderStage
     private DecoderReply Source(DecoderRequest request, CancellationToken ct)
     {
         var spec = _shape.CrossAttention;
-        if (spec == null || _conditional == null || request.Position >= spec.SourceRows ||
+        if (spec == null || _conditional == null || request.Position >= spec.SourceRows || _shape.Heads == 0 ||
             Definition.First != (request.Activations == null))
             throw new InvalidDataException("Unexpected encoder activation.");
         if (!_sequences.TryGetValue(request.Session, out var state))
@@ -36,7 +36,7 @@ public sealed partial class DecoderStage
         }
         try
         {
-            if (request.Position != state.SourceRows || state.Length != 0)
+            if (request.Position != state.SourceRows || state.Length != 0 || state.Cursor is { Rows: > 0 })
                 throw new InvalidDataException("Out-of-order encoder activation.");
             int rows = Math.Min(Definition.Workload.ChunkTokens, spec.SourceRows - request.Position);
             var data = Definition.First ? _source?.Read(request, rows, ct) : request.Activations;
@@ -49,7 +49,7 @@ public sealed partial class DecoderStage
             }
             var hidden = Import(data, rows);
             _conditional.Store(hidden, rows, state, ct);
-            if (!Definition.First || Definition.Last) return new(_version);
+            if (!Definition.First || Definition.Last && Definition.Layers.Slice == null) return new(_version);
             // The lossless network codec only compacts exact BF16 values. Send the same
             // rows used locally, not the pre-conversion FP32 encoder file.
             return new(_version, Definition.Workload.WeightBytes == 2 ? Export(hidden) : data);
@@ -60,6 +60,13 @@ public sealed partial class DecoderStage
             _source?.Release(request.Session);
             throw;
         }
+    }
+
+    private void ObservePrefix(SequenceState state, DecoderRequest request)
+    {
+        if (_conditional == null || !Definition.Projects || request.Tokens == null) return;
+        state.Restrictions ??= new(Definition.Config.Generation!, null, Definition.Workload.ContextTokens);
+        foreach (int id in request.Tokens) state.Restrictions.Observe(id);
     }
 
     private DecoderReply ConditionalToken(Tensor scores, SequenceState state)

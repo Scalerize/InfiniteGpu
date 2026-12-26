@@ -12,7 +12,7 @@ using Xunit;
 
 namespace InfiniteGPU.HubTests;
 
-public sealed class AdapterRangeTests
+public sealed partial class AdapterRangeTests
 {
     private static readonly DecoderConfig Model = new()
     {
@@ -29,10 +29,14 @@ public sealed class AdapterRangeTests
         internal long Read { get; private set; }
         internal int Calls { get; private set; }
         internal string? Fault { get; init; }
+        internal Action? OnRequest { get; init; }
 
-        internal CheckpointPart Add(int first, int count, LayerRange selected, bool legacy)
+        internal CheckpointPart Add(int first, int count, LayerRange selected, bool legacy) =>
+            Add(Stage(first, count), selected, legacy);
+
+        internal CheckpointPart Add(StageDefinition definition, LayerRange selected, bool legacy)
         {
-            var definition = Stage(first, count);
+            int first = definition.Layers.Start, count = definition.Layers.Count;
             var layout = new AdapterCheckpoint(definition);
             var file = Snapshot(definition);
             var url = $"https://checkpoints.invalid/{first}";
@@ -47,6 +51,7 @@ public sealed class AdapterRangeTests
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            OnRequest?.Invoke();
             ct.ThrowIfCancellationRequested();
             Assert.Equal(HttpMethod.Get, request.Method);
             var file = _files[request.RequestUri!.AbsoluteUri];

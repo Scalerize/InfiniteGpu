@@ -30,8 +30,12 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
         var replay = ContextReplay.For(shape, job, prompts, tokens);
         long positions = (prompts + tokens - 1 + replay.Positions) * routing.InferenceSequences;
         long calls = (Chunks(prompts, job.ChunkTokens) + tokens + replay.Calls) * routing.InferenceSequences;
+        int releases = (replay.Calls == 0 ? 1 : 2) * routing.InferenceSequences;
+        long? selections = layers is [{ Slice: not null }, ..] ? checked(
+            TensorSelection.For(shape)?.GenerationBytes(shape, job, prompts, tokens) * routing.InferenceSequences) : null;
         return Inference(job, shape, positions, calls, tokens * routing.InferenceSequences, routing.InferenceSequences)
-            .WithLookups(shape, positions, layers, job, calls - routing.InferenceSequences, routing.InferenceSequences);
+            .WithLookups(shape, positions, layers, job, calls - releases, releases, tokens * routing.InferenceSequences,
+                selections: selections, estimate: true);
     }
 
     // Only mandatory bytes may prevent a relay from starting. Assume EOS on the first token,
@@ -57,12 +61,48 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
         if (job.Model.Config.CrossAttention is { } source)
             frames = checked(count * Chunks(source.PrefixTokens, work.ChunkTokens));
         return Inference(work, shape, positions, Math.Max(frames, count) + count, count, count,
-            job.ExplicitLanguageWindows).WithLookups(shape, positions, job.Layers, work, Math.Max(frames, count), count);
+            job.ExplicitLanguageWindows).WithLookups(shape, positions, job.Layers, work, Math.Max(frames, count), count,
+                source: job.Source());
     }
 
     private RelayTraffic WithLookups(TransformerShape model, long positions, ReadOnlySpan<LayerRange> layers,
-        Workload? work = null, long chunks = 0, int sequences = 0)
+        Workload? work = null, long chunks = 0, int sequences = 0, long generated = 0, SourceTransfer? source = null,
+        long? selections = null, bool estimate = false)
     {
+        if (layers is [{ Slice: not null }, ..] && work != null)
+        {
+            // Hidden rows cross the link in both directions. The encoded source is transmitted
+            // once, only to the attention ranks. A BF16 partial sum may still require FP32.
+            var memory = source ?? SourceTransfer.For(model.CrossAttention, work.ChunkTokens, sequences);
+            chunks = checked(chunks + memory.ExtraCalls);
+            long projections = layers[0].Slice!.TokenCount == 0 ? 0 : Math.Max(generated, sequences);
+            if (model.StateSpace is { } state)
+            {
+                // Parameter reduction and selective scan exchange rows of different widths.
+                long total = checked(Headers(2L * model.Layers * chunks + sequences + projections) +
+                    positions * model.Layers * 2 * (model.Width + (long)state.Projected) * work.WeightBytes +
+                    projections * model.Width * work.WeightBytes);
+                return new(total, total);
+            }
+            int visits = TensorCalls.ExecutedLayers(model);
+            long feed = checked(Headers(visits * chunks + sequences + projections) +
+                positions * (visits * 2L * model.Width * work.WeightBytes + TensorSlice.RouteBytes(model)) +
+                projections * model.Width * work.WeightBytes);
+            long attention = checked(Headers(visits * chunks) - SocketHeader +
+                positions * visits * (2L * model.Width * work.WeightBytes + work.PositionBytes(model)));
+            attention = checked(attention + (selections ?? TensorSelection.For(model)?.Bytes(positions, sequences) ?? 0));
+            if (model.CrossAttention != null)
+                attention = checked(2 * attention + Headers(memory.Calls) - SocketHeader +
+                    memory.Positions * model.Width * work.WeightBytes);
+            // A wide contribution can still be packed losslessly. Reserve the
+            // expected FP32 cost for routing without raising the mandatory floor.
+            if (estimate) attention = checked(attention + positions * TensorCalls.AttentionExtraBytes(model, work));
+            if (layers[^1].Slice is not { Heads: 0 }) return new(checked(feed + attention), checked(feed + attention));
+            var extra = new long[layers.Length - 1];
+            for (int i = 0; i < extra.Length; i++)
+                if (layers[i + 1].Slice is { Heads: > 0 }) extra[i] = attention;
+            return new(feed, feed) { Lookups = extra };
+        }
         var lexical = model.Delta?.Streams?.Lexical;
         if (layers.Length < 2 || lexical == null && model.Latent == null) return this;
         var bytes = new long[layers.Length - 1];

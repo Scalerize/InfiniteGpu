@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -34,6 +35,17 @@ public sealed partial record HubRevision(string Repository, string Commit, bool 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HasNativeRows => Gguf != null || Sources == null ||
         Sources.All(file => file.Name.EndsWith(".safetensors", StringComparison.Ordinal));
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasTensorRanges => HasNativeRows || Sources is { Length: > 0 } &&
+        Sources.All(file => file.Name.EndsWith(".safetensors", StringComparison.Ordinal) ||
+            file.TorchRows && file.Name.EndsWith(".bin", StringComparison.Ordinal));
+
+    internal void ValidateRanges(StageDefinition stage)
+    {
+        if (stage.Layers.Slice != null && !HasTensorRanges)
+            throw new InvalidDataException("Checkpoint does not support tensor ranges.");
+    }
 
     public void Validate()
     {
@@ -72,13 +84,21 @@ public sealed partial record HubRevision(string Repository, string Commit, bool 
 }
 
 public sealed record HubWeight(WeightSlice Slice, long FileBytes);
-public sealed record HubTransfer(long AssignedBytes, long DownloadedBytes, int Tensors, int Requests, long ReusedBytes);
+public sealed record HubTransfer(long AssignedBytes, long DownloadedBytes, int Tensors, int Requests, long ReusedBytes)
+{
+    // HTTP payload actually consumed by the provider, including skipped source
+    // bytes. DownloadedBytes remains the size of newly acquired weight data.
+    public long NetworkBytes { get; init; } = DownloadedBytes;
+}
 public sealed record HubManifest(HubRevision Revision, StageDefinition Stage, HubWeight[] Weights);
 
 /// <summary>Anonymous, pinned, bounded reads from the model hub. A worker never follows a caller-selected URL.</summary>
 public sealed partial class HubClient : IDisposable
 {
     private readonly HttpClient _client;
+    private static readonly Meter TransferMeter = new("InfiniteGPU.Compute.Hub");
+    private static readonly Counter<long> RangeTraffic = TransferMeter.CreateCounter<long>("infinitegpu.hub.range.bytes", "By");
+    internal static readonly Counter<long> WeightTraffic = TransferMeter.CreateCounter<long>("infinitegpu.hub.weight.bytes", "By");
 
     public HubClient() : this(new SocketsHttpHandler
     {
@@ -119,9 +139,10 @@ public sealed partial class HubClient : IDisposable
     public async Task<HubManifest> ReadManifestAsync(HubRevision model, StageDefinition stage, CancellationToken ct)
     {
         model.Validate();
+        model.ValidateRanges(stage);
         if (model.Config.Shape != stage.Config.Shape || stage.Config.ModelType != model.Config.ModelType)
             throw new InvalidDataException("Incompatible decoder configuration.");
-        var expected = WeightLayout.ForStage(model.Config.Shape, stage.Layers, stage.Workload.ReturnToEmbedding).ToArray();
+        var expected = WeightLayout.RemoteStage(model.Config.Shape, stage.Layers, stage.Workload.ReturnToEmbedding).ToArray();
         if (model.Gguf is { } source) return await GgufManifestAsync(model, stage, expected, source, ct);
         if (model.Sources is { } sources)
         {
@@ -155,35 +176,65 @@ public sealed partial class HubClient : IDisposable
         }
         else foreach (var shape in expected) files.Add(shape.Name, "model.safetensors");
 
-        var tensors = new List<HubWeight>(expected.Length);
         var needed = expected.GroupBy(e => files.TryGetValue(e.Name, out var file) ? file :
             throw new InvalidDataException("Tensor missing from SafeTensors index."), StringComparer.Ordinal).ToArray();
         if (needed.Length > model.ReadPolicy.MaxFiles) throw new InvalidDataException("Too many shards.");
-        foreach (var group in needed)
+        var tensors = new HubWeight[needed.Length][];
+        int readers = Math.Clamp(needed.Length, 1, HeaderReaders);
+        long totalHeader = 0;
+        // Keep all simultaneous header buffers within the previous single-reader
+        // budget. An unusually large shard header gets that budget to itself.
+        var deferred = new (Uri Address, int Count, long Length)?[needed.Length];
+        if (needed.Length == 1) await InspectShardAsync(0, ct);
+        else await Parallel.ForEachAsync(Enumerable.Range(0, needed.Length),
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = readers }, InspectShardAsync);
+        for (int i = 0; i < deferred.Length; i++)
+            if (deferred[i] is { } header)
+                await LoadAsync(i, header.Address, header.Count, header.Length, ct);
+        return Manifest(model, stage, tensors.SelectMany(static rows => rows));
+
+        async ValueTask InspectShardAsync(int i, CancellationToken token)
         {
-            var uri = model.File(group.Key);
+            var uri = model.File(needed[i].Key);
             byte[] leading = new byte[8];
-            long length = await ReadRangeAsync(uri, 0, leading, null, ct);
+            long length = await ReadRangeAsync(uri, 0, leading, null, token);
             var count = BinaryPrimitives.ReadInt64LittleEndian(leading);
-            if (count < 2 || count > model.ReadPolicy.MaxHeaderBytes || count > length - 8)
+            if (count < 2 || count > model.ReadPolicy.MaxHeaderBytes || count > length - 8 ||
+                Interlocked.Add(ref totalHeader, count) > model.ReadPolicy.MaxMetadataBytes)
                 throw new InvalidDataException("Invalid SafeTensors metadata size.");
-            var bytes = GC.AllocateUninitializedArray<byte>((int)count);
-            await ReadRangeAsync(uri, 8, bytes, length, ct);
+            if (count > model.ReadPolicy.MaxHeaderBytes / readers) deferred[i] = (uri, (int)count, length);
+            else await LoadAsync(i, uri, (int)count, length, token);
+        }
+
+        async ValueTask LoadAsync(int i, Uri uri, int count, long length, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var group = needed[i];
+            var bytes = GC.AllocateUninitializedArray<byte>(count);
+            await ReadRangeAsync(uri, 8, bytes, length, token);
             var entries = new Dictionary<string, WeightSlice>(StringComparer.Ordinal);
             SafeTensorArchive.ParseHeader(entries, group.Key, bytes, length);
             JoinedProjections.Expand(entries, model.Config.Shape.QueryWidth);
+            var weights = tensors[i] = new HubWeight[group.Count()];
+            int position = 0;
             foreach (var shape in group)
             {
                 if (!entries.TryGetValue(shape.Name, out var slice)) throw new InvalidDataException("Missing remote tensor.");
                 slice.Validate(shape);
-                tensors.Add(new(slice, length));
+                weights[position++] = new(slice, length);
             }
         }
-        return Manifest(model, stage, tensors);
     }
 
-    private static HubManifest Manifest(HubRevision model, StageDefinition stage, IEnumerable<HubWeight> weights) =>
-        new(model, stage, weights.OrderBy(t => t.Slice.File, StringComparer.Ordinal).ThenBy(t => t.Slice.Offset).ToArray());
+    private static HubManifest Manifest(HubRevision model, StageDefinition stage, IEnumerable<HubWeight> weights)
+    {
+        if (stage.Layers.Slice is { } slice)
+        {
+            var shape = model.Config.Shape;
+            weights = weights.Select(w => w with { Slice = WeightLayout.Assigned(shape, slice, w.Slice) });
+        }
+        return new(model, stage, weights.OrderBy(t => t.Slice.File, StringComparer.Ordinal).ThenBy(t => t.Slice.Offset).ToArray());
+    }
 
     private async Task<long> ReadRangeAsync(Uri address, long offset, Memory<byte> bytes, long? expectedSize,
         CancellationToken ct, Action<Uri>? resolved = null)
@@ -245,18 +296,47 @@ public sealed partial class HubClient : IDisposable
         CancellationToken ct) : IDisposable
     {
         private HttpResponseMessage? _response;
+        private SparseHeaders? _headers;
         private Stream? _stream;
         private CancellationTokenSource? _idle;
         private int _failures;
         private long _next = start;
+        private readonly long _end = end;
+        private long _through = end;
         internal long Position => _next;
+        internal long BytesRead { get; private set; }
         internal int Requests { get; private set; }
         internal Uri? EffectiveUri => _response?.RequestMessage?.RequestUri;
         internal long? Size { get; private set; } = expectedSize;
 
+        internal void ScheduleRows(long first, long stride, long width, long rows)
+        {
+            if (_headers != null || first != _next || width <= 0 || stride <= width || rows <= 1 ||
+                checked(first + (rows - 1) * stride + width - 1) > _end) throw TensorSource.Invalid();
+            _headers = new(client, address, first, stride, width, rows, ct);
+        }
+
+        internal ValueTask FinishRowsAsync()
+        {
+            var headers = _headers;
+            _headers = null;
+            return headers?.DisposeAsync() ?? ValueTask.CompletedTask;
+        }
+
+        // Request just the next row of a sparse view. A forward seek cannot
+        // escape the original assignment or abandon a partially read row.
+        internal void Select(long first, long last)
+        {
+            if (first < _next || last < first || last > _end || _stream != null && _next <= _through)
+                throw TensorSource.Invalid();
+            Reset();
+            _next = first;
+            _through = last;
+        }
+
         internal async ValueTask<int> ReadAsync(Memory<byte> buffer)
         {
-            if (buffer.IsEmpty || buffer.Length > end - _next + 1)
+            if (buffer.IsEmpty || buffer.Length > _through - _next + 1)
                 throw new InvalidDataException("Read outside the assigned weight range.");
             while (true)
             {
@@ -266,9 +346,10 @@ public sealed partial class HubClient : IDisposable
                     if (_stream == null)
                     {
                         Requests++;
-                        _response = await client.OpenAsync(address, new RangeHeaderValue(_next, end), ct);
+                        _response = await (_headers?.Open(_next, _through) ??
+                            client.OpenAsync(address, new RangeHeaderValue(_next, _through), ct));
                         var length = _response.Content.Headers.ContentRange!.Length;
-                        if (length == null || length <= end || Size != null && length != Size)
+                        if (length == null || length <= _end || Size != null && length != Size)
                             throw new InvalidDataException("Remote shard size changed.");
                         Size = length;
                         _idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -281,6 +362,7 @@ public sealed partial class HubClient : IDisposable
                     _idle.CancelAfter(Timeout.Infinite);
                     if (count == 0) throw new EndOfStreamException("Truncated remote tensor.");
                     _next += count;
+                    BytesRead += count;
                     return count;
                 }
                 catch (Exception ex) when (RetryDelay(ex, _failures, ct) is { } delay)
@@ -301,7 +383,12 @@ public sealed partial class HubClient : IDisposable
             _idle = null;
         }
 
-        public void Dispose() => Reset();
+        public void Dispose()
+        {
+            Reset();
+            if (BytesRead > 0) RangeTraffic.Add(BytesRead);
+            BytesRead = 0;
+        }
     }
 
     private async Task<HttpResponseMessage> OpenAsync(Uri address, RangeHeaderValue? range, CancellationToken ct)

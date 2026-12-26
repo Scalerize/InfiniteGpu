@@ -42,9 +42,34 @@ public sealed class ExternalPackageTests
         using var package = new TrackedStream();
         var model = External(package).ToByteArray();
         Assert.Throws<NotSupportedException>(() => Compiler.Compile(model, Feeds, 9700));
-        Assert.Throws<InvalidOperationException>(() => Compiler.CompilePackageStages(model, Feeds, 8192,
+        Assert.Throws<InvalidOperationException>(() => Compiler.CompilePackageStages(model, Feeds, 256,
             new Dictionary<string, Stream> { [Key] = package }).ToArray());
         Assert.Equal(0, package.BytesRead);
+    }
+
+    [Fact]
+    public void ReadsOnlySelectedColumnsBeforeTheNextStage()
+    {
+        using var package = new TrackedStream();
+        var model = External(package);
+        using var iterator = Compiler.CompilePackageStages(model.ToByteArray(), Feeds, 8192,
+            new Dictionary<string, Stream> { [Key] = package }).GetEnumerator();
+        var stages = new List<CompiledOnnxStage>();
+        long serialized = 0;
+        while (iterator.MoveNext())
+        {
+            var stage = iterator.Current;
+            stages.Add(stage);
+            foreach (var weight in Parser.Deserialize(stage.ModelBytes).Graph.Initializer)
+            {
+                Assert.InRange(weight.RawData.Length, 1, 4095);
+                serialized += weight.RawData.Length;
+            }
+            Assert.Equal(serialized, package.BytesRead);
+            Assert.Equal(17, package.Position);
+        }
+        Assert.Equal(8192, serialized);
+        Inference.Compare(AdmissionTests.Weighted().ToByteArray(), stages, Feeds);
     }
 
     [Theory]

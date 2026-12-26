@@ -19,7 +19,8 @@ internal sealed class AxialImageEncoder(StageContext stage, AxialImageConfigurat
         {
             // Previously materialized checkpoints can predate explicit grid metadata.
             if (config.ModelType != AxialImageGeometry.Learned) throw new InvalidDataException("Missing image position grid.");
-            return new VisionTransformer(stage, Configuration.Read<VisionConfiguration>(stage.Model)).Run();
+            var legacy = new VisionTransformer(stage, Configuration.Read<VisionConfiguration>(stage.Model));
+            return stage.Section == null ? legacy.Run() : legacy.RunSection();
         }
         var processor = new ImageProcessor(stage);
         var settings = processor.Settings;
@@ -31,6 +32,7 @@ internal sealed class AxialImageEncoder(StageContext stage, AxialImageConfigurat
             throw new InvalidDataException("Invalid image stage or image resolution.");
         var levels = new VisionLevels(stage, VisionConfiguration.FromGrid(model, config.LayerNormEps, config.HiddenAct),
             stage.MultiBlockStage);
+        if (stage.Section != null) return levels.Section(model.Tokens, ActivationLimit.Integers(2), Patches);
         Tensor grid, state;
         if (stage.First)
         {
@@ -43,9 +45,7 @@ internal sealed class AxialImageEncoder(StageContext stage, AxialImageConfigurat
         else
         {
             (grid, state) = levels.Resume(model.Tokens, ActivationLimit.Integers(2));
-            if (grid.dtype != ScalarType.Int32 || grid.shape is not [2] ||
-                grid[0].item<int>() != model.Rows || grid[1].item<int>() != model.Columns)
-                throw new InvalidDataException("The image position grid changed between stages.");
+            Patches(grid);
         }
         var features = levels.Encode(grid, state, model.Patches, stage.Last);
         if (features == null) return new(Format: "igpa");
@@ -71,5 +71,13 @@ internal sealed class AxialImageEncoder(StageContext stage, AxialImageConfigurat
                 : tokens.squeeze(0);
         }
         return ImageFeatureMaps.Encode(maps, classes);
+
+        int Patches(Tensor metadata)
+        {
+            if (metadata.dtype != ScalarType.Int32 || metadata.shape is not [2] ||
+                metadata[0].item<int>() != model.Rows || metadata[1].item<int>() != model.Columns)
+                throw new InvalidDataException("The image position grid changed between stages.");
+            return model.Patches;
+        }
     }
 }

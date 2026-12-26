@@ -20,6 +20,8 @@ public sealed record PlacementOptions(
     public bool AllowWeightPhases { get; init; }
     /// <summary>The source exposes native row order, including for vocabulary matrices.</summary>
     public bool AllowWeightRows { get; init; }
+    /// <summary>The pinned source and the runtime can materialize partial decoder tensors.</summary>
+    public bool AllowTensorSlices { get; init; }
 
     internal void Validate()
     {
@@ -50,8 +52,7 @@ public sealed record PlacementOptions(
     internal double WireSeconds(WorkerOffer lead, WorkerOffer peer, TransformerShape shape, Workload job,
         bool last, long frames) => WireSeconds(lead, peer, shape, job, last, frames, out _);
 
-    internal double WireSeconds(WorkerOffer lead, WorkerOffer peer, TransformerShape shape, Workload job,
-        bool last, long frames, out double lookupSeconds)
+    private (double Bandwidth, double Latency) Link(WorkerOffer lead, WorkerOffer peer)
     {
         var path = ObservedLink?.Invoke(lead.Id, peer.Id);
         double bps = Math.Min(lead.LinkBytesPerSecond, peer.LinkBytesPerSecond);
@@ -61,6 +62,19 @@ public sealed record PlacementOptions(
             if (observed.RoundTripMs is > 0 and <= 10000) rtt = observed.RoundTripMs.Value / 1000;
             if (observed.MegabitsPerSecond is > 0 and <= 100000) bps = observed.MegabitsPerSecond.Value * 125000;
         }
+        return (bps, rtt);
+    }
+
+    internal double ExchangeSeconds(WorkerOffer lead, WorkerOffer peer, double calls, double bytes)
+    {
+        var (bps, rtt) = Link(lead, peer);
+        return LatencyWeight * calls * rtt + BandwidthWeight * (bytes + 120 * calls) / bps;
+    }
+
+    internal double WireSeconds(WorkerOffer lead, WorkerOffer peer, TransformerShape shape, Workload job,
+        bool last, long frames, out double lookupSeconds)
+    {
+        var (bps, rtt) = Link(lead, peer);
         // Each remote stage is called by the leader. A final untied head only returns a token during decoding.
         double positions = job.Training
             ? Math.Min(job.ChunkTokens, EstimatedInputTokens)

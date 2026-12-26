@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Data;
+using ExecutionPlan = InfiniteGPU.Backend.Data.Entities.ExecutionPlan;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Subtasks.Queries;
 using InfiniteGPU.Contracts.Models;
@@ -26,16 +27,18 @@ internal sealed partial class Requester : IDisposable
     private sealed record Upload(string BlobUri, Uri UploadUri);
     private readonly string _token;
     private readonly string? _outsiderToken;
+    private readonly string? _mixedOwner;
     private bool Personal => _outsiderToken != null;
     private string TaskPath => Personal ? "/api/personal/tasks" : "/api/tasks";
     private readonly HttpClient _http;
     private readonly ArtifactClient _artifacts;
 
-    public Requester(Uri host, int port, string token, string? outsiderToken = null)
+    public Requester(Uri host, int port, string token, string? outsiderToken = null, string? mixedOwner = null)
     {
         if (!host.IsLoopback || host.Host != "127.0.0.1") throw new InvalidOperationException("Local HTTP only.");
         _token = token;
         _outsiderToken = outsiderToken;
+        _mixedOwner = mixedOwner;
         _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
         _artifacts = new ArtifactClient(_http, new ExecutionSettings
         {
@@ -62,12 +65,12 @@ internal sealed partial class Requester : IDisposable
 
     private async Task VerifyProviderDashboardAsync(string user, string token, HashSet<Guid> completed, CancellationToken ct)
     {
-        if (Personal)
+        if (Personal || user == _mixedOwner)
         {
             var mine = await ApiAsync<ProviderDevicesPage>("/api/subtasks/devices", null, ct);
             var own = await ApiAsync<ProviderHistoryItem[]>("/api/subtasks/history?personal=true&take=100", null, ct);
             var network = await ApiAsync<ProviderHistoryItem[]>("/api/subtasks/history?personal=false&take=100", null, ct);
-            Check(mine.Items.Count == 3 && mine.Items.All(d => !d.Connected && d.PersonalOnly) &&
+            Check(mine.Items.Count == (Personal ? 3 : 1) && mine.Items.All(d => !d.Connected && d.PersonalOnly) &&
                 mine.Items.Sum(d => d.CompletedLast24Hours) == completed.Count && network.Length == 0 &&
                 completed.SetEquals(own.Select(item => item.Id)) && own.All(item => item.Personal && item.CostUsd == 0),
                 "private PCs, history scope or earnings differ from their leases");
@@ -120,7 +123,7 @@ internal sealed partial class Requester : IDisposable
 
     public async Task<FrontendProbe> RunAsync(ModelCase fixture, AppDbContext db,
         IReadOnlyDictionary<string, string> workerTokens, RateCard rates, FirstDownload download,
-        bool templateApi, bool importMiniLm, CancellationToken ct)
+        bool templateApi, bool importMiniLm, Func<Task>? connectProviders, CancellationToken ct)
     {
         Guid uploadId = Guid.NewGuid(), initialSubtaskId = Guid.NewGuid();
         var terminal = new TaskCompletionSource<TaskDto>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,10 +140,13 @@ internal sealed partial class Requester : IDisposable
         var quote = await QuoteAsync(rates, ct);
         long start = Stopwatch.GetTimestamp();
         string modelUrl;
-        if (importMiniLm)
+        if (importMiniLm || fixture.Pinned)
         {
-            var import = new GraphImport(uploadId, "Xenova/all-MiniLM-L6-v2", "751bff37182d3f1213fa05d7196b954e230abad9",
-                "onnx/model_quantized.onnx", 48, Personal);
+            var import = fixture.Pinned
+                ? new GraphImport(uploadId, "onnx-community/all-MiniLM-L6-v2-ONNX",
+                    "aff7a1dc4e8a1ea593e6ea21e95c22ef0a25966f", "onnx/model.onnx", 1, Personal, 1)
+                : new GraphImport(uploadId, "Xenova/all-MiniLM-L6-v2", "751bff37182d3f1213fa05d7196b954e230abad9",
+                    "onnx/model_quantized.onnx", 48, Personal);
             var graph = await BackgroundWorkService.ImportGraphAsync(import, _http, _artifacts,
                 new OnnxParsingService(), 48, () => _token, ct);
             if (!ArtifactReference.TryParse(graph.Model, out var address) || address.TaskId != uploadId ||
@@ -153,23 +159,33 @@ internal sealed partial class Requester : IDisposable
         }
         else modelUrl = await UploadAsync(uploadId, initialSubtaskId, TaskUploadFileType.Model, "model", "onnx",
             fixture.Model, ct);
-        var partitioning = new PartitioningOptionsDto
+        var partitioning = fixture.Automatic ? null : new PartitioningOptionsDto
         {
             Enabled = true, TargetStageMemoryBytes = Personal ? 0 : fixture.TargetBytes, RequestedStageCount = ModelCase.Stages,
             MicroBatchCount = fixture.Batches
         };
         var api = templateApi ? await SubmitTemplateAsync(fixture, modelUrl, partitioning, quote, ct) : null;
-        var taskId = api?.TaskId ?? uploadId;
+        var studio = _mixedOwner != null ? await SubmitStudioAsync(fixture, modelUrl, quote, ct) : null;
+        var taskId = api?.TaskId ?? studio?.TaskId ?? uploadId;
         if (Personal) quote = await SubmitPersonalAsync(fixture, taskId, modelUrl, partitioning, quote, ct);
-        var created = api is null && !Personal
+        var created = api is null && studio is null && !Personal
             ? await SubmitDesktopAsync(fixture, taskId, initialSubtaskId, modelUrl, partitioning, ct)
             : await ApiAsync<TaskDto>($"/api/tasks/{taskId:D}", null, ct);
-        Check(created.Personal == Personal && created.Id == taskId && created.SubtasksCount == 1 && created.TemplateId == api?.TemplateId &&
+        Check(created.Personal == Personal && created.Mixed == (studio != null) && created.Id == taskId &&
+            created.SubtasksCount == 1 && created.TemplateId == (api?.TemplateId ?? studio?.Studio) &&
             created.Synthetic == templateApi && created.ViaApi == templateApi, "compiler was not queued for this request");
-        Console.WriteLine($"Submitted {fixture.Name}, {fixture.Batches} microbatches, {ModelCase.Stages} requested stages.");
+        Console.WriteLine($"Submitted {fixture.Name}, {fixture.Batches} microbatches, " +
+            (fixture.Automatic ? "automatic partitioning." : $"{ModelCase.Stages} requested stages."));
+        if (connectProviders != null)
+        {
+            var pending = await ApiAsync<SubtaskDto[]>($"/api/tasks/{taskId:D}/subtasks?take=100", null, ct);
+            Check(pending is [{ Status: SubtaskStatus.Pending, ExecutionSpec.RunMode: "inference" }],
+                "expected direct inference before the first PC connected");
+            await connectProviders();
+        }
         await VerifyHoldAsync(created, quote, download, ct);
         TaskDto completed;
-        try { completed = await terminal.Task.WaitAsync(TimeSpan.FromMinutes(2), ct); }
+        try { completed = await terminal.Task.WaitAsync(TimeSpan.FromMinutes(fixture.Pinned ? 12 : 2), ct); }
         catch (TimeoutException)
         {
             await PrintDiagnosticsAsync(db, taskId, ct);
@@ -195,10 +211,11 @@ internal sealed partial class Requester : IDisposable
         Check(final.Length == fixture.Batches && final.Select(j => j.ExecutionSpec!.Shard!.Index)
             .SequenceEqual(Enumerable.Range(0, fixture.Batches)), "missing or repeated terminal batches");
         var probe = new FrontendProbe(taskId, fixture.Batches);
-        var formerOwner = _outsiderToken ?? workerTokens[leases[final[0].Id].ProviderUserId];
+        var formerOwner = _outsiderToken ?? workerTokens[leases.Values.First(l => l.ProviderUserId != _mixedOwner).ProviderUserId];
         var receipt = await ReceiptAsync(taskId, ct);
         await VerifyDownloadsAsync(fixture, final, formerOwner, probe, ct);
         if (api != null) await VerifyApiResultsAsync(api, final, receipt, ct);
+        if (studio != null) await VerifyStudioAsync(studio, final.Single(), ct);
         await VerifySettlementAsync(receipt, quote, rates, jobs, leases, workerTokens, download.Held, ct);
         Console.WriteLine($"PASS {fixture.Name}, {updates} SignalR updates, {expected} verified leases. " +
             $"Local submission through output verification: {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s.");
@@ -206,7 +223,7 @@ internal sealed partial class Requester : IDisposable
     }
 
     private async Task<TaskDto> SubmitDesktopAsync(ModelCase fixture, Guid taskId, Guid initialSubtaskId,
-        string modelUrl, PartitioningOptionsDto partitioning, CancellationToken ct)
+        string modelUrl, PartitioningOptionsDto? partitioning, CancellationToken ct)
     {
         var bindings = new List<TaskDto.InferenceParametersDto.BindingDto>(fixture.Files.Count);
         foreach (var (tensorName, content) in fixture.Files)
@@ -243,9 +260,20 @@ internal sealed partial class Requester : IDisposable
         string[] users, ModelCase fixture,
         SubtaskDto[] jobs, CancellationToken ct)
     {
-        var plan = await db.ExecutionPlans.AsNoTracking().Include(p => p.Stages).SingleAsync(p => p.TaskId == taskId, ct);
+        var plan = await ReadPlan(db, taskId, ct);
         Check(plan.Status == ExecutionPlanStatus.Completed && plan.Stages.Count == ModelCase.Stages &&
-            plan.SourceModelSha256.Equals(fixture.Digest, StringComparison.OrdinalIgnoreCase), "compiler digest or graph");
+            plan.SourceModelSha256.Length == 64 &&
+            plan.SourceModelSha256.Equals(fixture.Digest, StringComparison.OrdinalIgnoreCase) != fixture.Pinned,
+            "compiler digest or graph");
+        if (fixture.Automatic)
+        {
+            var roots = plan.Stages.Where(s => !s.IsTerminal).ToArray();
+            Check(roots.Length == 2 && roots.All(s => s.PredecessorIndicesJson == "[]" &&
+                s.ModelSizeBytes < fixture.Model.Length && s.EstimatedPeakMemoryBytes <= 43L << 20) &&
+                Math.Abs(roots.Sum(s => s.ModelSizeBytes) - fixture.Model.Length) < 1024 &&
+                plan.Stages.Single(s => s.IsTerminal).ModelSizeBytes < 1024,
+                "expected two independent weight bands and a lightweight join");
+        }
         var leases = await ReadLeases(db, taskId).ToArrayAsync(ct);
         var runs = leases.Where(l => l.ExecutionStageId != null).ToArray();
         Check(leases.Length == jobs.Length && leases.All(l => l.ReleasedAtUtc.HasValue) &&
@@ -295,6 +323,10 @@ internal sealed partial class Requester : IDisposable
         Console.WriteLine($"{files} hashed IGT activations, {remote} of {links} dependencies crossed provider processes.");
         return leases.ToDictionary(l => l.SubtaskId);
     }
+
+    private static readonly Func<AppDbContext, Guid, CancellationToken, Task<ExecutionPlan>> ReadPlan =
+        EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken ct) =>
+            db.ExecutionPlans.AsNoTracking().Include(p => p.Stages).Single(p => p.TaskId == id));
 
     private async Task VerifyDownloadsAsync(ModelCase fixture, SubtaskDto[] ordered, string oldProviderToken,
         FrontendProbe probe, CancellationToken ct)

@@ -12,6 +12,8 @@
     <Compile Include="$(Desktop)/Services/Hardware/WindowsAdapter.cs;$(Desktop)/Services/Hardware/AcceleratorMetrics.cs" Link="Services/%(Filename)%(Extension)" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
     <Compile Include="../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
+    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture.cs;../InfiniteGPU.NativeTests/RepositoryFixture.Snapshots.cs"
+             Link="TestHost/%(Filename)%(Extension)" />
     <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackIdentity.cs" Link="TestHost/LoopbackIdentity.cs" />
     <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackStorage.cs" Link="TestHost/LoopbackStorage.cs" />
     <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />

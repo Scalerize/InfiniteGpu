@@ -15,11 +15,10 @@ internal sealed class WeightStorage : IDisposable
     private Tensor? _storage;
     private Tensor? _tile;
 
-    internal WeightStorage(IEnumerable<WeightSlice> tensors, long streamFromBytes = 0)
+    internal WeightStorage(IEnumerable<WeightSlice> tensors)
     {
         foreach (var tensor in tensors)
         {
-            if (streamFromBytes > 0 && ProjectionTiles.ResidentBytes(tensor) >= streamFromBytes) continue;
             long length = tensor.Dimensions.Aggregate(1L, (n, d) => checked(n * d));
             _capacity = checked(_capacity + Align(length));
         }

@@ -54,16 +54,27 @@ internal sealed partial class ClipModel
                 throw new InvalidDataException("Invalid contrastive visual state.");
             return frame;
         }
+        var hidden = labels == 0 ? ActivationLimit.Floats(1, 1, 1) :
+            ActivationLimit.Floats(3, (long)labels * model.Text.Positions, model.Text.Width);
+        var values = input.ReadBounded([hidden, .. LabelLimits(model, labels)]);
+        ValidateLabels(model, values, labels);
+        return values;
+    }
+
+    private static ActivationLimit[] LabelLimits(ContrastiveGeometry model, int labels)
+    {
         var vector = ActivationLimit.Floats(2, 1, model.Projection);
         var placeholder = ActivationLimit.Floats(1, 1, 1);
         var prompts = model.Video ? ActivationLimit.Floats(3, model.Vision.Positions - 1, model.Projection) : placeholder;
-        var values = input.ReadBounded(labels == 0 ? placeholder :
-            ActivationLimit.Floats(3, (long)labels * model.Text.Positions, model.Text.Width), vector, prompts,
-            labels == 0 ? placeholder : new ActivationLimit(ScalarType.Int64, 1, labels));
+        return [vector, prompts, labels == 0 ? placeholder : new ActivationLimit(ScalarType.Int64, 1, labels)];
+    }
+
+    private void ValidateLabels(ContrastiveGeometry model, Tensor[] values, int labels)
+    {
         if (!values[1].shape.AsSpan().SequenceEqual([1L, model.Projection]) ||
             model.Video && !values[2].shape.AsSpan().SequenceEqual([1L, model.Vision.Positions - 1, model.Projection]))
             throw new InvalidDataException("Invalid contrastive visual projection.");
-        if (labels == 0) return values;
+        if (labels == 0) return;
         var text = values[0];
         if (text.size(0) != labels || text.size(2) != model.Text.Width || text.size(1) > model.Text.Positions ||
             Sigmoid && text.size(1) != model.Text.Positions || values[3].size(0) != labels)
@@ -72,6 +83,5 @@ internal sealed partial class ClipModel
         foreach (long index in MemoryMarshal.Cast<byte, long>(values[3].bytes))
             if ((ulong)index >= (ulong)positions || Sigmoid && index != positions - 1)
                 throw new InvalidDataException("Invalid contrastive label index.");
-        return values;
     }
 }

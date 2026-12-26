@@ -25,7 +25,7 @@ internal abstract class SyntheticCheckpoint
         _tensors.Add(new(name, "", 0, count * sizeof(float), "F32", axes));
     }
 
-    protected void Save(string path, string config)
+    protected void Save(string path, string config, float scale = .16f)
     {
         Directory.CreateDirectory(path);
         File.WriteAllText(Path.Combine(path, "config.json"), config);
@@ -34,7 +34,7 @@ internal abstract class SyntheticCheckpoint
         output.Write(HubClient.CompactHeader(_tensors));
         foreach (var t in _tensors)
         {
-            using var value = randn(t.Dimensions, generator: random).mul_(.16f);
+            using var value = randn(t.Dimensions, generator: random).mul_(scale);
             if (t.Dimensions.Length == 1 && !t.Name.EndsWith(".bias", StringComparison.Ordinal)) value.add_(1);
             output.Write(value.bytes);
         }

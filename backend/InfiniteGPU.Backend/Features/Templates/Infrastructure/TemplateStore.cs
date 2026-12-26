@@ -68,14 +68,15 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
         return ticket;
     }
 
-    internal static RequestTemplate ConvertLegacy(Data.Entities.Task job, Guid? key)
+    internal static RequestTemplate ConvertLegacy(Data.Entities.Task job, Guid? key, OnnxPackageDto? package = null,
+        PartitioningOptionsDto? partitioning = null)
     {
         var definition = new TemplateDefinition("onnx", job.OnnxModelBlobUri!,
             job.InferenceBindings.Select(i => new ModelField(i.TensorName, i.PayloadType.ToString().ToLowerInvariant())).ToArray(),
             job.OutputBindings.Select(o => new ModelField(o.TensorName, o.PayloadType.ToString().ToLowerInvariant(), o.FileFormat)).ToArray(),
-            MaxItems: 1024, Resources: new TaskResourceRequirementsDto
+            MaxItems: partitioning?.Enabled == true ? 1 : 1024, Partitioning: partitioning, Resources: new TaskResourceRequirementsDto
             {
-                RamBytes = job.RequiredRamBytes, DiskBytes = job.RequiredDiskBytes,
+                RamBytes = job.RequiredRamBytes, DiskBytes = job.RequiredDiskBytes, OnnxPackage = package,
                 RequiresGpu = job.RequiresGpu, RequiresNpu = job.RequiresNpu, VideoMemoryBytes = job.RequiredVideoMemoryBytes,
                 MinimumComputeTops = job.RequiredComputeTops, MinimumNetworkMbps = job.RequiredNetworkMbps,
                 SafetyFactor = job.ResourceSafetyFactor

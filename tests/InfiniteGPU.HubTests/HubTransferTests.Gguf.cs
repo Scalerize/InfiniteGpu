@@ -16,7 +16,7 @@ public sealed partial class HubTransferTests
     private static byte[] GgufFile(string architecture = "llama", int gap = 0,
         int volume = -1, bool metadataOnly = false, int? declaredVolume = null,
         IReadOnlyDictionary<string, object>? metadata = null, bool pairScore = false,
-        int? shortFactors = null, int? longFactors = null)
+        int? shortFactors = null, int? longFactors = null, int width = 32)
     {
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer, Encoding.UTF8, true);
@@ -25,47 +25,73 @@ public sealed partial class HubTransferTests
         string[] words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "▁work", "er"];
         if (architecture == "bert")
         {
-            Add("token_embd.weight", 32, words.Length);
-            Add("position_embd.weight", 32, 32);
-            Add("token_embd_norm.weight", 32);
-            Add("token_embd_norm.bias", 32);
+            Add("token_embd.weight", width, words.Length);
+            Add("position_embd.weight", width, 32);
+            Add("token_embd_norm.weight", width);
+            Add("token_embd_norm.bias", width);
             for (int i = 0; i < 4; i++)
             {
                 foreach (string key in new[] { "attn_q", "attn_k", "attn_v", "attn_output", "ffn_up", "ffn_down" })
-                    Add($"blk.{i}.{key}.weight", 32, 32);
+                    Add($"blk.{i}.{key}.weight", width, width);
                 foreach (string key in new[] { "attn_output_norm", "layer_output_norm" })
                 {
-                    Add($"blk.{i}.{key}.weight", 32);
-                    Add($"blk.{i}.{key}.bias", 32);
+                    Add($"blk.{i}.{key}.weight", width);
+                    Add($"blk.{i}.{key}.bias", width);
                 }
             }
             if (pairScore)
             {
-                Add("cls.output.weight", 32);
+                Add("cls.output.weight", width);
                 Add("cls.output.bias", 1);
             }
         }
         else
         {
-            Add("token_embd.weight", 32, 4);
-            Add("output_norm.weight", 32);
+            Add("token_embd.weight", width, 4);
+            Add("output_norm.weight", width);
             for (int i = 0; i < 4; ++i)
             {
-                foreach (var key in new[] { "attn_norm", "ffn_norm" }) Add($"blk.{i}.{key}.weight", 32);
+                if (architecture == "qwen35")
+                {
+                    Add($"blk.{i}.attn_norm.weight", width);
+                    Add($"blk.{i}.post_attention_norm.weight", width);
+                    foreach (string key in new[] { "ffn_gate", "ffn_up", "ffn_down" })
+                        Add($"blk.{i}.{key}.weight", width, width);
+                    if (i == 0)
+                    {
+                        Add("blk.0.attn_qkv_gate.weight", width, 384);
+                        Add("blk.0.ssm_beta_alpha.weight", width, 8);
+                        Add("blk.0.ssm_conv1d.weight", 4, 256);
+                        Add("blk.0.ssm_a", 4);
+                        Add("blk.0.ssm_dt.bias", 4);
+                        Add("blk.0.ssm_norm.weight", 32);
+                        Add("blk.0.ssm_out.weight", 128, width);
+                    }
+                    else
+                    {
+                        foreach (string key in new[] { "attn_q_norm", "attn_k_norm" })
+                            Add($"blk.{i}.{key}.weight", width / 4);
+                        Add($"blk.{i}.attn_q.weight", width, 2 * width);
+                        foreach (string key in new[] { "attn_k", "attn_v", "attn_output" })
+                            Add($"blk.{i}.{key}.weight", width, width);
+                    }
+                    continue;
+                }
+                foreach (var key in new[] { "attn_norm", "ffn_norm" }) Add($"blk.{i}.{key}.weight", width);
                 if (architecture is "gemma2" or "gemma3")
-                    foreach (var key in new[] { "post_attention_norm", "post_ffw_norm" }) Add($"blk.{i}.{key}.weight", 32);
+                    foreach (var key in new[] { "post_attention_norm", "post_ffw_norm" }) Add($"blk.{i}.{key}.weight", width);
                 if (architecture == "gemma3")
-                    foreach (var key in new[] { "attn_q_norm", "attn_k_norm" }) Add($"blk.{i}.{key}.weight", 8);
+                    foreach (var key in new[] { "attn_q_norm", "attn_k_norm" }) Add($"blk.{i}.{key}.weight", width / 4);
                 if (architecture == "phi3")
                 {
-                    Add($"blk.{i}.attn_qkv.weight", 32, 96);
-                    Add($"blk.{i}.attn_output.weight", 32, 32);
-                    Add($"blk.{i}.ffn_up.weight", 32, 64);
-                    Add($"blk.{i}.ffn_down.weight", 32, 32);
+                    Add($"blk.{i}.attn_qkv.weight", width, 3 * width);
+                    Add($"blk.{i}.attn_output.weight", width, width);
+                    Add($"blk.{i}.ffn_up.weight", width, 2 * width);
+                    Add($"blk.{i}.ffn_down.weight", width, width);
                     continue;
                 }
                 foreach (var key in new[] { "attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down" })
-                    Add($"blk.{i}.{key}.weight", 32, 32);
+                    Add($"blk.{i}.{key}.weight", width, width);
             }
         }
         if (longFactors != null) Add("rope_factors_long.weight", longFactors.Value);
@@ -98,9 +124,9 @@ public sealed partial class HubTransferTests
             Text("general.architecture", architecture);
             Int(architecture + ".block_count", 4);
             Int(architecture + ".context_length", 32);
-            Int(architecture + ".embedding_length", 32);
+            Int(architecture + ".embedding_length", width);
             Int(architecture + ".attention.head_count", 4);
-            Int(architecture + ".feed_forward_length", 32);
+            Int(architecture + ".feed_forward_length", width);
             if (architecture == "bert")
             {
                 Text("tokenizer.ggml.model", "bert");
@@ -139,7 +165,7 @@ public sealed partial class HubTransferTests
             writer.Write(rows == 0 ? 1 : 2);
             writer.Write((long)columns);
             if (rows > 0) writer.Write((long)rows);
-            writer.Write((uint)(rows == 0 ? GgmlType.F32 : GgmlType.Q4_0));
+            writer.Write((uint)(rows == 0 || columns < 32 ? GgmlType.F32 : GgmlType.Q4_0));
             writer.Write(offset);
         }
         while (buffer.Length % 32 != 0) writer.Write((byte)0);
@@ -154,7 +180,7 @@ public sealed partial class HubTransferTests
         void Add(string name, int columns, int rows = 0)
         {
             tensors.Add((name, columns, rows, total));
-            total += rows == 0 ? columns * 4 : rows * 18;
+            total += rows == 0 ? columns * 4 : columns < 32 ? rows * columns * 4 : rows * (columns / 32) * 18;
             total = (total + 31) / 32 * 32 + gap;
         }
         void Write(string s)

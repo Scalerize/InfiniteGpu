@@ -8,15 +8,14 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
 {
     internal Tensor Conv(Tensor input, string name, int stride = 1, int? padding = null)
     {
-        var kernel = weights[name + ".weight"];
-        long pad = padding ?? kernel.size(-1) / 2;
-        return nn.functional.conv2d(input, kernel, weights.Optional(name + ".bias"), [stride, stride], [pad, pad]);
+        long pad = padding ?? weights.Describe(name + ".weight").Dimensions[^1] / 2;
+        return weights.Convolve(input, name, [stride, stride], [pad, pad]);
     }
 
     private Tensor TemporalConv(Tensor input, string name)
     {
-        var kernel = weights[name + ".weight"];
-        return nn.functional.conv3d(input, kernel, weights.Optional(name + ".bias"), padding: [kernel.size(2) / 2, 0, 0]);
+        long pad = weights.Describe(name + ".weight").Dimensions[2] / 2;
+        return weights.Convolve(input, name, [1, 1, 1], [pad, 0, 0]);
     }
 
     internal Tensor Group(Tensor input, string key, double? eps = null) =>
@@ -138,7 +137,7 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
         using var scope = NewDisposeScope();
         ct.ThrowIfCancellationRequested();
         if (!weights.Has(root + ".proj_in.weight")) return input;
-        bool linear = weights[root + ".proj_in.weight"].dim() == 2;
+        bool linear = weights.Describe(root + ".proj_in.weight").Dimensions.Length == 2;
         var x = Group(input, root + ".norm", 1e-6);
         long b = x.size(0) / frames, patches = x.size(2) * x.size(3);
         x = linear ? weights.Linear(x.flatten(2).transpose(1, 2), root + ".proj_in") :

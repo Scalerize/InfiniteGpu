@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Google.Protobuf;
+using InfiniteGPU.PartitionTests;
+using Onnx;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using InfiniteGPU.Desktop.Services;
@@ -16,6 +19,27 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
     internal const int Stages = 3;
     internal long TargetBytes => Budget(Model);
     private static long Budget(byte[] model) => Math.Max(64L << 20, 2 * model.LongLength);
+    internal bool Automatic => Name == "Projection";
+    internal bool Pinned => Name == "PinnedMiniLM";
+
+    internal static ModelCase Projection()
+    {
+        const int rows = 3072, columns = 2048;
+        var m = Graphs.Model("projection");
+        m.Graph.Input.Add(Graphs.Tensor("x", 1, 1, rows));
+        float[] weights = new float[rows * columns];
+        for (int i = 0; i < columns; i++)
+            weights[(i * 13 % rows) * columns + i] = 1 + i % 7;
+        m.Graph.Initializer.Add(new TensorProto
+        {
+            Name = "weights", DataType = 1, Dims = { rows, columns },
+            RawData = ByteString.CopyFrom(System.Runtime.InteropServices.MemoryMarshal.AsBytes(weights.AsSpan()))
+        });
+        m.Graph.Node.Add(Graphs.Op("MatMul", ["x", "weights"], "y"));
+        m.Graph.Output.Add(Graphs.Tensor("y", 1, 1, columns));
+        return Build("Projection", m.ToByteArray(),
+            [Input("x", Enumerable.Range(0, rows).Select(i => (float)i).ToArray(), 1, rows)], 1);
+    }
 
     internal static ModelCase TinyStories(string directory)
     {
@@ -133,10 +157,9 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
 
     private static ModelCase Build(string name, byte[] model, NamedOnnxValue[] inputs, int batches)
     {
-        var parser = new OnnxParsingService();
-        var compiler = new OnnxModelCompilerService(parser, new OnnxPartitionerService(parser, new OnnxSizeService()));
-        int partitionCount = compiler.CompileStages(model, inputs, Budget(model), Stages, microBatchCount: batches).Count();
-        if (partitionCount != Stages) throw new InvalidDataException("Unexpected ONNX stage count.");
+        if (name != "Projection" && Graphs.Compiler.CompileStages(model, inputs, Budget(model),
+                Stages, microBatchCount: batches).Count() != Stages)
+            throw new InvalidDataException("Unexpected ONNX stage count.");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var input in inputs)
         {

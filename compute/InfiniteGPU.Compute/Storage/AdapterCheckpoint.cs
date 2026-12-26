@@ -18,7 +18,7 @@ public sealed partial class AdapterCheckpoint
         internal long Length => checked((long)Rows * Columns * sizeof(float));
     }
 
-    internal readonly record struct Block(int Layer, long Offset, long Length);
+    internal readonly record struct Block(int Layer, long Offset, long Length, int FirstMatrix);
 
     private readonly byte[] _header;
     private readonly Block[] _blocks;
@@ -37,9 +37,17 @@ public sealed partial class AdapterCheckpoint
         Layers.Validate(shape.Layers);
         int rank = stage.Workload.AdapterRank;
         ArgumentOutOfRangeException.ThrowIfLessThan(rank, 1);
-        _matrices = new Matrix[checked(Layers.Count * 4)];
+        if (Layers.Slice is { } slice)
+        {
+            if (!stage.Workload.InferenceOnly || shape.Latent != null || shape.Hybrid?.Feedback != null ||
+                shape.CrossAttention != null)
+                throw new InvalidDataException("This adapter cannot be divided across inference workers.");
+            shape = slice.Local(shape);
+        }
+        bool empty = AdapterLayout.Empty(shape, Layers);
+        _matrices = empty ? [] : new Matrix[checked(Layers.Count * 4)];
         int index = 0;
-        for (int layer = Layers.Start; layer < Layers.End; layer++)
+        for (int layer = Layers.Start; !empty && layer < Layers.End; layer++)
         {
             var targets = AdapterLayout.Layer(shape, layer);
             Add(layer, targets.First);
@@ -47,12 +55,13 @@ public sealed partial class AdapterCheckpoint
         }
         Array.Sort(_matrices, static (x, y) => string.CompareOrdinal(x.Name, y.Name));
         _header = Encode(_matrices);
-        _blocks = new Block[Layers.Count];
+        _blocks = empty ? [] : new Block[Layers.Count];
         long position = _header.Length;
-        foreach (var matrix in Matrices)
+        for (int i = 0; i < _matrices.Length; i++)
         {
+            var matrix = _matrices[i];
             ref var block = ref _blocks[matrix.Layer - Layers.Start];
-            if (block.Length == 0) block = new(matrix.Layer, position, 0);
+            if (block.Length == 0) block = new(matrix.Layer, position, 0, i);
             if (block.Offset + block.Length != position)
                 throw new InvalidDataException("A checkpoint must group all factors of the same layer.");
             block = block with { Length = checked(block.Length + matrix.Length) };
@@ -113,7 +122,7 @@ public sealed partial class AdapterCheckpoint
     {
         if (file.Length != Length || !file.StartsWith(_header))
             throw new InvalidDataException("Unexpected adapter layout.");
-        var hashes = new byte[checked(Layers.Count * SHA256.HashSizeInBytes)];
+        var hashes = new byte[checked(_blocks.Length * SHA256.HashSizeInBytes)];
         for (int i = 0; i < _blocks.Length; i++)
         {
             var block = _blocks[i];

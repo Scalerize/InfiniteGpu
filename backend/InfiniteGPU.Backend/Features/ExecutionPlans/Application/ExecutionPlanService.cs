@@ -48,7 +48,7 @@ public sealed class ExecutionPlanService(AppDbContext db, TimeProvider? time = n
             await _store.TransitionAsync(plan, ExecutionPlanStatus.Running, ct);
             for (int batch = 0; batch < width; batch++)
                 foreach (var root in roots)
-                    _store.Add(Build(plan, stages, root, batch, original, []));
+                    _store.Add(Build(plan, stages, root, plan.Examples > 1 ? plan.Batch : batch, original, []));
             return width * roots.Length;
         }
 
@@ -135,13 +135,15 @@ public sealed class ExecutionPlanService(AppDbContext db, TimeProvider? time = n
         return new Subtask
         {
             TaskId = plan.TaskId, ExecutionStageId = stage.Id, BatchGroupId = plan.PlanId,
-            ShardIndex = batch, ShardCount = plan.Batches,
+            ShardIndex = batch, ShardCount = Math.Max(plan.Examples, plan.Batches),
             Params = JsonSerializer.Serialize(new { inference = new { bindings, outputs } }, PlanGraph.Json),
             OnnxModelBlobUri = stage.Uri,
             ExecutionSpecJson = JsonSerializer.Serialize(new
             {
+                compilation = plan.Package == null ? null : new OnnxCompilationDto(stage.Size, 1, plan.Package, stage.Size),
                 runMode = "inference", onnxModelUrl = stage.Uri, expectedModelSha256 = stage.Digest, partition,
-                shard = new { index = batch, count = plan.Batches, fraction = 1m / plan.Batches },
+                shard = new { index = batch, count = Math.Max(plan.Examples, plan.Batches),
+                    fraction = 1m / Math.Max(plan.Examples, plan.Batches) },
                 sliceInputs = slice.Count != 0, sliceInputNames = slice
             }, PlanGraph.Json),
             RequiredRamBytes = OnnxMemory.Committed(Math.Max(checked(stage.Size * 2), stage.Peak), plan.Gpu || plan.Npu),

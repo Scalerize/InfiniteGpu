@@ -25,6 +25,24 @@ public static partial class WeightLayout
 
     public static IEnumerable<TensorShape> ForStage(TransformerShape model, LayerRange layers, bool returnToEmbedding)
     {
+        var physical = Sources(model, layers, returnToEmbedding);
+        if (layers.Slice is not { } slice) return physical;
+        slice.Validate(model);
+        return Assigned(physical, model, slice, compact: true);
+    }
+
+    // Validate remote headers against the original physical tensors. A provider only
+    // has to inspect files that contain at least one of its assigned parameters.
+    internal static IEnumerable<TensorShape> RemoteStage(TransformerShape model, LayerRange layers, bool returnToEmbedding)
+    {
+        var physical = Sources(model, layers, returnToEmbedding);
+        if (layers.Slice is not { } slice) return physical;
+        slice.Validate(model);
+        return Assigned(physical, model, slice, compact: false);
+    }
+
+    private static IEnumerable<TensorShape> Sources(TransformerShape model, LayerRange layers, bool returnToEmbedding)
+    {
         model.Validate();
         layers.Validate(model.Layers);
         if (returnToEmbedding && !model.Tied) throw new ArgumentException("Only a tied head can reuse the embedding worker.");

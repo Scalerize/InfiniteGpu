@@ -5,7 +5,7 @@ internal sealed record Candidate(
     int Active, int Slots, double Tops, double Mbps, double Latency,
     Guid Id, Guid TaskId, Guid? BatchGroupId, DateTime CreatedAt, bool Retry, int CachePreference,
     long Ram, long Video, long Disk, decimal Safety, bool Cooperative, int ShardIndex, int ShardCount,
-    DateTime MeasuredAt = default);
+    DateTime MeasuredAt = default, int ProtocolVersion = 0);
 
 /// <summary>One row per eligible device and job. Never materializes model data or tensor payloads.</summary>
 internal static class MatchPlanner

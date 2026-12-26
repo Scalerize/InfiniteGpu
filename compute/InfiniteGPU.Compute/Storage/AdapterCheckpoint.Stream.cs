@@ -35,7 +35,7 @@ public sealed partial class AdapterCheckpoint
         ct.ThrowIfCancellationRequested();
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var hashes = new byte[checked(Layers.Count * SHA256.HashSizeInBytes)];
+        var hashes = new byte[checked(_blocks.Length * SHA256.HashSizeInBytes)];
         var buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
         {

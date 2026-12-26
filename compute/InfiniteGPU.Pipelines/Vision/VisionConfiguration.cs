@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Planning;
 
@@ -14,6 +15,7 @@ internal sealed partial record VisionConfiguration
     public bool ApplyLayernorm { get; init; } = true;
     public int[] OutIndices { get; init; } = [];
     public int HiddenSize { get; init; } = 768;
+    public int? IntermediateSize { get; init; }
     public int NumAttentionHeads { get; init; } = 12;
     public int NumHiddenLayers { get; init; } = 12;
     public int NumRegisterTokens { get; init; }
@@ -21,6 +23,11 @@ internal sealed partial record VisionConfiguration
     public int ImageSize { get; init; } = 224;
     public int PatchSize { get; init; } = 16;
     public int NumFrames { get; init; } = 16;
+    // Legacy VideoMAE exports store a scalar. ViViT can use [frames, height, width],
+    // already resolved in PatchVideo from the actual convolution kernel.
+    public JsonElement? TubeletSize { get; init; }
+    internal int LegacyTubeletFrames => TubeletSize is { ValueKind: JsonValueKind.Number } size &&
+        size.TryGetInt32(out int frames) && frames > 0 ? frames : 2;
     public int FrequencyStride { get; init; } = 10;
     public int TimeStride { get; init; } = 10;
     public int NumMelBins { get; init; } = 128;

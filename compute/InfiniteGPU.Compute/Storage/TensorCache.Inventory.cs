@@ -8,13 +8,17 @@ using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Compute.Storage;
 
-public sealed record CachedLayerRange(string Repository, string Commit, LayerRange Layers, long StoredBytes);
+public sealed record CachedLayerRange(string Repository, string Commit, LayerRange Layers, long StoredBytes)
+{
+    public bool RequiresTensorProtocol { get; init; }
+}
 
 public sealed partial class TensorCache
 {
     // Public, immutable model identity and geometry only. Prompts, results and adapters never
     // enter this catalogue. The actual tensor names and digests stay in the existing .index.
-    private sealed record ProviderModel(string Repository, string Commit, TransformerShape Shape, int WeightBytes);
+    private sealed record ProviderModel(string Repository, string Commit, TransformerShape Shape, int WeightBytes,
+        TensorSlice? Slice = null);
     private const int InventoryLimit = 64;
     private const int InventoryFileLimit = ClusterProtocol.ControlBytes;
     private const int ModelIndexLimit = 16 << 20;
@@ -23,17 +27,25 @@ public sealed partial class TensorCache
     public static string ProviderRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfiniteGPU", "Weights", "provider");
 
-    private static string ModelKey(string repository, string commit) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes($"{repository}@{commit}")));
-
-    private void RecordProviderModel(HubRevision revision)
+    private static string ModelKey(string repository, string commit, TensorSlice? slice = null)
     {
-        string final = Path.Combine(_directory, ModelKey(revision) + ".provider");
+        // Independent indices prevent a slice from replacing a full tensor or a
+        // different interval of identical size. Other ranks may move or change
+        // count without changing the bytes of this particular interval.
+        string key = slice is not { } s ? $"{repository}@{commit}" : FormattableString.Invariant(
+            $"{repository}@{commit}\0rank/{s.Index == 0}/{s.FirstHead}/{s.Heads}/{s.FirstKeyValueHead}/{s.KeyValueHeads}/{s.FirstNeuron}/{s.Neurons}");
+        if (slice is { TokenCount: > 0 }) key += FormattableString.Invariant($"/{slice.FirstToken}/{slice.TokenCount}");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+    }
+
+    private void RecordProviderModel(HubRevision revision, TensorSlice? slice)
+    {
+        string final = Path.Combine(_directory, ModelKey(revision.Repository, revision.Commit, slice) + ".provider");
         string temporary = final + "." + Guid.NewGuid().ToString("N") + ".partial";
         try
         {
             var model = new ProviderModel(revision.Repository, revision.Commit, revision.Config.Shape,
-                revision.Config.SourceWeightBytes);
+                revision.Config.SourceWeightBytes, slice);
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 JsonSerializer.Serialize(stream, model);
             File.Move(temporary, final, overwrite: true);
@@ -82,7 +94,7 @@ public sealed partial class TensorCache
                     var model = ReadFile<ProviderModel>(profile, InventoryFileLimit);
                     if (model is not { Shape: not null, WeightBytes: 2 or 4 } ||
                         !HubLocation.Valid(model.Repository) || !HubRevision.ValidCommit(model.Commit)) continue;
-                    string key = ModelKey(model.Repository, model.Commit);
+                    string key = ModelKey(model.Repository, model.Commit, model.Slice);
                     if (key != Path.GetFileNameWithoutExtension(profile.Name)) continue;
                     model.Shape.Validate();
                     var index = new FileInfo(Path.Combine(root.FullName, key + ".index"));
@@ -123,6 +135,24 @@ public sealed partial class TensorCache
     private static CachedLayerRange? LargestRun(ProviderModel model, Dictionary<string, string> digests,
         Dictionary<string, long> tensors, CancellationToken ct)
     {
+        if (model.Slice != null)
+        {
+            // A horizontal assignment spans all layers. Only advertise a complete
+            // rank, including its leader-only weights and all normalization terms.
+            var rank = new LayerRange(0, model.Shape.Layers) { Slice = model.Slice };
+            long total = 0;
+            foreach (var tensor in WeightLayout.ForStage(model.Shape, rank, false))
+            {
+                ct.ThrowIfCancellationRequested();
+                long expected = tensor.StorageBytes(model.WeightBytes);
+                if (!digests.TryGetValue(tensor.Name, out var digest) || !WeightDescriptor.ValidKey(digest) ||
+                    !tensors.TryGetValue(digest, out long length) || length != expected)
+                    return null;
+                total = checked(total + expected);
+            }
+            return total > 0 ? new(model.Repository, model.Commit, rank, total) : null;
+        }
+
         long best = 0, current = 0;
         int start = 0;
         LayerRange range = default;
@@ -152,6 +182,7 @@ public sealed partial class TensorCache
             best = current;
             range = new(start, layer + 1 - start);
         }
-        return best == 0 ? null : new(model.Repository, model.Commit, range, best);
+        return best == 0 ? null : new(model.Repository, model.Commit, range, best)
+            { RequiresTensorProtocol = model.Shape.RequiresTensorProtocol };
     }
 }

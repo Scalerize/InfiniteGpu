@@ -51,6 +51,10 @@ internal static class AvailabilityScenarios
             using var request = new HttpRequestMessage(head ? HttpMethod.Head : HttpMethod.Get, path);
             using var response = await client.SendAsync(request, ct);
             Require(response.StatusCode == expected && response.Headers.CacheControl?.NoStore == true);
+            if (expected == HttpStatusCode.NoContent)
+                Require(response.Headers.GetValues("X-InfiniteGPU-Tensor-Protocol").Single() ==
+                    HardwareCapabilitiesDto.TensorProtocol.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            else Require(!response.Headers.Contains("X-InfiniteGPU-Tensor-Protocol"));
             string body = await response.Content.ReadAsStringAsync(ct);
             Require(body == (expected == HttpStatusCode.OK && !head ? "InfiniteGPU" : ""));
         }

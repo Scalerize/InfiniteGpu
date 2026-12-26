@@ -21,13 +21,16 @@ public sealed record GroupedRows(GroupedPacking Common, Dictionary<string, Group
         return name[..^6] + "weight";
     }
 
+    internal GroupedPacking Format(string weight) =>
+        Overrides != null && Overrides.TryGetValue(weight, out var item) ? item : Common;
+
     internal Dictionary<string, TensorShape> Bind(IReadOnlyCollection<WeightSlice> tensors)
     {
         var physical = new Dictionary<string, TensorShape>(StringComparer.Ordinal);
         foreach (var t in tensors)
         {
             if (!BlockMatrixIndex.NeedsConfiguration(t)) continue;
-            var format = Overrides != null && Overrides.TryGetValue(t.Name, out var item) ? item : Common;
+            var format = Format(t.Name);
             if (format.Channels || format.Bits < 1 || t.Dimensions.Length is not (2 or 3))
                 throw new NotSupportedException(TensorProgram.Incomplete);
             long[] shape = (long[])t.Dimensions.Clone();

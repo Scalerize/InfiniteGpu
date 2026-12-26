@@ -4,7 +4,7 @@ using InfiniteGPU.Compute.Planning;
 namespace InfiniteGPU.Compute.Models;
 
 /// <summary>Compile the same logical layout at inspection and lease validation. Prefix sums keep placement O(1).</summary>
-internal sealed class HybridTextLayout
+internal sealed partial class HybridTextLayout
 {
     private readonly record struct Size(long Stored, long Resident, long Streamed, long Compressed, long Elements)
     {
@@ -20,6 +20,10 @@ internal sealed class HybridTextLayout
     private readonly Group[] _layers;
     private readonly Size[] _sizes;
     private readonly long _buffer;
+    private readonly Dictionary<string, GroupedPacking>? _packing;
+
+    internal GroupedPacking? PackingFor(string name) =>
+        _packing != null && _packing.TryGetValue(name, out var value) ? value : null;
 
     internal static string Inspect(HybridTextGeometry model, IReadOnlyCollection<WeightSlice> tensors)
     {
@@ -55,6 +59,7 @@ internal sealed class HybridTextLayout
         Dictionary<string, WeightSlice>? source = null)
     {
         int matrixIndex = 0;
+        if (model.Packing != null) _packing = new(StringComparer.Ordinal);
         var geometry = model.Geometry;
         long widest = Math.Max(Math.Max(geometry.Width, geometry.Expansion), (long)geometry.Heads * geometry.HeadWidth);
         if (model.Feedback?.Codes.Depth is { } depth)
@@ -82,8 +87,11 @@ internal sealed class HybridTextLayout
             {
                 var code = encoding(entry);
                 long bytes = 0;
+                GroupedPacking? packing = null;
                 foreach (var physical in WeightLayout.HybridPhysical(entry, code, model.Packing, matrixIndex++))
                 {
+                    packing ??= physical.Packing;
+                    if (packing != null) _packing!.Add(physical.Name, packing.Value);
                     if (source != null)
                     {
                         if (!source.TryGetValue(physical.Name, out var value)) throw new NotSupportedException(TensorProgram.Incomplete);
@@ -113,6 +121,7 @@ internal sealed class HybridTextLayout
     }
 
     internal long LayerElements(LayerRange range) => _sizes[range.End].Elements - _sizes[range.Start].Elements;
+    internal long FeedbackElements => _feedback?.Size.Elements ?? 0;
 
     internal long Bytes(LayerRange range, bool returnToEmbedding, int width, bool stream)
     {

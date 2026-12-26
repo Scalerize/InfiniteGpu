@@ -18,6 +18,7 @@ internal sealed partial class StageWindow(OnnxGraph graph)
     public double Work { get; private set; }
     public long TransferBytes { get; private set; }
     public long FeedBytes { get; private set; }
+    public long RemoteRuns { get; private set; }
     public long RuntimePeak => checked(_pinned + _peak);
     public long WireBytes => checked(graph.HeaderBytes + OnnxWeights.WireBytes(_graphBytes));
     public long MinimumRequired => Math.Max(checked(RuntimePeak + WireBytes), checked(WireBytes * 2));
@@ -33,7 +34,7 @@ internal sealed partial class StageWindow(OnnxGraph graph)
         _epoch++;
         _lifetimes = null;
         _first = first;
-        _live = _pinned = _peak = _passThrough = TransferBytes = FeedBytes = 0;
+        _live = _pinned = _peak = _passThrough = TransferBytes = FeedBytes = RemoteRuns = 0;
         _outgoing = 0;
         Work = 0;
         _graphBytes = graph.GraphHeaderBytes;
@@ -98,6 +99,7 @@ internal sealed partial class StageWindow(OnnxGraph graph)
         {
             _pinned += input.Bytes;
             _graphBytes += input.SerializedBytes;
+            RemoteRuns += input.RemoteRuns;
             if (input.Producer != TensorEdge.Weight) FeedBytes += input.Bytes;
             if (input.Producer >= 0) TransferBytes += input.Bytes;
         }

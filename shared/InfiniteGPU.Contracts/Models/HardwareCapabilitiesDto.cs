@@ -10,6 +10,7 @@ public record HardwareCapabilitiesDto
 {
     // Decoder leases from this revision can require compact weight ranges and streamed gradients.
     public const int NativeDecoderProtocol = 3;
+    public const int TensorProtocol = 4;
 
     // Owner-facing hardware measurements are distinct from the limits offered to the scheduler.
     public DeviceMeasurementsDto? Measurements { get; init; }
@@ -21,6 +22,9 @@ public record HardwareCapabilitiesDto
     public bool SupportsPipelines { get; init; }
     // Session opt-in. Older workers omit this field and use storage for every boundary.
     public bool DirectActivations { get; init; }
+    // Per-session route hint. Both endpoints still negotiate and authorize the connection.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DirectLanguage { get; init; }
     public string? PipelineRuntime { get; init; }
     public long LanguageCacheBytes { get; init; }
     public double? MemoryBandwidthGBps { get; init; }

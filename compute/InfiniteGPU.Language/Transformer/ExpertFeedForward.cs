@@ -25,8 +25,11 @@ internal sealed class ExpertFeedForward
     {
         (_weights, _shape, _matrix, _device) = (weights, shape, matrix, device);
         string prefix = shape.Prefix(layer, model);
-        _router = weights.Projection(prefix + "gate.weight");
-        if (shape.CorrectionBias) _correction = weights[prefix + "gate.e_score_correction_bias"];
+        if (!weights.TensorFollower)
+        {
+            _router = weights.Projection(prefix + "gate.weight");
+            if (shape.CorrectionBias) _correction = weights[prefix + "gate.e_score_correction_bias"];
+        }
         _keys = Enumerable.Range(0, shape.Stacked ? 1 : shape.Count).Select(i => shape.Keys(prefix, i)).ToArray();
         _split = weights.SplitBank(_keys, shape.Count);
         if (!shape.Stacked && weights.ReuseExperts) _previous = new int[shape.Selected];
@@ -40,12 +43,43 @@ internal sealed class ExpertFeedForward
     internal Tensor Forward(Tensor input, CancellationToken ct)
     {
         using var scope = NewDisposeScope();
+        var (scores, chosen) = Decide(input, ct);
+        var host = chosen.to(CPU).contiguous();
+        return ApplyRoutes(input, scores, MemoryMarshal.Cast<byte, long>(host.bytes), ct).MoveToOuterDisposeScope();
+    }
+
+    private (Tensor Scores, Tensor Chosen) Decide(Tensor input, CancellationToken ct)
+    {
         var (scores, chosen) = Route(input, ct);
         if (_shape.Normalize) scores = scores / scores.sum(-1, keepdim: true).clamp_min_(1e-20);
         if (_shape.Scale != 1) scores = scores * _shape.Scale;
-        scores = scores.reshape(-1, 1);
-        var host = chosen.to(CPU).contiguous();
-        var ids = MemoryMarshal.Cast<byte, long>(host.bytes);
+        return (scores.reshape(-1, 1), chosen);
+    }
+
+    internal int[] ExportRoutes(Tensor input, CancellationToken ct)
+    {
+        using var scope = NewDisposeScope();
+        var (scores, chosen) = Decide(input, ct);
+        int slots = checked((int)scores.size(0));
+        var routes = new int[checked(2 * slots)];
+        chosen.to(ScalarType.Int32, CPU).contiguous().bytes.CopyTo(MemoryMarshal.AsBytes(routes.AsSpan(0, slots)));
+        scores.to(CPU).contiguous().bytes.CopyTo(MemoryMarshal.AsBytes(routes.AsSpan(slots)));
+        return routes;
+    }
+
+    internal Tensor ForwardRouted(Tensor input, int[] routes, CancellationToken ct)
+    {
+        using var scope = NewDisposeScope();
+        int slots = routes.Length / 2;
+        var host = empty(slots, 1, dtype: ScalarType.Float32, device: CPU);
+        MemoryMarshal.AsBytes(routes.AsSpan(slots)).CopyTo(host.bytes);
+        var ids = GC.AllocateUninitializedArray<long>(slots);
+        for (int i = 0; i < slots; i++) ids[i] = routes[i];
+        return ApplyRoutes(input, host.to(input.device), ids, ct).MoveToOuterDisposeScope();
+    }
+
+    private Tensor ApplyRoutes(Tensor input, Tensor scores, ReadOnlySpan<long> ids, CancellationToken ct)
+    {
         var output = zeros_like(input);
         bool single = input.size(0) == 1;
         if (_previous != null) UpdateReaders(single ? ids : []);
@@ -68,7 +102,7 @@ internal sealed class ExpertFeedForward
                 common = common * _sharedRouter.Project(input, null, ct, _matrix, _device).sigmoid();
             output.add_(common);
         }
-        return output.MoveToOuterDisposeScope();
+        return output;
     }
 
     private (Tensor Scores, Tensor Chosen) Route(Tensor input, CancellationToken ct)

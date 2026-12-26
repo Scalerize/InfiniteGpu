@@ -10,21 +10,22 @@ namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 internal sealed class PipelineCapacityReader(AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> limits)
     : IPipelineCapacityReader
 {
-    public async Task<PipelineDevice[]> ReadAsync(string owner, RunTarget target, decimal hourly, string checkpoint,
+    public async Task<PipelineCapacity> ReadAsync(string owner, RunTarget target, decimal hourly, string checkpoint,
         CancellationToken ct)
     {
         var policy = limits.Value;
         var since = clock.GetUtcNow().UtcDateTime.AddMinutes(-policy.MaxProfileAgeMinutes);
-        var result = new List<PipelineDevice>();
+        var result = new List<PipelineOffer>();
         var selection = new WorkerOffers.Request(WorkerOffers.Engine.Pipeline, owner, target, hourly, checkpoint);
         await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
         {
             long ram = (long)(item.Ram * PipelineSchedule.Safety);
             if (item.ProcessLimit > 0) ram = Math.Min(ram, item.ProcessLimit);
-            result.Add(new(item.Id, ram, (long)(item.Disk * PipelineSchedule.Safety), item.Bandwidth ?? 8,
-                item.Network ?? 20, item.Latency ?? 50, item.Cached != null));
+            var device = new PipelineDevice(item.Id, ram, (long)(item.Disk * PipelineSchedule.Safety), item.Bandwidth ?? 8,
+                item.Network ?? 20, item.Latency ?? 50, item.Cached != null)
+                { SupportsTensorSections = item.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol };
+            result.Add(new(device, item.Owner == owner ? 0m : item.MinimumHourly));
         }
-        return result.OrderByDescending(x => x.MemoryBytes).ThenByDescending(x => x.DiskBytes)
-            .ThenBy(x => x.Id).Take(policy.OfferLimit).ToArray();
+        return new PipelineCapacity(result, policy.OfferLimit);
     }
 }

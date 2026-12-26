@@ -14,6 +14,35 @@ internal sealed partial class ClipModel(StageContext stage, ClipConfiguration co
 
     private bool Sigmoid => config.ModelType == "siglip";
 
+    internal PipelineReply RunSection()
+    {
+        bool video = config.ModelType == "xclip";
+        bool features = stage.Task is "video-feature-extraction" or "image-feature-extraction";
+        var model = ValidateRoute(video, features)?.Contrastive ??
+            throw new InvalidDataException("A tensor section requires the contrastive tower dimensions.");
+        bool visual = stage.Start < model.Bridge;
+        if (stage.Start == model.Bridge || !visual && features)
+            throw new InvalidDataException("Unexpected contrastive projection stage.");
+        int layer = stage.Start - (visual ? 1 : model.Bridge + 1);
+        var tower = visual ? config.VisionConfig : config.TextConfig;
+        var geometry = visual ? model.Vision : model.Text;
+        string path = (visual ? "vision_model" : "text_model") + $".encoder.layers.{layer}";
+        int batch = visual ? model.Frames : ReadLabels().Length;
+        var part = stage.Section!;
+        return TensorSectionRunner.Run(stage, model.Blocks - 2, geometry.Width, geometry.Positions, geometry.Heads,
+            geometry.Expansion, x => part.Attention
+                ? _blocks.LayerAttention(x, path, tower, !visual && !Sigmoid, visual && video, part.Count)
+                : _blocks.LayerFeedForward(x, path, tower), (x, update) => x + update,
+            visual ? null : LabelLimits(model, batch), Validate, batches: batch, singleFrame: true);
+
+        void Validate(Tensor[] frame)
+        {
+            if (!visual) ValidateLabels(model, frame, batch);
+            else if (frame[0].size(1) != geometry.Positions)
+                throw new InvalidDataException("Invalid contrastive visual state.");
+        }
+    }
+
     internal PipelineReply Run()
     {
         bool video = config.ModelType == "xclip";

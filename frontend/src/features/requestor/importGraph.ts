@@ -21,6 +21,7 @@ export async function importGraph(draft: RequestDraft, taskId: string, signal: A
     const result = await DesktopBridge.invoke<ImportedGraph | { error: string }>("runtime:importOnnx", {
       taskId, repository: language.model.trim(), revision: language.revision.trim().toLowerCase() || undefined,
       file: inference.graphFile?.trim() || undefined, maxModelMiB: draft.limits.onnx.maxModelMiB,
+      maxExternalModelGiB: draft.limits.onnx.maxExternalModelGiB,
       personal: draft.target === "personal",
     });
     signal.throwIfAborted();

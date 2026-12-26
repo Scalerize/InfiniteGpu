@@ -66,7 +66,8 @@ public sealed record ProjectionRetention(string Layers, bool Head)
 
     internal long Bytes(TransformerShape model, LayerRange layers, bool projects, int elementBytes)
     {
-        long bytes = projects && Head ? checked(model.EmbeddingElements * elementBytes) : 0;
+        int vocabulary = layers.Slice is { TokenCount: > 0 } partial ? partial.TokenCount : model.Vocabulary;
+        long bytes = projects && Head ? checked((long)vocabulary * model.Width * elementBytes) : 0;
         for (int i = layers.Start; i < layers.End; ++i)
             if (Layers[i] != '0') bytes = checked(bytes + LayerBytes(model, i, elementBytes, Layers[i]));
         return ExpertReaders ? checked(bytes + ReaderBytes(model, layers)) : bytes;

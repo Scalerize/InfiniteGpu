@@ -1,4 +1,7 @@
 using InfiniteGPU.Backend.Features.Dispatch.Web;
+using InfiniteGPU.Backend.Features.Dispatch;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
+using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
@@ -41,6 +44,8 @@ public class CreateTaskCommandHandler
     private readonly IHubContext<TaskHub, ITaskHubClient> _taskHubContext;
     private readonly TaskAssignmentService _assignmentService;
     private readonly ITaskResourceEstimator _resourceEstimator;
+    private readonly DispatchOptions _dispatch;
+    private readonly InferenceOptions _inference;
 
     public CreateTaskCommandHandler(
         AppDbContext context,
@@ -48,12 +53,15 @@ public class CreateTaskCommandHandler
         IHubContext<TaskHub, ITaskHubClient> taskHubContext,
         TaskAssignmentService assignmentService,
         ITaskResourceEstimator resourceEstimator, IOptions<RateCard>? pricing = null, RunContext? scope = null,
-        ITrainingPrices? trainingPrices = null)
+        ITrainingPrices? trainingPrices = null, IOptions<DispatchOptions>? dispatch = null,
+        IOptions<InferenceOptions>? inference = null)
     {
         _context = context;
         _rates = pricing?.Value ?? new RateCard();
         _scope = scope;
         _trainingPrices = trainingPrices;
+        _dispatch = dispatch?.Value ?? new();
+        _inference = inference?.Value ?? new();
         _logger = logger;
         _taskHubContext = taskHubContext;
         _assignmentService = assignmentService;
@@ -133,7 +141,8 @@ public class CreateTaskCommandHandler
             if (task.FillBindingsViaApi)
             {
                 var keys = await TemplateStore.CurrentKeys(_context, task.UserId, now).ToArrayAsync(cancellationToken);
-                _context.RequestTemplates.Add(TemplateStore.ConvertLegacy(task, keys.Length == 1 ? keys[0] : null));
+                _context.RequestTemplates.Add(TemplateStore.ConvertLegacy(task, keys.Length == 1 ? keys[0] : null,
+                    resources.OnnxPackage, request.Partitioning));
                 _context.Tasks.Add(task);
                 await _context.SaveChangesAsync(cancellationToken);
             }
@@ -141,6 +150,21 @@ public class CreateTaskCommandHandler
             {
                 var ram = resources.WorkloadRamBytes > 0 ? resources.WorkloadRamBytes : 1L << 30;
                 var price = Price(request, ram, task.RequiresGpu, task.RequiresNpu);
+                if (task.Type == TaskType.Inference && await OnnxCompilerAdmission.SelectAsync(_context, task,
+                        _scope, price, request.Partitioning, resources.InputBytes, 1, _dispatch, _inference,
+                        cancellationToken, resources.OnnxPackage) is { } compiler)
+                {
+                    var work = initialSubtasks.Single();
+                    work.ExecutionSpecJson = compiler.Spec;
+                    work.RequiredRamBytes = compiler.RamBytes;
+                    work.RequiredComputeTops = 0;
+                    work.RequiredVideoMemoryBytes = 0;
+                    work.RequiresGpu = work.RequiresNpu = false;
+                }
+                else if (OnnxCompilerAdmission.DeferredSpec(task, request.Partitioning, resources.InputBytes, 1, _inference) is { } pending)
+                {
+                    initialSubtasks.Single().ExecutionSpecJson = pending;
+                }
                 await RunAdmission.SaveAsync(_context, task, price, _scope, cancellationToken);
             }
         }

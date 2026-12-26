@@ -3,6 +3,9 @@ namespace InfiniteGPU.Compute.Models;
 public readonly partial record struct GroupedPacking
 {
     public ByteScales? Scales { get; init; }
+    // Act-order indices still address the original scale table after cutting
+    // an input interval. This local value is derived from the verified shape.
+    internal int SourceGroups { get; init; }
     internal bool Scaled => Order is PackingOrder.Int8 or PackingOrder.Fp8 or PackingOrder.FineGrainedFp8;
     private bool Fine => Order == PackingOrder.FineGrainedFp8;
 

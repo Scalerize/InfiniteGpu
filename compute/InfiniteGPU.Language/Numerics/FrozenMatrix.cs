@@ -27,6 +27,39 @@ internal readonly partial struct FrozenMatrix
         return projection.Project(input.to_type(ScalarType.Float32), null, ct, optimizer, device).MoveToOuterDisposeScope();
     }
 
+    // The rank owns a potentially large BF16 matrix. Widen at most one tile of it
+    // at a time and defer rounding the result until all ranks have been summed.
+    internal Tensor PartialSum(Tensor input, Tensor? bias, CancellationToken ct)
+    {
+        using var scope = NewDisposeScope();
+        Tensor output;
+        if (Resident is { } weights)
+        {
+            long columns = weights.size(1), rows = weights.size(0);
+            long tileRows = Math.Max(1L, PipelinePlanner.ConversionBufferBytes / sizeof(float) / columns);
+            var features = (_activation is { } format ? ByteActivations.Apply(input, format) : input)
+                .to_type(ScalarType.Float32);
+            output = empty(features.size(0), rows, dtype: ScalarType.Float32, device: input.device);
+            for (long first = 0; first < rows; first += tileRows)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var tile = NewDisposeScope();
+                long take = Math.Min(tileRows, rows - first);
+                var part = weights.narrow(0, first, take).to_type(ScalarType.Float32);
+                output.narrow(1, first, take).addmm_(features, part.t(), beta: 0, alpha: 1);
+            }
+        }
+        else
+        {
+            var source = Rows ?? throw new InvalidDataException("Missing attention projection.");
+            output = _transpose ^ source.Transposed
+                ? ProjectTransposed(source, input, null, ct, wide: true)
+                : TiledLinear.Project(source, input, null, ct, 0, source.Rows, wide: true);
+        }
+        if (bias is not null) output.add_(bias);
+        return output.MoveToOuterDisposeScope();
+    }
+
     internal FrozenMatrix(Tensor? resident, ActivationQuantization? activation = null) =>
         (Resident, _activation) = (resident, activation);
     internal FrozenMatrix(ExpertMatrixFile expert, int index, GradientStep? step) =>
@@ -70,7 +103,8 @@ internal readonly partial struct FrozenMatrix
 
     // Some checkpoints store [input, output] projections. Read contiguous rows, reduce in storage
     // order and apply bias once, avoiding a transposed copy and per-column file requests.
-    private static Tensor ProjectTransposed(IMatrixRows source, Tensor input, Tensor? bias, CancellationToken ct)
+    private static Tensor ProjectTransposed(IMatrixRows source, Tensor input, Tensor? bias, CancellationToken ct,
+        bool wide = false)
     {
         if (input.size(-1) != source.Rows || bias is not null && bias.size(0) != source.Columns)
             throw new InvalidDataException("Incompatible transposed projection.");
@@ -91,9 +125,9 @@ internal readonly partial struct FrozenMatrix
             }
         }
         int size = Math.Min(source.Rows, Math.Max(1, PipelinePlanner.ConversionBufferBytes / sizeof(float) / source.Columns));
-        var reader = new MatrixTileReader(source, size == source.Rows ? input.dtype : ScalarType.Float32);
+        var reader = new MatrixTileReader(source, !wide && size == source.Rows ? input.dtype : ScalarType.Float32);
         var scratch = reader.Allocate(size);
-        if (size == source.Rows)
+        if (!wide && size == source.Rows)
         {
             reader.Read(0, size, scratch, ct);
             var weights = scratch.to(input.dtype, input.device);
@@ -117,7 +151,7 @@ internal readonly partial struct FrozenMatrix
             else result.add_(part.matmul(weights));
         }
         if (bias is not null) result.add_(bias);
-        return result.to_type(input.dtype).MoveToOuterDisposeScope();
+        return (wide ? result : result.to_type(input.dtype)).MoveToOuterDisposeScope();
     }
 
     // Use the same BF16 coefficients as the forward projection, while accumulating partial

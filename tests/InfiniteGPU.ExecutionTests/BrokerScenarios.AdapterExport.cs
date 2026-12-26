@@ -11,6 +11,7 @@ using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Execution;
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Storage;
 using Microsoft.AspNetCore.Builder;
@@ -82,6 +83,7 @@ internal sealed partial class BrokerScenarios
         var export = scope.ServiceProvider.GetRequiredService<AdapterExport>();
         var adapters = scope.ServiceProvider.GetRequiredService<AdapterStorage>();
         var shards = await store.CheckpointsAsync(job.TaskId, ApiOwner, _ct);
+        VerifyTensorRestore(adapters, shards, members[0]);
         foreach (var member in members)
         {
             var resume = adapters.Resolve(member with { ResumeFromTaskId = job.TaskId }, shards);
@@ -138,6 +140,42 @@ internal sealed partial class BrokerScenarios
         await VerifyInterleavedExportAsync(job, adapters.Resolve(ApiOwner, job.TaskId, shards).Source.Parts, files);
         Require(reads - before == 3 && ranges == 2);
         Console.WriteLine("PASS LoRA results list 1 SQL, download 2 SQL, 2 signed reads, streamed safetensors, cancellation, owner, digests and no redirects.");
+    }
+
+    private static void VerifyTensorRestore(AdapterStorage adapters, AdapterRow[] shards, ReservedMember member)
+    {
+        var saved = member.Assignment.Job;
+        var m = saved.Model.Config.Shape;
+        int split = m.Expansion / 2;
+        var work = new Workload(64, 16, AdapterRank: saved.Workload.AdapterRank, InferenceOnly: true)
+        {
+            SpoolAdapter = AdapterStorage.NeedsSpool(shards)
+        };
+        var leader = new LayerRange(0, m.Layers) { Slice = new(0, 2, 0, m.Heads, 0, m.KeyValueHeads, 0, split) };
+        var peer = new LayerRange(0, m.Layers) { Slice = new(1, 2, m.Heads, 0, m.KeyValueHeads, 0, split, m.Expansion - split) };
+        var inference = new ClusterJob(Guid.NewGuid(), saved.Model, work, [leader, peer], 4, 0, 0, 0,
+            saved.FrameLimit, Resume: true);
+        inference.ValidatePurpose();
+        Require(work.SpoolAdapter && !AdapterStorage.NeedsSpool(shards[..1]));
+        var first = member.Assignment with { Job = inference };
+        var second = first with { Index = 1, Prompt = null };
+        var source = adapters.Resolve(ApiOwner, saved.TaskId, shards, first).Source;
+        var empty = adapters.Resolve(ApiOwner, saved.TaskId, shards, second).Source;
+        Require(source.Parts.Count == shards.Length && source.Version > 0 &&
+            empty.Version == source.Version && empty.Parts.Count == 0);
+        RejectReceipt(() => adapters.Resolve(ApiOwner, saved.TaskId,
+            [shards[0], shards[1] with { Results = "{}" }], second));
+        long spool = PipelinePlanner.AdapterSpoolBytes(m, work, leader);
+        Require(spool >= new AdapterCheckpoint(first.Definition).Length &&
+            PipelinePlanner.AdapterSpoolBytes(m, work, peer) == 0 &&
+            PipelinePlanner.DiskBytes(m, work, leader) - PipelinePlanner.DiskBytes(m,
+                work with { SpoolAdapter = false }, leader) == spool);
+        var ready = new WorkerReady(PipelinePlanner.StoredBytes(m, work, peer), 0,
+            WeightLayout.ForStage(m, peer, work.ReturnToEmbedding).Count(), 8L << 20, 1, empty.Version, 0);
+        var follower = member with { Assignment = second };
+        RunReports.CheckReady(follower, ready);
+        RejectReceipt(() => RunReports.CheckReady(follower, ready with { InitialVersion = 0 }));
+        Console.WriteLine("PASS tensor restore validates both archives, reserves temporary space and omits FFN-only grants.");
     }
 
     private async Task VerifyInterleavedExportAsync(ClusterJob job, IReadOnlyList<CheckpointPart> urls, byte[][] files)

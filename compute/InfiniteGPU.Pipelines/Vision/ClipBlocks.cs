@@ -51,7 +51,8 @@ internal sealed class ClipBlocks(ModelWeights weights, int tile = int.MaxValue, 
         return embedded.MoveToOuterDisposeScope();
     }
 
-    internal Tensor Attention(Tensor x, string prefix, int heads, bool causal = false, Tensor? context = null)
+    internal Tensor Attention(Tensor x, string prefix, int heads, bool causal = false, Tensor? context = null,
+        bool partial = false)
     {
         using var scope = NewDisposeScope();
         Tensor q, k, v;
@@ -64,13 +65,14 @@ internal sealed class ClipBlocks(ModelWeights weights, int tile = int.MaxValue, 
         {
             (q, k, v) = weights.Branches(x, context ?? x, prefix + ".q_proj", prefix + ".k_proj", prefix + ".v_proj");
         }
-        var attended = causal ? Neural.Attention(q, k, v, heads, causal: true)
+        var attended = causal && partial ? Neural.CausalRows(q, k, v, heads, tile, cancellation)
+            : causal ? Neural.Attention(q, k, v, heads, causal: true)
             : Neural.AttentionRows(q, k, v, heads, tile, cancellation);
         string output = weights.Has(prefix + ".out_proj.weight") ? ".out_proj" : context is null ? ".projection" : ".proj";
         return weights.Linear(attended, prefix + output).MoveToOuterDisposeScope();
     }
 
-    internal Tensor Layer(Tensor x, string path, ClipTower config, bool causal = false, bool messages = false)
+    internal Tensor LayerAttention(Tensor x, string path, ClipTower config, bool causal, bool messages, int partialHeads = 0)
     {
         using var scope = NewDisposeScope();
         int heads = config.NumAttentionHeads;
@@ -84,16 +86,29 @@ internal sealed class ClipBlocks(ModelWeights weights, int tile = int.MaxValue, 
             x = cat([x, signal.transpose(0, 1)], 1);
         }
         var y = weights.Norm(x, path + ".layer_norm1", epsilon);
-        var skip = x + Attention(y, path + ".self_attn", heads, causal);
-        if (messages) skip = skip.narrow(1, 0, length);
+        var update = Attention(y, path + ".self_attn", partialHeads == 0 ? heads : partialHeads, causal,
+            partial: partialHeads != 0);
+        return (messages ? update.narrow(1, 0, length) : update).MoveToOuterDisposeScope();
+    }
+
+    internal Tensor LayerFeedForward(Tensor x, string path, ClipTower config)
+    {
+        var z = weights.Norm(x, path + ".layer_norm2", config.LayerNormEps);
+        var hidden = Neural.Activate(weights.Linear(z, path + ".mlp.fc1"), config.HiddenAct);
+        return weights.Linear(hidden, path + ".mlp.fc2");
+    }
+
+    internal Tensor Layer(Tensor x, string path, ClipTower config, bool causal = false, bool messages = false)
+    {
+        using var scope = NewDisposeScope();
+        long length = x.size(1);
+        var skip = x + LayerAttention(x, path, config, causal, messages);
         for (long first = 0; first < length; first += tile)
         {
             cancellation.ThrowIfCancellationRequested();
             using var batch = NewDisposeScope();
             var target = skip.narrow(1, first, Math.Min(tile, length - first));
-            var z = weights.Norm(target, path + ".layer_norm2", epsilon);
-            var hidden = Neural.Activate(weights.Linear(z, path + ".mlp.fc1"), config.HiddenAct);
-            target.add_(weights.Linear(hidden, path + ".mlp.fc2"));
+            target.add_(LayerFeedForward(target, path, config));
         }
         return skip.MoveToOuterDisposeScope();
     }

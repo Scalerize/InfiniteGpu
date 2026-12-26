@@ -144,15 +144,18 @@ internal sealed class SequenceState : IDisposable
     public HybridState? Hybrid { get; }
     public RotaryGridMap? Coordinates { get; init; }
     public bool ExtendedContext { get; init; }
+    internal TensorCursor? Cursor { get; }
 
     internal SequenceState(TransformerShape model, LayerRange layers, Workload job, string? scratchDirectory,
         AttentionWorkspace? workspace)
     {
-        if (job.AttentionPageTokens != 0)
+        if (layers.Slice is { } slice) Cursor = new(slice.Index == 0, layers.Count,
+            TensorCursor.FirstPart(slice.Heads != 0, model.StateSpace != null), model.Latent?.Loop);
+        if (job.AttentionPageTokens != 0 && layers.Slice is not { Heads: 0 })
             _history = new AttentionHistory(model, job, layers, scratchDirectory ?? Path.GetTempPath(),
                 workspace ?? throw new InvalidOperationException("Missing attention workspace."));
         int context = job.ContextTokens;
-        if (model.CrossAttention is { } source)
+        if (model.CrossAttention is { } source && layers.Slice is not { Heads: 0 })
         {
             if (job.AttentionPageTokens != 0)
                 _encoderHistory = new(model, job with { ContextTokens = source.SourceRows }, layers,
@@ -163,11 +166,11 @@ internal sealed class SequenceState : IDisposable
         }
         if (model.Hybrid is { } tower)
         {
-            Hybrid = new(tower.Geometry, layers, context, _history);
+            if (layers.Slice is not { Heads: 0 }) Hybrid = new(tower.Geometry, layers, context, _history);
             Cache = [];
             return;
         }
-        if (model.Latent != null) Latent = new(model, layers, context, _history);
+        if (model.Latent != null && layers.Slice is not { Heads: 0 }) Latent = new(model, layers, context, _history);
         Cache = new LayerCache[layers.Count];
         for (int i = 0; i < layers.Count; i++)
         {
@@ -179,6 +182,7 @@ internal sealed class SequenceState : IDisposable
 
     public void Dispose()
     {
+        Cursor?.Dispose();
         _history?.Dispose();
         _encoderHistory?.Dispose();
         _lookupHistory?.Dispose();

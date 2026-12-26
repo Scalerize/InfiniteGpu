@@ -10,11 +10,11 @@ internal static class HybridSpeechFixture
     internal const int Rate = 24000;
     internal static readonly int[] Preferred = [1, 3, 4];
 
-    internal static void Write(string directory, bool sampled)
+    internal static void Write(string directory, bool sampled, bool singleLayer = false)
     {
         using var scope = NewDisposeScope();
         const string prefix = "renamed.";
-        HybridTextChecks.WriteFixture(directory, true, sampled, prefix + "language_model.");
+        HybridTextChecks.WriteFixture(directory, true, sampled, prefix + "language_model.", singleLayer: singleLayer);
         string config = Path.Combine(directory, "config.json");
         var root = JsonNode.Parse(File.ReadAllBytes(config))!.AsObject();
         root["text_config"]!["bos_token_id"] = 1;

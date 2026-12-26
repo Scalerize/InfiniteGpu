@@ -78,6 +78,11 @@ internal static class ImageLayerChecks
             [], [], 1, PipelineBundle.Runtime, limits);
         var actual = PipelineRunner.RunModel(directory.FullName, model,
             new(job, new Dictionary<string, JsonElement>()), limits, 1, default).Json!.Value[0];
+        var streamed = PipelineRunner.RunModel(directory.FullName, model,
+            new(job with { ExtendedStreaming = true }, new Dictionary<string, JsonElement>())
+                { StreamFromBytes = ProjectionTiles.All }, limits, 1, default).Json!.Value[0];
+        if (streamed.GetRawText() != actual.GetRawText())
+            throw new InvalidDataException($"Streaming changed the {layout} graph.");
         // Red has negative weight. Pooling first gives ReLU(3 - 4), pooling after gives ReLU(3 - 1).
         float red = poolFirst ? 0 : 4;
         if (Math.Abs(actual[0].GetSingle() - (red + 13)) > 1e-5 || Math.Abs(actual[1].GetSingle() - (3 - red)) > 1e-5)

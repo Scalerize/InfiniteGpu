@@ -8,7 +8,10 @@ namespace InfiniteGPU.Backend.Features.Templates.Application;
 internal static class AudioAdmission
 {
     internal static WaveformBudget Estimate(PipelineNetwork model, BoundInputs inputs, PipelineLimits policy, int window) =>
-        WaveformBudget.Estimate(inputs.MaxBinaryBytes, model.SampleRate, policy.MaxAudioInputSeconds,
+        Estimate(model, inputs.MaxBinaryBytes, policy, window);
+
+    internal static WaveformBudget Estimate(PipelineNetwork model, long bytes, PipelineLimits policy, int window) =>
+        WaveformBudget.Estimate(bytes, model.SampleRate, policy.MaxAudioInputSeconds,
             policy.MinSampleRateHz, policy.MaxSampleRateHz, policy.AudioSampleLimit, window, policy.CompressedAudioFrames);
 
     internal static void ValidateLanguage(PipelineNetwork? model, BoundInputs inputs)

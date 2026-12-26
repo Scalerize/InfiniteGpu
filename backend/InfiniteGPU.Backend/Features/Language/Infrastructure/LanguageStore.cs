@@ -45,6 +45,8 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             l.Subtask.AssignedProviderId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
             l.Device.IsConnected && l.Device.ProviderUserId == l.ProviderUserId && l.Device.Provider.IsActive &&
             l.Device.ProtocolVersion >= HardwareCapabilitiesDto.NativeDecoderProtocol && l.Device.SupportsLanguage &&
+            (l.Device.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol || l.Subtask.OnnxModelBlobUri == null ||
+                !l.Subtask.OnnxModelBlobUri.Contains(LanguageStageDto.TensorMarker)) &&
             l.Device.LastConnectionId != null && l.Device.LastConnectionId != "";
 
     // Both authorization and liveness are narrow reads. Never fetch the prompt or plan per arriving worker.
@@ -79,17 +81,17 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                         .Select(l => (Guid?)l.Id).FirstOrDefault())));
 
     internal async Task<WorkerProfile[]> CandidatesAsync(string owner, string prefix, int count, int ageMinutes,
-        CancellationToken ct, decimal? hourly = null)
+        CancellationToken ct, decimal? hourly = null, RunTarget? target = null)
     {
         var since = time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
-        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Language, owner, scope?.Target ?? RunTarget.Network,
+        var selection = new WorkerOffers.Request(WorkerOffers.Engine.Language, owner, target ?? scope?.Target ?? RunTarget.Network,
             scope?.Quote?.ConservativeHourly ?? hourly, prefix);
         var candidates = new List<WorkerProfile>();
         await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
-            candidates.Add(item.LanguageProfile());
-        return candidates.OrderByDescending(c => c.Cached != null)
+            candidates.Add(item.LanguageProfile() with { MinimumHourly = item.Owner == owner ? 0m : item.MinimumHourly });
+        return WorkerProfile.Window(candidates.OrderByDescending(c => c.Cached != null)
             .ThenByDescending(c => c.Link ?? 0).ThenBy(c => c.Latency ?? 10000)
-            .ThenByDescending(c => Math.Min(c.MemoryLimit, c.Ram)).ThenBy(c => c.Id).Take(count).ToArray();
+            .ThenByDescending(c => Math.Min(c.MemoryLimit, c.Ram)).ThenBy(c => c.Id), count);
     }
     internal Task<SavedTask?> FindAsync(Guid job, string owner, CancellationToken ct) => Existing(db, job, owner, ct);
     internal Task<AdapterRow[]> CheckpointsAsync(Guid job, string owner, CancellationToken ct) =>
@@ -168,10 +170,11 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 (canonical.Epochs > 0) != (entries[i].Type == TaskType.Train) ||
                 stage.Model != canonical.Model.Repository || stage.Revision != canonical.Model.Commit ||
                 stage.Index != i || stage.Count != entries.Length || stage.FirstLayer != cursor ||
+                !spec.Job.Layers.AsSpan().SequenceEqual(canonical.Layers) ||
                 stage.LayerCount != range.Count || range.Start != cursor || range.Count <= 0 ||
                 stage.TotalLayers != canonical.Model.Config.NumHiddenLayers || stage.AdapterRank != canonical.Workload.AdapterRank)
                 throw new InvalidDataException("Incompatible language stage.");
-            cursor = checked(cursor + range.Count);
+            if (range.Slice == null || i == entries.Length - 1) cursor = checked(cursor + range.Count);
             var source = i == 0 ? JsonSerializer.Deserialize<LanguageParameters>(row.Parameters, Json) : null;
             result[i] = new(row.Owner, new WorkerLease(row.Subtask, row.LeaseId, row.Device, row.Provider, row.Connection),
                 new WorkerAssignment(canonical, i, row.Subtask, source?.Prompt, settings.StartupSeconds,

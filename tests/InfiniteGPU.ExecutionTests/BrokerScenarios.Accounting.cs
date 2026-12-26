@@ -87,10 +87,13 @@ internal sealed partial class BrokerScenarios
                 var meter = Present(JsonSerializer.Deserialize<Meter>(Present(row.Meter)));
                 var line = Present(JsonSerializer.Deserialize<Line>(Present(row.Receipt), JsonSerializerOptions.Web));
                 var seconds = (decimal)reports[i].DurationTicks / TimeSpan.TicksPerSecond;
+                decimal Effort(int rank) => group.Job.Layers[rank].Slice is { } slice ?
+                    slice.Fraction(group.Job.Model.Config.Shape) * group.Job.Model.Config.NumHiddenLayers :
+                    group.Job.Layers[rank].Count;
                 Require(meter is { Engine: "cpu", Phase: "language-stage", RamBytes: > 0, VideoBytes: 0 } &&
-                    meter.RamBytes <= 8L << 20 && meter.ActiveSeconds == seconds && meter.Effort == group.Job.Layers[i].Count);
+                    meter.RamBytes <= 8L << 20 && meter.ActiveSeconds == seconds && meter.Effort == Effort(i));
                 Require(meter.Input == (i == 0 ? usage.PromptTokens : 0) && meter.Output == (i == 0 ? generated : 0));
-                var weight = (decimal)group.Job.Layers[i].Count / group.Job.Model.Config.NumHiddenLayers;
+                var weight = Effort(i) / Enumerable.Range(0, group.Leases.Length).Sum(Effort);
                 var reference = (usage.PromptTokens * price.InputTime + generated * price.OutputTime) * weight;
                 var speed = reference / seconds;
                 var share = Math.Clamp(.75m + .10m * speed, .80m, .90m);

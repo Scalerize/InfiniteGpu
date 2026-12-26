@@ -10,7 +10,7 @@ internal sealed record PlanVertex(
 
 internal sealed record PlanContext(Guid PlanId, Guid TaskId, Guid? StageId, int Batch,
     int Batches, ExecutionPlanStatus Status, string Parameters, bool Gpu, bool Npu,
-    double Tops, double Mbps, decimal Safety);
+    double Tops, double Mbps, decimal Safety, int Examples, OnnxPackageDto? Package);
 
 internal sealed record BatchArtifact(string TensorName, string FileUrl, string Format,
     InferencePayloadType PayloadType, string Sha256);
@@ -19,7 +19,10 @@ internal static class PlanGraph
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record Arguments(CreateTaskCommand.InferenceParameters? Inference);
-    private sealed record CompileSpec(string RunMode, PartitioningOptionsDto? Partitioning);
+    private sealed record CompileSpec(string RunMode, PartitioningOptionsDto? Partitioning, OnnxCompilationDto? Compilation);
+
+    internal static OnnxPackageDto? Package(string compilerSpec) =>
+        JsonSerializer.Deserialize<CompileSpec>(compilerSpec, Json)?.Compilation?.Package;
 
     public static CreateTaskCommand.InferenceParameters ReadParameters(string json) =>
         JsonSerializer.Deserialize<Arguments>(json, Json)?.Inference
@@ -30,6 +33,11 @@ internal static class PlanGraph
         var spec = JsonSerializer.Deserialize<CompileSpec>(compilerSpec, Json);
         if (spec is not { RunMode: "compile", Partitioning: { Enabled: true } options } ||
             options.MicroBatchCount != plan.MicroBatchCount ||
+            spec.Compilation is { } limits && (plan.Stages.Count > limits.MaxStages ||
+                plan.Stages.Any(s => s.ModelSizeBytes > limits.MaxStageModelBytes) ||
+                limits.Package != null && (plan.Stages.Sum(s => s.ModelSizeBytes) > limits.MaxTransferBytes ||
+                    limits.Package.Digest is { } digest &&
+                        !digest.Equals(plan.SourceModelSha256, StringComparison.OrdinalIgnoreCase))) ||
             options.TargetStageMemoryBytes > 0 && plan.Stages.Any(s =>
                 s.EstimatedPeakMemoryBytes > options.TargetStageMemoryBytes ||
                 s.ModelSizeBytes > options.TargetStageMemoryBytes / 2) ||

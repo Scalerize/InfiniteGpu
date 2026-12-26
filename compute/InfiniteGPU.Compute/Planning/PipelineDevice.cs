@@ -4,6 +4,8 @@ namespace InfiniteGPU.Compute.Planning;
 public readonly record struct PipelineDevice(Guid Id, long MemoryBytes, long DiskBytes, double Bandwidth,
     double NetworkMbps, double LatencyMs, bool Cached)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsTensorSections { get; init; }
     internal bool Fits(long memory, long disk) => memory <= MemoryBytes && disk <= DiskBytes;
 
     internal double ServiceTime(BlockStage stage) =>
@@ -15,4 +17,6 @@ public readonly record struct DeviceStage(BlockStage Stage, Guid? PreferredDevic
 {
     /// <summary>FP32 matrix size at which this PC needs bounded row reads. Zero keeps all weights resident.</summary>
     public long StreamFromBytes { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExtendedStreaming { get; init; }
 }

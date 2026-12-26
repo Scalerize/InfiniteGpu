@@ -86,8 +86,8 @@ internal sealed partial class WanTransformer(ModelWeights weights, WanTransforme
         var angles = weights.Cached("rope", () => Axes(t, h, w, config.AttentionHeadDim));
         var cosine = weights.Cached("rope.cos", () => angles.cos().to_type(ScalarType.Float32));
         var sine = weights.Cached("rope.sin", () => angles.sin().to_type(ScalarType.Float32));
-        var features = nn.functional.conv3d(latent, weights["patch_embedding.weight"], weights.Optional("patch_embedding.bias"),
-            [patch[0], patch[1], patch[2]]).flatten(2).transpose(1, 2).contiguous();
+        var features = weights.Convolve(latent, "patch_embedding", [patch[0], patch[1], patch[2]], [0, 0, 0])
+            .flatten(2).transpose(1, 2).contiguous();
         var state = features.expand(text.size(0), -1, -1);
         int frame = checked(h * w);
         var embedding = Time(time, firstFrame);

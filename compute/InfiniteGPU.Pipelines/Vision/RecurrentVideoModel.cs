@@ -17,6 +17,7 @@ internal sealed class RecurrentVideoModel(StageContext stage, RecurrentVideoConf
 
     internal PipelineReply Run()
     {
+        stage.Weights.UseFilters(PipelineFamily.Residual, recurrentStem: _model.Stem);
         _model.Validate();
         if (stage.Start < 0 || stage.Start >= _model.Blocks || stage.End <= stage.Start ||
             stage.Last != (stage.End >= _model.Blocks) || _model.NumFrames > stage.Limits.MaxVideoFrames ||

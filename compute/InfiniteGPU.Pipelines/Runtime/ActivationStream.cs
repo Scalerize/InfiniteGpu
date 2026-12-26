@@ -34,7 +34,7 @@ internal sealed class ActivationStream : IDisposable
             if (writing)
             {
                 _stream.Write(Magic);
-                WriteInteger(context.End);
+                WriteInteger(context.OutputBoundary);
             }
             else ValidateInput();
         }
@@ -65,7 +65,7 @@ internal sealed class ActivationStream : IDisposable
     private long _total;
     private void ValidateInput()
     {
-        ValidateHeader(_stream, _context.Start, _limit - _total);
+        ValidateHeader(_stream, _context.InputBoundary, _limit - _total);
         _total += _stream.Length;
     }
 

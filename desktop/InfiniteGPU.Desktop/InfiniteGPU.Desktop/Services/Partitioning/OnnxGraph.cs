@@ -20,6 +20,7 @@ internal sealed class TensorEdge
     public TensorProto? Dense { get; init; }
     public SparseTensorProto? Sparse { get; init; }
     public required long SerializedBytes { get; init; }
+    public long RemoteRuns { get; init; }
     public ValueInfoProto? Annotation { get; init; }
     public bool PublicOutput { get; set; }
     public ValueInfoProto Declaration => Annotation ?? Layout.AsBoundary(Name);
@@ -38,6 +39,7 @@ internal sealed class OnnxGraph
     private int _layoutElements;
 
     public ModelProto Model { get; }
+    public ModelProto OriginalModel { get; }
     public OnnxWeights Weights { get; }
     public Operation[] Nodes { get; }
     public bool[] CanCut { get; }
@@ -52,7 +54,7 @@ internal sealed class OnnxGraph
     internal bool TryResolve(string name, out TensorEdge value) => _values.TryGetValue(name, out value!);
 
     public OnnxGraph(ModelProto model, IReadOnlyDictionary<string, TensorLayout> inputs,
-        OnnxWeights weights, CancellationToken token, int depth = 0)
+        OnnxWeights weights, CancellationToken token, int depth = 0, ModelProto? originalModel = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         token.ThrowIfCancellationRequested();
@@ -62,6 +64,7 @@ internal sealed class OnnxGraph
             throw new NotSupportedException("Export an inference model with IR >= 4 and inline local functions before partitioning.");
 
         Model = model;
+        OriginalModel = originalModel ?? model;
         Weights = weights;
         HeaderBytes = CreateHeader().CalculateSize();
         GraphHeaderBytes = CreateGraph(0).CalculateSize();
@@ -82,11 +85,11 @@ internal sealed class OnnxGraph
         foreach (var tensor in graph.Initializer)
         {
             token.ThrowIfCancellationRequested();
-            var (layout, wireBytes) = weights.Inspect(tensor);
+            var (layout, wireBytes, remoteRuns) = weights.Inspect(tensor);
             Add(new()
             {
                 Id = _values.Count, Name = tensor.Name, Producer = TensorEdge.Weight,
-                Layout = layout, Dense = tensor, Bytes = layout.ByteCount, SerializedBytes = wireBytes
+                Layout = layout, Dense = tensor, Bytes = layout.ByteCount, SerializedBytes = wireBytes, RemoteRuns = remoteRuns
             });
         }
         foreach (var sparse in graph.SparseInitializer)

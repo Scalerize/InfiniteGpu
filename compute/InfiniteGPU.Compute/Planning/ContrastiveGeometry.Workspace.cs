@@ -64,6 +64,28 @@ public sealed partial record ContrastiveGeometry
         }
     }
 
+    internal long SectionWorkspace(int block, TensorSection section, int tile, int labels)
+    {
+        checked
+        {
+            bool visual = block < Bridge;
+            var tower = visual ? Vision : Text;
+            long batch = visual ? Frames : labels;
+            long length = tower.Positions + (visual && Video && section.Attention ? 1L : 0);
+            long rows = Math.Min(tile, length), vectors = batch * length * tower.Width;
+            long carried = visual ? 0 : Projection + 2L * labels +
+                (Video ? (long)(Vision.Positions - 1) * Projection : 1);
+            if (!section.Attention)
+                return (carried + 4 * vectors + batch * rows * (5L * tower.Width + 10L * section.Count)) * sizeof(float);
+            long projections = 5 * batch * length * section.Count * (tower.Width / tower.Heads);
+            long scores = 2L * batch * section.Count * length * rows;
+            if (!visual && !Sigmoid) scores += 2 * length * rows;
+            if (visual && Video)
+                carried += vectors + Layer(1, Frames, Vision.Width, 0, Vision.Heads, tile, false);
+            return (carried + 6 * vectors + projections + scores) * sizeof(float);
+        }
+    }
+
     private static long Layer(int batch, int length, int width, int expansion, int heads, int tile, bool causal)
     {
         checked

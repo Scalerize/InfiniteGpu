@@ -18,27 +18,31 @@ public sealed partial class DispatchStore
         return LiveWorkers.OwnedBy(owners, _limits.CandidateWindow);
     }
 
-    internal async Task<IReadOnlyList<Assignment>?> ReserveAsync(
-        Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct,
-        Guid? activationSource = null, bool personalOnly = false)
+    internal static async Task<bool> TryLockGrantAsync(Data.AppDbContext context, CancellationToken ct)
     {
-        if (devices.Length == 0) return [];
-        // Covers both the dispatcher and direct claims. A SQL transaction lock also works during a
-        // rolling restart with two live processes. No table scan or lock of the whole pending queue.
+        // Covers the dispatcher, direct claims and topology changes across live instances.
         var rc = new SqlParameter("@rc", SqlDbType.Int) { Direction = ParameterDirection.Output };
-        await db.Database.ExecuteSqlRawAsync(
+        await context.Database.ExecuteSqlRawAsync(
             """
             EXEC @rc = sys.sp_getapplock @Resource = 'InfiniteGPU:Dispatch:Grant',
                 @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0;
             """, [rc], ct);
-        if ((int)rc.Value < 0) return null;
+        return (int)rc.Value >= 0;
+    }
+
+    internal async Task<IReadOnlyList<Assignment>?> ReserveAsync(
+        Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct,
+        Guid? activationSource = null, bool personalOnly = false, DispatchWakeup? scan = null)
+    {
+        if (devices.Length == 0) return [];
+        if (!await TryLockGrantAsync(db, ct)) return null;
 
         var retryBefore = Now.AddSeconds(-_limits.SweepSeconds);
         var maxPairs = take * _limits.CandidateWindow;
         var cooperativeLimit = activationSource == null && providerId.Length == 0 && MaxSessions > 0 ? Math.Min(take, devices.Length) : 0;
         var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
             db, devices, subtaskId, providerId, retryBefore,
-            _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly), ct);
+            _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly, null), ct);
         var freeSessions = pairs.Any(p => p.Cooperative)
             ? MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct) : 0;
         var selected = MatchPlanner.Select(pairs, take, freeSessions);
@@ -46,21 +50,27 @@ public sealed partial class DispatchStore
         {
             // Incomplete cooperative groups must not starve unrelated single-device jobs.
             pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
-                db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0, activationSource, personalOnly), ct);
+                db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0,
+                activationSource, personalOnly, null), ct);
             selected = MatchPlanner.Select(pairs, take);
         }
-        if (selected.Count == 0 && cooperativeLimit > 0 && LiveWorkers.SupportsLanguage(devices))
+        if (selected.Count == 0 && cooperativeLimit > 0 &&
+            (scan == null ? LiveWorkers.SupportsLanguage(devices) : LiveWorkers.HasLanguage))
         {
-            var changed = await RepartitionAsync(devices, cooperativeLimit, retryBefore, personalOnly, ct);
-            if (changed is { } taskId)
+            var changed = await RepartitionAsync(devices, scan == null ? cooperativeLimit : take,
+                retryBefore, personalOnly, scan, ct);
+            if (changed is { } group)
             {
                 // Capacity reports can race with the new cut. Grant every stage through the ordinary
                 // eligibility checks, or roll back the provisional topology with this transaction.
                 var remaining = MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct);
                 if (remaining <= 0) return null;
+                // Filter the selected cohort before TOP. Older, incomplete
+                // groups must not crowd a valid rank out of the result.
                 pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
-                    db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly), ct);
-                selected = MatchPlanner.Select(pairs.Where(p => p.TaskId == taskId).ToArray(), take, remaining);
+                    db, group.Devices, subtaskId, providerId, retryBefore, take, take * group.Devices.Length, take,
+                    activationSource, personalOnly, group.Task), ct);
+                selected = MatchPlanner.Select(pairs, take, remaining);
                 if (selected.Count == 0) return null;
             }
         }
@@ -139,7 +149,7 @@ public sealed partial class DispatchStore
     }
 
     private sealed record WorkerProfile(Guid DeviceId, string ProviderId, string ConnectionId,
-        DateTime MeasuredAt, bool Language);
+        DateTime MeasuredAt, bool Language, int ProtocolVersion);
 
     private async Task LockSelectedWorkersAsync(IReadOnlyList<Candidate> selected, DateTime now, CancellationToken ct)
     {
@@ -148,16 +158,17 @@ public sealed partial class DispatchStore
         // rolls back the complete batch so no rank is sent to a different or newly busy worker.
         var profiles = selected.GroupBy(p => new { p.DeviceId, p.ProviderId, p.ConnectionId, p.MeasuredAt })
             .Select(g => new WorkerProfile(g.Key.DeviceId, g.Key.ProviderId, g.Key.ConnectionId,
-                g.Key.MeasuredAt, g.Any(p => p.Cooperative))).ToArray();
+                g.Key.MeasuredAt, g.Any(p => p.Cooperative), g.Max(p => p.ProtocolVersion))).ToArray();
         var payload = JsonSerializer.Serialize(profiles);
         var expected = db.Database.SqlQuery<WorkerProfile>($"""
-            SELECT [DeviceId], [ProviderId], [ConnectionId], [MeasuredAt], [Language] FROM OPENJSON({payload})
+            SELECT [DeviceId], [ProviderId], [ConnectionId], [MeasuredAt], [Language], [ProtocolVersion] FROM OPENJSON({payload})
             WITH ([DeviceId] uniqueidentifier, [ProviderId] nvarchar(450), [ConnectionId] nvarchar(128),
-                  [MeasuredAt] datetime2(7), [Language] bit)
+                  [MeasuredAt] datetime2(7), [Language] bit, [ProtocolVersion] int)
             """);
         var current = from device in db.Devices
                       join profile in expected on device.Id equals profile.DeviceId
                       where device.IsConnected && device.ProtocolVersion >= 2 && device.Provider.IsActive &&
+                          device.ProtocolVersion >= profile.ProtocolVersion &&
                           device.ProviderUserId == profile.ProviderId && device.CapabilitiesMeasuredAtUtc == profile.MeasuredAt &&
                           EF.Functions.Collate(device.LastConnectionId!, "Latin1_General_100_BIN2") == profile.ConnectionId &&
                           (!profile.Language || device.SupportsLanguage && device.ProtocolVersion >= Hardware.NativeDecoderProtocol)

@@ -8,6 +8,23 @@ namespace InfiniteGPU.Language.Transformer;
 
 internal sealed class SelectiveStateBlock
 {
+    internal readonly record struct Inputs(Tensor Features, Tensor Gate, Tensor? State) : IDisposable
+    {
+        // The narrow gate is a view into a two-plane projection. Retain one independent
+        // plane only. The recurrent state itself remains owned by the layer cache.
+        internal Inputs Retain()
+        {
+            var copy = Gate.clone();
+            return new(Features.DetachFromDisposeScope(), copy.DetachFromDisposeScope(), State);
+        }
+
+        public void Dispose()
+        {
+            Features.Dispose();
+            Gate.Dispose();
+        }
+    }
+
     private readonly IGatedWeights _weights;
     private readonly SelectiveStateGeometry _geometry;
     private readonly FrozenMatrix.GradientStep? _gradient;
@@ -43,6 +60,14 @@ internal sealed class SelectiveStateBlock
     public Tensor Forward(Tensor residual, LayerCache? cache, CancellationToken ct)
     {
         using var scope = NewDisposeScope();
+        var parameters = Parameters(residual, cache, out var inputs, ct);
+        var update = Update(parameters, inputs, ct);
+        if (_geometry.FloatResidual) residual = residual.to_type(ScalarType.Float32);
+        return (residual + update).MoveToOuterDisposeScope();
+    }
+
+    internal Tensor Parameters(Tensor residual, LayerCache? cache, out Inputs inputs, CancellationToken ct)
+    {
         var norm = _weights[_normalization];
         var normalized = DecoderBlock.Normalize(residual.to_type(norm.dtype), norm, _epsilon);
         var projected = _weights.Project(normalized, _input, ct);
@@ -51,16 +76,21 @@ internal sealed class SelectiveStateBlock
         var state = cache?.Selective(features, _geometry);
         var input = CausalConvolution.Activate(features, _kernel.view(_width, _geometry.Kernel), _bias, state?.History, ct);
 
-        var parameters = _weights.Project(input, _parameters, ct);
+        inputs = new(input, gate, state?.State);
+        return _weights.Project(input, _parameters, ct);
+    }
+
+    internal Tensor Update(Tensor parameters, Inputs inputs, CancellationToken ct)
+    {
+        var (input, gate, state) = inputs;
+        if (parameters.dtype != input.dtype) parameters = parameters.to_type(input.dtype);
         var rates = _weights.Project(parameters.narrow(1, 0, _geometry.Rank), _rates, ct);
         var step = F.softplus(rates.to_type(ScalarType.Float32));
         var write = parameters.narrow(1, _geometry.Rank, _geometry.States).to_type(ScalarType.Float32);
         var read = parameters.narrow(1, _geometry.Rank + _geometry.States, _geometry.States).to_type(ScalarType.Float32);
         var values = input.to_type(ScalarType.Float32);
-        var response = SelectiveScan.Apply(values, step, write, read, _decay, state?.State, _gradient, _segment, ct);
+        var response = SelectiveScan.Apply(values, step, write, read, _decay, state, _gradient, _segment, ct);
         var hidden = (response + values * _skip) * F.silu(gate.to_type(ScalarType.Float32));
-        var update = _weights.Project(hidden.to_type(input.dtype), _output, ct);
-        if (_geometry.FloatResidual) residual = residual.to_type(ScalarType.Float32);
-        return (residual + update).MoveToOuterDisposeScope();
+        return _weights.Project(hidden.to_type(input.dtype), _output, ct);
     }
 }

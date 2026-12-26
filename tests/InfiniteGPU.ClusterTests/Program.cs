@@ -17,8 +17,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 
-if (args.Length < 3 || args[0] != "--online-hf")
-    throw new ArgumentException("Opt in with --online-hf <path to InfiniteGPU.Node executable> <test cache directory> [--direct]");
+bool tensor = args is ["--tensor-local", _] or ["--tensor-local", _, "--direct"];
+if (!tensor && (args.Length < 3 || args[0] != "--online-hf"))
+    throw new ArgumentException("Use --tensor-local <node> [--direct] or --online-hf <node> <cache> [--direct]");
+if (!File.Exists(args[1])) throw new FileNotFoundException("Missing native node executable.");
 // Public Hub transfers dominate a cold integration run, especially with several independent providers.
 var duration = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_CLUSTER_TEST_MINUTES"), out int minutes)
     && minutes > 0 ? minutes : 10;
@@ -54,6 +56,9 @@ try
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
     var storage = new LoopbackStorage();
+    // On the direct path two of four ranks have no attention or adapter to download.
+    int heads = args.Contains("--direct") ? 2 : 4;
+    using var fixture = tensor ? new TensorClusterFixture(db, heads) : null;
     var identity = new LoopbackIdentity(duration + 1);
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
     {
@@ -70,6 +75,7 @@ try
         services.AddLanguage(settings);
         services.AddInference(settings);
         services.AddOpenAiCompatibility(settings);
+        if (fixture != null) services.AddSingleton(_ => fixture.Open());
     }, app =>
     {
         app.UseWebSockets();
@@ -78,12 +84,22 @@ try
         app.MapTaskEndpoints();
         storage.Map(app);
     });
-    await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], args[2], args.Contains("--direct"), ct);
+    await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], fixture?.Cache ?? args[2],
+        args.Contains("--direct"), ct, fixture);
     await scenario.RunAsync(requester, providerIds, args.Contains("--dataset-only"), args.Contains("--bad-digest"),
         args.Contains("--batch"), python, secret, args.Contains("--chat"),
         args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"), args.Contains("--late"),
         args.Contains("--paged"), args.Contains("--phases"));
-    if (args.Skip(3).All(a => a == "--direct"))
+    if (tensor)
+    {
+        // The signed unit of a restored checkpoint is a whole layer. One read for serial
+        // inference and one for each attention rank. Feed-forward-only ranks read nothing.
+        const long dataBytes = 2L * 4 * (64 + 64 + 64 + 32) * sizeof(float);
+        if (storage.WholeBytes != 0 || storage.RangeBytes != dataBytes * (1 + heads) || storage.Count != 2)
+            throw new InvalidDataException($"Adapter reads: {storage.WholeBytes} whole, {storage.RangeBytes} ranges.");
+        Console.WriteLine($"PASS {storage.RangeBytes} adapter bytes, {4 - heads} ranks without adapter reads.");
+    }
+    else if (args.Skip(3).All(a => a == "--direct"))
     {
         // Re-cut the same 30-layer SmolLM2 adapter 3 → 4 for training and 4 → 2 for
         // inference. Every logical factor is read exactly once on each resume.

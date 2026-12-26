@@ -2,6 +2,9 @@ using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.ML.OnnxRuntime;
 using InfiniteGPU.Desktop.Constants;
+using InfiniteGPU.Desktop.Services.Partitioning;
+using InfiniteGPU.Desktop.Services.Inference;
+using InfiniteGPU.Compute.Hub;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -310,10 +313,11 @@ namespace InfiniteGPU.Desktop.Services
                     var hardwareCapabilities = new HardwareCapabilitiesDto
                     {
                         Measurements = snapshot.Measurements(_preferences.Accelerators),
-                        ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol,
+                        ProtocolVersion = HardwareCapabilitiesDto.TensorProtocol,
                         MinimumGrossHourly = _preferences.MinimumGrossHourly,
                         SupportsPipelines = AppContainerWorker.PipelinesAvailable,
                         DirectActivations = AppContainerWorker.PipelinesAvailable && DirectActivationsEnabled,
+                        DirectLanguage = _language.Enabled && DirectActivationsEnabled,
                         PipelineRuntime = AppContainerWorker.PipelinesAvailable ? Compute.Hub.PipelineBundle.Runtime : null,
                         SupportsLanguage = _language.Enabled,
                         LanguageMemoryBytes = _language.MemoryBytes,
@@ -666,8 +670,11 @@ namespace InfiniteGPU.Desktop.Services
                 {
                     var modelUrl = subtask.OnnxModel?.ReadUri ?? subtask.ExecutionSpec?.OnnxModelUrl ?? string.Empty;
                     
-                    var verified = await _modelCacheService.GetOrFetchAsync(modelUrl,
-                        subtask.ExecutionSpec?.ExpectedModelSha256, FetchModelAsync, cancellationToken);
+                    var verified = subtask.ExecutionSpec?.Compilation is { Package: not null } external
+                        ? await LoadPinnedStageAsync(modelUrl, subtask.ExecutionSpec.ExpectedModelSha256, external,
+                            payload.GraphBytes, authToken, cancellationToken)
+                        : await _modelCacheService.GetOrFetchAsync(modelUrl,
+                            subtask.ExecutionSpec?.ExpectedModelSha256, FetchModelAsync, cancellationToken);
                     var modelBytes = verified.Bytes;
                     var verifiedHash = verified.Hash;
 
@@ -806,18 +813,87 @@ namespace InfiniteGPU.Desktop.Services
             throw new OperationCanceledException();
         }
 
+        private Task<VerifiedModel> LoadPinnedStageAsync(string modelUrl, string? digest, OnnxCompilationDto spec,
+            long? graphBytes, string auth, CancellationToken ct)
+        {
+            if (graphBytes == null || spec.MaxStageModelBytes > graphBytes / 2)
+                throw new InvalidDataException("Stage exceeds its graph reservation.");
+            return _modelCacheService.GetOrFetchAsync(modelUrl, digest, (url, token) =>
+                _artifacts.DownloadGraphAsync(url, auth, OnnxEnvelope.MaxCompilationHeaderBytes, token), ct,
+                async (bytes, token) =>
+                {
+                    using var hub = new HubClient();
+                    var start = Stopwatch.GetTimestamp();
+                    return await PinnedOnnxPackage.ExpandAsync(hub, spec, bytes, token,
+                        count => _transfers.Record(false, count, Stopwatch.GetElapsedTime(start))).ConfigureAwait(false);
+                }, spec.MaxStageModelBytes);
+        }
+
         private async Task<(double Seconds, long Bytes)> CompileAndSubmitPlanAsync(SubtaskDto subtask, Guid leaseId,
             StageCapacityDto[]? capacities, string authToken, CancellationToken cancellationToken)
         {
             var modelUrl = subtask.OnnxModel?.ReadUri ?? subtask.ExecutionSpec?.OnnxModelUrl
                 ?? throw new InvalidOperationException("The compiler subtask has no model URL.");
+            if (subtask.ExecutionSpec?.Compilation is { } limits)
+            {
+                var resources = subtask.ResourceRequirements ?? throw new InvalidDataException("Missing compiler limits.");
+                if (limits.Package is { } package)
+                {
+                    if (package.GraphBytes is <= 0 or > OnnxEnvelope.MaxCompilationHeaderBytes ||
+                        package.GraphBytes > resources.DiskBytes ||
+                        package.GraphBytes > OnnxMemory.CompilerWireLimit(resources.RamBytes, 0))
+                        throw new InvalidDataException("Invalid graph reservation.");
+                    var bytes = await _artifacts.DownloadGraphAsync(modelUrl, authToken,
+                        (int)package.GraphBytes, cancellationToken).ConfigureAwait(false);
+                    var start = Stopwatch.GetTimestamp();
+                    string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                    if (package.Digest != null && !digest.Equals(package.Digest, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Pinned graph digest mismatch.");
+                    var preparation = Stopwatch.GetElapsedTime(start);
+                    using var hub = new HubClient();
+                    var index = await PinnedOnnxPackage.PrepareAsync(hub, package, bytes, cancellationToken).ConfigureAwait(false);
+                    return await SubmitCompiledStagesAsync(subtask, leaseId, capacities, index.Graph, null,
+                        digest, preparation, authToken, cancellationToken, index.Files).ConfigureAwait(false);
+                }
+                if (limits.MaxStageModelBytes > OnnxMemory.CompilerWireLimit(resources.RamBytes, 0))
+                    throw new InvalidDataException("The stage exceeds the compiler's reservation.");
+                var folder = Directory.CreateTempSubdirectory("InfiniteGPU-Compiler-");
+                string path = Path.Combine(folder.FullName, "source.onnx");
+                try
+                {
+                    string digest = await _artifacts.DownloadCompilationAsync(modelUrl, path, resources.DiskBytes,
+                        authToken, cancellationToken).ConfigureAwait(false);
+                    await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 65536,
+                        FileOptions.Asynchronous | FileOptions.RandomAccess | FileOptions.DeleteOnClose);
+                    long start = Stopwatch.GetTimestamp();
+                    var source = await new OnnxSignatureReader(file, cancellationToken)
+                        .IndexForCompilationAsync().ConfigureAwait(false);
+                    return await SubmitCompiledStagesAsync(subtask, leaseId, capacities, source.Metadata,
+                        source.Streams, digest, Stopwatch.GetElapsedTime(start), authToken, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    File.Delete(path);
+                    folder.Delete();
+                }
+            }
             var modelBytes = await DownloadModelAsync(modelUrl, cancellationToken).ConfigureAwait(false);
+            return await SubmitCompiledStagesAsync(subtask, leaseId, capacities, modelBytes, null,
+                Convert.ToHexStringLower(SHA256.HashData(modelBytes)), TimeSpan.Zero, authToken, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        private async Task<(double Seconds, long Bytes)> SubmitCompiledStagesAsync(SubtaskDto subtask, Guid leaseId,
+            StageCapacityDto[]? capacities, byte[] modelBytes, IReadOnlyDictionary<string, Stream>? streams,
+            string sourceDigest, TimeSpan preparation, string authToken, CancellationToken cancellationToken,
+            IReadOnlyDictionary<string, long>? pinned = null)
+        {
             var inputs = await _inputParsingService.BuildNamedInputsAsync(subtask.ParametersJson, cancellationToken, authToken, modelBytes)
                 .ConfigureAwait(false);
             var target = subtask.ExecutionSpec?.Partitioning?.TargetStageMemoryBytes ?? 0;
             int requested = subtask.ExecutionSpec?.Partitioning?.RequestedStageCount ?? 0;
             int microBatches = subtask.ExecutionSpec?.Partitioning?.MicroBatchCount ?? 1;
-            long start = Stopwatch.GetTimestamp();
             if (capacities is not { Length: > 0 })
             {
                 var snapshot = await _hardwareMetricsService.CollectAsync(cancellationToken).ConfigureAwait(false);
@@ -825,13 +901,19 @@ namespace InfiniteGPU.Desktop.Services
                 capacities = [new(OnnxMemory.GraphCapacity((long)(SharedMemory(snapshot.Memory.AvailableGb) * safety), false),
                     (long)(SharedDisk(snapshot.Storage.FreeGb) * safety))];
             }
-            var stages = _onnxModelCompilerService.CompileStages(modelBytes, inputs, target, requested, cancellationToken,
-                microBatches, capacities);
-            var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
+            using var stages = _onnxModelCompilerService.CompileSource(modelBytes, inputs, target, streams, requested,
+                cancellationToken, microBatches, capacities, subtask.ExecutionSpec?.Compilation, pinned).GetEnumerator();
             var uploaded = new List<ExecutionStageSubmissionDto>();
             var levelByIndex = new Dictionary<int, int>();
-            foreach (var stage in stages)
+            long working = modelBytes.LongLength;
+            while (true)
             {
+                long start = Stopwatch.GetTimestamp();
+                if (!stages.MoveNext()) break;
+                var stage = stages.Current;
+                var digest = Convert.ToHexStringLower(SHA256.HashData(stage.ModelBytes));
+                preparation += Stopwatch.GetElapsedTime(start);
+                if (streams != null) working = Math.Max(working, modelBytes.LongLength + 2 * stage.ModelBytes.LongLength);
                 var upload = await RequestUploadUrlAsync(subtask.TaskId, subtask.Id, $"stage-{stage.Index}", "onnx",
                     TaskUploadFileType.PlanStage, authToken, cancellationToken).ConfigureAwait(false);
                 using (var content = new ByteArrayContent(stage.ModelBytes))
@@ -852,8 +934,8 @@ namespace InfiniteGPU.Desktop.Services
                     Index = stage.Index,
                     TopologyLevel = level,
                     ModelBlobUri = upload.BlobUri,
-                    ModelSha256 = Convert.ToHexString(SHA256.HashData(stage.ModelBytes)).ToLowerInvariant(),
-                    ModelSizeBytes = stage.ModelBytes.LongLength,
+                    ModelSha256 = digest,
+                    ModelSizeBytes = stage.MaterializedBytes,
                     EstimatedPeakMemoryBytes = stage.EstimatedMemoryBytes,
                     InputNames = stage.InputNames,
                     OutputNames = stage.OutputNames,
@@ -867,7 +949,7 @@ namespace InfiniteGPU.Desktop.Services
                 TaskId = subtask.TaskId,
                 CompilerSubtaskId = subtask.Id,
                 LeaseId = leaseId,
-                SourceModelSha256 = Convert.ToHexString(SHA256.HashData(modelBytes)).ToLowerInvariant(),
+                SourceModelSha256 = sourceDigest,
                 MicroBatchCount = subtask.ExecutionSpec?.Partitioning?.MicroBatchCount ?? 1,
                 Stages = uploaded
             };
@@ -877,7 +959,7 @@ namespace InfiniteGPU.Desktop.Services
             request.Content = JsonContent.Create(submission, options: SerializerOptions);
             using var planResponse = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             planResponse.EnsureSuccessStatusCode();
-            return (seconds, modelBytes.LongLength);
+            return (preparation.TotalSeconds, working);
         }
 
         private Task<UploadUrlResponse> RequestUploadUrlAsync(Guid taskId, Guid subtaskId, string name,

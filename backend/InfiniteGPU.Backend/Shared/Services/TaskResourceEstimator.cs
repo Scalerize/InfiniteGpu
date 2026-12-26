@@ -32,21 +32,28 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
                 throw new ArgumentException("Only managed task artifacts can be used.")).ToArray();
         if (keys.Length == 0 || keys.Length > 256)
             throw new ArgumentException("Invalid artifact count.");
-        var sizes = new long[keys.Length];
+        var sources = new TaskArtifactStorage.Source[keys.Length];
         // Limit outstanding storage requests even for models with hundreds of inputs.
         await Parallel.ForEachAsync(Enumerable.Range(0, keys.Length),
             new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 4 },
-            async (index, token) => sizes[index] = await storage.SizeAsync(keys[index], ownerId, token));
+            async (index, token) =>
+                sources[index] = await storage.DescribeAsync(keys[index], ownerId, token));
+
+        var package = sources[0].Package;
+        if (sources.Skip(1).Any(source => source.Package != null) || package != null &&
+            (taskType != TaskType.Inference || options == null || package.WeightBytes >
+                ((long)options.Value.MaxExternalModelGiB << 30) - package.GraphBytes))
+            throw new ArgumentException("The graph and its pinned weights exceed the ONNX package limit.");
 
         if (taskType == TaskType.Inference && options != null)
         {
             for (int i = 0; i < keys.Length; i++)
-                if (keys[i].FileType == TaskUploadFileType.Model && sizes[i] > (long)options.Value.MaxModelMiB << 20)
+                if (keys[i].FileType == TaskUploadFileType.Model && sources[i].Bytes > (long)options.Value.MaxModelMiB << 20)
                     throw new ArgumentException("The ONNX model exceeds the configured size limit.");
         }
-        var resolvedBytes = SaturatingSum(sizes);
-        long modelBytes = sizes[0];
-        var inputBytes = SaturatingSum(sizes.Where((_, i) => keys[i].FileType == TaskUploadFileType.Input));
+        var resolvedBytes = SaturatingSum(sources.Select(s => s.Bytes));
+        long modelBytes = checked(sources[0].Bytes + (package?.WeightBytes ?? 0));
+        var inputBytes = SaturatingSum(sources.Where((_, i) => keys[i].FileType == TaskUploadFileType.Input).Select(s => s.Bytes));
         long estimatedRam;
         long estimatedDisk;
 
@@ -73,6 +80,8 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         return new TaskResourceRequirementsDto
         {
             WorkloadRamBytes = estimatedRam,
+            InputBytes = inputBytes,
+            OnnxPackage = package,
             RamBytes = Math.Max(estimatedRam, requested?.RamBytes ?? 0),
             VideoMemoryBytes = requiresGpu
                 ? Math.Max(estimatedRam, requested?.VideoMemoryBytes ?? 0)

@@ -27,7 +27,7 @@ public sealed partial record DecoderConfig
         }
         if (RopeParameters == null && RopeScaling == null) return null;
         return Rules.GetValue(this, static model => new(RotaryScaling.Read(model.RopeParameters ?? model.RopeScaling,
-            model.MaxPositionEmbeddings, model.OriginalMaxPositionEmbeddings.GetValueOrDefault()))).Scaling;
+            model.MaxPositionEmbeddings, model.OriginalMaxPositionEmbeddings.GetValueOrDefault(), model.Latent != null))).Scaling;
     }
 
     private int? RotationWidth()

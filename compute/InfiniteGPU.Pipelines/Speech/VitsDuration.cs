@@ -78,7 +78,7 @@ internal sealed partial class VitsModel
             using var layer = NewDisposeScope();
             string path = $"{prefix}.convs_dilated.{i}";
             var y = Conv(x, path, dilation, x.size(1));
-            dilation = checked(dilation * Kernel(path).size(2));
+            dilation = checked(dilation * KernelWidth(path));
             y = _weights.Norm(y.transpose(1, 2), $"{prefix}.norms_1.{i}", 1e-5).gelu().transpose(1, 2);
             y = Conv(y, $"{prefix}.convs_pointwise.{i}");
             y = _weights.Norm(y.transpose(1, 2), $"{prefix}.norms_2.{i}", 1e-5).gelu().transpose(1, 2);

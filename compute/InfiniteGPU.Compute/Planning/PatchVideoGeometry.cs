@@ -86,6 +86,22 @@ public sealed record PatchVideoGeometry(string Root, PatchVideoAttention Attenti
         return checked(45 + state);
     }
 
+    internal long AttentionWorkspace(TensorSection section, int tile)
+    {
+        checked
+        {
+            bool spatial = section.Second(true);
+            long length = spatial ? Patches + 1L : NumFrames;
+            long batch = spatial ? 1 : Math.Min(Patches, Math.Max(1, tile / NumFrames));
+            long active = batch * length, rows = Math.Min(tile, length);
+            long scores = 2L * active * rows * section.Count;
+            long projected = 5L * active * section.Count * (Width / Heads);
+            // The input, prior sum and contribution survive across patch batches.
+            // temporal_dense consumes the completed sum one batch at a time.
+            return (3L * Tokens * Width + 5L * active * Width + projected + scores) * sizeof(float);
+        }
+    }
+
     public long[] Workspace(int tile, long binaryBytes, long sourcePixels, bool features = false)
     {
         if (tile < 1 || binaryBytes < 0 || sourcePixels < 0) throw new ArgumentOutOfRangeException();

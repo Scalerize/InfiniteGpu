@@ -8,6 +8,7 @@ internal interface IPairedSequenceModel : ISequenceModel
     Tensor Embed(long[] ids, bool encoder, int offset);
     Tensor Decoder(Tensor input, Tensor encoded, int offset, DecoderMemory? cache);
     Tensor NormalizeDecoder(Tensor hidden);
+    PipelineReply RunSection();
 }
 
 /// <summary>Teacher forcing makes each hypothesis independent, including all decoder layers.</summary>
@@ -21,6 +22,7 @@ internal sealed class SequenceClassification(StageContext stage, SequenceConfigu
     internal PipelineReply Run()
     {
         if (stage.Last != stage.Runs(_head)) throw new InvalidDataException("Incorrect sequence classifier partition.");
+        if (stage.Section != null) return _model.RunSection();
         using var source = stage.First ? null : new ActivationStream(stage, false);
         using var sink = stage.Last ? null : new ActivationStream(stage, true);
         if (source != null && sink != null)
@@ -50,6 +52,28 @@ internal sealed class SequenceClassification(StageContext stage, SequenceConfigu
         source?.ExpectEnd();
         if (!any) throw new InvalidDataException("No text tokens.");
         return stage.Last ? head.Result() : new(Format: "igpa");
+    }
+
+    // Both sequences are embedded before the first block. The encoder travels
+    // unchanged through the decoder stack and supplies its cross-attention keys.
+    internal static PipelineReply Section(StageContext stage, int encoders, int decoders, int width, int positions,
+        int heads, int expansion, Func<Tensor, Tensor?, Tensor> project, Func<Tensor, Tensor, Tensor> merge)
+    {
+        int layers = checked(encoders + decoders);
+        bool decoder = stage.Start > encoders;
+        var section = stage.Section!;
+        bool cross = section.Second(decoder);
+        Tensor? encoder = null;
+        return TensorSectionRunner.Run(stage, layers, width, positions, heads, expansion, x => project(x, encoder), merge,
+            [ActivationLimit.Floats(3, positions, width)], Validate, hiddenIndex: decoder ? 1 : 0, pairedAttention: decoder,
+            terminal: stage.Start == layers && !section.Attention ? x => x.select(1, x.size(1) - 1) : null);
+
+        void Validate(Tensor[] frame)
+        {
+            if (!frame[0].shape.AsSpan().SequenceEqual(frame[1].shape))
+                throw new InvalidDataException("Invalid paired encoder and decoder sequences.");
+            if (cross) encoder = frame[0];
+        }
     }
 
     private Tensor? Forward(ActivationStream? source, ActivationStream? sink, long[]? ids)

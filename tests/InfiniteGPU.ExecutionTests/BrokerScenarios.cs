@@ -41,6 +41,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
     {
         await ReplacementAsync();
         await ReservationsAsync();
+        await TensorBrokerAsync();
         await TransportAsync();
         await FailuresAsync();
         await QuotaAsync();
@@ -48,7 +49,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
     }
 
     private async Task<WebApplication> HostAsync(LanguageOptions limits, bool completions = false,
-        DbCommandInterceptor? trace = null)
+        DbCommandInterceptor? trace = null, int layers = 2)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -69,7 +70,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         builder.Services.AddSingleton<RecentRoutes>();
         builder.Services.AddSingleton<ExecutionBroker>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionBroker>());
-        if (completions) ConfigureCompletions(builder);
+        if (completions) ConfigureCompletions(builder, layers);
         var app = builder.Build();
         try
         {
@@ -96,7 +97,8 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         }
     }
 
-    private async Task<Group> SeedAsync(int count, bool tied = false, int tokens = 1, int expiry = 120, int context = 64)
+    private async Task<Group> SeedAsync(int count, bool tied = false, int tokens = 1, int expiry = 120, int context = 64,
+        bool tensor = false)
     {
         await using var db = database.Open();
         var now = database.Clock.GetUtcNow().UtcDateTime;
@@ -107,16 +109,26 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
         await db.SaveChangesAsync(_ct);
         var config = new DecoderConfig
         {
-            ModelType = "llama", NumHiddenLayers = count, HiddenSize = 64, IntermediateSize = 96,
-            NumAttentionHeads = 4, NumKeyValueHeads = 2, MaxPositionEmbeddings = Math.Max(512, context), VocabSize = 1024,
+            ModelType = "llama", NumHiddenLayers = tensor ? 1 : count, HiddenSize = 64, IntermediateSize = 96,
+            NumAttentionHeads = tensor ? 2 : 4, NumKeyValueHeads = 2, MaxPositionEmbeddings = Math.Max(512, context), VocabSize = 1024,
             TieWordEmbeddings = tied
         };
         var model = new HubRevision("synthetic/model", new string('b', 40), false, config);
         var work = new Workload(context, 16, ReturnToEmbedding: tied);
         var ranges = Enumerable.Range(0, count).Select(i => new LayerRange(i, 1)).ToArray();
+        if (tensor)
+        {
+            var pending = PipelinePlanner.WaitingStages(config.Shape, work, [], count, 24);
+            for (int i = 0; i < count; i++)
+                ranges[i] = pending[i].Layers with { Slice = pending[i].Layers.Slice! with
+                {
+                    FirstToken = i * config.VocabSize / count,
+                    TokenCount = (i + 1) * config.VocabSize / count - i * config.VocabSize / count
+                } };
+        }
         var job = new ClusterJob(id, model, work, ranges, tokens, 0, 0, 64, 1048576);
         var specs = ranges.Select((r, i) => new LanguageStageDto(model.Repository, model.Commit, i,
-            count, r.Start, 1, count, 1L << 28, 1L << 20, 0)).ToArray();
+            count, r.Start, 1, config.NumHiddenLayers, 1L << 28, 1L << 20, 0)).ToArray();
         var plan = new LanguagePlanDto(model.Repository, model.Commit, false, count, 64, 0, specs);
         var task = await new LanguageStore(db, database.Clock).InsertAsync(owner,
             new LanguageTaskRequest { TaskId = id, Model = model.Repository, Prompt = "private synthetic text" },
@@ -132,7 +144,8 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
                 ProviderUserId = name, DeviceIdentifier = $"native-{id:N}-{i}", LastConnectionId = $"connection-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 14L << 30, AvailableDiskBytes = 8L << 30,
                 LanguageMemoryBytes = 2L << 30, LanguageCacheBytes = 4L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol,
+                SupportsLanguage = true, ProtocolVersion = tensor ? HardwareCapabilitiesDto.TensorProtocol :
+                    HardwareCapabilitiesDto.NativeDecoderProtocol,
                 IsConnected = true, CapabilitiesMeasuredAtUtc = now
             };
             var sub = task.Subtasks.Single(s => s.ShardIndex == i);

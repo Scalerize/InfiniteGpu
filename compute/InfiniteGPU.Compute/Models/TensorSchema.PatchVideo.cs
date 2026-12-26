@@ -12,6 +12,17 @@ public sealed partial class TensorSchema
         int depth = tubelets ? (int)kernel[2] : 1;
         int height = (int)kernel[^2], patch = (int)kernel[^1];
         int image = Number("image_size"), frames = Number("num_frames");
+        // Early ViViT exports describe the entire clip as [frames, height, width].
+        // Preserve the canonical fields in the resolved config on every provider.
+        if (tubelets && _config.TryGetProperty("video_size", out var video) && video.ValueKind == JsonValueKind.Array)
+        {
+            if (video.GetArrayLength() != 3 || video[0].ValueKind != JsonValueKind.Number ||
+                !video[0].TryGetInt32(out frames) || video[1].ValueKind != JsonValueKind.Number ||
+                !video[1].TryGetInt32(out image) || !Matches(video[2], image))
+                throw new NotSupportedException(TensorProgram.Incomplete);
+            Dimension("num_frames", frames);
+            Dimension("image_size", image);
+        }
         if (kernel[1] != 3 || image < height || image < patch || frames < depth)
             throw new NotSupportedException(TensorProgram.Incomplete);
         Dimension("num_channels", 3);

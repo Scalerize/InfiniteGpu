@@ -15,6 +15,7 @@ internal sealed class MobileImageEncoder(StageContext stage, MobileImageConfigur
 
     internal PipelineReply Run()
     {
+        stage.Weights.UseFilters(PipelineFamily.Residual);
         _model.Validate();
         stage.OutputBlock(_model.Blocks, _model.PoolFirst || _model.Mask != null ? _model.Units.Length + 1 : _model.Blocks);
         if (_model.Width > stage.Limits.MaxImageSide ||

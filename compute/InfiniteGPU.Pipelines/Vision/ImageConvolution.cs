@@ -10,6 +10,9 @@ internal static class ImageConvolution
     internal static Tensor Apply(ModelWeights weights, Tensor input, ImageLayer layer)
     {
         using var scope = NewDisposeScope();
+        if (layer.Kernel is { Layout: KernelLayout.OutputInputSpatial or KernelLayout.OutputSpatialInput } filter)
+            return weights.Convolve(input, filter.Module, layer.Stride.Values(), layer.Padding.Values(),
+                layer.Dilation.Values(), layer.Groups, filter.Bias, filter.Layout).MoveToOuterDisposeScope();
         var (kernel, bias) = weights.Kernel(layer.Kernel!);
         return nn.functional.conv2d(input, kernel, bias, layer.Stride.Values(), layer.Padding.Values(),
             layer.Dilation.Values(), layer.Groups).MoveToOuterDisposeScope();
@@ -19,8 +22,7 @@ internal static class ImageConvolution
         int dilation = 1, int groups = 1, ImagePadding padding = ImagePadding.Centered, double epsilon = 1e-5)
     {
         using var scope = NewDisposeScope();
-        var kernel = weights[main + ".weight"];
-        long pad = kernel.size(-1) / 2 * dilation;
+        long pad = checked(weights.KernelShape(main, 4)[^1] / 2 * dilation);
         if (padding != ImagePadding.Centered && stride > 1 && pad > 0)
         {
             long Need(long size) => padding == ImagePadding.EndBiased ? 2 * pad - 1 :
@@ -32,8 +34,7 @@ internal static class ImageConvolution
                 pad = 0;
             }
         }
-        var result = nn.functional.conv2d(input, kernel, weights.Optional(main + ".bias"),
-            [stride, stride], [pad, pad], [dilation, dilation], groups);
+        var result = weights.Convolve(input, main, [stride, stride], [pad, pad], [dilation, dilation], groups);
         if (norm != null) result = Normalize(weights, result, norm, epsilon);
         return result.MoveToOuterDisposeScope();
     }

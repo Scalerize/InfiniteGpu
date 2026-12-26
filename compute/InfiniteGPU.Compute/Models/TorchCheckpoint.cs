@@ -9,7 +9,11 @@ namespace InfiniteGPU.Compute.Models;
 /// </summary>
 internal static partial class TorchCheckpoint
 {
-    internal sealed record Index(WeightSlice[] Weights, System.Text.Json.JsonElement? Description, long MetadataBytes);
+    internal sealed record Index(WeightSlice[] Weights, System.Text.Json.JsonElement? Description, long MetadataBytes)
+    {
+        internal bool Zip64 { get; init; }
+        internal bool HasTensorRanges => Zip64 && Weights.All(w => w.SourceLayout == null);
+    }
     private readonly record struct Entry(string Name, long Offset, long Length, int NameBytes, bool HasDescriptor);
     private readonly record struct Record(long Offset, long Length)
     {
@@ -54,7 +58,7 @@ internal static partial class TorchCheckpoint
             // already contain the last layer's tensor bytes before placement is known.
             var tail = new byte[98];
             await ReadMetadataAsync(length - tail.Length, tail, ct).ConfigureAwait(false);
-            var (offset, size) = Directory(tail, length);
+            var (offset, size) = Directory(tail, length, out bool zip64);
             if (size <= 0 || size > maxHeaderBytes) throw Invalid();
 
             async Task<ReadOnlyMemory<byte>> Bytes(long start, long count)
@@ -78,7 +82,8 @@ internal static partial class TorchCheckpoint
                     throw new NotSupportedException("Expected little-endian tensor storage.");
             }
             var descriptors = await Bytes(meta.Offset, meta.Length).ConfigureAwait(false);
-            return Build(file, TorchStateDictionary.Read(descriptors.Span, ct), records, size + meta.Length);
+            return Build(file, TorchStateDictionary.Read(descriptors.Span, ct), records, size + meta.Length)
+                with { Zip64 = zip64 };
         }
         catch (Exception ex) when (ex is OverflowException or ArgumentException or IndexOutOfRangeException)
         {
@@ -108,13 +113,14 @@ internal static partial class TorchCheckpoint
         return new(slices, description, metadataBytes);
     }
 
-    private static Record Directory(ReadOnlySpan<byte> tail, long bytes)
+    private static Record Directory(ReadOnlySpan<byte> tail, long bytes, out bool zip64)
     {
         // torch.save writes a single ZIP64 archive without comments or variable-length trailers.
         var end = tail[^22..];
         if (U32(end, 0) != 0x06054b50 || U32(end, 4) != 0 || U16(end, 20) != 0) throw Invalid();
         long offset = U32(end, 16), size = U32(end, 12), limit = bytes - 22;
-        if (U32(tail, tail.Length - 42) == 0x07064b50)
+        zip64 = U32(tail, tail.Length - 42) == 0x07064b50;
+        if (zip64)
         {
             var wide = tail[^98..];
             if (U32(wide, 0) != 0x06064b50 || I64(wide, 4) != 44 || I64(wide, 16) != 0 ||

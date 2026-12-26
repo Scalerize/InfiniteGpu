@@ -51,9 +51,7 @@ internal sealed class EncoderModel(StageContext stage, EncoderConfiguration conf
     private Tensor Layers(Tensor hidden)
     {
         int first = Math.Max(0, stage.Start - 1), end = Math.Min(config.Layers, stage.End - 1);
-        Tensor? bias = config.ModelType == "mpnet" && first < end &&
-            config.PositionEmbeddingType is not ("relative_key" or "relative_key_query")
-                ? PositionBias(checked((int)hidden.size(1))) : null;
+        var bias = first < end ? Bias(hidden) : null;
         for (int layer = first; layer < end; layer++)
         {
             stage.Cancellation.ThrowIfCancellationRequested();
@@ -62,6 +60,20 @@ internal sealed class EncoderModel(StageContext stage, EncoderConfiguration conf
             hidden = next;
         }
         return hidden;
+    }
+
+    private Tensor? Bias(Tensor hidden) => config.ModelType == "mpnet" &&
+        config.PositionEmbeddingType is not ("relative_key" or "relative_key_query")
+            ? PositionBias(checked((int)hidden.size(1))) : null;
+
+    internal PipelineReply RunSection()
+    {
+        var part = stage.Section!;
+        string prefix = Prefix(stage.Start - 1);
+        return TensorSectionRunner.Run(stage, config.Layers, config.Width, config.MaxPositionEmbeddings,
+            config.Heads, config.Expansion,
+            x => part.Attention ? Attend(x, prefix, Bias(x), part.Count) : Project(x, prefix),
+            (x, update) => Merge(x, update, prefix, part.Attention));
     }
 
     internal Tensor Embed(EncoderWindow row)
@@ -91,48 +103,59 @@ internal sealed class EncoderModel(StageContext stage, EncoderConfiguration conf
     internal Tensor Encode(Tensor x, int layer, Tensor? bias)
     {
         using var scope = NewDisposeScope();
-        bool distil = config.ModelType == "distilbert";
-        bool mpnet = config.ModelType == "mpnet";
-        string prefix = _root + (distil ? $"transformer.layer.{layer}." : $"encoder.layer.{layer}.");
-        string attention = prefix + (distil ? "attention." : mpnet ? "attention.attn." : "attention.self.");
-        var residual = Attend();
-        return Neural.TransformRows(residual, stage.Limits.PrefillChunkTokens, stage.Cancellation, Project)
-            .MoveToOuterDisposeScope();
-
-        Tensor Attend()
-        {
-            using var attentionScope = NewDisposeScope();
-            var (q, k, v) = _weights.Triple(x, attention + (distil ? "q_lin" : mpnet ? "q" : "query"),
-                attention + (distil ? "k_lin" : mpnet ? "k" : "key"),
-                attention + (distil ? "v_lin" : mpnet ? "v" : "value"));
-            Func<long, long, Tensor>? relative = bias is null ? null :
-                (first, rows) => RelativePositions.Rows(bias, first, rows);
-            if (config.PositionEmbeddingType is "relative_key" or "relative_key_query")
-                relative = RelativeBias(q, k, attention);
-            var attended = Neural.AttentionRows(q, k, v, config.Heads, stage.Limits.PrefillChunkTokens,
-                stage.Cancellation, relative);
-            var projection = _weights.Linear(attended, prefix + (distil ? "attention.out_lin" :
-                mpnet ? "attention.attn.o" : "attention.output.dense"));
-            return _weights.Norm(x + projection, prefix + (distil ? "sa_layer_norm" :
-                mpnet ? "attention.LayerNorm" : "attention.output.LayerNorm"), config.LayerNormEps).MoveToOuterDisposeScope();
-        }
-
-        Tensor Project(Tensor rows, long _)
-        {
-            var hidden = Neural.Activate(_weights.Linear(rows, prefix + (distil ? "ffn.lin1" : "intermediate.dense")),
-                config.Activation ?? config.HiddenAct);
-            var output = _weights.Linear(hidden, prefix + (distil ? "ffn.lin2" : "output.dense"));
-            return _weights.Norm(output + rows, prefix + (distil ? "output_layer_norm" : "output.LayerNorm"),
-                config.LayerNormEps);
-        }
+        string prefix = Prefix(layer);
+        Tensor residual;
+        using (NewDisposeScope())
+            residual = Merge(x, Attend(x, prefix, bias, config.Heads), prefix, true).MoveToOuterDisposeScope();
+        return Neural.TransformRows(residual, stage.Limits.PrefillChunkTokens, stage.Cancellation,
+            (rows, _) => Merge(rows, Project(rows, prefix), prefix, false)).MoveToOuterDisposeScope();
     }
 
-    private Func<long, long, Tensor> RelativeBias(Tensor q, Tensor k, string prefix)
+    private string Prefix(int layer) => _root + (config.ModelType == "distilbert"
+        ? $"transformer.layer.{layer}." : $"encoder.layer.{layer}.");
+
+    private Tensor Merge(Tensor input, Tensor contribution, string prefix, bool attention)
+    {
+        string norm = attention ? config.ModelType switch
+        {
+            "distilbert" => "sa_layer_norm", "mpnet" => "attention.LayerNorm", _ => "attention.output.LayerNorm"
+        } : config.ModelType == "distilbert" ? "output_layer_norm" : "output.LayerNorm";
+        return _weights.Norm(input + contribution, prefix + norm, config.LayerNormEps);
+    }
+
+    private Tensor Attend(Tensor x, string prefix, Tensor? bias, int heads)
+    {
+        using var scope = NewDisposeScope();
+        bool distil = config.ModelType == "distilbert";
+        bool mpnet = config.ModelType == "mpnet";
+        string attention = prefix + (distil ? "attention." : mpnet ? "attention.attn." : "attention.self.");
+        var (q, k, v) = _weights.Triple(x, attention + (distil ? "q_lin" : mpnet ? "q" : "query"),
+            attention + (distil ? "k_lin" : mpnet ? "k" : "key"),
+            attention + (distil ? "v_lin" : mpnet ? "v" : "value"));
+        Func<long, long, Tensor>? relative = bias is null ? null :
+            (first, rows) => RelativePositions.Rows(bias, first, rows);
+        if (config.PositionEmbeddingType is "relative_key" or "relative_key_query")
+            relative = RelativeBias(q, k, attention, heads);
+        var attended = Neural.AttentionRows(q, k, v, heads, stage.Limits.PrefillChunkTokens,
+            stage.Cancellation, relative);
+        return _weights.Linear(attended, prefix + (distil ? "attention.out_lin" :
+            mpnet ? "attention.attn.o" : "attention.output.dense")).MoveToOuterDisposeScope();
+    }
+
+    private Tensor Project(Tensor rows, string prefix)
+    {
+        bool distil = config.ModelType == "distilbert";
+        var hidden = Neural.Activate(_weights.Linear(rows, prefix + (distil ? "ffn.lin1" : "intermediate.dense")),
+            config.Activation ?? config.HiddenAct);
+        return _weights.Linear(hidden, prefix + (distil ? "ffn.lin2" : "output.dense"));
+    }
+
+    private Func<long, long, Tensor> RelativeBias(Tensor q, Tensor k, string prefix, int heads)
     {
         int length = checked((int)q.size(1));
         var table = _weights.TableRows(prefix + "distance_embedding.weight",
             config.MaxPositionEmbeddings - length, checked(2 * length - 1));
-        Tensor Split(Tensor x) => x.view(1, length, config.Heads, -1).transpose(1, 2);
+        Tensor Split(Tensor x) => x.view(1, length, heads, -1).transpose(1, 2);
         var query = Split(q);
         var key = config.PositionEmbeddingType == "relative_key_query" ? Split(k) : null;
         return (first, rows) => RelativeScores.Learned(query, key, table, length - 1, first, rows, stage.Cancellation);

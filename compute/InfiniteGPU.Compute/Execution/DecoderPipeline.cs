@@ -36,6 +36,12 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         _config = _stages[0].Definition.Config;
         _config.Validate();
         _workload.Validate(_config.Shape);
+        if (_stages.Any(static stage => stage.Definition.Layers.Slice != null))
+        {
+            if ((_workload.AdapterRank > 0) != (initialVersion > 0))
+                throw new InvalidDataException("A tensor adapter requires a restored checkpoint version.");
+            _stages = [new TensorParallelStage(_stages)];
+        }
         var position = 0;
         foreach (var stage in _stages)
         {
@@ -191,7 +197,8 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
     {
         // Check the complete envelope before sending anything. A missing later stage must never
         // partially replace the current adapters or force recovery on an otherwise healthy job.
-        if (_workload.AdapterRank == 0 || snapshot is not { Version: >= 0, Stages: not null } ||
+        if (_workload.AdapterRank == 0 || _stages[0].Definition.Layers.Slice != null ||
+            snapshot is not { Version: >= 0, Stages: not null } ||
             snapshot.Stages.Count != _stages.Length || snapshot.Stages.Any(s => s is not { Length: > 0 }))
             throw new ArgumentException("Invalid training checkpoint.");
         var acquired = 0;
@@ -249,6 +256,7 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
 
     private async Task CleanupAsync(DecoderRequest request)
     {
+        if (request.Op == DecoderOp.Release) request = request with { Version = _version };
         // Transport calls are themselves bounded. Preserve the original failure if a peer is gone.
         try { await BroadcastAsync(request, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception) { _requiresRestore = true; }

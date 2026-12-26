@@ -9,7 +9,8 @@ namespace InfiniteGPU.Pipelines.Runtime;
 
 /// <summary>One read-only mapping per shard. Only tensors used by this stage are touched.</summary>
 internal sealed partial class ModelWeights(SafeTensorArchive archive, CancellationToken cancellation, string prefix = "",
-    AdaptiveMatrix? matrix = null, long streamFromBytes = 0, BlockMatrixIndex? compressed = null) : IDisposable, ISequenceWeights
+    AdaptiveMatrix? matrix = null, long streamFromBytes = 0, BlockMatrixIndex? compressed = null,
+    bool extendedStreaming = false) : IDisposable, ISequenceWeights
 {
     private readonly Dictionary<(string File, ScalarType Type), Tensor> _maps = [];
     // A private mapping on Windows reserves commit for the entire shard. Do not retain it alongside
@@ -19,7 +20,7 @@ internal sealed partial class ModelWeights(SafeTensorArchive archive, Cancellati
     private WeightStorage? _storage;
     private WeightStorage Storage => _storage ??= new(archive.Tensors.Where(s =>
         s.Name.StartsWith(prefix, StringComparison.Ordinal) && !Mapped(s) && s.Ggml == null &&
-        Compressed.For(s.Name) == null), streamFromBytes);
+        Compressed.For(s.Name) == null && !Streamed(s)));
     // Even a small FP32 bias would otherwise map the whole file containing its streamed matrix.
     private bool Mapped(WeightSlice slice) => streamFromBytes == 0 && slice.DType == "F32" && slice.Offset % sizeof(float) == 0 &&
         !Sequential && prefix.Length == 0 && !_converted.Contains(slice.File);
@@ -31,13 +32,13 @@ internal sealed partial class ModelWeights(SafeTensorArchive archive, Cancellati
     private bool Sequential { get; init; }
     internal Action<WeightSlice>? ObserveRead { get; init; }
     internal ModelWeights Component(string name, bool sequential = false) =>
-        new(archive, cancellation, prefix + name + ".", matrix, streamFromBytes, Compressed)
-            { Sequential = sequential, ObserveRead = ObserveRead };
+        new(archive, cancellation, prefix + name + ".", matrix, streamFromBytes, Compressed, extendedStreaming)
+            { Sequential = sequential, ObserveRead = ObserveRead, _filters = _filters };
     // Keep absolute names for operators shared with the one-stage implementation. Timing
     // decisions are safe to reuse, but the groups themselves own views of the current layer.
     internal ModelWeights Section(Predicate<string> include) =>
-        new(archive.Select(include), cancellation, prefix, matrix, streamFromBytes, Compressed)
-            { Sequential = true, Fusion = Fusion, ObserveRead = ObserveRead };
+        new(archive.Select(include), cancellation, prefix, matrix, streamFromBytes, Compressed, extendedStreaming)
+            { Sequential = true, Fusion = Fusion, ObserveRead = ObserveRead, _filters = _filters };
     internal ModelWeights Section(string root) => Section(name => name.StartsWith(root, StringComparison.Ordinal));
     public bool Has(string key) => archive.Contains(prefix + key);
     public IEnumerable<string> Names => archive.Tensors.Where(t => t.Name.StartsWith(prefix, StringComparison.Ordinal))

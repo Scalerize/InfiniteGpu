@@ -15,7 +15,9 @@ internal sealed record SequenceConfiguration
     public int EncoderLayers { get; init; }
     public int DecoderLayers { get; init; }
     public int EncoderAttentionHeads { get; init; }
+    public int? EncoderFfnDim { get; init; }
     public int DecoderAttentionHeads { get; init; }
+    public int? DecoderFfnDim { get; init; }
     public int MaxPositionEmbeddings { get; init; } = 1024;
     public int MaxSourcePositions { get; init; }
     public int MaxTargetPositions { get; init; }
@@ -84,7 +86,7 @@ internal sealed class SequenceTransformer(StageContext stage, SequenceConfigurat
     }
 
     private Tensor Attention(Tensor x, string path, int layer, int offset, Tensor? encoded, DecoderMemory? cache,
-        bool decoder = false, int tile = int.MaxValue)
+        bool decoder = false, int tile = int.MaxValue, int partialHeads = 0)
     {
         using var scope = NewDisposeScope();
         string prefix = path + (encoded is null ? "self_attn" : "encoder_attn");
@@ -102,13 +104,55 @@ internal sealed class SequenceTransformer(StageContext stage, SequenceConfigurat
             (keys, values) = cache == null ? _weights.Pair(encoded, prefix + ".k_proj", prefix + ".v_proj") :
                 cache.Static(layer, () => _weights.Linear(encoded, prefix + ".k_proj"), () => _weights.Linear(encoded, prefix + ".v_proj"));
         }
-        var y = decoder
+        var y = decoder && partialHeads == 0
             ? Neural.Attention(q, keys, values, config.DecoderAttentionHeads, causal: encoded is null && q.size(1) > 1)
-            : Neural.AttentionRows(q, keys, values, config.EncoderAttentionHeads, tile, stage.Cancellation);
-        return _block.Residual(_weights, x, _weights.Linear(y, prefix + ".out_proj"), norm).MoveToOuterDisposeScope();
+            : decoder && encoded is null ? Neural.CausalRows(q, keys, values, partialHeads, tile, stage.Cancellation)
+            : Neural.AttentionRows(q, keys, values, partialHeads == 0 ? config.EncoderAttentionHeads : partialHeads,
+                tile, stage.Cancellation);
+        var output = _weights.Linear(y, prefix + ".out_proj");
+        return (partialHeads == 0 ? _block.Residual(_weights, x, output, norm) : output).MoveToOuterDisposeScope();
     }
 
     private Tensor FeedForward(Tensor x, string path) => _block.FeedForward(_weights, x, path);
+
+    public PipelineReply RunSection()
+    {
+        bool decoder = config.SequenceClassifier != null && stage.Start > Layers;
+        var section = stage.Section!;
+        var part = section.Operator(decoder);
+        bool cross = section.Second(decoder);
+        int layer = stage.Start - 1 - (decoder ? Layers : 0);
+        string path = $"{_root}{(decoder ? "decoder" : "encoder")}.layers.{layer}.";
+        string norm = path + (!part.Attention ? "final_layer_norm" : cross ? "encoder_attn_layer_norm" : "self_attn_layer_norm");
+        bool audio = config.ModelType == "whisper";
+        int positions = audio ? config.MaxSourcePositions : Math.Min(Positions, stage.Limits.MaxEmbeddingTokens);
+        int expansion = (decoder ? config.DecoderFfnDim : config.EncoderFfnDim) ?? checked(Width * 4);
+        if (config.SequenceClassifier != null)
+            return SequenceClassification.Section(stage, Layers, config.DecoderLayers, Width, positions,
+                decoder ? config.DecoderAttentionHeads : config.EncoderAttentionHeads, expansion, Project, Merge);
+        bool weighted = audio && stage.Task == "audio-classification" && config.SpeechEncoder?.Weighted == true;
+        using var mix = weighted && part.Attention && part.Starts ? _weights["layer_weights"].softmax(0) : null;
+        return TensorSectionRunner.Run(stage, Layers, Width, positions, config.EncoderAttentionHeads, expansion,
+            x => Project(x, null), Merge, weighted ? [ActivationLimit.Floats(3, positions, Width)] : null, audio ? Validate : null);
+
+        Tensor Project(Tensor x, Tensor? encoded) => part.Attention
+            ? Attention(x, path, layer, 0, encoded, null, decoder, stage.Limits.PrefillChunkTokens, part.Count)
+            : _block.Project(_weights, x, path);
+
+        Tensor Merge(Tensor x, Tensor update)
+        {
+            var next = _block.Residual(_weights, x, update, norm);
+            return !part.Attention && stage.Start == Layers && _weights.Has(_root + "encoder.layer_norm.weight")
+                ? _weights.Norm(next, _root + "encoder.layer_norm", config.LayerNormEps) : next;
+        }
+
+        void Validate(Tensor[] frame)
+        {
+            if (frame[0].size(1) != positions || weighted && !frame[1].shape.AsSpan().SequenceEqual(frame[0].shape))
+                throw new InvalidDataException("Invalid speech encoder state.");
+            if (mix is not null) frame[1].add_(frame[0] * mix[layer]);
+        }
+    }
 
     internal Tensor Tokens(long[] ids, bool encoder)
     {

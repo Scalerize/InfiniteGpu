@@ -56,7 +56,8 @@ public static class DecoderCodec
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Little endian is required.");
         request.ValidatePacking();
-        if (request.SkipProjection && request.Op != DecoderOp.Decode) throw new InvalidDataException("Invalid projection flag.");
+        if (request.SkipProjection && request.Op is not (DecoderOp.Decode or DecoderOp.TensorOutput))
+            throw new InvalidDataException("Invalid projection flag.");
         bool packed = compact && ActivationCodec.CanPack(request.Activations);
         var addresses = request.LookupRows ?? request.Tokens;
         int tokenBytes = checked((addresses?.Length ?? 0) * sizeof(int));
@@ -91,7 +92,8 @@ public static class DecoderCodec
         bool skip = (body[35] & SkipProjection) != 0;
         bool grid = (body[35] & RotaryGrid) != 0;
         bool lookup = (body[35] & Lookup) != 0;
-        if (!Enum.IsDefined(op) || skip && op != DecoderOp.Decode || grid && (op != DecoderOp.Decode || ids != 0 && !lookup))
+        if (!Enum.IsDefined(op) || skip && op is not (DecoderOp.Decode or DecoderOp.TensorOutput) ||
+            grid && (op is not (DecoderOp.Decode or DecoderOp.TensorAttention) || ids != 0 && !lookup))
             throw new InvalidDataException("Unknown operation or projection flag.");
         var addresses = ids == 0 ? null : MemoryMarshal.Cast<byte, int>(body.Slice(HeaderSize, ids)).ToArray();
         var request = new DecoderRequest(op, new Guid(body.Slice(1, 16)), BinaryPrimitives.ReadInt32LittleEndian(body[21..]),

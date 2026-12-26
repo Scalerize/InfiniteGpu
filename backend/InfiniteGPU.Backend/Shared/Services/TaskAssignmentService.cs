@@ -41,15 +41,16 @@ public sealed partial class TaskAssignmentService(
             var personal = await ReserveBatchAsync(owned, ct, personalOnly: true);
             if (personal.Count > 0) return personal;
         }
-        return await ReserveBatchAsync(LiveWorkers.Next(_limits.CandidateWindow), ct);
+        return await ReserveBatchAsync(LiveWorkers.Next(_limits.CandidateWindow), ct, scan: wakeup);
     }
 
     internal async Task<IReadOnlyList<Assignment>> ReserveBatchAsync(Guid[] devices, CancellationToken ct,
-        bool personalOnly = false)
+        bool personalOnly = false, DispatchWakeup? scan = null)
     {
         if (devices.Length == 0) return [];
         var grants = await store.AtomicAsync(
-            token => store.ReserveAsync(devices, "", Guid.Empty, _limits.BatchSize, token, personalOnly: personalOnly), ct);
+            token => store.ReserveAsync(devices, "", Guid.Empty, _limits.BatchSize, token,
+                personalOnly: personalOnly, scan: scan), ct);
         if (grants?.Count > 0) Reserved(logger, grants.Count);
         return grants ?? [];
     }

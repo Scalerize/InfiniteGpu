@@ -36,6 +36,8 @@ public sealed partial class TensorCache
             if (pyramid is { Fusion: > 0, ClassificationChannels: 0 }) path = "image-segmentation/";
             if (pyramid is { Fusion: 0, ClassificationChannels: > 0 }) path = "image-classification/";
         }
+        if (range.Section is { } s)
+            path += FormattableString.Invariant($"section/{s.Attention}/{s.First}/{s.Count}/{s.Total}/");
         var key = $"{PipelineBundle.Runtime}/{bundle.Repository}@{bundle.Revision}/{path}{range.Start}+{range.Count}/" +
             string.Join('/', files.Select(f => $"{f.Name}={f.Bytes}:{f.Digest}"));
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));

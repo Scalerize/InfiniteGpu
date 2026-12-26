@@ -30,7 +30,7 @@ internal sealed partial class StageWeights
         // and leave accelerator training to its native implementation.
         if (stage.Workload.Training && (_target != ScalarType.Float32 || _device.type != TorchSharp.DeviceType.CPU))
             return null;
-        var shape = stage.Config.Shape;
+        var shape = LocalShape;
         // The depth decoder has independent expansion and head widths.
         if (shape.Hybrid is { Feedback: not null } text &&
             !name.StartsWith(text.Prefix + "layers.", StringComparison.Ordinal)) return null;
@@ -48,7 +48,8 @@ internal sealed partial class StageWeights
             if (name.EndsWith(value, StringComparison.Ordinal))
                 return Part(name[..^value.Length], (long)shape.ProjectedQueryWidth + shape.KeyValueWidth, shape.KeyValueWidth);
         }
-        if (!shape.FeedForwardBias && (shape.Experts == null ||
+        if (!shape.FeedForwardBias && (shape.Gated == null || !name.EndsWith(".self_attn.gate_proj.weight", StringComparison.Ordinal)) &&
+            (shape.Experts == null ||
             !name.Contains(".experts.", StringComparison.Ordinal) && !name.Contains(".shared_expert.", StringComparison.Ordinal) &&
             !name.Contains(".shared_experts.", StringComparison.Ordinal)))
         {

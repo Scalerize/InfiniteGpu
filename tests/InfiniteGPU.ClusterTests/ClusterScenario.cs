@@ -17,7 +17,7 @@ using InfiniteGPU.Desktop.Services;
 namespace InfiniteGPU.ClusterTests;
 
 internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity identity, string executable, string cache, bool direct,
-    CancellationToken ct) : IAsyncDisposable
+    CancellationToken ct, TensorClusterFixture? fixture = null) : IAsyncDisposable
 {
     private const long MiB = 1048576;
     private const string Pinned = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2";
@@ -71,7 +71,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             users = users[..2];
             _cacheMiB = 126;
         }
-        _resume = python == null && !datasetOnly && !badDigest && !batch && !late && !phases;
+        _resume = fixture == null && python == null && !datasetOnly && !badDigest && !batch && !late && !phases;
         LanguageTaskRequest? waiting = null;
         LanguagePlanDto? queuedPlan = null;
         var anonymous = await _http.PostAsJsonAsync("/api/tasks/language/lease", new LanguageTicketRequest(Guid.NewGuid(), Guid.NewGuid()), ct);
@@ -108,7 +108,8 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             }
             var hardware = new HardwareCapabilitiesDto
             {
-                ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol, SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
+                ProtocolVersion = fixture == null ? HardwareCapabilitiesDto.NativeDecoderProtocol : HardwareCapabilitiesDto.TensorProtocol,
+                SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
                 TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = 1024 * MiB, MaxConcurrentTasks = 1,
                 LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = _cacheMiB * MiB, MemoryBandwidthGBps = 12,
                 TotalDiskBytes = 64 * 1024 * MiB, AvailableDiskBytes = 8192 * MiB, NetworkDownloadMbps = 120,
@@ -118,6 +119,12 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             var inventory = CreateProvider(user).CachedModels(ct);
             await hub.InvokeAsync("ReportCachedModels", inventory, ct);
             Console.WriteLine($"INVENTORY {user} restored {inventory.Count} revision(s).");
+        }
+
+        if (fixture != null)
+        {
+            await TensorAsync(fixture);
+            return;
         }
 
         if (waiting != null && queuedPlan != null)
@@ -277,7 +284,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     private sealed record Upload(string BlobUri, string UploadUri);
     private sealed record Output(Guid Id, string? Text, double? FirstLoss, double? Loss, int Version, long Transferred);
 
-    private async Task<Output> ExecuteAsync(LanguageTaskRequest job)
+    private async Task<Output> ExecuteAsync(LanguageTaskRequest job, bool failFollower = false)
     {
         // The real desktop renews capacity. A cold Hub download may outlive availability of the idle peers.
         var capacity = new AvailableCapacityDto(1024 * MiB, 0, 8192 * MiB, 120, 30, 20);
@@ -288,15 +295,16 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         var peaks = string.Join("/", plan.Stages.Select(p => $"{p.PeakBytes / (double)MiB:F1}"));
         Console.WriteLine($"Plan {job.Type}, {plan.Precision}, {job.WorkerCount} workers, layers " +
             $"{string.Join("/", plan.Stages.Select(p => p.LayerCount))}, {peaks} MiB, queued {plan.Queued}.");
-        Check(plan.TotalModelBytes == 269030016 && plan.Stages.Count == job.WorkerCount && !plan.Queued, "placement");
+        Check((fixture != null ? plan.TotalModelBytes >= fixture.ModelBytes : plan.TotalModelBytes == 269030016) &&
+            plan.Stages.Count == job.WorkerCount && !plan.Queued, "placement");
         if (_tightGpu) Check(plan.Stages.Select(p => p.LayerCount).SequenceEqual([28, 1, 1]), "unbalanced placement");
         var created = await ApiAsync<TaskDto>("/api/tasks/language", job);
         var duplicate = await ApiAsync<TaskDto>("/api/tasks/language", job);
         Check(created.Id == job.TaskId && duplicate.Id == created.Id, "idempotent submit");
-        return await CompleteAsync(job, plan, created, time);
+        return await CompleteAsync(job, plan, created, time, failFollower);
     }
 
-    private async Task<Output> CompleteAsync(LanguageTaskRequest job, LanguagePlanDto plan, TaskDto created, Stopwatch time)
+    private async Task<List<(string User, ExecutionRequestedDto Grant)>> ReceiveWorkersAsync(LanguageTaskRequest job)
     {
         int count = Math.Max(1, job.WorkerCount);
         var workers = new List<(string User, ExecutionRequestedDto Grant)>();
@@ -315,18 +323,53 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             workers.Add(work);
         }
         Check(workers.DistinctBy(w => w.User).Count() == workers.Count, "distinct providers");
+        return workers;
+    }
+
+    private async Task<Output> CompleteAsync(LanguageTaskRequest job, LanguagePlanDto plan, TaskDto created, Stopwatch time,
+        bool failFollower = false)
+    {
+        var workers = await ReceiveWorkersAsync(job);
+        Guid? failedAssignment = null;
+        if (failFollower)
+        {
+            await RejectTensorGroupAsync(workers);
+            var old = workers.Select(w => w.Grant.LeaseId).ToHashSet();
+            var previous = workers.ToDictionary(w => w.Grant.Subtask.ExecutionSpec!.Language!.Index, w => w.Grant.Subtask.Id);
+            failedAssignment = previous[1];
+            workers = await ReceiveWorkersAsync(job);
+            Check(workers.All(w => !old.Contains(w.Grant.LeaseId)), "fresh lease for every reassigned rank");
+            Check(workers.All(w => w.Grant.Subtask.ExecutionSpec!.Language!.Index == 1
+                ? w.Grant.Subtask.Id != failedAssignment
+                : w.Grant.Subtask.Id == previous[w.Grant.Subtask.ExecutionSpec.Language.Index]), "healthy ranks keep their retry budget");
+        }
+        int count = workers.Count;
         var layers = workers.Select(w => w.Grant.Subtask.ExecutionSpec!.Language!).OrderBy(s => s.Index).ToArray();
-        Check(layers.Sum(s => s.LayerCount) == 30, "no missing layer");
+        if (fixture == null) Check(layers.Sum(s => s.LayerCount) == 30, "no missing layer");
+        else
+        {
+            await fixture.PrepareAsync(job, workers, _cacheMiB * MiB, ct);
+            Check(fixture.AssignedBytes == plan.TotalModelBytes, "complete physical coverage including shared vectors");
+        }
         Console.WriteLine($"Assigned {count} workers, layers {string.Join("/", layers.Select(s => s.LayerCount))}, " +
             $"MiB {string.Join("/", layers.Select(s => s.PeakBytes / MiB))}.");
         var receipts = await Task.WhenAll(workers.Select(w => RunWorkerAsync(w.User, w.Grant)));
         Check(receipts.DistinctBy(r => r.ProcessId).Count() == count, "separate processes");
         if (_gpu && job.Type == TaskType.Train && count == _hubs.Count - 1)
             Check(receipts.Sum(r => r.GpuBackwardCalls) > 0, "native GPU gradients");
-        Check(receipts.Sum(r => r.Bytes) == 269030016 && receipts.Select(r => r.Positions).Distinct().Count() == 1, "full coverage");
+        Check(receipts.Sum(r => r.Bytes) == (fixture?.AssignedBytes ?? 269030016) &&
+            receipts.Select(r => r.Positions).Distinct().Count() == 1, "full coverage");
         if (direct) Check(receipts.Sum(r => r.DirectLinks) == (workers.Count - 1) * 2, "direct transfer");
         var completed = await ApiAsync<SubtaskDto[]>($"/api/tasks/{created.Id:D}/subtasks", null);
+        if (failFollower)
+        {
+            // History keeps the failed attempt. Its healthy peers were paused and resumed.
+            var old = completed.Single(s => s.Status == SubtaskStatus.Failed);
+            Check(old.Id == failedAssignment && old.CostUsd.GetValueOrDefault() == 0, "failed rank has no charge");
+            completed = completed.Where(s => s.Status != SubtaskStatus.Failed).ToArray();
+        }
         Check(completed.Length == workers.Count && completed.All(s => s.Status == SubtaskStatus.Completed), "settled group");
+        if (fixture != null) await fixture.VerifyAsync(job, completed, receipts, direct, failFollower, ct);
         Check(_results.ContainsKey(job.TaskId) && _closed.ContainsKey(job.TaskId), "live events");
         var leader = completed.Single(s => s.ExecutionSpec?.Language?.Index == 0);
         var outputName = job.JsonLines && job.Type == TaskType.Inference ? "texts" : "text";
@@ -428,6 +471,8 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             }
             var inventory = node.CachedModels(ct);
             var prefix = LanguageStageDto.CachePrefix(stage.Model, stage.Revision);
+            if (fixture != null && stage.Count > 1)
+                prefix = LanguageStageDto.CacheRoot(stage.Model, stage.Revision) + "tensor-";
             if (_phases)
                 Check(!inventory.Contains(LanguageStageDto.CacheKey(stage.Model, stage.Revision, 0, 30)),
                     "never advertise the complete model on an undersized volume");

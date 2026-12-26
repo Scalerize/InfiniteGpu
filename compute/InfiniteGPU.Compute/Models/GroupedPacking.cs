@@ -13,6 +13,7 @@ public enum PackingOrder : byte
 public readonly partial record struct GroupedPacking
 {
     internal bool Indexed => Order is PackingOrder.GptqIndex or PackingOrder.GptqIndexV2;
+    internal long ChannelGroups(long inputs) => Indexed && SourceGroups > 0 ? SourceGroups : (inputs - 1) / GroupSize + 1;
     internal bool IncrementZero => Order is PackingOrder.Gptq or PackingOrder.GptqIndex;
     public bool Channels => Order is >= PackingOrder.Gptq and <= PackingOrder.AwqGemm;
 
@@ -72,7 +73,7 @@ public readonly partial record struct GroupedPacking
         }
         var (outputs, inputs) = LogicalDimensions(matrix);
         string prefix = QuantizedPrefix(matrix.Name);
-        long groups = (inputs - 1) / GroupSize + 1;
+        long groups = ChannelGroups(inputs);
         yield return new(prefix + "scales", [groups, outputs]) { StorageType = ScaleType, Auxiliary = true };
         yield return new(prefix + "qzeros", [groups, outputs * Bits / 32]) { StorageType = "I32", Auxiliary = true };
         if (Indexed) yield return new(prefix + "g_idx", [inputs]) { StorageType = "I32", Auxiliary = true };

@@ -7,14 +7,14 @@ public sealed record GraphWeightFile(string Location, string LocalFile, long Byt
 
 public sealed partial class HubClient
 {
-    /// <summary>Bind only objects listed at the graph's immutable revision. Repository paths never reach local file IO.</summary>
-    public async Task<IReadOnlyList<GraphWeightFile>> DownloadGraphWeightsAsync(HubGraph graph,
-        IEnumerable<string> locations, bool bindCheckpoint, string scratch, long maxBytes, CancellationToken ct,
-        HubReadPolicy? policy = null)
+    public static bool IsGraphPath(string name) =>
+        IsRepositoryPath(name) && name.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<(PipelineBundle Bundle, Dictionary<string, string> Paths)> GraphFilesAsync(
+        HubGraph graph, IEnumerable<string> locations, bool bindCheckpoint, long maxBytes,
+        CancellationToken ct, HubReadPolicy policy)
     {
-        policy ??= new();
-        if (!HubRevision.ValidCommit(graph.Revision) || !IsRepositoryPath(graph.File) ||
-            !graph.File.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase))
+        if (!HubRevision.ValidCommit(graph.Revision) || !IsGraphPath(graph.File))
             throw new InvalidDataException("A pinned ONNX export is required.");
         string folder = graph.File[..(graph.File.LastIndexOf('/') + 1)];
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -25,7 +25,8 @@ public sealed partial class HubClient
             paths.TryAdd(folder + location, location);
             if (paths.Count > policy.MaxFiles) throw new InvalidDataException("Too many external graph files.");
         }
-        if (paths.Count == 0 && !bindCheckpoint) return [];
+        if (paths.Count == 0 && !bindCheckpoint)
+            return (new(graph.Repository, graph.Revision, "", "onnx", "", []), paths);
         var manifest = await ReadRepositoryAsync(graph.Repository, graph.Revision, policy, ct);
         if (!manifest.Files.Any(f => f.Remote == graph.File && f.Bytes == graph.Bytes && f.Digest == graph.Digest))
             throw new InvalidDataException("The graph no longer matches the repository manifest.");
@@ -43,10 +44,20 @@ public sealed partial class HubClient
         if (files.Length > policy.MaxFiles || files.Sum(f => f.Bytes) > maxBytes)
             throw new InvalidDataException("External weights exceed the configured model size or file count.");
 
-        var bundle = new PipelineBundle(graph.Repository, graph.Revision, manifest.Tag, "onnx", manifest.License, files);
-        var assets = new GraphWeightFile[files.Length];
+        return (new(graph.Repository, graph.Revision, manifest.Tag, "onnx", manifest.License, files), paths);
+    }
+
+    /// <summary>Bind only objects listed at the graph's immutable revision. Repository paths never reach local file IO.</summary>
+    public async Task<IReadOnlyList<GraphWeightFile>> DownloadGraphWeightsAsync(HubGraph graph,
+        IEnumerable<string> locations, bool bindCheckpoint, string scratch, long maxBytes, CancellationToken ct,
+        HubReadPolicy? policy = null)
+    {
+        policy ??= new();
+        var (bundle, paths) = await GraphFilesAsync(graph, locations, bindCheckpoint, maxBytes, ct, policy);
+        var files = bundle.Files;
+        var assets = new GraphWeightFile[files.Count];
         long metadata = 0;
-        await Parallel.ForEachAsync(Enumerable.Range(0, files.Length),
+        await Parallel.ForEachAsync(Enumerable.Range(0, files.Count),
             new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 2 }, async (i, token) =>
             {
                 var file = files[i];

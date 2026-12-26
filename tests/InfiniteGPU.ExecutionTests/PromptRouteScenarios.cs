@@ -62,6 +62,13 @@ internal static class PromptRouteScenarios
         Require(Budget(vectors, "sentence-similarity") == new TextInputBudget(32, 6, 18219));
         Require(Budget(generator, "text2text-generation") ==
             new TextInputBudget(32, 3, 9187) { DecoderWindows = 3, ProjectedBytes = 9187 });
+
+        var paired = generator with { SequenceTables = null, SequenceClassifier = new("model.", "head.", 2, false, 32, 3) };
+        Require(Budget(paired, "text-classification") == new TextInputBudget(7, 1, 1845));
+        row["labels"] = JsonSerializer.SerializeToElement(new[] { "red", "bleu" });
+        Require(Budget(paired, "zero-shot-classification") == new TextInputBudget(30, 2, 15210));
+        row["text"] = JsonSerializer.SerializeToElement(new string('x', 73));
+        Require(Budget(paired, "text-classification") == new TextInputBudget(32, 3, 20383));
     }
 
     private static void VerifyMediaLimits()

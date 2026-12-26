@@ -10,16 +10,11 @@ namespace InfiniteGPU.Language.Transformer;
 /// is unnecessary whenever all complete groups are visible to every query.</summary>
 internal sealed class IndexedAttention(IGatedWeights weights, string prefix, GroupedKeyIndex index, double epsilon)
 {
-    internal Tensor? Attend(Tensor input, Tensor q, Tensor k, Tensor v, RotaryTable rotation, TransformerShape model,
+    internal Tensor Attend(KeySelection rows, Tensor q, Tensor k, Tensor v, TransformerShape model,
         LayerCache? cache, int position, int count, CancellationToken ct)
     {
         int columns = checked(position + count);
-        int context = cache?.Context ?? columns;
-        if (!index.RequiresSelection(context)) return null;
-
         using var scope = NewDisposeScope();
-        var rows = Select(input, rotation, cache?.IndexHistory, context, position, count, ct);
-        if (rows == null) return null;
         if (cache?.Pages is { } pages)
             return pages.Attend(q, k, v, model, position, count, ct,
                 selection: rows).MoveToOuterDisposeScope();
@@ -41,9 +36,13 @@ internal sealed class IndexedAttention(IGatedWeights weights, string prefix, Gro
         return Gather(rows, q, k, v, model, count, ct).MoveToOuterDisposeScope();
     }
 
-    private KeySelection? Select(Tensor input, RotaryTable rotation, KeyIndexHistory? history, int context,
+    internal KeySelection? Select(Tensor input, RotaryTable rotation, LayerCache? cache,
         int position, int count, CancellationToken ct)
     {
+        int total = checked(position + count);
+        int context = cache?.Context ?? total;
+        if (!index.RequiresSelection(context)) return null;
+        var history = cache?.IndexHistory;
         // The indices are discrete. Never retain a graph for the rank calculation.
         using var detached = no_grad();
         using var scope = NewDisposeScope();
@@ -52,7 +51,6 @@ internal sealed class IndexedAttention(IGatedWeights weights, string prefix, Gro
         var key = packed.narrow(1, (long)index.Heads * dim, dim);
         var combined = cat([key, rotation.Cos.squeeze(0), rotation.Sin.squeeze(0)], 1);
         if (history?.Tail is { } tail) combined = cat([tail, combined], 0);
-        int total = checked(position + count);
         int complete = total / group - position / group;
         int remaining = total % group;
         if (combined.size(0) != (long)complete * group + remaining)

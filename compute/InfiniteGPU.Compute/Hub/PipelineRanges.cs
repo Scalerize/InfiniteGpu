@@ -9,7 +9,7 @@ namespace InfiniteGPU.Compute.Hub;
 public sealed partial class HubClient
 {
     private static bool Compact(PipelineBundle bundle, PipelineNetwork network, LayerRange layers) =>
-        network.ImageLayout != null || network.PatchDetection?.Positions != null || network.SpeechTask != null ||
+        layers.Section != null || network.ImageLayout != null || network.PatchDetection?.Positions != null || network.SpeechTask != null ||
         network.SequenceTables != null || network.PatchVideo is { Classes: 0 } || network.RemovedImageHead != null ||
         network.Pyramid != null ||
         network.CodecEncoder != null || network.Contrastive is { FeaturesOnly: true } || bundle.Files.Any(IsGguf) ||
@@ -105,7 +105,7 @@ public sealed partial class HubClient
         if (shards.Length == 0) throw new InvalidDataException("Missing model weights.");
         var entries = new WeightSlice[shards.Length][];
         int torchFiles = shards.Count(f => f.Name.EndsWith(".bin", StringComparison.Ordinal));
-        var retained = catalog != null && torchFiles > 0 ? new byte[]?[shards.Length] : null;
+        var retained = catalog != null && torchFiles > 0 ? new PipelineFile?[shards.Length] : null;
         int budget = torchFiles == 0 ? 0 : CheckpointHeaders.Remaining(policy.CheckpointHeaders,
             shards.Select(f => f.Remote).ToHashSet(StringComparer.Ordinal)) / torchFiles;
         long totalHeader = 0;
@@ -130,7 +130,9 @@ public sealed partial class HubClient
                 {
                     int readers = Math.Max(1, HeaderReaders / shards.Length);
                     var (index, packed) = await TorchIndexAsync(uri, file, policy, readers, retained == null ? 0 : budget, token);
-                    if (retained != null) retained[i] = packed;
+                    bool rows = index.HasTensorRanges;
+                    if (file.TorchRows && !rows) throw new InvalidDataException("Mismatched torch.save tensor layout.");
+                    if (retained != null) retained[i] = file with { CheckpointHeader = packed, TorchRows = rows };
                     if (Interlocked.Add(ref totalHeader, index.MetadataBytes) > policy.MaxMetadataBytes)
                         throw new InvalidDataException("Checkpoint headers exceed server metadata policy.");
                     entries[i] = index.Weights.Select(Annotate).OrderBy(x => x.Offset).ToArray();
@@ -155,7 +157,7 @@ public sealed partial class HubClient
             for (int i = 0, shard = 0; i < catalog.Count; i++)
             {
                 if (!IsWeight(catalog[i])) continue;
-                if (retained[shard++] is { } header) catalog[i] = catalog[i] with { CheckpointHeader = header };
+                if (retained[shard++] is { } file) catalog[i] = file;
             }
         }
         var result = entries.SelectMany(e => e).ToArray();
@@ -175,7 +177,21 @@ public sealed partial class HubClient
         layers.Validate(network.Blocks);
         var headers = bundle.Index ?? network.StageIndex(await ReadHeadersAsync(bundle, policy, ct));
         var weights = headers.Where(t => network.Includes(t.Name, layers)).ToArray();
-        if (weights.Length == 0) throw new InvalidDataException("Missing stage weights.");
+        if (layers.Section is { } section)
+        {
+            var layout = bundle.Layout ?? network.Measure(headers, 0, bundle.Decoder?.Config);
+            var expected = layout.TensorBytes(layers.Start, section);
+            weights = EncoderProjection.Select(weights, section, network.PackedRows, network.PairedAttention(layers.Start));
+            if (weights.Sum(t => t.Length) != expected.Transfer)
+                throw new InvalidDataException("Encoder section does not match the pinned checkpoint.");
+        }
+        // A terminal mean/CLS pooling stage has no learned parameters. Its
+        // tokenizer and configuration are still required by the worker.
+        bool pooling = network.Family == PipelineFamily.Encoder && network.TextEncoder?.PairScore != true &&
+            layers.Count == 1 && layers.End == network.Blocks && layers.Section == null &&
+            (bundle.Supports("feature-extraction") || bundle.Supports("sentence-similarity") ||
+                bundle.Tag is "feature-extraction" or "sentence-similarity");
+        if (weights.Length == 0 && !pooling) throw new InvalidDataException("Missing stage weights.");
 
         var metadata = MetadataFor(bundle, network, layers).ToArray();
         if (metadata.Sum(f => f.Bytes) > policy.MaxMetadataBytes) throw new InvalidDataException("Oversized metadata.");
@@ -195,6 +211,7 @@ public sealed partial class HubClient
             (parts, token) => WriteGroupAsync(model, bundle, files[parts[0].File], parts, header.Length, token));
         await Parallel.ForEachAsync(metadata, parallel,
             async (file, token) => await DownloadAsync(bundle, file, Path.Combine(directory, file.Name), token));
+        if (total > 0) WeightTraffic.Add(total);
         return checked(total + metadata.Sum(m => m.Bytes));
     }
 
@@ -230,6 +247,7 @@ public sealed partial class HubClient
                 var previous = group[^1];
                 long end = checked(previous.Start + previous.Length);
                 if (previous.File != part.File || part.PreviousPayloadEnd != end || part.Start < end ||
+                    previous.SourceLayout?.SourceLayout is { Stride: > 0 } ||
                     (previous.SourceLayout == null) != (part.SourceLayout == null) ||
                     part.Start + part.Length - group[0].Start > RangeThreshold)
                 {
@@ -315,6 +333,7 @@ public sealed partial class HubClient
         var parts = SplitPart(new(file.Name, 0, 0, file.Bytes));
         await Parallel.ForEachAsync(parts, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 },
             (part, token) => WriteRangeAsync(target, bundle, file, part, 0, token));
+        WeightTraffic.Add(file.Bytes);
         if (file.Digest == null) return;
         target.Position = 0;
         var digest = await System.Security.Cryptography.SHA256.HashDataAsync(target, ct);

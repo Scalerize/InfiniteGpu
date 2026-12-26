@@ -30,6 +30,10 @@ public sealed record TransformerShape(
     public DecoderStorage? Storage { get; init; }
     public ExpertGeometry? Experts { get; init; }
     public LatentAttentionGeometry? Latent { get; init; }
+    // Older clients do not apply the separate query scale of latent YaRN
+    // attention. This also matters for ordinary whole-layer assignments.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresTensorProtocol => Latent != null && Scaling?.Kind == "yarn";
     public ResidualNormalization? Residuals { get; init; }
     public DecoderTower? Tower { get; init; }
     internal long SharedWeightBytes => CrossAttention?.Relative is { } relative
@@ -50,6 +54,10 @@ public sealed record TransformerShape(
     public SelectiveStateGeometry? StateSpace { get; init; }
     public GatedStorage? Gated { get; init; }
     public HybridTextGeometry? Hybrid { get; init; }
+    // The residual stays full-width even when a subset of depthwise filters runs here.
+    private int? _convolutionWidth;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int ConvolutionWidth { get => _convolutionWidth ?? Width; internal init => _convolutionWidth = value; }
     public int KeyValueWidth => checked(KeyValueHeads * HeadWidth);
     public long EmbeddingElements => (long)Vocabulary * Width;
     public long PositionElements => CrossAttention?.Relative != null ? 0 : CrossAttention is { } cross
@@ -68,7 +76,8 @@ public sealed record TransformerShape(
     public long BlockElements => StateSpace != null ? StateSpace.BlockElements(Width, Expansion) :
         CrossAttention?.Relative is { } relative ? relative.BlockElements(this) :
         CrossAttention is { } cross ? cross.BlockElements(Width, Expansion) : Absolute != null
-        ? checked(4L * Width * Width + 2L * Width * Expansion + 9L * Width + Expansion)
+        ? checked(4L * Width * QueryWidth + 2L * Width * Expansion + 3L * QueryWidth +
+            (OutputBias ? 6L : 4L) * Width + Expansion)
         : checked(2L * Width * (QueryWidth + KeyValueWidth)
         + 3L * Width * Expansion + (Residuals == null ? 2L : 4L) * Width + (Gated != null ? (long)Width * QueryWidth + 2L * Width : 0)
         + (AttentionBias ? QueryWidth + 2L * KeyValueWidth : 0)
@@ -117,10 +126,40 @@ public sealed record TransformerShape(
 
 public readonly record struct LayerRange(int Start, int Count)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TensorSlice? Slice { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRetention? SliceRetention { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TensorSection? Section { get; init; }
     public int End => checked(Start + Count);
     public void Validate(int layers)
     {
-        if (Start < 0 || Count < 1 || Count > layers || Start > layers - Count)
-            throw new ArgumentOutOfRangeException(nameof(Count), "Each participant must own at least one complete layer.");
+        if (Start < 0 || Count < 1 || Count > layers || Start > layers - Count ||
+            SliceRetention != null && Slice == null ||
+            Section != null && (Count != 1 || Slice != null || Section.First < 0 ||
+                Section.Count <= 0 || Section.Total <= 0 || Section.First > Section.Total - Section.Count))
+            throw new ArgumentOutOfRangeException(nameof(Count), "Invalid layer interval.");
+    }
+}
+
+/// <summary>One interval of an encoder block. Attention counts heads, the feed-forward part counts neurons.</summary>
+public sealed record TensorSection(bool Attention, int First, int Count, int Total)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public bool Starts => First == 0;
+    [System.Text.Json.Serialization.JsonIgnore] public bool Ends => (long)First + Count == Total;
+
+    // Paired classifiers and divided video attention apply two consecutive
+    // projections. Keep them contiguous in the assignment but reduce each separately.
+    public bool Second(bool paired) => Attention && paired && First >= Total / 2;
+
+    public TensorSection Operator(bool paired)
+    {
+        if (!Attention || !paired) return this;
+        int heads = Total / 2;
+        int first = Second(paired) ? First - heads : First;
+        if (Total <= 0 || Total % 2 != 0 || first < 0 || Count < 1 || first > heads - Count)
+            throw new InvalidDataException("A tensor section cannot span two attention operations.");
+        return new(true, first, Count, heads);
     }
 }

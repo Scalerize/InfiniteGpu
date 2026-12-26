@@ -28,6 +28,7 @@
     <Compile Include="$(DesktopServices)/Language/LanguageNodeClient.cs;$(DesktopServices)/Hardware/TransferMetrics.cs;$(DesktopServices)/ExecutionHeartbeat.cs"
              Link="Isolation/%(Filename)%(Extension)" />
     <Compile Include="../InfiniteGPU.NativeTests/LocalCheckpoint.cs" Link="Isolation/LocalCheckpoint.cs" />
+    <Compile Include="../InfiniteGPU.ClusterTests/TensorCheckpoint.cs" Link="Isolation/TensorCheckpoint.cs" />
     <Compile Include="../InfiniteGPU.NativeTests/AudioFixture.cs" Link="Isolation/AudioFixture.cs" />
     <Compile Include="../InfiniteGPU.NativeTests/VideoFixture.cs" Link="Isolation/VideoFixture.cs" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />

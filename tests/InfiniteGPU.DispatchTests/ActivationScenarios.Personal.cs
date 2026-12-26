@@ -13,10 +13,10 @@ internal sealed partial class DispatchScenarios
         var planner = new PipelineCapacityReader(db, database.Clock, database.Options);
         var owned = new[]
         {
-            await ConnectAsync(db, "mine-private", Requester, ActivationHardware() with { PersonalOnly = true }),
+            await ConnectAsync(db, "mine-private", Requester, ActivationHardware() with { PersonalOnly = true, MinimumGrossHourly = 1m }),
             await ConnectAsync(db, "mine-sharing", Requester, ActivationHardware())
         };
-        var outsider = await ConnectAsync(db, "public", Other, ActivationHardware());
+        var outsider = await ConnectAsync(db, "public", Other, ActivationHardware() with { MinimumGrossHourly = .058m });
         var file = new ActivationFile("never opened", 1024, new string('A', 64));
         foreach (var count in new[] { 0, 1, 600 })
         {
@@ -28,13 +28,33 @@ internal sealed partial class DispatchScenarios
             {
                 // The shared PC could also run this older public job. Private work takes
                 // its own turn first, regardless of the size of the public network.
-                var waiting = await OneAsync(db, owner: Provider);
+                var previous = Jobs(owner: Provider);
+                previous.ReferenceHourly = PipelinePricingChecks.Rates.Standard;
+                db.Tasks.Add(previous);
+                await SaveAsync(db);
+                var waiting = previous.Subtasks.Single();
                 Advance(1);
                 var job = await ActivationPlanAsync(db, personal: true);
                 database.Sql.Reset();
                 var offers = await planner.ReadAsync(Requester, RunTarget.Personal, 0, Model, _ct);
-                Require(offers.Select(x => x.Id).ToHashSet().SetEquals(owned.Select(w => w.Id)));
+                Require(offers.Devices(0).Select(x => x.Id).ToHashSet().SetEquals(owned.Select(w => w.Id)));
                 Require(database.Sql.Statements.Count(s => s.StartsWith("-- Dispatch.Offers")) == 1);
+                if (count > 0)
+                {
+                    var rates = PipelinePricingChecks.Rates;
+                    // The dispatch snapshot reads connected IDs in pages of 512.
+                    int pages = count == 600 ? 2 : 1;
+                    database.Sql.Reset();
+                    var network = await planner.ReadAsync(Requester, RunTarget.Network, rates.Standard, Model, _ct);
+                    await PipelinePricingChecks.VerifyAsync(network, outsider.Id);
+                    Require(database.Sql.Statements.Count(s => s.StartsWith("-- Dispatch.Offers")) == pages);
+                    database.Sql.Reset();
+                    var mixed = await planner.ReadAsync(Requester, RunTarget.Mixed, rates.Standard, Model, _ct);
+                    Require(mixed.Devices(rates.Standard).Any(d => d.Id == outsider.Id));
+                    Require(mixed.Devices(rates.HighMemory).Select(d => d.Id).ToHashSet().SetEquals(owned.Select(w => w.Id)));
+                    Require(database.Sql.Statements.Count(s => s.StartsWith("-- Dispatch.Offers")) == pages);
+                    Console.WriteLine($"PASS network and mixed pricing: {pages} SQL page(s) each, no reread on a new cut.");
+                }
                 database.Sql.Reset();
                 var grant = (await service.ReserveConnectedAsync(_ct)).Single();
                 Require(grant.Subtask.Id == job.Id && grant.Subtask.Task.Personal);

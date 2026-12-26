@@ -1,6 +1,8 @@
 using InfiniteGPU.Backend.Features.Pricing.Application;
+using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
@@ -18,17 +20,52 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
     RunContext scope, Language.Application.LanguageTaskHandler languages, IActivationLinkBudget links)
 {
     internal async Task<PipelineSchedule> PlanAsync(string owner, Guid task, TemplateDefinition definition, ModelSignature signature,
-        BoundInputs inputs, Func<PipelineRuntimeLimits, decimal> estimateHourly, CancellationToken ct)
+        BoundInputs inputs, Func<PipelineRuntimeLimits, PipelineRates> estimateRates, CancellationToken ct)
     {
         if (definition.Pipeline == "image-text-to-text" && signature.Pipeline == "text-generation")
             definition = definition with { Pipeline = signature.Pipeline };
         var bundle = await catalog.ReadAsync(signature.Model, signature.Revision, ct);
         var selected = bundle.ForTask(signature.Pipeline ?? bundle.Tag, definition.MaxNewTokens);
         var (policy, budget) = MediaPlanning.Prepare(definition, selected, inputs, options.Value);
-        decimal hourly = scope.Quote?.ConservativeHourly ?? estimateHourly(policy);
-        var offers = await capacity.ReadAsync(owner, scope.Target, hourly, bundle.CacheKey, ct);
-        if (budget != null)
+        var rates = estimateRates(policy);
+        var snapshot = await capacity.ReadAsync(owner, scope.Target, rates.Standard, bundle.CacheKey, ct);
+        var plan = await PlaceAsync(owner, task, definition, inputs, selected, policy, budget, snapshot, rates, scope.Target, ct);
+        if (budget == null || plan.Deferred is not { } deferred) return plan;
+        var media = new DeferredMedia(definition.ContextTokens, definition.WorkerCount, definition.Precision,
+            definition.Partitioning, inputs.Waves);
+        return plan with { Deferred = deferred with { Media = media } };
+    }
+
+    internal Task<PipelineSchedule> RefitMediaAsync(string owner, Guid task, RunTarget target,
+        WaitingPipelineSpec original, PipelineBundle checkpoint, BoundInputs inputs, PipelineCapacity snapshot,
+        decimal hourly, CancellationToken ct)
+    {
+        var job = original.Pipeline;
+        var saved = original.DeferredPipeline;
+        var media = saved.Media ?? throw new InvalidDataException("Missing deferred media options.");
+        var definition = new TemplateDefinition("pipeline", job.Model, job.Inputs, job.Outputs, job.Revision,
+            job.Pipeline, job.MaxNewTokens, media.ContextTokens, media.WorkerCount, media.Precision,
+            Partitioning: media.Partitioning, Target: target);
+        var selected = checkpoint.ForTask(job.Pipeline, job.MaxNewTokens);
+        var budget = MediaPlanning.Budget(definition, inputs, selected, saved.Policy);
+        return PlaceAsync(owner, task, definition, inputs, selected, saved.Policy, budget, snapshot,
+            new(hourly, hourly), target, ct);
+    }
+
+    private async Task<PipelineSchedule> PlaceAsync(string owner, Guid task, TemplateDefinition definition,
+        BoundInputs inputs, PipelineBundle selected, PipelineLimits policy, MediaBudget? budget, PipelineCapacity snapshot,
+        PipelineRates rates, RunTarget target, CancellationToken ct)
+    {
+        Func<decimal, long, MediaDecoder?>? placeMedia = null;
+        return await snapshot.PlanAsync(rates, Place);
+
+        async Task<PipelineSchedule> Place(PipelineDevice[] offers, decimal hourly, long ceiling)
         {
+            ct.ThrowIfCancellationRequested();
+            // A language-only PC cannot run the encoder or codec. Keep the whole
+            // chain provisional until the first pipeline worker is available.
+            if (budget == null || offers.Length == 0)
+                return PipelineSchedule.Create(definition, inputs, selected, policy, offers);
             // A single resident stage avoids a media upload and an additional process launch.
             PipelineSchedule? local = null;
             if (definition.WorkerCount <= 1 && definition.Partitioning is not { Enabled: true, RequestedStageCount: > 1 })
@@ -43,7 +80,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
                     // The text loop may fit across a cohort even if no device can hold its complete state.
                 }
             }
-            var decoder = await languages.PlaceMediaAsync(task, owner, hourly, budget, ct);
+            placeMedia ??= await languages.PrepareMediaAsync(task, owner, rates.Standard, budget, ct, target);
+            var decoder = placeMedia(hourly, ceiling);
             if (decoder != null)
             {
                 try
@@ -56,9 +94,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
                     // An additional encoder cut can exceed a configured stage or activation budget.
                 }
             }
-            if (local != null) return local;
+            return local ?? PipelineSchedule.Create(definition, inputs, selected, policy, offers);
         }
-        return PipelineSchedule.Create(definition, inputs, selected, policy, offers);
     }
 
     internal async Task<ModelSignature> InspectAsync(string owner, InspectModel request, CancellationToken ct)

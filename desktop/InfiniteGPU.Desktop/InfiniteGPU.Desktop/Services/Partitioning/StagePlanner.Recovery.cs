@@ -42,7 +42,7 @@ internal sealed partial class StagePlanner
             {
                 if (!Advance(ref cursor, cuts[j])) break;
                 if (!_window.HasOutput || rejected[left - 1]?[j] == true) continue;
-                int eligible = budget.Eligible(_window.Required, _window.WireBytes);
+                int eligible = budget.Eligible(_window);
                 if (eligible == 0) continue;
                 if (left == 2)
                 {

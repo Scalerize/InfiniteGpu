@@ -9,8 +9,7 @@ internal sealed partial class WanAutoencoder(ModelWeights weights, WanAutoencode
     int tile = int.MaxValue)
 {
     private Tensor Spatial(Tensor input, string key, int stride = 1, int padding = 0) =>
-        nn.functional.conv2d(input, weights[key + ".weight"], weights.Optional(key + ".bias"),
-            [stride, stride], [padding, padding]);
+        weights.Convolve(input, key, [stride, stride], [padding, padding]);
 
     private Tensor Norm(Tensor input, string name)
     {

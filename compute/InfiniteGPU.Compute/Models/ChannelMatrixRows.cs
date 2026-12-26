@@ -34,7 +34,7 @@ public sealed partial class ChannelMatrixRows : IMatrixRows, IMatrixVector
         Rows = checked((int)inputs);
         Columns = checked((int)outputs);
         _format = format;
-        _groupCount = (Rows - 1) / format.GroupSize + 1;
+        _groupCount = checked((int)format.ChannelGroups(Rows));
         var parameters = format.Parameters(physical).ToArray();
         try
         {

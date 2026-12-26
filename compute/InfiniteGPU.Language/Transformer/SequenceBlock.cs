@@ -26,9 +26,14 @@ internal readonly record struct SequenceBlock(bool PreNorm, double Epsilon, stri
     internal Tensor FeedForward<T>(T weights, Tensor x, string root) where T : ISequenceWeights
     {
         using var scope = NewDisposeScope();
+        return Residual(weights, x, Project(weights, x, root), root + "final_layer_norm").MoveToOuterDisposeScope();
+    }
+
+    internal Tensor Project<T>(T weights, Tensor x, string root) where T : ISequenceWeights
+    {
         string norm = root + "final_layer_norm";
         var input = Input(weights, x, norm);
         var y = Pointwise.Activate(weights.Linear(input, root + "fc1"), Activation);
-        return Residual(weights, x, weights.Linear(y, root + "fc2"), norm).MoveToOuterDisposeScope();
+        return weights.Linear(y, root + "fc2");
     }
 }

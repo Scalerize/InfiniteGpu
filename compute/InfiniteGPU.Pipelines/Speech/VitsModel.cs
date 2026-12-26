@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Pipelines.Runtime;
 using TorchSharp;
 using static TorchSharp.torch;
@@ -23,6 +24,7 @@ internal sealed partial class VitsModel(StageContext context, VitsConfiguration 
 
     public PipelineReply Run()
     {
+        _weights.UseFilters(PipelineFamily.Vits);
         using var source = context.First ? null : new ActivationStream(context, false);
         using var sink = context.Last ? null : new ActivationStream(context, true);
         using var pcm = context.Last ? new PcmOutput(context.OutputPath, config.SamplingRate, context.Limits) : null;
@@ -124,11 +126,15 @@ internal sealed partial class VitsModel(StageContext context, VitsConfiguration 
 
     private Tensor Kernel(string path) => _weights.Kernel(path);
 
+    private long KernelWidth(string path) => _weights.Has(path + ".weight")
+        ? _weights.KernelShape(path, 3)[2] : Kernel(path).size(2);
+
     private Tensor Conv(Tensor x, string path, long dilation = 1, long groups = 1)
     {
-        var kernel = Kernel(path);
-        long padding = (kernel.size(2) - 1) * dilation / 2;
-        return nn.functional.conv1d(x, kernel, _weights.Optional(path + ".bias"),
+        long padding = checked((KernelWidth(path) - 1) * dilation / 2);
+        if (_weights.Has(path + ".weight"))
+            return _weights.Convolve(x, path, [1], [padding], [dilation], groups);
+        return nn.functional.conv1d(x, Kernel(path), _weights.Optional(path + ".bias"),
             padding: padding, dilation: dilation, groups: groups);
     }
 }

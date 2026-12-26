@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Application;
@@ -13,10 +12,12 @@ namespace InfiniteGPU.Backend.Features.Templates.Application;
 internal sealed record PipelineInput(int Position, Dictionary<string, JsonElement> Fields, PipelinePassage? Passage);
 
 /// <summary>Independent rows/passages can start together. Within each, the selected block intervals form a chain.</summary>
-internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] Inputs, PipelineStage? Assembly, int MaxWindows = 1)
+internal sealed partial record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] Inputs, PipelineStage? Assembly, int MaxWindows = 1)
 {
     internal const decimal Safety = .80m;
     internal MediaDecoder? Decoder { get; init; }
+    internal bool ExtendedStreaming { get; init; }
+    internal bool RequiresTensorProtocol => ExtendedStreaming || Stages.Any(s => s.Tensor != null);
     internal Guid?[] Preferences { get; init; } = [];
     internal required PipelineRuntimeLimits ExecutionLimits { get; init; }
     internal long PeakBytes => Math.Max(Assembly?.MemoryBytes ?? 0, Stages.Max(s => s.MemoryBytes));
@@ -56,12 +57,8 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
             bool forceWindows = windowsPerItem > 1 && (options is { MicroBatchCount: > 1 } || workers > 1);
             if (forceWindows && options is not { RequestedStageCount: > 0 })
                 requested = Math.Max(3, requested);
-            var (stages, preferences, executionLimits) = PlanStages(bundle, inputs, requested, target, policy,
-                definition.Pipeline, windowsPerItem, devices, definition.MaxNewTokens, decoder, textBudget);
-            if (target > 0 && stages.Any(stage => stage.MemoryBytes > target))
-                throw new AdmissionException(422, "A stage requires more memory than the configured per-stage limit.");
-            if (stages.Length < 3) windowsPerItem = 1;
-            var rows = new List<PipelineInput>(inputs.Items.Length);
+            var sizes = PipelineSizes.Measure(inputs);
+            int desiredWindows = windowsPerItem;
             var windows = new int[inputs.Items.Length];
             bool join = false;
             for (int i = 0; i < inputs.Items.Length; i++)
@@ -76,18 +73,26 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
                 windows[i] = Math.Max(1, Math.Min(desired, count));
                 join |= windows[i] > 1;
             }
-            long runs = checked(windows.Sum(n => (long)n) * stages.Length + (join ? inputs.Items.Length : 0));
-            if (decoder != null) runs = checked(runs - inputs.Items.Length + decoder.Job.Layers.Length);
-            if (windowsPerItem > 1)
+            int assemblies = join ? inputs.Items.Length : 0;
+            long passages = windows.Sum(n => (long)n);
+            bool canDefer = network != null && decoder == null && definition.Partitioning is not { Enabled: false };
+            int preview = requested;
+            if (canDefer && devices.Length == 0 && requested == 0 && target == 0 && passages > 0)
             {
-                // Reserve the worst case at admission. Tokenization or decoding inside the worker determines
-                // the actual number of independent windows. A short prompt never creates empty jobs.
-                long perWindow = checked((long)(stages.Length - 2) * inputs.Items.Length);
-                int capacity = (int)Math.Max(0, (policy.MaxStageRuns - runs) / perWindow);
-                windowsPerItem = Math.Min(windowsPerItem, checked(1 + capacity));
-                runs += (windowsPerItem - 1) * perWindow;
+                // Reserve one final join per original example. The voice model
+                // runs once per passage, including after an offline preview.
+                int limit = (int)Math.Min(policy.MaxStages, (policy.MaxStageRuns - assemblies) / passages);
+                if (limit > 0 && bundle.Layout!.Blocks.Length > limit) preview = limit;
             }
-            if (runs > policy.MaxStageRuns) throw new AdmissionException(422, "The plan exceeds TaskLimits:Pipelines:MaxStageRuns.");
+            var (stages, preferences, executionLimits, extended) = PlanStages(bundle, sizes, preview, target, policy,
+                definition.Pipeline, windowsPerItem, devices, definition.MaxNewTokens, decoder, textBudget);
+            if (target > 0 && stages.Any(stage => stage.MemoryBytes > target))
+                throw new AdmissionException(422, "A stage requires more memory than the configured per-stage limit.");
+            if (stages.Length < 3) windowsPerItem = 1;
+            var rows = new List<PipelineInput>(inputs.Items.Length);
+            long runs = checked(passages * stages.Length + assemblies);
+            if (decoder != null) runs = checked(runs - inputs.Items.Length + decoder.Job.Layers.Length);
+            windowsPerItem = LimitWindows(stages.Length, inputs.Items.Length, runs, windowsPerItem, policy);
             for (int i = 0; i < inputs.Items.Length; i++)
             {
                 if (!join)
@@ -117,10 +122,13 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
                     remaining -= take;
                 }
             }
-            // PassageAssembly streams the PCM payload. The configured output ceiling is a disk limit.
-            var assembly = join ? new PipelineStage(0, 0, (long)policy.RuntimeMiB << 20, 0) : null;
-            return new(stages, rows.ToArray(), assembly, windowsPerItem)
-                { Preferences = preferences, ExecutionLimits = executionLimits, Decoder = decoder };
+            return new(stages, rows.ToArray(), AssemblyStage(assemblies, policy), windowsPerItem)
+            {
+                Preferences = preferences, ExecutionLimits = executionLimits, Decoder = decoder, ExtendedStreaming = extended,
+                Deferred = canDefer && (devices.Length == 0 || !join && stages.Length == 1 && !extended)
+                    ? new(sizes, requested, target, desiredWindows, textBudget, executionLimits)
+                        { AssemblyItems = assemblies } : null
+            };
         }
         catch (StageCapacityException e) when (e.Stage.Range.Count > 1)
         {
@@ -145,9 +153,10 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
         }
     }
 
-    private sealed record StagePlan(PipelineStage[] Stages, Guid?[] Preferences, PipelineRuntimeLimits Limits);
+    private sealed record StagePlan(PipelineStage[] Stages, Guid?[] Preferences, PipelineLimits Limits,
+        bool ExtendedStreaming = false);
 
-    private static StagePlan PlanStages(PipelineBundle bundle, BoundInputs inputs, int requested, long target,
+    private static StagePlan PlanStages(PipelineBundle bundle, PipelineSizes inputs, int requested, long target,
         PipelineLimits policy, string? task, int parallelWindows, PipelineDevice[] devices, int maxNewTokens, MediaDecoder? decoder,
         TextInputBudget? textBudget)
     {
@@ -168,12 +177,11 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
         }
 
         layout = layout.WithAllocationMargin(policy.AllocationMarginPercent);
-        int tokens = inputs.Items.Max(row => row.Values.Where(x => x.ValueKind == JsonValueKind.String)
-            .Select(x => Encoding.UTF8.GetByteCount(x.GetString()!)).DefaultIfEmpty().Max());
+        int tokens = inputs.TextBytes;
         int promptBytes = layout.Network.Hybrid is { } mediaPath
             ? MediaPlanning.PromptBytes(MediaLayout.ForHybrid(mediaPath, bundle.Markers), tokens) : tokens;
-        int labelCount = layout.Network.Windows == null && layout.Network.Contrastive == null ? 0 : inputs.Items.Max(row =>
-            row.TryGetValue("labels", out var labels) && labels.ValueKind == JsonValueKind.Array ? labels.GetArrayLength() : 0);
+        int labelCount = layout.Network.Windows == null && layout.Network.Contrastive == null &&
+            layout.Network.SequenceClassifier == null ? 0 : inputs.Labels;
         int frames = task == "video-text-to-text" ? policy.VideoFramesPerPrompt : 1;
         int temporalFrames = task == "video-text-to-text" && layout.Network.Gated != null
             ? Math.Min(frames, policy.MaxVideoFrames) : 0;
@@ -211,6 +219,9 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
             PipelineFamily.Causal when layout.Feedback != null => checked(tokens + 2),
             PipelineFamily.AudioFeatures or PipelineFamily.Conformer => SpeechWindow.FrameLimit(
                 policy.SpeechEncoderWindowSeconds, layout.Network.SampleRate, layout.Network.Hop) + 1,
+            PipelineFamily.Vision when layout.Network.Depth is { Backbone: { } backbone } depth =>
+                checked(backbone.Prefix + Math.Min(policy.DepthInputPixels, policy.MaxImagePixels) /
+                    depth.PatchSize / depth.PatchSize),
             PipelineFamily.Vision or PipelineFamily.DualEncoder or PipelineFamily.VisionLanguage or PipelineFamily.Blip or
                 PipelineFamily.Spatial => layout.Network.Positions,
             _ => Math.Min(checked(tokens + 2), policy.MaxEmbeddingTokens)
@@ -259,7 +270,7 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
             if (tile != policy.SpeechFrameTile) policy = policy with { SpeechFrameTile = tile };
         }
         bool audioTiles = layout.Network.CodecEncoder != null || layout.Network.Vocoder.Bands != null;
-        bool audio = layout.Network.Hybrid == null && inputs.Items.Any(item => item.ContainsKey("audio"));
+        bool audio = layout.Network.Hybrid == null && inputs.Audio;
         int windowSamples = audio ? SpeechWindow.ForInput(layout.Network,
             policy.SpeechEncoderWindowSeconds, policy.SpeechEncoderOverlapMs, policy.SpeechFrameTile) : 0;
         var waveform = audio ? InputBudget(windowSamples) : default;
@@ -267,7 +278,8 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
         // Variable-length encoders retain only one input window. Padded encoders still need all fixed positions.
         if (windowSamples > 0 && layout.Network.Family is PipelineFamily.AudioFeatures or PipelineFamily.Conformer)
             sequence = Math.Min(sequence, checked(2 + (waveform.Samples - 1) / layout.Network.Hop));
-        var generation = new GenerationBudget(sequence, maxNewTokens, audioTiles ? policy.SpeechFrameTile : policy.PrefillChunkTokens);
+        var generation = new GenerationBudget(sequence, maxNewTokens, audioTiles ? policy.SpeechFrameTile : policy.PrefillChunkTokens)
+            { Labels = labelCount };
         var speechTransfers = audio ? SpeechTransfers.Measure(layout.Network, waveform.Samples,
             policy.SpeechEncoderWindowSeconds, policy.SpeechEncoderOverlapMs, parallelWindows) : null;
         var encoder = WaveformEncoderBudget(generation.PrefillChunkTokens);
@@ -277,7 +289,7 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
         int boundary = decoder?.Layout?.Boundary ?? layout.Blocks.Length;
         var linear = codec ? layout.Codec() : decoder == null ? layout : layout.Encoder(boundary);
         int roomForStages = policy.MaxStages - (decoder == null ? 0 : 1);
-        int linearCount = decoder == null ? requested : Math.Clamp(requested - 1, 0, linear.Blocks.Length);
+        int linearCount = Math.Clamp(requested - (decoder == null ? 0 : 1), 0, linear.Blocks.Length);
         if (!codec && decoder != null && parallelWindows > 1 && boundary > 1 && devices.Length > 1 && roomForStages >= 2)
             linearCount = Math.Max(2, linearCount);
         var planner = new DevicePlanner(linear, runtime, Slice(workspace), devices, disk, inputs.MaxBinaryBytes);
@@ -310,10 +322,14 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
         {
             var p = placement.Stage;
             long room = Math.Min(placement.MemoryLimit - p.MemoryBytes, (long)policy.MatrixWorkspaceMiB << 20);
-            long extra = placement.StreamFromBytes == 0 && policy.MatrixRelativeTolerance > 0
+            long extra = p.Range.Section == null && placement.StreamFromBytes == 0 && policy.MatrixRelativeTolerance > 0
                 ? linear.MatrixWorkspace(p.Range, rows, room) : 0;
             return new PipelineStage(offset + p.Range.Start, p.Range.Count, checked(p.MemoryBytes + extra), p.DownloadBytes, extra)
-                { StreamFromBytes = placement.StreamFromBytes };
+            {
+                StreamFromBytes = placement.StreamFromBytes,
+                Tensor = p.Range.Section is { } section
+                    ? new(section.Attention, section.First, section.Count, section.Total) : null
+            };
         }).ToArray();
         var preferences = placements.Select(p => p.PreferredDevice).ToArray();
         if (decoder != null)
@@ -325,13 +341,15 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
             stages = codec ? [group, .. stages] : [.. stages, group];
             preferences = codec ? [decoder.Preferred[0], .. preferences] : [.. preferences, decoder.Preferred[0]];
         }
-        return new(stages, preferences, policy);
+        if (stages.Any(s => s.Tensor != null) && new PipelinePartition(stages).ValidateStages() != layout.Blocks.Length)
+            throw new InvalidDataException("Incomplete pipeline stage chain.");
+        return new(stages, preferences, policy, placements.Any(p => p.ExtendedStreaming));
 
         long[] Slice(long[] all) => decoder == null ? all : all[offset..boundary];
 
         long? Boundary(int index) => Payload(offset + index);
 
-        WaveformBudget InputBudget(int samples) => AudioAdmission.Estimate(layout.Network, inputs, policy, samples);
+        WaveformBudget InputBudget(int samples) => AudioAdmission.Estimate(layout.Network, inputs.MaxBinaryBytes, policy, samples);
 
         CodecBudget? WaveformEncoderBudget(int tile) => layout.Network.CodecEncoder?.Budget(
             waveform.Samples, tile, residentInputBytes, parallelWindows);
@@ -424,7 +442,7 @@ internal sealed record PipelineSchedule(PipelineStage[] Stages, PipelineInput[] 
             if (task == "audio-feature-extraction")
                 peak[^1] = checked(peak[^1] + FeatureMatrixFile.WorkspaceBytes);
             long codec = (long)policy.VideoCodecMiB << 20;
-            if (temporalFrames == 0 && inputs.Items.Any(item => item.ContainsKey("video"))) peak[0] = checked(peak[0] + codec);
+            if (temporalFrames == 0 && inputs.Video) peak[0] = checked(peak[0] + codec);
             if (task is "text-to-video" or "image-to-video") peak[^1] = checked(peak[^1] + codec);
             return peak;
         }

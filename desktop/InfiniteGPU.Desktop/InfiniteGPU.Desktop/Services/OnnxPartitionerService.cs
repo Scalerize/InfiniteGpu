@@ -125,6 +125,9 @@ public class OnnxPartitionerService
         if (microBatchCount != 1) inputs = MicroBatches.Largest(model, inputs, microBatchCount);
         var graph = new OnnxGraph(model, inputs, weights, token);
         if (microBatchCount > 1) MicroBatches.Validate(graph, inputs.First().Value.Dimensions[0]);
-        return new StagePlanner(graph, budget, requestedStageCount, token).Plan(sourceBytes);
+        var planner = new StagePlanner(graph, budget, requestedStageCount, token);
+        return planner.TryPlan(sourceBytes)
+            ?? new ProjectionPlanner(graph, budget, requestedStageCount, token).TryPlan(inputs, microBatchCount)
+            ?? throw planner.NoPlan();
     }
 }

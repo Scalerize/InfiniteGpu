@@ -6,6 +6,8 @@ namespace InfiniteGPU.Backend.Features.Pricing.Domain;
 /// <summary>Local USD schedule. Updating a setting applies only to subsequent admissions.</summary>
 public sealed class RateCard
 {
+    internal const long StandardMemoryPerItem = 8L << 30;
+
     public string Version { get; set; } = "2026-12";
     public decimal CustomerFactor { get; set; } = .75m;
     public decimal GlobalMultiplier { get; set; } = 1m;
@@ -41,7 +43,7 @@ public sealed class RateCard
         // A batch reserves one memory envelope per independent example. Repeating the same
         // request in a batch must not switch a small CPU workload to a high-memory profile.
         // Training steps reuse the same allocation.
-        var highMemory = ram > (8L << 30) * (training ? 1 : units);
+        var highMemory = ram > StandardMemoryPerItem * (training ? 1 : units);
         var profile = npu ? "unified" : gpu ? training ? "training-gpu" : "gpu" :
             highMemory ? "memory" : "cpu";
         var seconds = training ? TrainingSecondsPerStep : gpu || npu ? GpuSecondsPerItem : CpuSecondsPerItem;

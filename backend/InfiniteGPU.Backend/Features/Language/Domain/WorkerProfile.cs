@@ -3,8 +3,30 @@ using InfiniteGPU.Compute.Planning;
 namespace InfiniteGPU.Backend.Features.Language.Domain;
 
 internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLimit, long CacheLimit,
-    double? MemoryBandwidth, double? Link, double? Latency, string? Cached)
+    double? MemoryBandwidth, double? Link, double? Latency, string? Cached, bool SupportsTensorSlices = false,
+    bool? DirectLanguage = null)
 {
+    internal decimal MinimumHourly { get; init; }
+
+    // Keep an ordinary offer window intact. During an upgrade a second, bounded window
+    // prevents older clients from hiding an entire tensor-capable cohort behind them.
+    internal static WorkerProfile[] Window(IEnumerable<WorkerProfile> ordered, int limit)
+    {
+        var result = new List<WorkerProfile>();
+        int modern = 0;
+        foreach (var profile in ordered)
+        {
+            if (result.Count >= limit)
+            {
+                if (modern >= limit) break;
+                if (!profile.SupportsTensorSlices) continue;
+            }
+            if (profile.SupportsTensorSlices) modern++;
+            result.Add(profile);
+        }
+        return result.ToArray();
+    }
+
     internal static Guid?[] Preferred(IReadOnlyList<StagePlacement> parts) =>
         parts.Select(p => Guid.TryParse(p.Worker, out var guid) ? guid : (Guid?)null).ToArray();
 
@@ -19,14 +41,30 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
     internal WorkerOffer ToOffer(string prefix, int layers)
     {
         LayerRange? cached = null;
-        if (Cached is { } key && key.StartsWith(prefix, StringComparison.Ordinal) &&
-            key[prefix.Length..].Split('-') is [var first, var size] && int.TryParse(first, out var start) &&
-            int.TryParse(size, out var count) && start >= 0 && count > 0 && count <= layers && start <= layers - count)
-            cached = new LayerRange(start, count);
+        CachedTensor? tensor = null;
+        if (Cached is { } key && prefix.Length > 0 && key.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var fields = key[prefix.Length..].Split('-');
+            if (fields is ["layers" or "tensor", var first, var size] && (fields[0] == "layers" || SupportsTensorSlices) &&
+                int.TryParse(first, out var start) &&
+                int.TryParse(size, out var count) && start >= 0 && count > 0 && start <= layers - count)
+                cached = new LayerRange(start, count);
+            else if (SupportsTensorSlices && fields.Length is 6 or 8 &&
+                fields is ["tensor", "0" or "1", var q, var h, var f, var n, ..] &&
+                int.TryParse(q, out int head) && head >= 0 && int.TryParse(h, out int heads) && heads >= 0 &&
+                int.TryParse(f, out int neuron) && neuron >= 0 && int.TryParse(n, out int neurons) && neurons > 0)
+            {
+                if (fields.Length == 6) tensor = new(fields[1] == "1", head, heads, neuron, neurons);
+                else if (int.TryParse(fields[6], out int token) && token >= 0 &&
+                    int.TryParse(fields[7], out int countTokens) && countTokens > 0)
+                    tensor = new(fields[1] == "1", head, heads, neuron, neurons, token, countTokens);
+            }
+        }
         return new WorkerOffer(Id.ToString("N"), Math.Min(MemoryLimit, (long)(Ram * 0.8m)),
             Math.Clamp(MemoryBandwidth ?? 8, 0.1, 10000) * 1e9,
             Math.Clamp(Link ?? 20, 0.01, 100000) * 125000,
             Math.Clamp(Latency ?? 50, 0, 10000) / 1000, false, cached,
-            Math.Min(CacheLimit, (long)(Disk * 0.8m)));
+            Math.Min(CacheLimit, (long)(Disk * 0.8m)))
+            { SupportsTensorSlices = SupportsTensorSlices, CachedTensor = tensor, DirectLanguage = DirectLanguage };
     }
 }

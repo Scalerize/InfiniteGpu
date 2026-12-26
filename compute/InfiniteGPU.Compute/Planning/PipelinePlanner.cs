@@ -7,7 +7,20 @@ namespace InfiniteGPU.Compute.Planning;
 
 public sealed record WorkerOffer(string Id, long MemoryBytes, double ComputeBytesPerSecond,
     double LinkBytesPerSecond, double RoundTripSeconds, bool Cached = true,
-    LayerRange? CachedRange = null, long CacheLimitBytes = long.MaxValue);
+    LayerRange? CachedRange = null, long CacheLimitBytes = long.MaxValue)
+{
+    public bool SupportsTensorSlices { get; init; }
+    public bool? DirectLanguage { get; init; }
+    public CachedTensor? CachedTensor { get; init; }
+}
+
+public readonly record struct CachedTensor(bool Leader, int FirstHead, int Heads, int FirstNeuron, int Neurons,
+    int FirstToken = 0, int TokenCount = 0)
+{
+    internal bool Matches(TensorSlice slice) => Leader == (slice.Index == 0) && FirstHead == slice.FirstHead &&
+        Heads == slice.Heads && FirstNeuron == slice.FirstNeuron && Neurons == slice.Neurons &&
+        FirstToken == slice.FirstToken && TokenCount == slice.TokenCount;
+}
 
 public sealed partial record Workload(int ContextTokens, int ChunkTokens, int ConcurrentSequences = 1,
     int AdapterRank = 0, int WeightBytes = sizeof(float), int Frames = 1, bool ReturnToEmbedding = false,
@@ -16,6 +29,10 @@ public sealed partial record Workload(int ContextTokens, int ChunkTokens, int Co
 {
     /// <summary>Memory fallback. Read frozen projections in bounded tiles from the local cache.</summary>
     public bool StreamWeights { get; init; }
+    // Older training archives authenticate a whole file. Their selected factors
+    // must be verified in a temporary local file before feeding the native process.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SpoolAdapter { get; init; }
     /// <summary>Keep fixed parameters and one complete group of streamed projections in the private directory.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool PhaseWeights { get; init; }
@@ -73,6 +90,8 @@ public sealed partial record Workload(int ContextTokens, int ChunkTokens, int Co
 
     internal void ValidateMode()
     {
+        if (SpoolAdapter && (!InferenceOnly || AdapterRank <= 0))
+            throw new InvalidDataException("A restore buffer requires an inference adapter.");
         if (SliceWeightRows && !PhaseWeights)
             throw new InvalidDataException("A row interval requires replaceable weights.");
         if (PhaseWeights && (!StreamWeights || ResidentProjections != null))
@@ -140,22 +159,59 @@ public static partial class PipelinePlanner
     private static long Footprint(TransformerShape m, Workload job, LayerRange range) =>
         Footprint(m, job, range, 0, out _);
 
-    private static long Footprint(TransformerShape m, Workload job, LayerRange range, long capacity, out int group)
+    private static long Footprint(TransformerShape m, Workload job, LayerRange range, long capacity, out int group) =>
+        Footprint(m, job, range, capacity, out group, out _);
+
+    private static long Footprint(TransformerShape m, Workload job, LayerRange range, long capacity, out int group,
+        out long running)
     {
         checked
         {
-            var first = range.Start == 0;
-            var last = range.End == m.Layers;
+            long collective = 0, conversion = 0;
+            long? hybridWeights = null;
+            if (range.Slice is { } slice)
+            {
+                slice.ValidateAssignment(m, job, range);
+                if (slice.Index == 0) collective = DecoderPipeline.TensorBufferBytes(m, job, slice.Count);
+                if (slice.Index == 0 && m.Delta?.Streams is { } streams) collective += streams.TensorBytes(m, job);
+                // Accumulate the output projection in FP32 before a sparse router.
+                // This tile is needed during inference, not just weight loading.
+                if (slice.Heads > 0 && TensorCalls.AttentionExtraBytes(m, job) != 0)
+                    collective += ConversionBufferBytes;
+                hybridWeights = m.Hybrid?.SliceBytes(m, job, slice);
+                if (m.Storage != null)
+                {
+                    collective += m.Storage.SliceWorkspace(m, job.StreamWeights, job.ChunkTokens);
+                    if (!job.StreamWeights) conversion = 2L * ConversionBufferBytes;
+                }
+                m = slice.Local(m);
+                if (m.StateSpace is { } state)
+                {
+                    // A_log is always FP32, even with BF16 projections.
+                    collective += (long)m.Layers * m.Expansion * state.States * (sizeof(float) - job.WeightBytes);
+                    // The gate and the convolved features survive the first reduction. A native
+                    // BF16 residual can also span both calls on the input provider.
+                    long saved = 2L * m.Expansion;
+                    if (slice.Index == 0 && job.WeightBytes == 2 && !state.FloatResidual) saved += m.Width;
+                    collective += saved * job.ChunkTokens * job.WeightBytes * job.EvaluationSlots;
+                }
+            }
+            var first = range.Start == 0 && range.Slice is not { Index: > 0 };
+            var last = range.End == m.Layers && range.Slice is not { Index: > 0 };
             var feedback = m.Hybrid?.Feedback;
-            var projection = feedback == null && (job.ReturnToEmbedding ? first : last);
+            int vocabulary = range.Slice is { TokenCount: > 0 } partial ? partial.TokenCount : m.Vocabulary;
+            var projection = feedback == null &&
+                (range.Slice is { TokenCount: > 0 } || (job.ReturnToEmbedding ? first : last));
             // Input-only embeddings are read by row. Full residency is required for a vocabulary projection.
-            int embeddings = projection ? 1 : 0;
-            long weights = m.Hybrid?.Bytes(m, range, job.ReturnToEmbedding, job.WeightBytes, job.StreamWeights) ??
+            long embeddings = projection ? (long)vocabulary * m.Width : 0;
+            long weights = hybridWeights ?? m.Hybrid?.Bytes(m, range, job.ReturnToEmbedding, job.WeightBytes, job.StreamWeights) ??
                 m.Storage?.ResidentBytes(m, range, projection, job.WeightBytes, job.StreamWeights) ??
-                m.Gated?.Bytes(m, range, job.WeightBytes) ?? (m.BlockElements * range.Count + embeddings * m.EmbeddingElements +
-                (last ? m.FinalElements : 0) + (first ? m.PositionElements : 0)) * job.WeightBytes;
-            if (job.StreamWeights && m.Storage == null && m.Hybrid == null) weights = StreamedBytes(m, range, job.WeightBytes);
-            if (job.ResidentProjections is { } retained)
+                (m.Gated != null && range.Slice is { } gated ? m.Gated.SliceBytes(m, job, gated) :
+                job.StreamWeights ? StreamedBytes(m, range, job.WeightBytes) :
+                m.Gated?.Bytes(m, range, job.WeightBytes) ??
+                ((range.Slice?.LayerElements(m, false) ?? m.BlockElements * range.Count) + embeddings +
+                (last ? m.FinalElements : 0) + (first ? m.PositionElements : 0)) * job.WeightBytes);
+            if ((range.SliceRetention ?? job.ResidentProjections) is { } retained)
                 weights += retained.Bytes(m, range, projection, job.WeightBytes);
             if (job.PhaseWeights) weights += WeightPhasePlan.Measure(m, job, range).Metadata;
             if (m.Storage?.Packing?.Profiles != null)
@@ -169,7 +225,7 @@ public static partial class PipelinePlanner
             var layout = AttentionLayout.For(m, range);
             long head = !projection ? 0 : job.Training
                 ? VocabularyTiles.TrainingBytes(m, job)
-                : m.Vocabulary * sizeof(float);
+                : (long)vocabulary * sizeof(float);
             long adapters = AdapterLayout.Elements(m, range, job.AdapterRank) * sizeof(float) * (job.Training ? 5 : 2);
             long leader = first ? job.LeaderTokenizerBytes + job.MediaWorkspace(m) + (feedback?.Workspace(job.Frames) ?? 0L) : 0;
             if (m.Scaling is { Adaptive: true } scale)
@@ -180,11 +236,11 @@ public static partial class PipelinePlanner
             }
             // The first worker prepares the lookup addresses for the whole prompt.
             // Other workers see only the rows for their own layers.
-            long addresses = first || m.Latent != null ? m.LookupBytes :
+            long addresses = range.Slice != null ? 0 : first || m.Latent != null ? m.LookupBytes :
                 (long)DecoderPayload.AddressesPerRow(m.Delta?.Streams?.Lexical, range) * sizeof(int);
-            long shared = job.RuntimeBytes + weights + adapters + job.MatrixWorkspaceBytes + leader +
+            long shared = job.RuntimeBytes + weights + adapters + job.MatrixWorkspaceBytes + leader + collective +
                 4L * tokens * (job.PositionBytes(m) + addresses);
-            if (m.Latent != null) shared += m.Latent.Workspace(m, job, range);
+            if (m.Latent != null && range.Slice is not { Heads: 0 }) shared += m.Latent.Workspace(m, job, range);
             if (projection && m.CrossAttention is { HistoryTokens: > 0 } filter)
                 shared += (long)Math.Min(filter.HistoryTokens, job.ContextTokens) * sizeof(long) * job.EvaluationSlots;
             long frame = capacity <= shared + head ? 0 : Math.Max(0,
@@ -199,18 +255,23 @@ public static partial class PipelinePlanner
             // Conversion streams directly into the final representation. Equal-sized F16
             // and BF16 may still need conversion. No full-size vocabulary scratch matrix.
             long temporary = Math.Min(ConversionBufferBytes,
-                Math.Max((long)m.Width * Math.Max(m.Expansion, m.QueryWidth),
-                    embeddings > 0 ? m.EmbeddingElements : 0L) * (job.SourceWeightBytes ?? sizeof(float)));
-            if (job.TrainingOnly) return shared + Math.Max(temporary, live + head);
+                Math.Max((long)m.Width * Math.Max(m.Expansion, m.QueryWidth), embeddings) *
+                    (job.SourceWeightBytes ?? sizeof(float)));
+            if (first && m.Tied && range.Slice is { TokenCount: > 0 } && !job.StreamWeights)
+                conversion = Math.Max(conversion, 2L * ConversionBufferBytes);
+            temporary = Math.Max(temporary, conversion);
+            running = shared + live + head;
+            if (job.TrainingOnly) return Math.Max(shared + temporary, running);
             long decode = layout.StateBytes(m, job) + (m.Delta?.AuxiliaryStateBytes(m, job, range) ?? 0L) +
                 activations.Workspace + inferenceScores +
-                (projection ? m.Vocabulary * sizeof(float) : 0L);
+                (projection ? (long)vocabulary * sizeof(float) : 0L);
             // Training and evaluation share a slot. The peak is the larger of the two, never their sum.
             // A stage can be validated independently, without a peer count. Bound the leader's
             // queued prompt chunks for every possible placement of the remaining blocks.
             long overlap = first && !last ? DecoderPipeline.PrefillBufferBytes(m, job,
                 Math.Min(m.Layers, m.CrossAttention == null ? 4 : 5)) : 0;
-            return shared + Math.Max(temporary, Math.Max(decode + overlap, live + head));
+            running = Math.Max(shared + decode + overlap, running);
+            return Math.Max(shared + temporary, running);
         }
     }
 
@@ -220,9 +281,19 @@ public static partial class PipelinePlanner
     /// the allowed number of participants. A fixed cohort cap must never truncate the candidate pool.
     /// </summary>
     public static PipelinePlacement Plan(TransformerShape model, Workload job, IReadOnlyList<WorkerOffer> offers,
-        int requestedStages = 0, PlacementOptions? options = null) =>
-        FindPlan(model, job, offers, requestedStages, (options ?? new PlacementOptions()).Snapshot()) ??
+        int requestedStages = 0, PlacementOptions? options = null)
+    {
+        var routing = (options ?? new PlacementOptions()).Snapshot();
+        var regular = FindPlan(model, job, offers, requestedStages, routing);
+        if (regular != null) return regular;
+        // Unlike Fit, Plan promises to keep the workload unchanged.
+        if (routing.AllowTensorSlices && requestedStages != 1 && job is
+            { Training: false, PhaseWeights: false, MatrixWorkspaceBytes: 0, ResidentProjections: null } &&
+            TensorSlice.Supports(model) && FitTensors(model, job, offers, requestedStages, routing, false,
+                default, exact: true) is { Placement: { } parallel })
+            return parallel;
         throw new InvalidOperationException("Insufficient memory for this model and context on the available devices.");
+    }
 
     private static PipelinePlacement? FindPlan(TransformerShape model, Workload job, IReadOnlyList<WorkerOffer> offers,
         int requestedStages, PlacementOptions options, CancellationToken ct = default)
@@ -231,7 +302,7 @@ public static partial class PipelinePlanner
         model.Validate();
         job.Validate(model);
         if (offers.Count is < 1 or > MaxDevices || requestedStages < 0 || requestedStages > offers.Count ||
-            requestedStages > options.MaximumStages || requestedStages > model.Layers ||
+            requestedStages > options.MaximumStages || requestedStages > model.Layers && !options.AllowTensorSlices ||
             offers.DistinctBy(x => x.Id, StringComparer.Ordinal).Count() != offers.Count)
             throw new ArgumentException("Distinct workers and a feasible number of decoder stages are required.");
         foreach (var o in offers)
@@ -240,6 +311,7 @@ public static partial class PipelinePlanner
                 !double.IsFinite(o.LinkBytesPerSecond) || o.RoundTripSeconds < 0 || !double.IsFinite(o.RoundTripSeconds))
                 throw new ArgumentException("Invalid worker metrics.");
         foreach (var o in offers) o.CachedRange?.Validate(model.Layers);
+        if (requestedStages > model.Layers) return null;
 
         // A complete set of read-only weights is a lower bound for all ordinary
         // layouts, irrespective of placement, precision or duplicated endpoint data.
@@ -348,16 +420,37 @@ public static partial class PipelinePlanner
     }
 
     public static long AttentionFileBytes(TransformerShape model, Workload job, LayerRange range) =>
-        job.AttentionPageTokens == 0 ? 0 : AttentionLayout.For(model, range).FileBytes(model, job);
+        job.AttentionPageTokens == 0 ? 0 : AttentionLayout.For(model, range).FileBytes(range.Slice?.Local(model) ?? model, job);
 
     public static long DiskBytes(TransformerShape model, Workload job, LayerRange range) =>
         checked((job.PhaseWeights ? WeightPhasePlan.Measure(model, job, range).MinimumBytes :
             StoredBytes(model, job, range)) + ScratchBytes(model, job, range));
 
-    private static long ScratchBytes(TransformerShape model, Workload job, LayerRange range) =>
-        checked(AttentionFileBytes(model, job, range) + (range.Start == 0
-            ? job.LeaderScratchBytes + job.LeaderTokenizerFileBytes + job.LeaderMediaFileBytes +
-                job.LeaderCodeFileBytes(model) : 0));
+    private static long ScratchBytes(TransformerShape model, Workload job, LayerRange range)
+    {
+        checked
+        {
+            long scratch = AttentionFileBytes(model, job, range);
+            if (range.Start == 0 && range.Slice is not { Index: > 0 })
+                scratch += job.LeaderScratchBytes + job.LeaderTokenizerFileBytes + job.LeaderMediaFileBytes +
+                    job.LeaderCodeFileBytes(model);
+            return scratch + AdapterSpoolBytes(model, job, range);
+        }
+    }
+
+    public static long AdapterSpoolBytes(TransformerShape model, Workload job, LayerRange range)
+    {
+        if (!job.SpoolAdapter || AdapterLayout.Empty(model, range)) return 0;
+        checked
+        {
+            var local = range.Slice?.Local(model) ?? model;
+            // Four matrices per layer. Allow for escaped checkpoint names, the
+            // shape and long offsets without building a JSON header at every probe.
+            int root = Math.Max(model.LayerPrefix.Length, model.Hybrid?.Prefix.Length ?? 0);
+            long header = 16 + (4L * range.Count) * (256 + 6L * root);
+            return header + AdapterLayout.Elements(local, range, job.AdapterRank) * sizeof(float);
+        }
+    }
 
     /// <summary>Reserve any useful extra space only after the stage has a target.
     /// This keeps more matrices local without competing with other leases.</summary>
@@ -377,6 +470,11 @@ public static partial class PipelinePlanner
 
     private static long StoredBytes(TransformerShape model, LayerRange range, int sourceWeightBytes, bool reuseHead)
     {
+        if (range.Slice is { } slice)
+        {
+            slice.Validate(model);
+            return TensorStorage.Measure(model, sourceWeightBytes).Bytes(slice);
+        }
         if (model.Hybrid != null) return model.Hybrid.Bytes(model, range, reuseHead);
         if (model.Storage != null) return model.Storage.Bytes(model, range, reuseHead);
         if (model.Gated != null) return model.Gated.Bytes(model, range);

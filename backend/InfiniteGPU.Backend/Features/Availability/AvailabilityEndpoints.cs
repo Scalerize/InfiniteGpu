@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Features.Availability.Infrastructure;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Availability;
 
@@ -19,8 +20,11 @@ internal static class AvailabilityEndpoints
         endpoints.MapMethods("/health/ready", methods, async (HttpResponse response, Readiness probe, CancellationToken ct) =>
         {
             response.Headers.CacheControl = "no-store";
-            return Results.StatusCode(await probe.IsReadyAsync(ct)
-                ? StatusCodes.Status204NoContent : StatusCodes.Status503ServiceUnavailable);
+            if (!await probe.IsReadyAsync(ct)) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            // A rolling deployment can still serve probes from a healthy, older container.
+            response.Headers["X-InfiniteGPU-Tensor-Protocol"] =
+                HardwareCapabilitiesDto.TensorProtocol.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Results.StatusCode(StatusCodes.Status204NoContent);
         }).AllowAnonymous().ExcludeFromDescription();
     }
 

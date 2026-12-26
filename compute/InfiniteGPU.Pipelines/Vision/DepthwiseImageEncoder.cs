@@ -22,6 +22,7 @@ internal sealed partial class DepthwiseImageEncoder(StageContext stage, Depthwis
         using var scope = NewDisposeScope();
         var processor = config.ImageSettings ?? Configuration.ReadOrDefault<ImageSettings>(stage.Model, "preprocessor_config.json");
         var model = config.DepthwiseImage;
+        _weights.UseFilters(PipelineFamily.Residual, depthwise: model);
         int target = processor.Dimension("shortest_edge", processor.Dimension("width", model.Width));
         model = model with { Width = target, Height = processor.Dimension("height", processor.Dimension("shortest_edge", model.Height)) };
         model.Validate();
@@ -88,8 +89,7 @@ internal sealed partial class DepthwiseImageEncoder(StageContext stage, Depthwis
 
     private Tensor Convolve(Tensor x, string root, int stride, int padding = 0, int groups = 1)
     {
-        return nn.functional.conv2d(x, _weights[root + ".weight"], _weights.Optional(root + ".bias"),
-            [stride, stride], [padding, padding], groups: groups).permute(0, 2, 3, 1);
+        return _weights.Convolve(x, root, [stride, stride], [padding, padding], groups: groups).permute(0, 2, 3, 1);
     }
 
     private void Residual(Tensor state, DepthwiseImageLayer layer)

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
+using InfiniteGPU.ClusterTests;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Planning;
@@ -21,6 +22,12 @@ internal sealed partial class DispatchScenarios
         [SupportedOSPlatform("windows")]
         internal async Task MediaClusterAsync(string[] args)
         {
+            bool separate = args[^1] == "--separate-pages";
+            if (separate) args = args[..^1];
+            using var padding = separate ? new SplitRotation(app.Services
+                .GetRequiredService<Microsoft.Extensions.Options.IOptions<DispatchOptions>>().Value.CandidateWindow) : null;
+            bool queued = args[^1] == "--queued";
+            if (queued) args = args[..^1];
             var directory = new DirectoryInfo(args[0]);
             string task = args[1];
             if (task == "text-generation")
@@ -30,7 +37,8 @@ internal sealed partial class DispatchScenarios
             }
             if (task == "text-to-audio")
             {
-                await CodecAsync(directory, int.Parse(args[2]), args.Length > 3 ? int.Parse(args[3]) : 1);
+                await CodecAsync(directory, int.Parse(args[2]), args.Length > 3 ? int.Parse(args[3]) : 1,
+                    queued, args.Length > 4 ? int.Parse(args[4]) : 2);
                 return;
             }
             byte[] media = await File.ReadAllBytesAsync(args[2], ct);
@@ -110,8 +118,9 @@ internal sealed partial class DispatchScenarios
                     { ["language"] = JsonSerializer.SerializeToElement("not-a-language") };
                 await PostAsync(_restricted, route + "/quotes", 422, new ModelRun(invalid, Version: 1));
             }
-            var submission = await SubmitTextAsync(route, rows);
+            var submission = await SubmitTextAsync(route, rows, queued);
             var (id, timer) = (submission.Id, submission.Timer);
+            if (queued) await ReconnectMediaAsync(id);
             await CheckDecoderPlanAsync(id, ExecutionPlanStatus.Running, true);
             var completed = new List<CompletedStage>();
             var inputs = new Dictionary<string, JsonElement> { [field] = rows[0][field] };
@@ -159,6 +168,52 @@ internal sealed partial class DispatchScenarios
             await CheckDecoderPlanAsync(id, ExecutionPlanStatus.Completed, false);
         }
 
+        private Task DisconnectMediaAsync() => Task.WhenAll(worker.StopAsync(ct), _second!.StopAsync(ct));
+
+        private sealed class SplitRotation : IDisposable
+        {
+            private readonly List<WorkerConnection> _padding = [];
+
+            public SplitRotation(int window)
+            {
+                var ids = LiveWorkers.Identifiers().ToHashSet();
+                Require(ids.Count == 2);
+                for (int page = 0; page < 2; ++page)
+                {
+                    if (page == 1) LiveWorkers.Next(1);
+                    for (int i = 1; i < window; ++i)
+                    {
+                        var idle = new WorkerConnection(Guid.NewGuid(), Other, $"idle-{page}-{i}", DateTime.UtcNow);
+                        _padding.Add(idle);
+                        LiveWorkers.Register(idle);
+                    }
+                }
+                Require(LiveWorkers.Next(window).Count(ids.Contains) == 1 &&
+                    LiveWorkers.Next(window).Count(ids.Contains) == 1);
+                Console.WriteLine($"PASS isolated two real PC connections in separate windows of {window}.");
+            }
+
+            public void Dispose()
+            {
+                foreach (var pc in _padding) LiveWorkers.Remove(pc);
+            }
+        }
+
+        private async Task ReconnectMediaAsync(Guid id)
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var queued = await WaitingItems(db, id).ToArrayAsync(ct);
+            Require(queued.Length > 0 && queued[0].Spec.Contains("deferredPipeline") &&
+                queued.All(s => s.Batch == null) && _work.Reader.Count == 0);
+            sql.Reset();
+            await Task.WhenAll(worker.StartAsync(ct), _second!.StartAsync(ct));
+            await Task.WhenAll(RegisterProviderAsync(worker, Provider), RegisterProviderAsync(_second, EmptyWallet));
+            Require(await _work.Reader.WaitToReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct));
+            Require(sql.Statements.Count(s => s.StartsWith("-- Dispatch.WaitingMedia")) == 1);
+            Console.WriteLine($"PASS offline media refit of {queued.Length} inputs using one batch read.");
+        }
+
         private async Task CheckDecoderPlanAsync(Guid id, ExecutionPlanStatus state, bool pending)
         {
             await using var scope = app.Services.CreateAsyncScope();
@@ -195,11 +250,22 @@ internal sealed partial class DispatchScenarios
 
         private sealed record TextSubmission(Guid Id, Stopwatch Timer, ModelRun Run, string Route, string Key, decimal Ceiling);
 
-        private async Task<TextSubmission> SubmitTextAsync(string route, Dictionary<string, JsonElement>[] rows)
+        private async Task<TextSubmission> SubmitTextAsync(string route, Dictionary<string, JsonElement>[] rows,
+            bool queued = false)
         {
             var run = rows.Length == 1 ? new ModelRun(rows[0], Version: 1) : new ModelRun(Items: rows, Version: 1);
             var quote = await PostAsync(_restricted, route + "/quotes", 200, run);
             var ceiling = Amount(quote, "maximumUsd");
+            if (queued)
+            {
+                await DisconnectMediaAsync();
+                var offline = await PostAsync(_restricted, route + "/quotes", 200, run);
+                if (quote.GetProperty("unit").GetString() == "token")
+                    Require(quote.GetProperty("units").GetInt32() == offline.GetProperty("units").GetInt32() &&
+                        ceiling == Amount(offline, "maximumUsd"));
+                else quote = offline;
+                ceiling = Amount(quote, "maximumUsd");
+            }
             run = run with { QuoteId = quote.GetProperty("quoteId").GetString(), MaxCostUsd = ceiling };
             var key = Guid.NewGuid().ToString("N");
             var timer = Stopwatch.StartNew();
@@ -238,10 +304,20 @@ internal sealed partial class DispatchScenarios
         }
 
         [SupportedOSPlatform("windows")]
-        private async Task<(LanguageStageDto[] Layers, LanguageNodeReceipt[] Reports)> RunGroupAsync(Guid id, HubClient hub, HubRevision decoder)
+        private async Task<(LanguageStageDto[] Layers, LanguageNodeReceipt[] Reports)> RunGroupAsync(Guid id, HubClient hub, HubRevision decoder,
+            int count = 2)
         {
+            if (count == 1)
+            {
+                var workItem = await NextAsync(id);
+                var stage = Present(workItem.Work.Subtask.ExecutionSpec?.Language);
+                Require(stage.Count == 1 && stage.LayerCount == decoder.Config.NumHiddenLayers);
+                return ([stage], await RunAssignedDecodersAsync(id, hub, decoder, [workItem]));
+            }
             var workers = new[] { await NextAsync(id), await NextAsync(id) };
             var layers = workers.Select(a => Present(a.Work.Subtask.ExecutionSpec?.Language)).OrderBy(s => s.Index).ToArray();
+            if (layers[1].FirstLayer == 0)
+                return (layers, await RunAssignedDecodersAsync(id, hub, decoder, workers));
             Require(layers[0].FirstLayer == 0 && layers[1].FirstLayer == layers[0].LayerCount &&
                 layers.Sum(l => l.LayerCount) == decoder.Config.NumHiddenLayers && workers[0].Connection != workers[1].Connection);
             var reports = await Task.WhenAll(workers.Select(a => RunDecoderAsync(a, hub, decoder)));
@@ -255,11 +331,35 @@ internal sealed partial class DispatchScenarios
         }
 
         [SupportedOSPlatform("windows")]
-        private async Task<LanguageNodeReceipt> RunDecoderAsync(Assignment assignment, HubClient hub, HubRevision decoder)
+        private async Task<LanguageNodeReceipt[]> RunAssignedDecodersAsync(Guid id, HubClient hub, HubRevision decoder,
+            Assignment[] workers)
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var job = await TensorCheckpoint.AssignmentAsync(db, id, ct);
+            int count = workers.Length;
+            Require(workers.DistinctBy(w => w.Connection).Count() == count &&
+                job.Layers.Length == count && job.TensorParallel == (count > 1));
+            var receipts = await Task.WhenAll(workers.Select(w =>
+            {
+                var stage = Present(w.Work.Subtask.ExecutionSpec?.Language);
+                Require(stage.FirstLayer == 0 && stage.LayerCount == decoder.Config.NumHiddenLayers && stage.Count == count);
+                return RunDecoderAsync(w, hub, decoder, new(job.Model.Config, job.Workload, job.Layers[stage.Index]));
+            }));
+            long total = job.Layers.Sum(range => PipelinePlanner.StoredBytes(job.Model.Config.Shape, job.Workload, range));
+            Require(receipts.Sum(r => r.Bytes) == total && receipts.All(r => r.Transferred == 0) &&
+                receipts.DistinctBy(r => r.ProcessId).Count() == count);
+            Require(await TensorCheckpoint.ReleasedLeases(db, id, ct) == count);
+            return receipts;
+        }
+
+        [SupportedOSPlatform("windows")]
+        private async Task<LanguageNodeReceipt> RunDecoderAsync(Assignment assignment, HubClient hub, HubRevision decoder,
+            StageDefinition? assigned = null)
         {
             var work = assignment.Work;
             var stage = Present(work.Subtask.ExecutionSpec?.Language);
-            Require(stage.Count == 2 && stage.PeakBytes <= (long)DecoderLimitMiB << 20);
+            Require((assigned != null || stage.Count == 2) && stage.PeakBytes <= (long)DecoderLimitMiB << 20);
             var root = Directory.CreateTempSubdirectory("InfiniteGPU-Cooperative-Media-");
             using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var heartbeat = MaintainLeaseAsync(assignment.Connection, work, life.Token);
@@ -271,7 +371,7 @@ internal sealed partial class DispatchScenarios
                 int context = Math.Min(64, shape.Context);
                 var load = new Workload(context, Math.Min(16, context), ReturnToEmbedding: shape.Tied,
                     SourceWeightBytes: decoder.Config.SourceWeightBytes) { StreamWeights = true };
-                var def = new StageDefinition(decoder.Config, load, new(stage.FirstLayer, stage.LayerCount));
+                var def = assigned ?? new StageDefinition(decoder.Config, load, new(stage.FirstLayer, stage.LayerCount));
                 using (var cache = new TensorCache(root.FullName, 32 * GiB))
                 {
                     var manifest = await cache.ManifestAsync(hub, decoder, def, ct);

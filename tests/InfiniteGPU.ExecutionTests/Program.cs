@@ -2,6 +2,17 @@ using InfiniteGPU.DispatchTests;
 using InfiniteGPU.ExecutionTests;
 
 if (args is ["--placement-bench"]) { PlacementBenchmarks.Run(); return; }
+if (args is ["--tensor-fit"]) { TensorPlacementScenarios.Feasibility(); return; }
+if (args is ["--tensor-fleet"]) { TensorPlacementScenarios.Fleet(); return; }
+if (args is ["--tensor-fit", var seed, var trials])
+{
+    TensorPlacementScenarios.Feasibility(int.Parse(seed), int.Parse(trials));
+    return;
+}
+TensorPlacementScenarios.Verify();
+TensorSectionScenarios.Verify();
+FilterStreamingScenarios.Verify();
+if (args is ["--tensor"]) return;
 PlacementScenarios.Verify();
 DepthPlacementScenarios.Verify();
 RelayPlacementScenarios.Verify();
@@ -14,11 +25,12 @@ var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
-if (args is [] or ["--prompt-route"]) await PromptRouteScenarios.RunAsync(database);
-if (args is ["--prompt-route"]) return;
+if (args is ["--prompt-route"]) { await PromptRouteScenarios.RunAsync(database); return; }
 if (args is ["--acquisition"]) { await AcquisitionScenarios.RunAsync(database); return; }
 if (args is ["--availability"]) { await AvailabilityScenarios.RunAsync(database); return; }
 if (args is ["--broker"]) { await new BrokerScenarios(database).RunAsync(); return; }
+if (args is ["--tensor-sql"]) { await new BrokerScenarios(database).TensorBrokerAsync(); return; }
+if (args is ["--tensor-api"]) { await new BrokerScenarios(database).TensorCompletionAsync(); return; }
 if (args is ["--training-quotes"]) { await new BrokerScenarios(database).TrainingQuotesAsync(); return; }
 if (args is ["--admission"]) { await new BrokerScenarios(database).AdmissionLoadAsync(); return; }
 if (args is ["--completions"]) { await new BrokerScenarios(database).RunCompletionsAsync(); return; }
@@ -31,4 +43,6 @@ var suite = new PlanScenarios(database);
 await suite.RunAsync();
 if (args is ["--azurite", var script]) await ArtifactScenarios.RunAsync(database, script);
 await InferenceScenarios.RunAsync(database);
+// Prompt routing persists pending jobs. Run it after checks of the initial fleet totals.
+if (args is []) await PromptRouteScenarios.RunAsync(database);
 Console.WriteLine("All execution scenarios passed.");

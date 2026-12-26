@@ -19,6 +19,14 @@ internal sealed record StageContext(string Directory, string Model, ModelWeights
     public string Task => Parameters.Pipeline.Pipeline;
     public int Start => Current?.First ?? 0;
     public int End => Current is { } stage ? checked(stage.First + stage.Count) : int.MaxValue;
+    internal Compute.Planning.TensorSection? Section => Current?.Tensor is { } part
+        ? new(part.Attention, part.First, part.Count, part.Total) : null;
+    // At a block boundary retain the existing IGPA block number. Inside a subdivided
+    // block a negative stage ordinal prevents replaying the wrong partial sum.
+    internal int InputBoundary => Section is null or { Attention: true, Starts: true }
+        ? Start : -Parameters.Partition!.Index;
+    internal int OutputBoundary => Section is null or { Attention: false, Ends: true }
+        ? End : ~Parameters.Partition!.Index;
     internal long StreamFromBytes => Current?.StreamFromBytes ?? Parameters.StreamFromBytes;
     internal bool StreamDecoder => StreamFromBytes == Compute.Models.ProjectionTiles.All;
     public bool First => Start == 0;

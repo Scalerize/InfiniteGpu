@@ -208,12 +208,18 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                     FrozenPrice Budget(long peak, int positions) => text
                         ? card.Tokens(positions, checked(definition.MaxNewTokens * count), checked(peak * count), cpuOnly: true)
                         : card.Compute(count, checked(peak * count), 0, false, false);
-                    var schedule = await inspector.PlanAsync(owner, id, definition, signature, data,
-                        policy => Budget(1, Inputs(policy)).ConservativeHourly, ct);
-                    int prompt = Inputs(schedule.ExecutionLimits);
-                    if (text && schedule.Decoder is { } decoder && decoder.Job.Model.Config.CrossAttention?.VariableRows != true)
-                        prompt = Math.Max(prompt, checked(decoder.Job.Workload.ContextTokens * count));
-                    var budget = Budget(schedule.PeakBytes, prompt);
+                    PipelineRates Rates(PipelineRuntimeLimits policy)
+                    {
+                        if (scope.Quote is { } accepted)
+                            return new(accepted.ConservativeHourly, accepted.ConservativeHourly, accepted.Profile == "cpu");
+                        decimal standard = Budget(1, Inputs(policy)).ConservativeHourly;
+                        return new(standard, text ? standard : Budget(RateCard.StandardMemoryPerItem + 1, 0).ConservativeHourly);
+                    }
+                    var schedule = await inspector.PlanAsync(owner, id, definition, signature, data, Rates, ct);
+                    // Bound every item by its own text and media positions. The decoder
+                    // context also contains output slots, already reserved separately.
+                    // Switching between local and cooperative execution keeps the quote.
+                    var budget = Budget(schedule.PeakBytes, Inputs(schedule.ExecutionLimits));
                     if (quote) return new RunDecision(quotes.Issue(budget, binding));
                     await writer.PipelineAsync(owner, id, name, definition, data, signature, schedule, budget, ct);
                     break;

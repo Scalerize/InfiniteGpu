@@ -10,7 +10,7 @@ namespace InfiniteGPU.Language.Transformer;
 internal sealed partial class ConditionalDecoder(StageDefinition stage, StageWeights weights, AdaptiveMatrix? optimizer,
     IFrozenLinearDevice? device)
 {
-    private readonly TransformerShape _shape = stage.Config.Shape;
+    private readonly TransformerShape _shape = weights.LocalShape;
     private readonly CrossAttentionGeometry _layout = stage.Config.CrossAttention!;
     private readonly SequenceBlock _block = new(stage.Config.CrossAttention!.PreNorm, stage.Config.RmsNormEps,
         stage.Config.HiddenAct);
@@ -62,49 +62,78 @@ internal sealed partial class ConditionalDecoder(StageDefinition stage, StageWei
         state.SourceRows += count;
     }
 
+    internal Tensor Embed(Tensor input, int offset, CancellationToken ct)
+    {
+        if (_layout.Relative != null) return input;
+        var hidden = _layout.ScaleEmbedding ? input.mul(Math.Sqrt(_shape.Width)) : input;
+        hidden = _layout.Sinusoidal ? SinusoidalPositions.Add(hidden, offset) :
+            weights.AddPositions(hidden, _layout.Root + "embed_positions.weight", checked(offset + _layout.PositionOffset), ct);
+        return _layout.EmbeddingNorm ? Norm(hidden, _layout.Root + "layernorm_embedding", _shape.Epsilon) : hidden;
+    }
+
     internal Tensor Transform(Tensor input, int count, int offset, SequenceState state, CancellationToken ct)
     {
-        if (_layout.Relative != null) return Relative(input, count, offset, state, ct);
         using var scope = NewDisposeScope();
-        var hidden = input;
-        if (stage.First)
-        {
-            if (_layout.ScaleEmbedding) hidden = hidden.mul(Math.Sqrt(_shape.Width));
-            hidden = _layout.Sinusoidal ? SinusoidalPositions.Add(hidden, offset) :
-                weights.AddPositions(hidden, _layout.Root + "embed_positions.weight", checked(offset + _layout.PositionOffset), ct);
-            if (_layout.EmbeddingNorm) hidden = Norm(hidden, _layout.Root + "layernorm_embedding", _shape.Epsilon);
-        }
-        // Learned positions have already been applied. Only the causal mask is needed here.
-        var mask = new RotaryTable([], input, offset, count, paged: stage.Workload.AttentionPageTokens != 0);
-        var projections = new Projections(this, ct);
+        var hidden = stage.First ? Embed(input, offset, ct) : input;
+        bool paged = state.Cache[0].Pages != null;
+        var mask = _layout.Relative == null ? new RotaryTable([], input, offset, count, paged: paged) : null;
+        var shared = !paged && _layout.SharedTable is { } table
+            ? Bias(table, 0, offset + count, offset, count, false) : null;
         for (int i = 0; i < _roots.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
             using var layer = NewDisposeScope();
-            var attended = Attend(hidden, state.Cache[i], _roots[i] + "self_attn", mask);
-            var conditioned = Attend(attended, state.Encoder![i], _roots[i] + "encoder_attn", null);
-            var next = _block.FeedForward(projections, conditioned, _roots[i]);
+            var attended = Step(hidden, DecoderOp.TensorAttention);
+            var conditioned = Step(attended, DecoderOp.TensorCrossAttention);
+            var next = Step(conditioned, DecoderOp.TensorFeedForward);
             if (i > 0) hidden.Dispose();
             hidden = next.MoveToOuterDisposeScope();
+
+            Tensor Step(Tensor residual, DecoderOp phase)
+            {
+                var update = Part(residual, i, phase, state, offset, count, ct, mask, shared);
+                return AddResidual(update, residual, i, phase, ct);
+            }
         }
         return hidden.MoveToOuterDisposeScope();
+    }
 
-        Tensor Attend(Tensor residual, LayerCache cache, string path, RotaryTable? causal)
+    internal Tensor Part(Tensor residual, int layer, DecoderOp phase, SequenceState state, int offset, int count,
+        CancellationToken ct, RotaryTable? mask = null, Tensor? shared = null)
+    {
+        using var scope = NewDisposeScope();
+        if (_layout.Relative != null)
+            return RelativePart(residual, layer, phase, state, offset, count, shared, ct).MoveToOuterDisposeScope();
+
+        string root = _roots[layer];
+        var projections = new Projections(this, ct);
+        if (phase == DecoderOp.TensorFeedForward)
+            return _block.Project(projections, residual, root).MoveToOuterDisposeScope();
+        bool self = phase == DecoderOp.TensorAttention;
+        string path = root + (self ? "self_attn" : "encoder_attn");
+        var x = _block.Input(projections, residual, path + "_layer_norm");
+        Tensor y;
+        if (self)
         {
-            using var attention = NewDisposeScope();
-            string norm = path + "_layer_norm";
-            var x = _block.Input(projections, residual, norm);
-            Tensor y;
-            if (causal == null)
-                y = cache.ReadSource(Heads(Project(x, path + ".q_proj", ct)), count, state.SourceRows, ct);
-            else
-            {
-                string query = path + ".q_proj", key = path + ".k_proj", value = path + ".v_proj";
-                var (q, k, v) = Triple(x, query, key, value, ct);
-                y = DecoderBlock.Grouped(Heads(q), Heads(k), Heads(v), causal, _shape, cache, offset, count, ct);
-            }
-            return _block.Residual(projections, residual, Project(y, path + ".out_proj", ct), norm)
-                .MoveToOuterDisposeScope();
+            var cache = state.Cache[layer];
+            mask ??= new RotaryTable([], x, offset, count, paged: cache.Pages != null);
+            var (q, k, v) = Triple(x, path + ".q_proj", path + ".k_proj", path + ".v_proj", ct);
+            y = DecoderBlock.Grouped(Heads(q), Heads(k), Heads(v), mask, _shape, cache, offset, count, ct);
         }
+        else y = state.Encoder![layer].ReadSource(Heads(Project(x, path + ".q_proj", ct)), count, state.SourceRows, ct);
+        return Project(y, path + ".out_proj", ct).MoveToOuterDisposeScope();
+    }
+
+    internal Tensor AddResidual(Tensor contribution, Tensor residual, int layer, DecoderOp phase, CancellationToken ct)
+    {
+        if (_layout.Relative != null || _block.PreNorm) return residual + contribution;
+        string norm = phase switch
+        {
+            DecoderOp.TensorAttention => "self_attn_layer_norm",
+            DecoderOp.TensorCrossAttention => "encoder_attn_layer_norm",
+            DecoderOp.TensorFeedForward => "final_layer_norm",
+            _ => throw new InvalidDataException("Unexpected decoder reduction.")
+        };
+        return _block.Residual(new Projections(this, ct), residual, contribution, _roots[layer] + norm);
     }
 }

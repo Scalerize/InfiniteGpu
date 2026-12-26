@@ -9,6 +9,11 @@ public sealed record RotaryScaling(string Kind, double Factor, int OriginalConte
 {
     public RotaryFactors? Factors { get; init; }
 
+    // Latent attention uses separate amplitudes for rotary channels and
+    // the complete query. Applying the latter before attention preserves
+    // the native score normalization for both paged and resident KV caches.
+    public double QueryScale { get; init; } = 1;
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Stored { get; init; }
     [JsonIgnore] public bool Adaptive => Stored || Factors != null;
@@ -20,7 +25,7 @@ public sealed record RotaryScaling(string Kind, double Factor, int OriginalConte
         return Math.Sqrt(1 + Math.Log((double)context / boundary) / Math.Log(boundary));
     }
 
-    internal static RotaryScaling? Read(JsonElement? settings, int context = 0, int original = 0)
+    internal static RotaryScaling? Read(JsonElement? settings, int context = 0, int original = 0, bool latent = false)
     {
         if (settings is null) return null;
         var root = settings.Value;
@@ -43,9 +48,21 @@ public sealed record RotaryScaling(string Kind, double Factor, int OriginalConte
         double Read(string name, double fallback) => root.TryGetProperty(name, out var item) &&
             item.ValueKind != JsonValueKind.Null ? item.GetDouble() : fallback;
         double factor = Read("factor", 1);
-        var scale = new RotaryScaling(kind, factor, checked((int)Read("original_max_position_embeddings", 0)),
+        double query = 1, amplitudeFactor = kind == "yarn" && factor > 1 ? 1 + 0.1 * Math.Log(factor) : 1;
+        int boundaryLength = checked((int)Read("original_max_position_embeddings", latent ? original : 0));
+        if (latent && kind == "yarn")
+        {
+            double rotary = Read("mscale", 1), all = Read("mscale_all_dim", 0);
+            if (boundaryLength < 1 || !double.IsFinite(rotary) || !double.IsFinite(all) || rotary < 0 || all < 0)
+                throw new InvalidDataException("Invalid latent YaRN scaling parameters.");
+            double gain = 0.1 * Math.Log(factor);
+            double common = 1 + gain * all;
+            amplitudeFactor = (1 + gain * rotary) / common;
+            query = common * common;
+        }
+        var scale = new RotaryScaling(kind, factor, boundaryLength,
             Read("low_freq_factor", 1), Read("high_freq_factor", 4), Read("beta_slow", 1), Read("beta_fast", 32),
-            Read("attention_factor", kind == "yarn" && factor > 1 ? 1 + 0.1 * Math.Log(factor) : 1));
+            Read("attention_factor", amplitudeFactor)) { QueryScale = query };
         scale.Validate();
         return scale;
     }
@@ -57,6 +74,7 @@ public sealed record RotaryScaling(string Kind, double Factor, int OriginalConte
             (Kind == "longrope") != Adaptive || Stored && Factors != null || Adaptive && OriginalContext < 2 ||
             !double.IsFinite(Factor) || Factor < 1 ||
             !double.IsFinite(AttentionScale) || AttentionScale <= 0 ||
+            !double.IsFinite(QueryScale) || QueryScale <= 0 || Kind != "yarn" && QueryScale != 1 ||
             Kind == "llama3" && (!double.IsFinite(Low) || !double.IsFinite(High) || Low <= 0 || High <= Low || OriginalContext < 1) ||
             Kind == "yarn" && (!double.IsFinite(BetaSlow) || !double.IsFinite(BetaFast) || BetaSlow <= 0 || BetaFast <= BetaSlow))
             throw new InvalidDataException("Invalid rotary scaling parameters.");

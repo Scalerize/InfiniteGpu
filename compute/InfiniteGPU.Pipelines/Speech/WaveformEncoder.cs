@@ -10,6 +10,7 @@ internal sealed record WaveformConfiguration
 {
     public required string ModelType { get; init; }
     public required int HiddenSize { get; init; }
+    public int? IntermediateSize { get; init; }
     public required int NumHiddenLayers { get; init; }
     public required int NumAttentionHeads { get; init; }
     public int[] ConvStride { get; init; } = [];
@@ -194,19 +195,76 @@ internal sealed class WaveformEncoder(StageContext stage, WaveformConfiguration 
     {
         using var scope = NewDisposeScope();
         var prefix = _root + $"encoder.layers.{layer}.";
-        bool pre = config.DoStableLayerNorm;
-        var y = pre ? _weights.Norm(x, prefix + "layer_norm", config.LayerNormEps) : x;
+        var attention = Attention(x, prefix, positions, config.NumAttentionHeads, int.MaxValue);
+        x = Merge(x, attention, prefix + "layer_norm");
+        return Merge(x, FeedForward(x, prefix), prefix + "final_layer_norm").MoveToOuterDisposeScope();
+    }
+
+    private Tensor Merge(Tensor x, Tensor update, string norm)
+    {
+        var result = x + update;
+        return config.DoStableLayerNorm ? result : _weights.Norm(result, norm, config.LayerNormEps);
+    }
+
+    private Tensor Attention(Tensor x, string prefix, Tensor? positions, int heads, int maximum)
+    {
+        using var scope = NewDisposeScope();
+        var y = config.DoStableLayerNorm ? _weights.Norm(x, prefix + "layer_norm", config.LayerNormEps) : x;
         string attention = prefix + "attention.";
         var (q, k, v) = _weights.Triple(y, attention + "q_proj", attention + "k_proj", attention + "v_proj");
-        int tile = WaveformGeometry.QueryRows(checked((int)y.size(1)), config.NumAttentionHeads);
-        var attended = Neural.AttentionRows(q, k, v, config.NumAttentionHeads, tile, stage.Cancellation,
+        int tile = Math.Min(maximum, WaveformGeometry.QueryRows(checked((int)y.size(1)), heads));
+        if (positions is not null && stage.Section is { } part)
+        {
+            // WavLM gates each head using the corresponding, unprojected hidden channels.
+            int width = config.HiddenSize / config.NumAttentionHeads;
+            y = y.narrow(2, (long)part.First * width, (long)part.Count * width);
+        }
+        var attended = Neural.AttentionRows(q, k, v, heads, tile, stage.Cancellation,
             positions is null ? null : GatedPositionBias.ForLayer(_weights, attention, y, positions));
-        x = x + _weights.Linear(attended, prefix + "attention.out_proj");
-        if (!pre) x = _weights.Norm(x, prefix + "layer_norm", config.LayerNormEps);
-        y = pre ? _weights.Norm(x, prefix + "final_layer_norm", config.LayerNormEps) : x;
+        return _weights.Linear(attended, prefix + "attention.out_proj").MoveToOuterDisposeScope();
+    }
+
+    private Tensor FeedForward(Tensor x, string prefix)
+    {
+        var y = config.DoStableLayerNorm ? _weights.Norm(x, prefix + "final_layer_norm", config.LayerNormEps) : x;
         var wide = Neural.Activate(_weights.Linear(y, prefix + "feed_forward.intermediate_dense"), config.HiddenAct);
-        x = x + _weights.Linear(wide, prefix + "feed_forward.output_dense");
-        if (!pre) x = _weights.Norm(x, prefix + "final_layer_norm", config.LayerNormEps);
-        return x.MoveToOuterDisposeScope();
+        return _weights.Linear(wide, prefix + "feed_forward.output_dense");
+    }
+
+    internal PipelineReply RunSection()
+    {
+        if (config.AddAdapter || config.Waveform is not { Conformer: null } waveform)
+            throw new InvalidDataException("This waveform encoder requires an intact block.");
+        var part = stage.Section!;
+        string prefix = _root + $"encoder.layers.{stage.Start - 1}.";
+        string norm = prefix + (part.Attention ? "layer_norm" : "final_layer_norm");
+        var processor = Configuration.ReadOrDefault<WaveformProcessor>(stage.Model, "preprocessor_config.json");
+        var (hop, receptive) = SpeechWindow.Convolutions(config.ConvStride, config.ConvKernel);
+        int positions = checked(SpeechWindows.Create(stage.Limits, processor.SamplingRate, hop, receptive).Frames + 1);
+        bool weighted = stage.Task == "audio-classification" && waveform.Weighted;
+        using var mix = weighted && !part.Attention && part.Ends ? _weights["layer_weights"].softmax(0) : null;
+        var scalar = ActivationLimit.Integers();
+        var state = ActivationLimit.Floats(3, positions, config.HiddenSize);
+        return TensorSectionRunner.Run(stage, config.NumHiddenLayers, config.HiddenSize, positions,
+            config.NumAttentionHeads, config.IntermediateSize ?? checked(config.HiddenSize * 4),
+            Project,
+            (x, update) => Merge(x, update, norm), weighted ? [scalar, scalar, state] : [scalar, scalar],
+            Validate, mix is null ? null : frame => frame[3].add_(frame[0] * mix[stage.Start]));
+
+        Tensor Project(Tensor x)
+        {
+            if (!part.Attention) return FeedForward(x, prefix);
+            var distances = waveform.Buckets == 0 ? null :
+                GatedPositionBias.Distances(_weights, waveform, checked((int)x.size(1)));
+            return Attention(x, prefix, distances, part.Count, stage.Limits.PrefillChunkTokens);
+        }
+
+        void Validate(Tensor[] frame)
+        {
+            int first = frame[1].item<int>(), count = frame[2].item<int>();
+            if (first < 0 || count < 1 || (long)first + count > frame[0].size(1) ||
+                weighted && !frame[3].shape.AsSpan().SequenceEqual(frame[0].shape))
+                throw new InvalidDataException("Invalid waveform activation.");
+        }
     }
 }

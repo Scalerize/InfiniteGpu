@@ -16,9 +16,12 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
     private readonly StageWindow _window = new(graph);
     private readonly record struct Path(int Count, int Previous, double Cost);
 
-    public PartitionGraph Plan(long sourceBytes)
+    public PartitionGraph Plan(long sourceBytes) => TryPlan(sourceBytes) ?? throw NoPlan();
+
+    internal PartitionGraph? TryPlan(long sourceBytes)
     {
         if (requested is < 0 or > MaxStages) throw new ArgumentOutOfRangeException(nameof(requested));
+        if (requested > budget.MaximumStages) return null;
         int n = graph.Nodes.Length;
         _window.Measure(0, n);
         long graphBytes = _window.WireBytes;
@@ -27,23 +30,23 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         if (original) _window.IncludeOriginalFeeds();
         long wholeSize = original ? sourceBytes : _window.WireBytes;
         long whole = _window.RequiredFor(wholeSize);
-        if (requested <= 1 && budget.Eligible(whole, wholeSize) > 0)
+        if (requested <= 1 && budget.Eligible(whole, wholeSize, _window.RemoteRuns) > 0)
             return Build([0, n], whole, original);
         if (requested <= 1 && original && n > 0 && budget.Eligible(compact, graphBytes) > 0)
             return Build([0, n], whole, false);
-        if (n == 0 || requested == 1) throw NoPlan();
-        if (n < requested) throw NoPlan();
+        if (n == 0 || requested == 1 || n < requested || budget.MaximumStages < 2) return null;
 
-        int limit = requested == 0 ? MaxStages : requested;
-        if (graphBytes > limit * budget.WireCeiling) throw NoPlan();
+        int limit = requested == 0 ? budget.MaximumStages : requested;
+        if (graphBytes > limit * budget.WireCeiling) return null;
         bool pairs = requested <= 2 && n > 1 && graphBytes <= 2 * budget.WireCeiling;
         var tail = pairs || n >= MaxCuts ? TerminalCosts() : [];
         if (pairs && BestPair(tail) is > 0 and var cut) return Build([0, cut, n], whole, false);
-        if (requested == 2) throw NoPlan();
+        if (requested == 2) return null;
 
         int[] allowed = Enumerable.Range(0, n + 1).Where(i => graph.CanCut[i]).ToArray();
-        if (allowed.Length <= requested) throw NoPlan();
+        if (allowed.Length <= requested) return null;
         int[] cuts = allowed.Length > MaxCuts ? Candidates(allowed, tail) : allowed;
+        if (cuts.Length == 0) return null;
         int width = requested == 0 ? 1 : requested + 1;
         var paths = new Path[checked(cuts.Length * width)];
         for (int i = 0; i < cuts.Length - 1; i++)
@@ -64,7 +67,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             {
                 if (!Advance(ref cursor, cuts[j])) break;
                 if (!_window.HasOutput) continue;
-                int eligible = budget.Eligible(_window.Required, _window.WireBytes);
+                int eligible = budget.Eligible(_window);
                 if (eligible == 0) continue;
 
                 double cost = Cost(eligible);
@@ -72,7 +75,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
                 for (int depth = minimum; depth <= lastDepth; depth++)
                 {
                     var previous = paths[origin + depth];
-                    if (i != 0 && previous.Count == 0 || previous.Count >= MaxStages) continue;
+                    if (i != 0 && previous.Count == 0 || previous.Count >= limit) continue;
                     int count = previous.Count + 1;
                     ref var best = ref paths[j * width + (requested == 0 ? 0 : count)];
                     double score = previous.Cost + cost;
@@ -90,7 +93,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             if (graphBytes <= target * budget.WireCeiling && Recover(allowed, tail, target) is { } path)
                 return Build(path, whole, false);
         }
-        if (stages == 0) throw NoPlan();
+        if (stages == 0) return null;
         var boundaries = new int[stages + 1];
         for (int depth = stages; depth > 0; depth--)
         {
@@ -122,7 +125,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         // anchors, roughly uniform opportunities, and the cheapest seam in each bucket.
         var anchors = new SortedSet<int> { 0, n };
         int earliest = Array.FindIndex(tail, double.IsFinite);
-        if (earliest < 0) throw NoPlan();
+        if (earliest < 0) return [];
         anchors.Add(earliest);
         anchors.Add(Array.FindLastIndex(tail, double.IsFinite));
         int cursor = 0;
@@ -134,7 +137,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             for (int j = start + 1; j < allowed.Length; j++)
             {
                 if (!Advance(ref cursor, allowed[j])) break;
-                if (_window.HasOutput && budget.Eligible(_window.Required, _window.WireBytes) > 0) best = cursor;
+                if (_window.HasOutput && budget.Eligible(_window) > 0) best = cursor;
             }
             if (!anchors.Add(best)) break;
             cursor = best;
@@ -241,7 +244,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         return result;
     }
 
-    private InvalidOperationException NoPlan() => new(
+    internal InvalidOperationException NoPlan() => new(
         $"No valid ONNX partition found under {budget.Ceiling} bytes per stage for " +
-        (requested == 0 ? $"up to {MaxStages} stages." : $"{requested} requested stages."));
+        (requested == 0 ? $"up to {budget.MaximumStages} stages." : $"{requested} requested stages."));
 }

@@ -9,6 +9,7 @@ using Azure.Storage.Blobs;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
+using InfiniteGPU.ClusterTests;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
@@ -137,10 +138,12 @@ internal sealed partial class DispatchScenarios
             args = args[2..];
         }
         string[]? mediaCase = args is ["--media-cluster", _, _, _, ..] ? args[1..] : null;
+        bool tensorBert = args is ["--tensor-bert"];
+        using var tensorDecoder = args is ["--tensor-language"] ? new TensorCheckpoint(1) : null;
         // A local speech sample can exercise the upload and ASR paths independently of TTS.
         string[]? fixture = args is ["--fixture", _, _, _] or ["--fixture", _, "speech", _, _] or
             ["--fixture", _, "speech", _, _, _] ? args[1..] : null;
-        if (mediaCase != null || fixture != null) args = ["--split"];
+        if (mediaCase != null || fixture != null || tensorBert || tensorDecoder != null) args = ["--split"];
         var selected = args.ToHashSet(StringComparer.Ordinal);
         bool spare = selected.Remove("--spare");
         bool direct = selected.Remove("--p2p");
@@ -173,7 +176,7 @@ internal sealed partial class DispatchScenarios
                 }
                 else cfg[$"TaskLimits:Pipelines:{field.Name}"] = field.Value.ToString();
             }
-            if (mediaCase != null)
+            if (mediaCase != null || tensorDecoder != null)
             {
                 // The in-memory host defaults to 32 generated tokens across the whole group.
                 // Exercise real multi-window jobs against the configured server budget.
@@ -194,6 +197,12 @@ internal sealed partial class DispatchScenarios
             }
             if (Environment.GetEnvironmentVariable("INFINITEGPU_TEST_RUNTIME_MIB") is { } memory)
                 cfg["TaskLimits:Pipelines:RuntimeMiB"] = memory;
+            if (tensorBert)
+            {
+                cfg["TaskLimits:Pipelines:RuntimeMiB"] = "256";
+                cfg["TaskLimits:Pipelines:MaxActivationMiB"] = "32";
+                cfg["TaskLimits:Pipelines:MaxOutputMiB"] = "32";
+            }
             if (Environment.GetEnvironmentVariable("INFINITEGPU_TEST_SPEECH_TILE") is { } tile)
                 cfg["TaskLimits:Pipelines:SpeechFrameTile"] = tile;
             if (fixture is [_, "speech", _, _, ..])
@@ -222,6 +231,11 @@ internal sealed partial class DispatchScenarios
                 services.RemoveAll<HubClient>();
                 services.AddSingleton(_ => new HubClient(new RepositoryFixture(source)));
             }
+            if (tensorDecoder != null)
+            {
+                services.RemoveAll<HubClient>();
+                services.AddSingleton(_ => new HubClient(new RepositoryFixture(tensorDecoder.Directory)));
+            }
         });
         try
         {
@@ -229,12 +243,23 @@ internal sealed partial class DispatchScenarios
             await using var worker = Socket(app, Provider, "real-pipelines");
             var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct)
             {
-                DirectActivations = direct || fallback, DeclineLink = fallback, HasSpare = spare
+                DirectActivations = direct || fallback || tensorBert, DeclineLink = fallback, HasSpare = spare
             };
-            if (mediaCase != null)
+            if (tensorBert || tensorDecoder != null || mediaCase != null) api.PipelineProtocol = HardwareCapabilitiesDto.TensorProtocol;
+            if (mediaCase != null || tensorDecoder != null)
                 api.DecoderLimitMiB = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_MEDIA_WORKER_MIB"),
                     out int memory) ? memory : 768;
             await api.ConnectAsync();
+            if (tensorDecoder != null)
+            {
+                await api.TensorLanguageAsync(tensorDecoder.ModelBytes);
+                return;
+            }
+            if (tensorBert)
+            {
+                await api.TensorBertAsync();
+                return;
+            }
             await using var second = Socket(app, EmptyWallet, "second-pipeline-device");
             if (split) await api.JoinSecondAsync(second);
             await using var third = Socket(app, Provider, "pipeline-spare-a");
@@ -693,7 +718,10 @@ internal sealed partial class DispatchScenarios
                 var stage = partition.Stages[partition.Index];
                 Require(stage.MemoryBytes == ram);
                 var network = Present(bundle.Network);
-                var layers = new LayerRange(stage.First, stage.Count);
+                var layers = new LayerRange(stage.First, stage.Count)
+                {
+                    Section = stage.Tensor is { } t ? new TensorSection(t.Attention, t.First, t.Count, t.Total) : null
+                };
                 if (_fixtureHub == null)
                 {
                     var archive = new SafeTensorArchive(source.FullName);

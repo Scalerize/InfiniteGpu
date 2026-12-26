@@ -9,7 +9,13 @@ public sealed record DecoderStorage(byte[] Encodings, bool AdjacentRotary, bool 
     private sealed record Index(TransformerShape Shape, Dictionary<string, TensorShape> Tensors,
         long[] Prefix, long[] Vectors, long[] Dense, long[] Active, ProjectionGroup[] Attention, ProjectionGroup[] FeedForward,
         long Embedding, long Positions, long Head, long Norm, long LogitBias, ChannelWorkspace[] WideChannels,
-        int[]? InputColumns);
+        int[]? InputColumns)
+    {
+        internal readonly Lazy<TensorStorage?> Slices = new(() => TensorStorage.Mixed(Shape, Tensors.Values));
+        internal readonly int WidestInput = InputColumns?.Max() ?? 0;
+        internal readonly long LargestLoad = WideChannels.Length == 0 ? 0 : WideChannels.Max(c => c.Loading);
+        internal readonly long LargestStream = WideChannels.Length == 0 ? 0 : WideChannels.Max(c => c.Streaming);
+    }
     private Index? _index;
     public PackingTable? Packing { get; init; }
 
@@ -30,6 +36,28 @@ public sealed record DecoderStorage(byte[] Encodings, bool AdjacentRotary, bool 
     }
 
     internal void Validate(TransformerShape model) => _ = Get(model);
+    internal TensorStorage SliceStorage(TransformerShape model) => Get(model).Slices.Value ??
+        throw new InvalidDataException("The selected quantization groups cannot be divided.");
+    internal TensorAlignment? SliceAlignment(TransformerShape model) => Get(model).Slices.Value?.Alignment;
+
+    // Reserve the largest calibrated input and any excess over the ordinary
+    // conversion tiles. Both are reused across projections and layers.
+    internal long SliceWorkspace(TransformerShape model, bool stream, int tokens)
+    {
+        var index = Get(model);
+        return checked(2L * tokens * index.WidestInput * sizeof(float) + Math.Max(0,
+            stream ? index.LargestStream - 3L * PipelinePlanner.ConversionBufferBytes :
+                index.LargestLoad - 2L * PipelinePlanner.ConversionBufferBytes));
+    }
+
+    internal GroupedPacking? PackingFor(TransformerShape model, string name)
+    {
+        if (Packing == null) return null;
+        var tensors = Get(model).Tensors;
+        if (tensors.TryGetValue(name, out var item)) return item.Packing;
+        int dot = name.LastIndexOf('.');
+        return dot < 0 ? null : tensors.GetValueOrDefault(name[..(dot + 1)] + "weight")?.Packing;
+    }
 
     // At most one quantized input is alive per projection. Allow for the
     // contiguous FP32 copy plus its conversion on the target device.

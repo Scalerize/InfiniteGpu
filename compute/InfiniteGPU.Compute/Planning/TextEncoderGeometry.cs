@@ -67,11 +67,13 @@ public sealed record TextEncoderGeometry(int PositionOffset, bool PairScore, Tex
         }
     }
 
-    private long RelativeWorkspace(PipelineNetwork model, long length, long rows)
+    private long RelativeWorkspace(PipelineNetwork model, long length, long rows) =>
+        RelativeWorkspace(model.Heads, model.Width / model.Heads, length, rows);
+
+    internal long RelativeWorkspace(long heads, long width, long length, long rows)
     {
         checked
         {
-            long heads = model.Heads, width = model.Width / heads;
             long band = length + rows - 1;
             // The window's signed distance table, its reversed query band and the
             // projected diagonals. RelativeScores.AddKeys bounds extra packing and
@@ -116,12 +118,15 @@ public readonly record struct TextWindows(long Count, long Tokens, int Longest)
     public static TextWindows operator +(TextWindows a, TextWindows b) =>
         new(checked(a.Count + b.Count), checked(a.Tokens + b.Tokens), Math.Max(a.Longest, b.Longest));
 
-    // IGPA header per file, followed by one float32 tensor of shape [1,tokens,width] per frame.
-    public long TransferBytes(int width, int branches)
+    // An IGPA file header precedes the frames. A sequence classifier carries
+    // both the encoder and the shifted decoder state with the same dimensions.
+    public long TransferBytes(int width, int branches, int states = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(branches);
-        Int128 bytes = (Int128)Tokens * width * sizeof(float) + (Int128)Count * 24 + Math.Min(Count, branches) * 9;
+        if (states is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(states));
+        Int128 bytes = (Int128)Tokens * width * sizeof(float) * states + (Int128)Count * (4 + 20 * states)
+            + Math.Min(Count, branches) * 9;
         return (long)Int128.Min(bytes, long.MaxValue);
     }
 }

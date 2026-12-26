@@ -16,10 +16,10 @@ internal sealed class ProviderProcess : IAsyncDisposable
     internal static readonly Func<AppDbContext, bool, CancellationToken, Task<int>> Connected =
         EF.CompileAsyncQuery((AppDbContext db, bool personal, CancellationToken ct) =>
             db.Devices.AsNoTracking().Count(d => d.IsConnected &&
-                d.ProtocolVersion == HardwareCapabilitiesDto.NativeDecoderProtocol &&
+                d.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol &&
                 d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal));
 
-    private sealed record Boot(Uri Api, int StoragePort, string User, string Token, bool Personal);
+    private sealed record Boot(Uri Api, int StoragePort, string User, string Token, bool Personal, bool Constrained);
     internal sealed record Summary(int Id, int Executions, long Received, long Sent,
         int Starts, int Replacements, int Reuses, long IsolatedBytes);
     private readonly Process _child;
@@ -36,7 +36,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
     internal long WorkingSet { get { _child.Refresh(); return _child.HasExited ? 0 : _child.WorkingSet64; } }
 
     public static async Task<ProviderProcess> StartAsync(Uri host, int storagePort, string user,
-        string token, bool personal, CancellationToken ct)
+        string token, bool personal, bool constrained, CancellationToken ct)
     {
         var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable.");
         var info = new ProcessStartInfo(exe)
@@ -53,7 +53,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
         var provider = new ProviderProcess(child);
         try
         {
-            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token, personal)));
+            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token, personal, constrained)));
             var ready = await child.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
             if (ready != "READY") throw new InvalidOperationException("Could not start the desktop worker.");
             return provider;
@@ -129,7 +129,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
                 settings, runtime, artifacts, new LanguageNodeClient(http, settings, transfers), http,
                 new InputParsingService(artifacts, tokenizer, settings),
                 new OutputParsingService(http, artifacts, tokenizer, settings, transfers),
-                parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(),
+                parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(boot.Constrained),
                 transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService());
             await worker.UpdateAuthTokenAsync(boot.Token);
             if (boot.Personal)

@@ -2,6 +2,35 @@
 
 These integration tests start a loopback Kestrel broker and a disposable SQL Server LocalDB catalog. They use the actual worker program, independent provider cache directories, transient credentials and a synthetic ledger. Run from the repository root on Windows x64 with .NET 11, SQL Server LocalDB and PowerShell 7.4 or newer.
 
+## Offline tensor subdivision
+
+The local scenario generates a two-layer checkpoint and a tokenizer. A simulated HTTP repository populates each provider cache from the assigned tensor ranges. The native processes run the same batch first on one worker, twice on four workers, and then on three workers. One of those three providers reports a failure. The test verifies that the old leases cannot rejoin and that all three ranks receive fresh assignments. It also compares generated text, transfer sizes, cache reuse, position counts, calls and lease settlement. Finally, two workers train a LoRA adapter and the test compares inference on one and four workers loading that checkpoint. The temporary model, caches and SQL catalog are removed afterwards.
+
+```powershell
+dotnet build compute/InfiniteGPU.Node -c Release -r win-x64
+$worker = (Resolve-Path 'compute/InfiniteGPU.Node/bin/Release/net11.0/win-x64/InfiniteGPU.Node.exe').Path
+dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker
+dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker --direct
+```
+
+The numerical checks compare each rank's private checkpoint and combined predictions with single-process execution. Run the decoder and encoder suites independently.
+
+```powershell
+dotnet run --project tests/InfiniteGPU.NativeTests -c Release -- tensor-parallel
+dotnet run --project tests/InfiniteGPU.NativeTests -c Release -- tensor-sections
+dotnet run --project tests/InfiniteGPU.NativeTests -c Release -- hybrid-speech-checks
+```
+
+The HTTP integration checks cover the desktop request, saved API template and Studio conversation routes on Network, Mixed and Personal targets. A single-layer BERT model must fit within a 20 MiB private checkpoint allowance on each worker. The decoder test forces a single transformer layer across two native processes. Both tests compare the results with the unpartitioned model and verify settlement. They need a local Azurite Blob installation and use synthetic credentials.
+
+```powershell
+$azurite = (Resolve-Path 'artifacts/api-test-azurite/node_modules/azurite/dist/src/blob/main.js').Path
+dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -p:EnableRealPipelines=true -- --pipelines-real $azurite --tensor-bert
+dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -p:EnableRealPipelines=true -- --pipelines-real $azurite --tensor-language
+```
+
+## Public model integration
+
 **Downloads and resources.** The opt-in tests read public Hugging Face model artifacts for SmolLM2-135M and, for chat, its Instruct variant. Each model has approximately 269 MB of source weights. Changing stage placement may cache overlapping ranges across workers. Allow room for the native libraries, the per-provider caches and multiple worker processes. The direct transport tests run on one PC and do not measure throughput across different home networks.
 
 ```powershell

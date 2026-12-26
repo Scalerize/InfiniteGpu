@@ -33,14 +33,15 @@ internal sealed class PlanStore(AppDbContext db, TimeProvider time)
 
     private static readonly Func<AppDbContext, Guid, CancellationToken, Task<PlanContext?>> Context =
         EF.CompileAsyncQuery((AppDbContext d, Guid id, CancellationToken ct) =>
-            (from s in d.Subtasks
+            (from s in d.Subtasks.TagWith("Onnx.PlanContext")
              join p in d.ExecutionPlans on (s.BatchGroupId ?? s.Id) equals p.Id
              join c in d.Subtasks on p.Id equals c.Id
              where s.Id == id && s.TaskId == p.TaskId && s.Status == SubtaskStatus.Completed &&
                 c.TaskId == p.TaskId && c.Status == SubtaskStatus.Completed
              select new PlanContext(p.Id, p.TaskId, s.ExecutionStageId, s.ShardIndex, p.MicroBatchCount,
                 p.Status, c.Params, p.Task.RequiresGpu, p.Task.RequiresNpu,
-                p.Task.RequiredComputeTops, p.Task.RequiredNetworkMbps, p.Task.ResourceSafetyFactor)).SingleOrDefault());
+                p.Task.RequiredComputeTops, p.Task.RequiredNetworkMbps, p.Task.ResourceSafetyFactor,
+                c.ShardCount, PlanGraph.Package(c.ExecutionSpecJson))).SingleOrDefault());
 
     private static readonly Func<AppDbContext, Guid, IAsyncEnumerable<PlanVertex>> Vertices =
         EF.CompileAsyncQuery((AppDbContext d, Guid plan) =>

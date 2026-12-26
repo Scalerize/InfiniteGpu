@@ -2,6 +2,8 @@ using System.Globalization;
 using Google.Protobuf;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Models;
+using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Partitioning;
 using Onnx;
 using Xunit;
@@ -59,6 +61,28 @@ public sealed class HubGraphTests
             var stages = Compiler.Compile(merged, feeds, 9700);
             Assert.Equal(2, stages.Count);
             Inference.Compare(reference.ToByteArray(), stages, feeds);
+            if (location != null)
+            {
+                var header = model.ToByteArray();
+                using var inspect = new MemoryStream(header);
+                var package = await PinnedOnnxPackage.InspectAsync(hub, graph, inspect, 2048, 1 << 20, default);
+                Assert.NotNull(package);
+                var index = await PinnedOnnxPackage.PrepareAsync(hub, package, header, default);
+                var limits = new OnnxCompilationDto(2200, 12, package, 1 << 20);
+                var compact = Compiler.CompileSource(index.Graph, feeds, 7300, null, 0,
+                    default, 1, null, limits, index.Files).ToArray();
+                Assert.True(compact.Length >= 4);
+                Assert.True(compact.Sum(s => s.ModelBytes.Length) < 4096);
+                var materialized = new List<CompiledOnnxStage>();
+                foreach (var stage in compact)
+                {
+                    var spec = limits with { MaxStageModelBytes = stage.MaterializedBytes };
+                    var bytes = await PinnedOnnxPackage.ExpandAsync(hub, spec, stage.ModelBytes, default);
+                    Assert.Equal(stage.MaterializedBytes, bytes.LongLength);
+                    materialized.Add(stage with { ModelBytes = bytes });
+                }
+                Inference.Compare(reference.ToByteArray(), materialized, feeds);
+            }
         }
         finally { temp.Delete(true); }
     }

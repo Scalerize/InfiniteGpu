@@ -8,6 +8,7 @@ public sealed class DispatchOptions
     [Range(1, 45)] public int ActivationNegotiationSeconds { get; set; } = 8;
     [Range(60, 3600)] public int LeaseSeconds { get; set; }
     [Range(1, 120)] public int SweepSeconds { get; set; }
+    [Range(1, 5000)] public int RefitIntervalMilliseconds { get; set; } = 100;
     [Range(1, 32)] public int MaxAttempts { get; set; }
     [Range(1, 32)] public int MaxParallelPerDevice { get; set; }
     [Range(1, 128)] public int BatchSize { get; set; }

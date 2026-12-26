@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Templates.Domain;
 using Microsoft.EntityFrameworkCore;
 using Hardware = InfiniteGPU.Contracts.Models.HardwareCapabilitiesDto;
 using TaskEntity = InfiniteGPU.Backend.Data.Entities.Task;
@@ -45,10 +46,11 @@ internal static class DispatchQueries
                 .Select(g => g.Key).Take(take));
 
     // Reject incompatible jobs before TOP. This matters when an older, oversized model heads the queue.
-    internal static readonly Func<AppDbContext, Guid[], Guid, string, DateTime, int, int, int, Guid?, bool,
+    internal static readonly Func<AppDbContext, Guid[], Guid, string, DateTime, int, int, int, Guid?, bool, Guid?,
         IAsyncEnumerable<Candidate>> Candidates =
         EF.CompileAsyncQuery((AppDbContext db, Guid[] devices, Guid jobId, string providerId,
-            DateTime retryBefore, int window, int maxPairs, int cooperativeLimit, Guid? activationSource, bool personalOnly) =>
+            DateTime retryBefore, int window, int maxPairs, int cooperativeLimit, Guid? activationSource, bool personalOnly,
+            Guid? cohort) =>
             (from d in db.Devices.AsNoTracking()
              join usage in db.Subtasks
                  .Where(s => s.DeviceId != null && devices.Contains(s.DeviceId.Value) &&
@@ -75,6 +77,11 @@ internal static class DispatchQueries
                    (providerId == "" || d.ProviderUserId == providerId) && active < d.MaxConcurrentTasks
              from s in db.Subtasks
                  .Where(s => s.PendingActivationId == activationSource && (jobId == Guid.Empty || s.Id == jobId) &&
+                     (cohort == null || s.TaskId == cohort && s.Cooperative) &&
+                     (!s.Pipeline || !s.ExecutionSpecJson.StartsWith(PipelineSpec.WaitingPrefix)) &&
+                     (d.ProtocolVersion >= Hardware.TensorProtocol ||
+                         !s.ExecutionSpecJson.StartsWith(OnnxCompilerAdmission.SpecPrefix) &&
+                         (!s.Pipeline || !s.ExecutionSpecJson.StartsWith(PipelineSpec.TensorPrefix))) &&
                      (s.Task.UserId == d.ProviderUserId
                          ? s.Task.Personal || s.Task.Mixed
                          : !personalOnly && !s.Task.Personal && !d.PersonalOnly && s.Task.User.Balance > 0 &&
@@ -90,6 +97,8 @@ internal static class DispatchQueries
                      // A priced job without a layer cache key has only a placeholder. Run the placement
                      // search against the live cohort before granting any of those ranks.
                      (!s.Cooperative || d.SupportsLanguage && d.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
+                         (d.ProtocolVersion >= Hardware.TensorProtocol || s.OnnxModelBlobUri == null ||
+                             !s.OnnxModelBlobUri.Contains(LanguageStageDto.TensorMarker)) &&
                          s.ShardCount > 0 && s.ShardCount <= cooperativeLimit &&
                           (s.OnnxModelBlobUri != null || s.Task.PricingJson == null) &&
                           s.RequiredRamBytes <= d.LanguageMemoryBytes && s.RequiredDiskBytes <= d.LanguageCacheBytes &&
@@ -124,7 +133,7 @@ internal static class DispatchQueries
                  s.RequiresReassignment, s.PreferredDeviceId == d.Id ? 2 : s.OnnxModelBlobUri != null &&
                     d.CachedModels.Any(m => m.ModelUrl == s.OnnxModelBlobUri) ? 1 : 0,
                  s.RequiredRamBytes, s.RequiredVideoMemoryBytes, s.RequiredDiskBytes, s.ResourceSafetyFactor,
-                 s.Cooperative, s.ShardIndex, s.ShardCount, d.CapabilitiesMeasuredAtUtc!.Value))
+                 s.Cooperative, s.ShardIndex, s.ShardCount, d.CapabilitiesMeasuredAtUtc!.Value, d.ProtocolVersion))
             .Take(maxPairs));
 
     // A subtask's own ParametersJson carries the exact worker inputs. Loading the parent collections
@@ -189,6 +198,8 @@ internal static class DispatchQueries
         EF.CompileAsyncQuery((AppDbContext db, Guid[] ids) => db.ExecutionLeases.AsNoTracking()
             .Where(l => ids.Contains(l.Id) && l.Subtask.Cooperative && l.Device.IsConnected &&
                 l.Device.SupportsLanguage && l.Device.ProtocolVersion >= Hardware.NativeDecoderProtocol &&
+                (l.Device.ProtocolVersion >= Hardware.TensorProtocol || l.Subtask.OnnxModelBlobUri == null ||
+                    !l.Subtask.OnnxModelBlobUri.Contains(LanguageStageDto.TensorMarker)) &&
                 l.Device.LastConnectionId != null && l.Device.Provider.IsActive &&
                 l.Device.ProviderUserId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
                 l.Subtask.AssignedProviderId == l.ProviderUserId &&

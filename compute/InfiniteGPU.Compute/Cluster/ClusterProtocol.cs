@@ -37,7 +37,9 @@ public sealed record ClusterJob(Guid TaskId, HubRevision Model, Workload Workloa
     public long SourcePositions() => Source().Positions;
 
     public long MaximumFrameBytes() => checked(DecoderPayload.FrameOverhead +
-        Workload.ChunkTokens * DecoderPayload.MaximumRowBytes(Model.Config.Shape, Workload.LeaderMediaFileBytes > 0));
+        Workload.ChunkTokens * (TensorParallel
+            ? DecoderPayload.TensorRowBytes(Model.Config.Shape, Workload.LeaderMediaFileBytes > 0, Workload.ContextTokens)
+            : DecoderPayload.MaximumRowBytes(Model.Config.Shape, Workload.LeaderMediaFileBytes > 0)));
 
     // Text shares its item budget across all windows. A terminating EOS occupies a
     // prediction slot without consuming a visible token in the shared budget.
@@ -55,12 +57,27 @@ public sealed record ClusterJob(Guid TaskId, HubRevision Model, Workload Workloa
             (1L + (Workload.ContextTokens - 1L) / Workload.ChunkTokens + MaxNewTokens + MaximumReplay().Calls));
     }
 
+    [JsonIgnore] public bool TensorParallel => Layers is [{ Slice: not null }, ..];
+
+    public long MaximumPeerCalls() => TensorParallel && Layers.Length > 1
+        ? MaximumPeerCalls(Layers[1]) // Only a suffix of the group can have no attention.
+        : checked(MaximumGenerationCalls() * (Model.Config.Latent?.Loop is { } loop ? Layers.Max(loop.Visits) : 1));
+
+    public long MaximumPeerCalls(LayerRange layer) => layer.Slice is { Index: > 0 } rank
+        ? TensorCalls.MaximumFollower(this, rank)
+        : checked(MaximumGenerationCalls() * (Model.Config.Latent?.Loop?.Visits(layer) ?? 1));
+
     /// <summary>Checked independently before the broker assigns a stage and before the worker fetches its data.</summary>
     public void ValidatePurpose(bool estimate = false)
     {
         if (Workload == null || Workload.TrainingOnly && (Epochs <= 0 || MaxNewTokens != 0))
             throw new InvalidDataException("The job does not match the reserved training mode.");
         Workload.ValidateMode();
+        TensorSlice.ValidateGroup(Model.Config.Shape, Workload, Layers);
+        if (TensorParallel && (!Model.HasTensorRanges || Epochs != 0 || MaxNewTokens < 1 ||
+            Resume != (Workload.AdapterRank > 0) || Resume && !Workload.InferenceOnly ||
+            MaximumFrameBytes() > FrameLimit))
+            throw new InvalidDataException("This job cannot execute a tensor group.");
         if (Model.Config.Delta?.Streams != null && MaximumFrameBytes() > FrameLimit)
             throw new InvalidDataException("A decoder chunk exceeds the negotiated frame size.");
         if ((uint)ExplicitLanguageWindows > (uint)SourceWindows)

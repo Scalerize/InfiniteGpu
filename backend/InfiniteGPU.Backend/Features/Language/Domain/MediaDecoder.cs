@@ -59,7 +59,9 @@ internal sealed record MediaDecoder(ClusterJob Job, MediaLayout? Layout, Guid?[]
         var shape = config.Shape;
         // An explicit stage preference is honoured when the fleet can meet it. A smaller
         // live cohort or a larger required cut must not prevent a feasible request.
-        int requested = Math.Min(budget.RequestedWorkers, Math.Min(routing.MaximumStages, Math.Min(offers.Length, shape.Layers)));
+        int ranks = budget.RequestedWorkers > shape.Layers && budget.Model.HasTensorRanges
+            ? Math.Max(shape.Layers, TensorSlice.MaximumRanks(shape)) : shape.Layers;
+        int requested = Math.Min(budget.RequestedWorkers, Math.Min(routing.MaximumStages, Math.Min(offers.Length, ranks)));
         bool allowBfloat16 = native && budget.Precision == "auto";
         var devices = budget.TargetMemory <= 0 ? offers : offers.Select(o => o with
         {

@@ -37,7 +37,10 @@ public sealed class HubPhases
             {
                 Transfer = new(prior.AssignedBytes + next.AssignedBytes,
                     prior.DownloadedBytes + next.DownloadedBytes, prior.Tensors + next.Tensors,
-                    prior.Requests + next.Requests, prior.ReusedBytes + next.ReusedBytes);
+                    prior.Requests + next.Requests, prior.ReusedBytes + next.ReusedBytes)
+                {
+                    NetworkBytes = prior.NetworkBytes + next.NetworkBytes
+                };
             }
             _active = phase;
         }

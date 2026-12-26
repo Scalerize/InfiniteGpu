@@ -125,7 +125,7 @@ internal static class MediaPlanning
         return network.Positions;
     }
 
-    private static MediaBudget? Budget(TemplateDefinition definition, BoundInputs inputs, PipelineBundle bundle,
+    internal static MediaBudget? Budget(TemplateDefinition definition, BoundInputs inputs, PipelineBundle bundle,
         PipelineLimits policy)
     {
         if (bundle.Network is not { } network || policy.MaxStages < 2) return null;

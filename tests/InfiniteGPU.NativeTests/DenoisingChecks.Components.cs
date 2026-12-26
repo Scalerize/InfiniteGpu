@@ -34,7 +34,7 @@ internal static partial class DenoisingChecks
                     throw new InvalidDataException("A video model selected the wrong conditioning path.");
                 var direct = await RunAsync([4, 1, 3], 0);
                 var grouped = await RunAsync([1, 2, 1, 1, 3], 1);
-                var parts = await RunAsync([1, 1, 1, 1, 1, 3], 1);
+                var parts = await RunAsync([1, 1, 1, 1, 1, 3], 1, extended: true);
                 foreach (var estimate in new[] { grouped, parts })
                 {
                     float error = direct.Zip(estimate, (a, b) => MathF.Abs(a - b)).Max();
@@ -45,7 +45,7 @@ internal static partial class DenoisingChecks
                 await CheckFailuresAsync(checkpoint, ct);
                 if (shared) await CheckVocabularyAsync(checkpoint, stage.FullName, ct);
 
-                async Task<float[]> RunAsync(int[] counts, long stream)
+                async Task<float[]> RunAsync(int[] counts, long stream, bool extended = false)
                 {
                     var limits = new PipelineRuntimeLimits
                     {
@@ -53,7 +53,7 @@ internal static partial class DenoisingChecks
                         DiffusionVideoWidth = 6, DiffusionVideoHeight = 4, DiffusionVideoFrames = 3, PrefillChunkTokens = 3
                     };
                     var job = new PipelineJob(model.Repository, model.Revision, "text-to-video", model.Bytes, [], [], 32,
-                        PipelineBundle.Runtime, limits);
+                        PipelineBundle.Runtime, limits) { ExtendedStreaming = extended };
                     var inputs = new Dictionary<string, JsonElement> { ["prompt"] = JsonSerializer.SerializeToElement("v1 v4 v8") };
                     int first = 0;
                     var plan = new PipelineStage[counts.Length];

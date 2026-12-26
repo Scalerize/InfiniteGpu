@@ -29,6 +29,11 @@ public sealed record PipelineFile(string Remote, string Name, long Bytes, string
     [System.Text.Json.Serialization.JsonInclude]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     internal byte[]? CheckpointHeader { get; init; }
+    // Recorded per shard by inspection and independently checked against the
+    // pinned torch.save directory and tensor strides on each provider.
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool TorchRows { get; init; }
     public ComponentSource? Component { get; init; }
     internal string? TensorPrefix { get; init; }
 }

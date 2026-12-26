@@ -174,17 +174,7 @@ public sealed partial class BackgroundWorkService
         var spec = job.Pipeline;
         var policy = new HubReadPolicy(limits.MaxHeaderMiB << 20, limits.MaxMetadataMiB << 20, limits.MaxHubFiles,
             limits.PinnedComponents).ForWorker(spec.CheckpointHeaders);
-        int? plannedBlocks = null;
-        if (job.Partition is { } assignment)
-        {
-            int cursor = 0;
-            foreach (var span in assignment.Stages)
-            {
-                if (span.First != cursor || span.Count < 1) throw new InvalidDataException("Invalid stage order.");
-                cursor = checked(cursor + span.Count);
-            }
-            plannedBlocks = cursor;
-        }
+        int? plannedBlocks = job.Partition?.ValidateStages();
         using var hub = new HubClient();
         var bundle = (await hub.InspectAsync(spec.Model, spec.Revision, ct, policy))
             .ForAssignment(spec.Pipeline, spec.MaxNewTokens, plannedBlocks);
@@ -207,7 +197,10 @@ public sealed partial class BackgroundWorkService
             var stage = partition.Stages[partition.Index];
             if (plannedBlocks != network.Blocks || stage.MemoryBytes != ram)
                 throw new InvalidDataException("Stage and memory reservation differ.");
-            range = new LayerRange(stage.First, stage.Count);
+            range = new LayerRange(stage.First, stage.Count)
+            {
+                Section = stage.Tensor is { } t ? new(t.Attention, t.First, t.Count, t.Total) : null
+            };
         }
         string model = Directory.CreateDirectory(Path.Combine(root, "model")).FullName;
         long start = Stopwatch.GetTimestamp();

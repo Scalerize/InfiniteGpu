@@ -21,6 +21,7 @@ internal sealed partial class ResidualModel(StageContext stage, ResidualConfigur
 {
     internal PipelineReply Run()
     {
+        stage.Weights.UseFilters(PipelineFamily.Residual);
         if (config.ResidualImage is { } geometry) return RunUnits(geometry);
         // Existing serialized jobs were partitioned by whole groups.
         bool prefixed = stage.Weights.Names.Any(n => n.StartsWith("resnet.", StringComparison.Ordinal));

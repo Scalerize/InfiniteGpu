@@ -13,6 +13,24 @@ public sealed record LatentAttentionGeometry(int QueryRank, int KeyValueRank, in
     public bool Shared(int layer) => Pattern[layer] == 's';
     public int PredictionLayers { get; init; }
 
+    // The compressed Q/KV projections are common inputs to the assigned heads. Each
+    // attention participant keeps those rows, even when it owns only one output head.
+    internal long TensorElements(TransformerShape local, bool stream)
+    {
+        checked
+        {
+            if (local.Heads == 0) return 0;
+            long q = local.QueryWidth, joint = (long)KeyValueRank + Rotary;
+            long vectors = QueryRank + (long)KeyValueRank +
+                (local.AttentionBias ? (QueryRank == 0 ? q : QueryRank) + joint : 0) +
+                (local.OutputBias ? local.Width : 0);
+            if (stream) return vectors;
+            long query = QueryRank == 0 ? q * local.Width : (q + local.Width) * QueryRank;
+            long keyValue = joint * local.Width + (long)local.Heads * (Content + Value) * KeyValueRank;
+            return vectors + query + keyValue + (long)local.Width * local.Heads * Value;
+        }
+    }
+
     internal void Validate(TransformerShape model)
     {
         if (QueryRank < 0 || KeyValueRank < 1 || Content < 1 || Rotary < 2 || Rotary % 2 != 0 ||
@@ -44,10 +62,13 @@ public sealed record LatentAttentionGeometry(int QueryRank, int KeyValueRank, in
             long active = rows * (3L * QueryRank + 3L * KeyValueRank + 3L * model.QueryWidth) * sizeof(float);
             int indexed = Pattern.AsSpan(layers.Start, layers.Count).Count('i');
             int loop = Loop?.Overlap(layers) ?? 0;
-            if (loop > 0)
+            if (loop > 0 && layers.Slice is not { Index: > 0 })
                 active += rows * (model.Width + 1L) * sizeof(float) * job.EvaluationSlots;
             if (Index is { } index && index.RequiresSelection(job.ContextTokens))
             {
+                if (layers.Slice is { Index: > 0 })
+                    return active + index.Workspace(model, job, true) +
+                        rows * index.Budget * sizeof(int) * loop * job.EvaluationSlots;
                 active += indexed * index.HistoryBytes(model, job) * job.EvaluationSlots + index.Workspace(model, job);
                 active += (long)index.Heads * model.Width * sizeof(float);
                 // Keep the first pass selections until the last pass over this chunk.

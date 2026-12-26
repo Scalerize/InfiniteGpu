@@ -4,6 +4,7 @@ using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Execution;
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Language.Infrastructure;
@@ -12,6 +13,8 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
 {
     private sealed record Report(Output?[]? Outputs);
     private sealed record Output(string TensorName, string? FileUrl, string? Sha256, int Version, byte[]? LayerHashes);
+
+    internal static bool NeedsSpool(AdapterRow[] shards) => shards.Any(s => ReadOutput(s.Results).LayerHashes == null);
 
     internal TrainingCheckpointSource Resolve(ReservedMember member, AdapterRow[] shards) =>
         Resolve(member.Owner, member.ResumeFromTaskId ?? throw new InvalidDataException("This task has no checkpoint."),
@@ -26,6 +29,9 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
         var stage = assignment?.Definition ??
             new StageDefinition(job.Model.Config, job.Workload, new(0, job.Model.Config.NumHiddenLayers));
         var selected = stage.Layers;
+        bool noFactors = job is { TensorParallel: true, Resume: true, Epochs: 0,
+            Workload: { AdapterRank: > 0, InferenceOnly: true } } &&
+            AdapterLayout.Empty(job.Model.Config.Shape, selected);
         var parts = new List<CheckpointPart>();
         int? version = null;
         int position = 0;
@@ -60,12 +66,15 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
                 if (count != range.Count)
                     hashes = hashes.AsSpan((start - range.Start) * SHA256.HashSizeInBytes, count * SHA256.HashSizeInBytes).ToArray();
             }
+            // An FFN-only worker still authenticates the same version. Never issue
+            // it a storage grant for another worker's query/value factors.
+            if (noFactors) continue;
             parts.Add(new CheckpointPart(storage.Read(address, owner, lease).AbsoluteUri,
                 digest, range.Start, range.Count) { LayerHashes = hashes });
         }
-        if (parts.Count == 0 || position != job.Model.Config.NumHiddenLayers)
+        if (version == null || !noFactors && parts.Count == 0 || position != job.Model.Config.NumHiddenLayers)
             throw new InvalidDataException("Incomplete checkpoint set.");
-        return (stage, new TrainingCheckpointSource(version!.Value, parts));
+        return (stage, new TrainingCheckpointSource(version.Value, parts));
     }
 
     private static ClusterJob ReadJob(AdapterRow row, Guid taskId, int count)

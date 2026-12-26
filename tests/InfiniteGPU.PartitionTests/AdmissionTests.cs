@@ -54,7 +54,11 @@ public sealed class AdmissionTests
         Assert.Equal(2, automatic.Count);
         Assert.All(automatic, stage => Assert.InRange(stage.EstimatedMemoryBytes, 8192, budget));
         Assert.Throws<InvalidOperationException>(() => Compiler.Compile(model, feeds, budget, 1));
-        Assert.Throws<InvalidOperationException>(() => Compiler.Compile(model, feeds, 8192));
+        var divided = Compiler.Compile(model, feeds, 8192);
+        Assert.True(divided.Count > automatic.Count);
+        Assert.All(divided, stage => Assert.InRange(stage.EstimatedMemoryBytes, 1, 8192));
+        Inference.Compare(model, divided, feeds);
+        Assert.Throws<InvalidOperationException>(() => Compiler.Compile(model, feeds, 256));
         Assert.Single(Compiler.Compile(model, feeds, budget * 2));
         Assert.Equal(2, Compiler.Compile(model, feeds, budget * 2, 2).Count);
         Inference.Compare(model, automatic, feeds);
@@ -70,7 +74,7 @@ public sealed class AdmissionTests
         StageCapacityDto large = new(2 * small, disk);
         StageCapacityDto constrained = new(small, disk);
         StageCapacityDto noSpace = new(2 * small, disk - 1);
-        StageCapacityDto noMemory = new(8192, disk);
+        StageCapacityDto noMemory = new(256, disk);
 
         CompiledOnnxStage[] Split(long ceiling, params StageCapacityDto[] pcs) =>
             Compiler.CompileStages(model, data, ceiling, capacities: pcs).ToArray();
@@ -83,7 +87,7 @@ public sealed class AdmissionTests
         Assert.All(plan, stage => Assert.InRange(stage.EstimatedMemoryBytes, 1, small));
         Inference.Compare(model, plan, data);
         Assert.Throws<InvalidOperationException>(() => Split(0, noMemory, noSpace));
-        Assert.Throws<InvalidOperationException>(() => Split(8192, large));
+        Assert.Throws<InvalidOperationException>(() => Split(256, large));
     }
 
     [Fact]

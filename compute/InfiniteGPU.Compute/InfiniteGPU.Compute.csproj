@@ -9,6 +9,7 @@
     <EmbeddedResource Include="Models/Gguf/ImportanceGrids.dat" LogicalName="InfiniteGPU.Compute.GgmlGrids" />
     <EmbeddedResource Include="Models/Gguf/LICENSE-GGML.txt" LogicalName="InfiniteGPU.Compute.GgmlLicense" />
     <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
     <InternalsVisibleTo Include="InfiniteGPU.LoraTests" />
     <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
     <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />

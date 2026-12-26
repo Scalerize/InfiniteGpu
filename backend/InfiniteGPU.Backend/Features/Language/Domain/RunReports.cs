@@ -25,7 +25,7 @@ internal static class RunReports
             member.Assignment.StorageLimitBytes is { } reserved && reserved < PipelinePlanner.DiskBytes(shape, stage.Workload, stage.Layers) ||
             ready.Tensors != tensors || ready.AssignedBytes != bytes ||
             ready.DownloadedBytes < 0 || ready.DownloadedBytes > ready.AssignedBytes || ready.InitialVersion < 0 ||
-            !job.Resume && ready.InitialVersion != 0 || ready.WorkingSet <= 0 ||
+            job.Resume != (ready.InitialVersion > 0) || ready.WorkingSet <= 0 ||
             member.Assignment.Index == 0 && job.Model.Config.CrossAttention is { } cross &&
                 ready.InputPositions != (long)cross.PrefixTokens * job.SourceWindows ||
             member.Assignment.Index == 0 && (job.Epochs > 0

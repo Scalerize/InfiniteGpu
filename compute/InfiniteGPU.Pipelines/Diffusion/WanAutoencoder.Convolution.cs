@@ -5,11 +5,13 @@ namespace InfiniteGPU.Pipelines.Diffusion;
 
 internal sealed partial class WanAutoencoder
 {
-    private Tensor Conv(Tensor input, string name, string? norm = null)
+    private Tensor Conv(Tensor input, string name, string? norm = null) =>
+        weights.Filters(name, input.numel() / input.size(1),
+            (kernel, bias) => Convolve(input, kernel, bias, norm));
+
+    private Tensor Convolve(Tensor input, Tensor kernel, Tensor? bias, string? norm)
     {
         using var scope = NewDisposeScope();
-        var kernel = weights[name + ".weight"];
-        var bias = weights.Optional(name + ".bias");
         if (input.shape is not [1, _, _, _, _] || kernel.shape is not [_, _, _, _, _] ||
             kernel.size(1) != input.size(1) || kernel.size(3) % 2 == 0 || kernel.size(4) % 2 == 0)
             throw new InvalidDataException("Incompatible causal video kernel.");
@@ -39,10 +41,13 @@ internal sealed partial class WanAutoencoder
         return output!.MoveToOuterDisposeScope();
     }
 
-    private Tensor Expand(Tensor input, string name)
+    private Tensor Expand(Tensor input, string name) =>
+        weights.Filters(name, checked(input.numel() / input.size(1) * 4),
+            (kernel, bias) => Expand(input, kernel, bias));
+
+    private Tensor Expand(Tensor input, Tensor kernel, Tensor? bias)
     {
         using var scope = NewDisposeScope();
-        var kernel = weights[name + ".weight"];
         if (kernel.shape is not [_, _, 3, 3]) throw new InvalidDataException("Invalid video expansion filter.");
         int frames = checked((int)input.size(2)), height = checked((int)input.size(3));
         long width = input.size(4) * 2;
@@ -58,7 +63,7 @@ internal sealed partial class WanAutoencoder
             int above = y == 0 ? 0 : 1, below = y + rows == height ? 0 : 1;
             var raw = input.narrow(2, f, count).narrow(3, y - above, rows + above + below);
             var expanded = nn.functional.interpolate(Frames(raw), [raw.size(3) * 2, width]);
-            var value = Volume(Spatial(expanded, name, padding: 1), count);
+            var value = Volume(nn.functional.conv2d(expanded, kernel, bias, padding: [1, 1]), count);
             if (whole) return value.MoveToOuterDisposeScope().MoveToOuterDisposeScope();
             output!.narrow(2, f, count).narrow(3, 2 * y, 2 * rows).copy_(value.narrow(3, 2 * above, 2 * rows));
         }

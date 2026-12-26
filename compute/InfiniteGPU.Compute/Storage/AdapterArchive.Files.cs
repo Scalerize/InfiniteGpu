@@ -18,6 +18,8 @@ public static partial class AdapterArchive
         public static async Task<FilePart> OpenAsync(string path, StageDefinition definition, string sha256,
             CancellationToken ct)
         {
+            if (definition.Layers.Slice != null || definition.Layers.Section != null)
+                throw new InvalidDataException("A saved checkpoint must contain whole layers.");
             var layout = new AdapterCheckpoint(definition);
             if (sha256 is not { Length: 64 } || !sha256.All(char.IsAsciiHexDigit) ||
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
@@ -49,6 +51,12 @@ public static partial class AdapterArchive
     {
         ct.ThrowIfCancellationRequested();
         var target = new AdapterCheckpoint(stage);
+        if (target.Matrices.IsEmpty)
+        {
+            await output.WriteAsync(target.HeaderMemory, ct);
+            return;
+        }
+        var selection = AdapterSelection.For(stage, target);
         var owners = new FilePart[stage.Layers.Count];
         int next = stage.Layers.Start;
         foreach (var file in files)
@@ -70,6 +78,17 @@ public static partial class AdapterArchive
             {
                 var file = owners[block.Layer - stage.Layers.Start];
                 var source = file.Layout.GetBlock(block.Layer);
+                if (selection != null)
+                {
+                    // FilePart already authenticated the complete file under the
+                    // same read lock. Skip the discarded rows without reading them.
+                    foreach (var part in selection.Parts(source))
+                    {
+                        file.Stream.Position = checked(source.Offset + part.Start);
+                        await AdapterCheckpoint.TransferBlockAsync(file.Stream, output, part.Length, buffer, null, null, ct);
+                    }
+                    continue;
+                }
                 if (source.Length != block.Length) throw new InvalidDataException("Adapter layer sizes disagree.");
                 if (file.Stream.Position != source.Offset) file.Stream.Position = source.Offset;
                 await AdapterCheckpoint.TransferBlockAsync(file.Stream, output, block.Length, buffer, null, null, ct);

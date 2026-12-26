@@ -115,7 +115,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
 
     private async Task<WorkerOffer[]> OffersAsync(HubRevision model, string owner, decimal? hourly, CancellationToken ct)
     {
-        var prefix = LanguageStageDto.CachePrefix(model.Repository, model.Commit);
+        var prefix = LanguageStageDto.CacheRoot(model.Repository, model.Commit);
         var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct, hourly);
         return profiles.Select(p => p.ToOffer(prefix, model.Config.NumHiddenLayers))
             .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
@@ -125,12 +125,23 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         new(_limits.MaxWorkers, tokens, _limits.BandwidthWeight, _limits.LatencyWeight,
             routes.Any ? routes.Find : null, sequences, _limits.PlacementSearchSteps);
 
-    internal async Task<MediaDecoder?> PlaceMediaAsync(Guid task, string owner, decimal hourly, MediaBudget budget,
-        CancellationToken ct)
+    internal async Task<Func<decimal, long, MediaDecoder?>> PrepareMediaAsync(Guid task, string owner,
+        decimal hourly, MediaBudget budget, CancellationToken ct, RunTarget? target = null)
     {
-        var offers = await OffersAsync(budget.Model, owner, hourly, ct);
+        var prefix = LanguageStageDto.CacheRoot(budget.Model.Repository, budget.Model.Commit);
+        var profiles = await store.CandidatesAsync(owner, prefix, int.MaxValue, _limits.MaxProfileAgeMinutes, ct, hourly, target);
         var routing = Routing(budget.PromptTokens, budget.DecoderSequences);
-        return MediaDecoder.Place(task, budget, _limits, offers, routing, routes.Any ? routes.Direct : null, ct);
+        // The encoder and the decoder share a single rate. Reuse this language
+        // snapshot if either side changes the peak of the proposed pipeline.
+        return (rate, ceiling) =>
+        {
+            var eligible = WorkerProfile.Window(profiles.Where(p => p.MinimumHourly <= rate), _limits.OfferLimit);
+            var offers = eligible.Select(p => p.ToOffer(prefix, budget.Model.Config.NumHiddenLayers))
+                .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
+            var sized = ceiling > 0 && (budget.TargetMemory <= 0 || ceiling < budget.TargetMemory)
+                ? budget with { TargetMemory = ceiling } : budget;
+            return MediaDecoder.Place(task, sized, _limits, offers, routing, routes.Any ? routes.Direct : null, ct);
+        };
     }
 
     private async Task<PreparedJob> PrepareAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
@@ -187,6 +198,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         bool nativeBfloat16 = DecoderWorkload.NativeBfloat16(config);
         int weightBytes = DecoderWorkload.Precision(config, request.Precision, _limits);
         int rank = training ? request.AdapterRank : 0;
+        bool spoolAdapter = false;
         if (request.ResumeFromTaskId is { } previous)
         {
             var history = await store.CheckpointsAsync(previous, owner, ct);
@@ -197,6 +209,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
                 training && saved.Job.Workload.AdapterRank != rank)
                 throw new ArgumentException("The adapter and base model revision or rank differ.");
             rank = saved.Job.Workload.AdapterRank;
+            spoolAdapter = !training && AdapterStorage.NeedsSpool(history);
             if (request.Precision == "auto") weightBytes = saved.Job.Workload.WeightBytes;
         }
         var context = request.ContextTokens == 0
@@ -205,14 +218,17 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             : request.ContextTokens;
         // For inference MaxNewTokens is an upper bound. The leader stops each sequence at
         // its true context limit after tokenization, even when the request omitted a token cap.
-        if (context > shape.Context || request.WorkerCount > shape.Layers)
+        if (context > shape.Context || request.WorkerCount > shape.Layers &&
+            (training || !model.HasTensorRanges || request.WorkerCount > TensorSlice.MaximumRanks(shape)))
             throw new ArgumentException("The model cannot support that context or layer count.");
         int concurrency = training ? Math.Min(request.SequencesPerStep, _limits.TrainingConcurrency)
             : Math.Min(sequenceCount, _limits.InferenceConcurrency);
         var work = DecoderWorkload.Create(model, _limits, context, concurrency, weightBytes,
             training ? request.Epochs : request.MaxNewTokens, rank, training, TrainingText.ScratchBytes(request.DatasetBytes));
+        if (spoolAdapter) work = work with { SpoolAdapter = true };
+        if (request.WorkerCount > shape.Layers) work = work with { MatrixWorkspaceBytes = 0 };
         var offers = await OffersAsync(model, owner, null, ct);
-        int online = offers.Length;
+        int online = shape.RequiresTensorProtocol ? offers.Count(o => o.SupportsTensorSlices) : offers.Length;
         // Tokenization remains on the leader. This approximation affects ordering only, never admission or billing.
         var sourceBytes = request.DatasetBytes > 0 ? request.DatasetBytes : inputBytes;
         var inputTokens = (int)Math.Clamp((sourceBytes + 2L) / 3, 1, training ? int.MaxValue : context);
@@ -232,7 +248,8 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         var plan = new LanguagePlanDto(model.Repository, model.Commit, queued, online, context,
             parts.Sum(p => PipelinePlanner.StoredBytes(shape, work, p.Layers)), stages, request.SequencesPerStep,
             work.ConcurrentSequences, work.ChunkTokens,
-            checked(work.LeaderScratchBytes + PipelinePlanner.AttentionFileBytes(shape, work, new(0, shape.Layers))), sequenceCount,
+            checked(work.LeaderScratchBytes + parts.Sum(p => checked(PipelinePlanner.AttentionFileBytes(shape, work, p.Layers)
+                + PipelinePlanner.AdapterSpoolBytes(shape, work, p.Layers)))), sequenceCount,
             work.WeightBytes == 2 ? "bfloat16" : "float32");
         var job = new ClusterJob(request.TaskId, model, work, parts.Select(p => p.Layers).ToArray(),
             training ? 0 : request.MaxNewTokens, training ? request.Epochs : 0, training ? request.LearningRate : 0,

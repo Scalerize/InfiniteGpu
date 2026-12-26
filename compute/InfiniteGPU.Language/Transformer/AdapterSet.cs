@@ -22,7 +22,7 @@ internal sealed record LowRankProjection(Tensor A, Tensor B)
 }
 
 /// <summary>Train only the low-rank projections. Frozen base tensors are never written to a checkpoint.</summary>
-internal sealed partial class AdapterSet(int rank, Device device) : IDisposable
+internal sealed partial class AdapterSet(int rank, Device device, bool restoreOnly = false) : IDisposable
 {
     private readonly SortedDictionary<string, Tensor> _parameters = new(StringComparer.Ordinal);
     private double _preparedNorm;
@@ -41,12 +41,22 @@ internal sealed partial class AdapterSet(int rank, Device device) : IDisposable
     {
         int width = target.Input, rows = target.Output;
         using var scope = NewDisposeScope();
-        var values = new float[checked(rank * width)];
-        var random = new Random(2317 + seed);
-        var bound = 1f / MathF.Sqrt(width);
-        for (var i = 0; i < values.Length; i++) values[i] = (2 * random.NextSingle() - 1) * bound;
-        var a = tensor(values, device: device).view(rank, width).requires_grad_(true);
-        var b = zeros(rows, rank, ScalarType.Float32, device, requires_grad: true);
+        Tensor a, b;
+        if (restoreOnly)
+        {
+            // A tensor rank cannot execute until its complete checkpoint has been validated.
+            a = empty(rank, width, ScalarType.Float32, device);
+            b = empty(rows, rank, ScalarType.Float32, device);
+        }
+        else
+        {
+            var values = new float[checked(rank * width)];
+            var random = new Random(2317 + seed);
+            var bound = 1f / MathF.Sqrt(width);
+            for (var i = 0; i < values.Length; i++) values[i] = (2 * random.NextSingle() - 1) * bound;
+            a = tensor(values, device: device).view(rank, width).requires_grad_(true);
+            b = zeros(rows, rank, ScalarType.Float32, device, requires_grad: true);
+        }
         _parameters.Add(target.CheckpointPrefix + "lora_A.weight", a.DetachFromDisposeScope());
         _parameters.Add(target.CheckpointPrefix + "lora_B.weight", b.DetachFromDisposeScope());
         return new LowRankProjection(a, b);

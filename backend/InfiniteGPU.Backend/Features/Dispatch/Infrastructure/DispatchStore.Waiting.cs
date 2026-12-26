@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Compute.Planning;
@@ -11,14 +12,23 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 public sealed partial class DispatchStore
 {
     private sealed record WaitingJob(Guid Id, Guid Leader, string Owner, bool Personal, bool Mixed, decimal Hourly,
-        DateTime CreatedAt, TaskState Status, int Members, int PriorAttempts, string Spec);
+        DateTime CreatedAt, TaskState Status, int Members, int PriorAttempts, string Spec, bool Retry, bool Terminal);
+
+    private sealed record Cohort(Guid Task, Guid[] Devices);
 
     // One bounded queue read. No prompt, input file, token, or result is materialized during placement.
     // Retry attempts remain separate immutable rows. Wait out the previous device's exclusion period.
-    private static readonly Func<AppDbContext, int, DateTime, bool, IAsyncEnumerable<WaitingJob>> Waiting =
-        EF.CompileAsyncQuery((AppDbContext context, int take, DateTime retryBefore, bool personalOnly) =>
+    private static readonly Func<AppDbContext, int, DateTime, bool, bool, bool, DateTime, Guid,
+        IAsyncEnumerable<WaitingJob>> Waiting =
+        EF.CompileAsyncQuery((AppDbContext context, int take, DateTime retryBefore, bool personalOnly,
+            bool scan, bool retry, DateTime created, Guid after) =>
             context.Subtasks.TagWith("Dispatch.WaitingLanguage").AsNoTracking()
-                .Where(s => (!personalOnly || s.Task.Personal || s.Task.Mixed) && s.Cooperative && s.ShardIndex == 0 && s.ExecutionStageId == null &&
+                // The personal pass can grant a complete mixed group, but may
+                // only replan a mixed request once public PCs are visible too.
+                .Where(s => (!personalOnly || s.Task.Personal) && s.Cooperative && s.ShardIndex == 0 &&
+                    (scan || s.ExecutionStageId == null) &&
+                    (after == Guid.Empty || retry && !s.RequiresReassignment || s.RequiresReassignment == retry &&
+                        (s.CreatedAt > created || s.CreatedAt == created && s.Id.CompareTo(after) > 0)) &&
                     s.Status == SubtaskStatus.Pending && s.DeviceId == null && s.BatchGroupId == s.TaskId &&
                     s.Task.PricingJson != null && !s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null) &&
                     (s.Task.Status == TaskState.Pending || s.Task.Status == TaskState.InProgress) &&
@@ -28,7 +38,8 @@ public sealed partial class DispatchStore
                     s.Task.User.IsActive && (s.Task.Personal || s.Task.User.Balance > 0))
                 .OrderByDescending(s => s.RequiresReassignment).ThenBy(s => s.CreatedAt).ThenBy(s => s.Id).Take(take)
                 .Select(s => new WaitingJob(s.TaskId, s.Id, s.Task.UserId, s.Task.Personal, s.Task.Mixed,
-                    s.Task.ReferenceHourly, s.CreatedAt, s.Task.Status, s.ShardCount, s.PriorAttempts, s.ExecutionSpecJson)));
+                    s.Task.ReferenceHourly, s.CreatedAt, s.Task.Status, s.ShardCount, s.PriorAttempts, s.ExecutionSpecJson,
+                    s.RequiresReassignment, s.ExecutionStageId != null)));
 
     // A previous attempt may have fit only after shrinking a chunk or paging weights.
     // Clear the provisional layer keys for that entire cohort so the normal grant search
@@ -50,10 +61,19 @@ public sealed partial class DispatchStore
             if (job.Cooperative && tasks.Contains(job.TaskId)) job.OnnxModelBlobUri = null;
     }
 
-    private async Task<Guid?> RepartitionAsync(Guid[] devices, int limit, DateTime retryBefore, bool personalOnly, CancellationToken ct)
+    private async Task<Cohort?> RepartitionAsync(Guid[] devices, int limit, DateTime retryBefore, bool personalOnly,
+        DispatchWakeup? scan, CancellationToken ct)
     {
-        var waiting = await DispatchQueries.CollectAsync(Waiting(db, _limits.CandidateWindow, retryBefore, personalOnly), ct);
+        int window = _limits.CandidateWindow;
+        var cursor = scan?.LanguagePage;
+        var waiting = await DispatchQueries.CollectAsync(Waiting(db, window + 1, retryBefore, personalOnly, scan != null,
+            cursor?.Retry ?? false, cursor?.CreatedAt ?? DateTime.MinValue, cursor?.Leader ?? Guid.Empty), ct);
+        scan?.ContinueLanguage(null);
         if (waiting.Count == 0) return null;
+        // A rotating window may never contain all of a group's capable workers.
+        // Only the automatic dispatcher can widen the search. Direct claims and
+        // personal-only batches keep their original, explicit device boundary.
+        if (scan != null && LiveWorkers.Count > devices.Length) devices = LiveWorkers.Identifiers();
         var selection = new WorkerOffers.Request(WorkerOffers.Engine.WaitingLanguage, "", RunTarget.Network, null, "");
         var snapshot = new List<WorkerOffers.Offer>(devices.Length);
         var since = Now.AddMinutes(-_language.MaxProfileAgeMinutes);
@@ -61,20 +81,35 @@ public sealed partial class DispatchStore
         if (snapshot.Count == 0) return null;
 
         int maximum = Math.Min(_language.MaxWorkers, limit);
-        foreach (var row in waiting)
+        int examined = 0;
+        foreach (var row in waiting.Take(window))
         {
+            examined++;
             ct.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(row.Spec) ||
                 JsonSerializer.Deserialize<LanguageSpec>(row.Spec, LanguageStore.Json) is not
-                    { RunMode: "language-stage", Deferred: { } pending, Job: { } job } spec ||
-                job.TaskId != row.Id || job.Layers.Length != row.Members || job.Resume != spec.ResumeFromTaskId.HasValue ||
-                pending.RequestedWorkers < 0 || pending.RequestedWorkers > maximum ||
-                pending.RequestedWorkers > 0 && pending.RequestedWorkers != row.Members) continue;
+                    { RunMode: "language-stage", Job: { } job } spec ||
+                job.TaskId != row.Id || job.Layers.Length != row.Members || job.Resume != spec.ResumeFromTaskId.HasValue) continue;
             var shape = job.Model.Config.Shape;
-            var offers = snapshot.Where(d => d.Eligible(row.Owner, personalOnly || row.Personal, row.Mixed, row.Hourly))
+            var eligible = snapshot.Where(d => d.Eligible(row.Owner, personalOnly || row.Personal, row.Mixed, row.Hourly))
                 .OrderByDescending(d => Math.Min(d.ProcessLimit, d.Ram)).ThenBy(d => d.Id)
-                .Take(_language.OfferLimit)
-                .Select(d => d.LanguageProfile().ToOffer("", shape.Layers))
+                .Select(d => d.LanguageProfile());
+            if (row.Terminal)
+            {
+                // The encoder has committed its outputs or a codec is waiting.
+                // Preserve this plan and match its ranks across rotation pages.
+                if (row.Members > maximum) continue;
+                var ids = eligible.Where(d => d.SupportsTensorSlices ||
+                        !job.TensorParallel && !shape.RequiresTensorProtocol)
+                    .Take(Math.Min(_language.OfferLimit, WorkerOffers.PageSize)).Select(d => d.Id).ToArray();
+                if (ids.Length < row.Members) continue;
+                Continue(row);
+                return new(row.Id, ids);
+            }
+            if (spec.Deferred is not { } pending || pending.RequestedWorkers < 0 ||
+                pending.RequestedWorkers > maximum ||
+                pending.RequestedWorkers > 0 && pending.RequestedWorkers != row.Members) continue;
+            var offers = Language.Domain.WorkerProfile.Window(eligible, _language.OfferLimit).Select(d => d.ToOffer("", shape.Layers))
                 .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
             if (offers.Length == 0 || offers.Length < pending.RequestedWorkers) continue;
             var routing = new PlacementOptions(maximum, pending.InputTokens, _language.BandwidthWeight,
@@ -92,8 +127,16 @@ public sealed partial class DispatchStore
             var members = stages.Select((stage, i) => LanguageStages.Create(updated, stage, preferred[i],
                 row.CreatedAt, spec.ResumeFromTaskId, hints)).ToArray();
             await ApplyPlacementAsync(row, members, ct);
-            return row.Id;
+            Continue(row);
+            return new(row.Id, preferred.Select(id => id!.Value).ToArray());
         }
+        Continue(waiting[examined - 1]);
         return null;
+
+        void Continue(WaitingJob last)
+        {
+            if (examined < waiting.Count)
+                scan?.ContinueLanguage(new(last.Retry, last.CreatedAt, last.Leader));
+        }
     }
 }

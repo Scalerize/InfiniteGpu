@@ -11,6 +11,15 @@ public static class OnnxMemory
     // with slightly different sizes to reuse an isolated process under the same commitment limit.
     private static long Baseline(bool accelerated) => (accelerated ? 768 : 384) * MiB;
 
+    // Compilation from disk keeps the inputs, the current weight data and its
+    // serialization alive. Allow another stage for the iterator's preceding result.
+    public static long CompilerWireLimit(long ramBytes, long inputBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(inputBytes);
+        if (ramBytes <= Baseline(false)) return 0;
+        return Math.Clamp((ramBytes - Baseline(false)) / 3 - inputBytes, 0, Array.MaxLength);
+    }
+
     public static long Committed(long graphBytes, bool accelerated)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(graphBytes);

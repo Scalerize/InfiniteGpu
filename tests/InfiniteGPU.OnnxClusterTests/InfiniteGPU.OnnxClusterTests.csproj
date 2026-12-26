@@ -19,6 +19,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
+    <Compile Include="../InfiniteGPU.PartitionTests/Graphs.cs" Link="TestHost/Graphs.cs" />
     <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackIdentity.cs" Link="TestHost/LoopbackIdentity.cs" />
     <None Include="../InfiniteGPU.DispatchTests/TestHost/appsettings.json" Link="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(Desktop)/appsettings.json" Link="TestHost/desktop.json" CopyToOutputDirectory="PreserveNewest" />

@@ -98,7 +98,11 @@ internal sealed partial class ModelWeights
             contiguous &= slice.File == slices[0].File && slice.DType == "F32" && slice.Offset == slices[0].Offset + bytes;
             bytes = checked(bytes + slice.Length);
         }
-        var result = contiguous ? Read(slices[0] with { Length = bytes, Dimensions = dimensions }) :
+        // The lease threshold applies to each original matrix. A synthetic
+        // concatenation may cross it even though all members stay resident.
+        var joined = contiguous ? slices[0] with { Length = bytes, Dimensions = dimensions } : null;
+        contiguous = joined != null && !Streamed(joined);
+        var result = contiguous ? Read(joined!) :
             slices.Any(Mapped) ? empty(dimensions) :
             Storage.Reserve(dimensions.Aggregate(1L, (n, d) => checked(n * d))).view(dimensions);
         long offset = 0;

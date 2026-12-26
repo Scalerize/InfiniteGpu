@@ -4,6 +4,23 @@ namespace InfiniteGPU.Compute.Models;
 
 public static partial class WeightLayout
 {
+    private static TensorComponent HybridProjection(ReadOnlySpan<char> role, bool bias) => role switch
+    {
+        "operator_norm" or "post_operator_norm" or "self_attn.q_layernorm" or "self_attn.k_layernorm" or
+            "self_attn.q_norm" or "self_attn.k_norm" => TensorComponent.AttentionShared,
+        "ffn_norm" or "post_ffn_norm" => TensorComponent.Shared,
+        "conv.in_proj" => TensorComponent.HybridInput,
+        "conv.conv" => TensorComponent.HybridFilter,
+        "conv.out_proj" => bias ? TensorComponent.Leader : TensorComponent.HybridOutput,
+        "self_attn.q_proj" => TensorComponent.QueryRows,
+        "self_attn.k_proj" or "self_attn.v_proj" => TensorComponent.KeyValueRows,
+        "self_attn.gate_proj" => TensorComponent.HeadGate,
+        "self_attn.o_proj" or "self_attn.out_proj" => TensorComponent.AttentionInputs,
+        "feed_forward.w1" or "feed_forward.w3" => TensorComponent.FeedForwardRows,
+        "feed_forward.w2" => TensorComponent.FeedForwardInputs,
+        _ => throw TensorSource.Invalid()
+    };
+
     internal static HybridGeometry ResolveHybridOperators(HybridGeometry shape, string prefix, Func<string, bool> has)
     {
         int attention = shape.Operators.IndexOfAny(['s', 'f']);

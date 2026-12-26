@@ -27,6 +27,9 @@ public sealed record ModelRun(Dictionary<string, JsonElement>? Inputs = null,
 public sealed record PipelineJob(string Model, string Revision, string Pipeline, long ModelBytes,
     ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime, PipelineRuntimeLimits? Limits = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExtendedStreaming { get; init; }
+
     /// <summary>Optional pinned header bytes on the worker assignment only. Discarded before execution.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, byte[]>? CheckpointHeaders { get; init; }
@@ -35,8 +38,15 @@ public sealed record PipelineJob(string Model, string Revision, string Pipeline,
 /// <summary>Contiguous blocks in execution order. Each worker materializes only its own interval.</summary>
 public sealed record PipelineStage(int First, int Count, long MemoryBytes, long DownloadBytes, long MatrixWorkspaceBytes = 0)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PipelineTensor? Tensor { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public long StreamFromBytes { get; init; }
+}
+public sealed record PipelineTensor(bool Attention, int First, int Count, int Total)
+{
+    [JsonIgnore] public bool Starts => First == 0;
+    [JsonIgnore] public bool Ends => (long)First + Count == Total;
 }
 public sealed record PipelineActivation(string FileUrl, string Sha256, long Bytes);
 /// <summary>Position within a single input's independent windows. The terminal stage restores item order.</summary>
@@ -47,6 +57,46 @@ public sealed record PipelinePartition(PipelineStage[] Stages, int Index = 0, Pi
 {
     public static string OutputName(int part, int count) =>
         count == 1 ? "activation" : FormattableString.Invariant($"activation{part}");
+
+    /// <summary>Validate the complete chain before materializing any stage. A subdivided
+    /// block advances the checkpoint cursor once, after all heads and all FFN channels.</summary>
+    public int ValidateStages()
+    {
+        if (Stages == null || (uint)Index >= Stages.Length)
+            throw new InvalidDataException("Invalid pipeline stage index.");
+        int cursor = 0;
+        PipelineTensor? previous = null;
+        for (int i = 0; i < Stages.Length; ++i)
+        {
+            var stage = Stages[i];
+            if (stage == null || stage.First != cursor || stage.Count < 1)
+                throw new InvalidDataException("Invalid stage order.");
+            if (stage.Tensor is not { } slice)
+            {
+                if (previous != null) throw new InvalidDataException("Incomplete tensor block.");
+                cursor = checked(cursor + stage.Count);
+                continue;
+            }
+            if (i == 0 || i == Stages.Length - 1 || stage.Count != 1 || slice.First < 0 ||
+                slice.Count <= 0 || (long)slice.First + slice.Count > slice.Total)
+                throw new InvalidDataException("Invalid tensor stage.");
+            bool valid = previous switch
+            {
+                null => slice.Attention && slice.Starts,
+                { Ends: true } => !slice.Attention && slice.Starts,
+                _ => slice.Attention == previous.Attention && slice.Total == previous.Total &&
+                    slice.First == previous.First + previous.Count
+            };
+            if (!valid) throw new InvalidDataException("Missing, overlapping or out-of-order tensor interval.");
+            if (!slice.Attention && slice.Ends)
+            {
+                cursor = checked(cursor + 1);
+                previous = null;
+            }
+            else previous = slice;
+        }
+        return cursor;
+    }
 }
 public sealed record PipelinePassage(int Item, int Items, int First, int Count);
 public sealed record PipelineParameters(PipelineJob Pipeline, Dictionary<string, JsonElement> Inputs,

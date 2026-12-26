@@ -7,7 +7,10 @@ public sealed partial class TensorCache
 {
     // Hub downloads have no known digest yet. Warm and peer tensors can share
     // a digest across several names, so their physical cost is charged only once.
-    private readonly record struct CacheTensor(string Name, string Key, long Bytes);
+    private readonly record struct CacheTensor(string Name, string Key, long Bytes)
+    {
+        internal WeightSlice? View { get; init; }
+    }
 
     // Null represents the ordinary full-copy path. A partial selection is built once
     // before parallel requests start, so workers never race to consume the same bytes.
@@ -37,7 +40,7 @@ public sealed partial class TensorCache
             {
                 ct.ThrowIfCancellationRequested();
                 bool complete = true;
-                var block = WeightLayout.ForStage(shape, new(stage.Layers.Start + i, 1), fromLeader);
+                var block = WeightLayout.ForStage(shape, new(stage.Layers.Start + i, 1) { Slice = stage.Layers.Slice }, fromLeader);
                 foreach (var tensor in block)
                 {
                     values[i] = checked(values[i] + tensor.StorageBytes(stage.Config.SourceWeightBytes));

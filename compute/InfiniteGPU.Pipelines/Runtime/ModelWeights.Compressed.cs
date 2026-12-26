@@ -19,7 +19,8 @@ internal sealed partial class ModelWeights : ICodebookWeights
     private readonly Dictionary<string, IMatrixRows> _rows = new(StringComparer.Ordinal);
 
     private bool Streamed(WeightSlice slice) =>
-        streamFromBytes > 0 && slice.Ggml == null && ProjectionTiles.ResidentBytes(slice) >= streamFromBytes;
+        streamFromBytes > 0 && slice.Ggml == null && (_filters is { } filters && slice.Dimensions.Length >= 3
+            ? filters.ResidentBytes(slice) : ProjectionTiles.ResidentBytes(slice, extendedStreaming)) >= streamFromBytes;
 
     // Interpolated spatial grids still need an entire table. Their resident cost
     // is included in the plan. Text positions and linear projections use rows.

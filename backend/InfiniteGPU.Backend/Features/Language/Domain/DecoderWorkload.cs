@@ -24,6 +24,11 @@ internal static class DecoderWorkload
     {
         var shape = model.Config.Shape;
         long row = DecoderPayload.MaximumRowBytes(shape, mediaBytes > 0);
+        if (!training && model.HasTensorRanges && TensorSelection.For(shape) != null)
+        {
+            long partial = DecoderPayload.MaximumRowBytes(shape, mediaBytes > 0, context);
+            if (partial <= policy.FrameBytes - DecoderPayload.FrameOverhead) row = Math.Max(row, partial);
+        }
         int chunk = (int)Math.Min(Math.Min(context, policy.ChunkTokens), (policy.FrameBytes - DecoderPayload.FrameOverhead) / row);
         if (chunk <= 0) throw new ArgumentException("One activation exceeds the configured frame limit.");
         return new Workload(context, chunk, ConcurrentSequences: concurrency, AdapterRank: rank, WeightBytes: weightBytes,

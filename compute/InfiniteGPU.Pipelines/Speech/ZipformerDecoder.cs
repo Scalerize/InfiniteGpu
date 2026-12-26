@@ -31,7 +31,7 @@ internal sealed class ZipformerDecoder
         if (_model.Vocabulary <= 0 || _tokens.Length < _model.Vocabulary || _tokens.Any(t => t is null))
             throw new InvalidDataException("Missing transducer vocabulary.");
         _context = Enumerable.Repeat((long)_model.Blank, _model.Context).ToArray();
-        _prediction = empty(1, _weights["joiner.decoder_proj.weight"].size(0));
+        _prediction = empty(1, _weights.Describe("joiner.decoder_proj.weight").Dimensions[0]);
         if (_weights.Has("decoder.lstm.weight_hh_l0"))
         {
             _hidden = zeros(1, _weights["decoder.lstm.weight_hh_l0"].size(1));
@@ -103,9 +103,7 @@ internal sealed class ZipformerDecoder
 
     private int Best(Tensor joint, Tensor? mask)
     {
-        Tensor Scores(int start, int count) => _weights.Linear(joint,
-            _weights["joiner.output_linear.weight"].narrow(0, start, count),
-            _weights["joiner.output_linear.bias"].narrow(0, start, count));
+        Tensor Scores(int start, int count) => _weights.ProjectRows(joint, "joiner.output_linear", start, count);
         var scores = Scores(0, _initial);
         if (_additional > 0) scores = cat([scores, Scores(_start, _additional)], 1);
         if (mask is not null) scores.add_(mask);

@@ -10,13 +10,13 @@ using Onnx;
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
 internal sealed record OnnxExternalTensor(string Name, string? Location, int Type, long[] Dimensions,
-    long? Offset, long? Length, int Bytes)
+    long? Offset, long? Length, long Bytes, long? Stride = null, long? Run = null)
 {
     internal static bool HasData(TensorProto value) => value.RawData.Length != 0 || value.FloatData.Count != 0 ||
         value.Int32Data.Count != 0 || value.Int64Data.Count != 0 || value.DoubleData.Count != 0 ||
         value.StringData.Count != 0 || value.Uint64Data.Count != 0;
 
-    internal static OnnxExternalTensor Read(TensorProto value, bool external)
+    internal static OnnxExternalTensor Read(TensorProto value, bool external, bool band = false)
     {
         if (value.Segment != null || HasData(value) ||
             external != (value.DataLocation == TensorProto.Types.DataLocation.External))
@@ -24,7 +24,8 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
 
         var properties = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in value.ExternalData)
-            if (item.Key is not ("location" or "offset" or "length") || !properties.TryAdd(item.Key, item.Value))
+            if (item.Key is not ("location" or "offset" or "length") &&
+                (!band || item.Key is not ("igpu_stride" or "igpu_run")) || !properties.TryAdd(item.Key, item.Value))
                 throw new NotSupportedException("Unsupported or duplicate external tensor property.");
         var location = properties.GetValueOrDefault("location");
         if (external && (string.IsNullOrEmpty(location) || location.IndexOfAny(['\\', ':', '\0', '?', '#', '%']) >= 0 ||
@@ -40,9 +41,10 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
         var shape = value.Dims.ToArray();
         long bytes = new TensorLayout(value.DataType, shape).ByteCount;
         long? length = Number("length");
-        if (bytes > Array.MaxLength || length.HasValue && bytes != length)
+        if (length.HasValue && bytes != length)
             throw new InvalidDataException("The graph dimensions do not match the external weight length.");
-        return new(value.Name, location, value.DataType, shape, Number("offset"), length, (int)bytes);
+        return new(value.Name, location, value.DataType, shape, Number("offset"), length, bytes,
+            Number("igpu_stride"), Number("igpu_run"));
     }
 
     internal WeightRange Resolve(IReadOnlyDictionary<string, GraphWeightFile> assets,
@@ -67,6 +69,17 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
         return new(asset.LocalFile, start, Bytes);
     }
 
+    internal long OffsetIn(GraphAsset asset)
+    {
+        if (asset.Tensors != null)
+            return asset.Tensors.TryGetValue(Name, out var item) ? Bind(item).Start :
+                throw new InvalidDataException("The checkpoint does not contain this initializer.");
+        long start = Offset ?? 0;
+        if (start > asset.Bytes || Bytes > asset.Bytes - start || (Length ?? asset.Bytes - start) != Bytes)
+            throw new InvalidDataException("An external weight lies outside its file.");
+        return start;
+    }
+
     private WeightRange Bind(WeightSlice tensor)
     {
         int type = tensor.DType switch
@@ -83,4 +96,4 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
     }
 }
 
-internal readonly record struct WeightRange(string File, long Start, int Length);
+internal readonly record struct WeightRange(string File, long Start, long Length);

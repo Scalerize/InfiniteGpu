@@ -21,6 +21,18 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
     public Task<byte[]> DownloadModelAsync(string reference, string? authToken, CancellationToken ct) =>
         ReadAsync(reference, authToken, settings.MaxArtifactMiB, ct);
 
+    internal Task<byte[]> DownloadGraphAsync(string reference, string? authToken, int maxBytes, CancellationToken ct) =>
+        ReadAsync(reference, authToken, settings.MaxArtifactMiB, ct, fieldLimit: maxBytes);
+
+    internal async Task<string> DownloadCompilationAsync(string reference, string destination, long diskBytes,
+        string authToken, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await ReadAsync(reference, authToken, settings.MaxArtifactMiB, ct,
+            destination: destination, fieldLimit: diskBytes, sourceHash: hash).ConfigureAwait(false);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
     internal Task DownloadMediaAsync(string reference, string destination, long? fieldLimit, string authToken, CancellationToken ct) =>
         ReadAsync(reference, authToken, settings.MaxInputMiB, ct, destination: destination, fieldLimit: fieldLimit);
 
@@ -28,7 +40,8 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
         ReadAsync(artifact.FileUrl, authToken, settings.MaxArtifactMiB, ct, artifact, destination);
 
     private async Task<byte[]> ReadAsync(string reference, string? authToken, int maxMiB, CancellationToken ct,
-        PipelineActivation? expected = null, string? destination = null, long? fieldLimit = null)
+        PipelineActivation? expected = null, string? destination = null, long? fieldLimit = null,
+        IncrementalHash? sourceHash = null)
     {
         if (reference.Length > 8192 || !Uri.TryCreate(http.BaseAddress, reference, out var address))
             throw new InvalidDataException("Invalid artifact address.");
@@ -62,13 +75,13 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
 
             response.EnsureSuccessStatusCode();
             var length = response.Content.Headers.ContentLength;
-            int maximum = checked(maxMiB * 1048576);
+            int maximum = checked((int)Math.Min(maxMiB * 1048576L, fieldLimit ?? long.MaxValue));
             if (length < 0 || length > maximum) throw new InvalidDataException("Artifact exceeds the local limit.");
             await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             if (destination is not null)
             {
                 long bytes = await StageAsync(stream, destination, Math.Min(maximum, fieldLimit ?? long.MaxValue),
-                    length, expected, token).ConfigureAwait(false);
+                    length, expected, sourceHash, token).ConfigureAwait(false);
                 metrics?.Record(false, bytes, Stopwatch.GetElapsedTime(start));
                 return [];
             }
@@ -101,7 +114,7 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
     // A media upload may have no Content-Length. Activations always carry a trusted byte count and hash.
     // CreateNew avoids overwriting any pre-existing file, even on failure or cancellation.
     private static async Task<long> StageAsync(Stream stream, string destination, long maximum, long? length,
-        PipelineActivation? expected, CancellationToken ct)
+        PipelineActivation? expected, IncrementalHash? sourceHash, CancellationToken ct)
     {
         if (maximum < 1 || length is <= 0 || length > maximum)
             throw new InvalidDataException("File input exceeds size limit.");
@@ -131,6 +144,7 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
                     total += n;
                     if (total > limit) throw new InvalidDataException("Artifact exceeds the expected size.");
                     digest?.AppendData(buffer.AsSpan(0, n));
+                    sourceHash?.AppendData(buffer.AsSpan(0, n));
                     await target.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
                 }
                 if (total == 0 || total < exact) throw new EndOfStreamException();

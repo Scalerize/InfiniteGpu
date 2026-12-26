@@ -29,7 +29,7 @@ namespace InfiniteGPU.Desktop.Services
         public Task<string> GetOrCreateIdentifierAsync(CancellationToken ct) => Task.FromResult(name);
     }
 
-    public sealed class HardwareMetricsService
+    public sealed class HardwareMetricsService(bool constrained)
     {
         public sealed record Cpu(int Cores, double? Gflops);
         public sealed record Gpu(string? Name = null, string? Vendor = null, double? Gflops = null,
@@ -54,7 +54,10 @@ namespace InfiniteGPU.Desktop.Services
         public Memory GetMemoryInfo() => new(16, 12);
         internal static Disk GetStorageInfo() => new(64, 32);
         public Task<Snapshot> CollectAsync(CancellationToken ct) =>
-            Task.FromResult(new Snapshot(new(4, 200), new(), null, GetMemoryInfo(), new(64, 32), new(100, 50, 5)));
+            // After sharing and safety margins each constrained offer admits a 42.7 MiB graph,
+            // just under the 48 MiB needed for a complete 24 MiB projection and its runtime copy.
+            Task.FromResult(new Snapshot(new(4, 200), new(), null, constrained ? new(16, .8) : GetMemoryInfo(),
+                new(64, 32), new(100, 50, 5)));
     }
 
     public sealed class TelemetryService

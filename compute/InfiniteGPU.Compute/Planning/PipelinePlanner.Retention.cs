@@ -23,11 +23,18 @@ public static partial class PipelinePlanner
         bool head = false, changed = false;
         int sourceBytes = job.SourceWeightBytes ?? job.WeightBytes;
         var headGroup = ProjectionRetention.Projections(model, -1, '1', sourceBytes);
-        long headBytes = checked(headGroup.Elements * job.WeightBytes);
         var stages = placement.Stages.ToArray();
+        bool split = stages[0].Layers.Slice != null;
+        if (split && !TensorSlice.CanRetain(model)) return attempt;
         for (int i = 0; i < stages.Length; i++)
         {
             var stage = stages[i];
+            var local = stage.Layers.Slice?.Local(model) ?? model;
+            if (split)
+            {
+                Array.Fill(scheduled, '0');
+                head = false;
+            }
             long capacity = offers.First(o => o.Id == stage.Worker).MemoryBytes;
             long spare = Math.Min(remaining, capacity - stage.PeakBytes);
             if (spare <= 0) continue;
@@ -47,11 +54,16 @@ public static partial class PipelinePlanner
             long reserve = 0;
             // Each prompt chunk visits the body but only the final prefill chunk
             // visits the head. Compare both packings by repeated bytes avoided.
-            bool projects = job.ReturnToEmbedding ? stage.Layers.Start == 0 : stage.Layers.End == model.Layers;
+            bool projects = split ? i == 0 || stage.Layers.Slice is { TokenCount: > 0 } :
+                job.ReturnToEmbedding ? stage.Layers.Start == 0 : stage.Layers.End == model.Layers;
+            int rows = stage.Layers.Slice is { TokenCount: > 0 } partial ? partial.TokenCount : model.Vocabulary;
+            long headBytes = checked((long)rows * model.Width * job.WeightBytes);
             if (projects && headVisits > 1 && headBytes <= spare)
             {
                 double displaced = Pack(spare).Benefit - Pack(spare - headBytes).Benefit;
-                if (Savings(headGroup.EncodedBytes, headBytes, headVisits) > Math.Max(0, displaced))
+                long encoded = rows == model.Vocabulary ? headGroup.EncodedBytes :
+                    (long)(headGroup.EncodedBytes * ((double)rows / model.Vocabulary));
+                if (Savings(encoded, headBytes, headVisits) > Math.Max(0, displaced))
                 {
                     head = true;
                     reserve = headBytes;
@@ -61,11 +73,15 @@ public static partial class PipelinePlanner
             if (reserve == 0) continue;
             changed = true;
             remaining -= reserve;
-            stages[i] = stage with { PeakBytes = checked(stage.PeakBytes + reserve) };
+            stages[i] = stage with
+            {
+                PeakBytes = checked(stage.PeakBytes + reserve),
+                Layers = split ? stage.Layers with { SliceRetention = new(new string(scheduled), head) } : stage.Layers
+            };
 
             void Add(int layer, char component)
             {
-                var group = ProjectionRetention.Projections(model, layer, component, sourceBytes);
+                var group = ProjectionRetention.Projections(local, layer, component, sourceBytes);
                 long bytes = checked(group.Elements * job.WeightBytes);
                 if (bytes <= 0 || bytes > spare) return;
                 double benefit = Savings(group.EncodedBytes, bytes, visits);
@@ -86,6 +102,7 @@ public static partial class PipelinePlanner
                 return (budget - room, savings);
             }
         }
+        if (split) return changed ? new(job, placement with { Stages = stages }) : attempt;
         bool reuse = model.Experts is { Stacked: false } && ReserveReaders();
         if (!changed && !reuse) return attempt;
         return new(job with { ResidentProjections = new(new string(scheduled), head) { ExpertReaders = reuse } },

@@ -35,22 +35,8 @@ internal sealed class KeySelection
 
     internal static KeySelection? Receive(int position, int rows, GroupedKeyIndex index, int[]? received)
     {
-        int ranked = Math.Min(rows, Math.Max(0, checked(position + rows) - index.Budget));
-        if (ranked == 0 && received == null) return null;
-        if (received == null || received.Length != (long)ranked * index.Budget)
-            throw new InvalidDataException("Missing or unexpected attention selections.");
-        var result = new KeySelection(position, rows, index, received);
-        for (int row = result._start; row < rows; ++row)
-        {
-            int previous = -1;
-            foreach (int id in result.Winners(row))
-            {
-                if (id <= previous || id > position + row)
-                    throw new InvalidDataException("Attention selections must be ordered, unique and causal.");
-                previous = id;
-            }
-        }
-        return result;
+        index.ValidateSelection(position, rows, received);
+        return received == null ? null : new KeySelection(position, rows, index, received);
     }
 
     internal static KeySelection Rank(Tensor queries, Tensor keys, int position, GroupedKeyIndex index,

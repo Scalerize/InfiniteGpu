@@ -5,9 +5,10 @@ namespace InfiniteGPU.Compute.Execution;
 
 public sealed record StageDefinition(DecoderConfig Config, Workload Workload, LayerRange Layers)
 {
-    public bool First => Layers.Start == 0;
-    public bool Last => Layers.End == Config.NumHiddenLayers;
-    public bool Projects => Workload.ReturnToEmbedding || Config.Hybrid?.Feedback != null ? First : Last;
+    public bool First => Layers.Start == 0 && Layers.Slice is not { Index: > 0 };
+    public bool Last => Layers.End == Config.NumHiddenLayers && Layers.Slice is not { Index: > 0 };
+    public bool Projects => Layers.Slice is { TokenCount: > 0 } ||
+        (Workload.ReturnToEmbedding || Config.Hybrid?.Feedback != null ? First : Last);
     [System.Text.Json.Serialization.JsonIgnore]
     public long PeakBytes => PipelinePlanner.EstimateBytes(Config.Shape, Workload, Layers);
     public void Validate(long availableBytes)
@@ -30,7 +31,9 @@ public sealed record StageDefinition(DecoderConfig Config, Workload Workload, La
 
 public enum DecoderOp : byte
 {
-    Decode = 1, Project, Release, Forward, Loss, Backward, Prepare, Commit, Abort, Snapshot, Restore, Source, Revisit
+    Decode = 1, Project, Release, Forward, Loss, Backward, Prepare, Commit, Abort, Snapshot, Restore, Source, Revisit,
+    TensorInput, TensorAttention, TensorFeedForward, TensorResidual, TensorOutput, TensorRoute, TensorProject,
+    TensorCrossAttention, TensorStateParameters, TensorStateStep
 }
 
 /// <summary>
@@ -48,7 +51,8 @@ public sealed record DecoderRequest(DecoderOp Op, Guid Session, int Position = 0
 {
     // Only the leader adds grid coordinates to the hidden states of a projected-media prompt.
     public int[]? RotaryPositions { get; init; }
-    // Layer-local row addresses. The ordinal token sequence stays on the embedding worker.
+    // Layer-local row addresses, indexed attention groups, or the sparse expert ids
+    // followed by their FP32 scores. Token IDs stay on the embedding worker.
     public int[]? LookupRows { get; init; }
 
     // All chunks of an extended-context prefill use the same frequency table.
@@ -65,17 +69,19 @@ public sealed record DecoderRequest(DecoderOp Op, Guid Session, int Position = 0
             SkipProjection || StepSize != 0 || Checkpoint != null || SequenceLengths != null || RotaryPositions != null ||
             LookupRows != null || ExtendedContext))
             throw new InvalidDataException("A repeated decoder pass accepts only hidden states.");
-        if (LookupRows != null && (Op is not (DecoderOp.Decode or DecoderOp.Forward) ||
-            Tokens != null || Checkpoint != null || Activations is not { Length: > 0 } || LookupRows.Length == 0))
+        if (LookupRows != null && (Op is not (DecoderOp.Decode or DecoderOp.Forward or DecoderOp.TensorFeedForward or DecoderOp.TensorAttention) ||
+            Tokens != null || Checkpoint != null || Activations is not { Length: > 0 } || LookupRows.Length == 0 ||
+            Op == DecoderOp.TensorFeedForward && LookupRows.Length % 2 != 0))
             throw new InvalidDataException("Unexpected lookup addresses.");
         if (Op == DecoderOp.Source && (Position < 0 || Tokens != null || Checkpoint != null ||
             SkipProjection || StepSize != 0 || SequenceLengths != null || RotaryPositions != null || ExtendedContext))
             throw new InvalidDataException("Unexpected encoder activation metadata.");
-        if (ExtendedContext && (Op != DecoderOp.Decode || RotaryPositions != null || Checkpoint != null))
+        if (ExtendedContext && (Op is not (DecoderOp.Decode or DecoderOp.TensorAttention or DecoderOp.TensorInput) ||
+            RotaryPositions != null || Checkpoint != null))
             throw new InvalidDataException("Unexpected context extension.");
         if (RotaryPositions != null)
         {
-            if (Op != DecoderOp.Decode || Tokens != null || SequenceLengths != null || Position < 0)
+            if (Op is not (DecoderOp.Decode or DecoderOp.TensorAttention) || Tokens != null || SequenceLengths != null || Position < 0)
                 throw new InvalidDataException("Unexpected rotary coordinates.");
             ValidatePositions(RotaryPositions, Activations, Checkpoint);
         }
@@ -107,7 +113,7 @@ public sealed record DecoderReply(int Version = 0, float[]? Activations = null, 
     float Score = 0, double Loss = 0, double SquaredNorm = 0, byte[]? Checkpoint = null)
 {
     public int[]? RotaryPositions { get; init; }
-    // Layer-local row addresses. The ordinal token sequence stays on the embedding worker.
+    // Layer-local row addresses or the leader's TensorRoute decision, in request format.
     public int[]? LookupRows { get; init; }
 }
 

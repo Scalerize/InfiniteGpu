@@ -20,6 +20,7 @@ internal sealed class PyramidEncoder(StageContext stage, PyramidConfiguration co
 
     internal PipelineReply Run()
     {
+        _weights.UseFilters(PipelineFamily.Pyramid);
         int layers = checked(config.Depths.Length + config.Depths.Sum());
         stage.OutputBlock(checked(layers + 1), layers);
         var settings = Configuration.ReadOrDefault<ImageSettings>(stage.Model, "preprocessor_config.json");
@@ -126,10 +127,8 @@ internal sealed class PyramidEncoder(StageContext stage, PyramidConfiguration co
 
     private Tensor Conv(Tensor input, string name, int stride, bool pad, long groups = 1)
     {
-        var kernel = _weights[name + ".weight"];
-        long margin = pad ? kernel.size(-1) / 2 : 0;
-        return nn.functional.conv2d(input, kernel, _weights.Optional(name + ".bias"),
-            [stride, stride], [margin, margin], groups: groups);
+        long margin = pad ? _weights.KernelShape(name, 4)[^1] / 2 : 0;
+        return _weights.Convolve(input, name, [stride, stride], [margin, margin], groups: groups);
     }
 
     private Tensor Embed(Tensor x, int level)

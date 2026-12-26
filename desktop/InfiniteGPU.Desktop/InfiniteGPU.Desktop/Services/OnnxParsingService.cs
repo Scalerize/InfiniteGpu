@@ -83,7 +83,7 @@ public class OnnxParsingService
     {
         ArgumentNullException.ThrowIfNull(originalModel);
         ArgumentNullException.ThrowIfNull(partition);
-        if (partition.Analysis is not { } analysis || !ReferenceEquals(analysis.Model, originalModel))
+        if (partition.Analysis is not { } analysis || !ReferenceEquals(analysis.OriginalModel, originalModel))
             throw new ArgumentException("Use a partition produced for this model by OnnxPartitionerService.", nameof(partition));
         // Preserve the public method's independent mutable result. The streaming writer below
         // serializes immediately and can safely reuse immutable protobuf fields.

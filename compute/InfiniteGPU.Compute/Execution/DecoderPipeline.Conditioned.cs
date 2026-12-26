@@ -33,6 +33,8 @@ public sealed partial class DecoderPipeline
                 int rows = Math.Min(length - position, _workload.ChunkTokens);
                 var request = new DecoderRequest(DecoderOp.Source, session, position, _version);
                 var local = await SendAsync(0, request, ct).ConfigureAwait(false);
+                if (_stages[0].Definition.Layers.Slice != null && local.Activations?.Length != (long)rows * _config.HiddenSize)
+                    throw new InvalidDataException("Incomplete encoder row transfer.");
                 if (_stages.Length > 1)
                 {
                     if (local.Activations?.Length != (long)rows * _config.HiddenSize)

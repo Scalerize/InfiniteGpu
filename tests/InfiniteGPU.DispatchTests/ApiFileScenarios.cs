@@ -101,15 +101,18 @@ internal sealed partial class DispatchScenarios
 
         internal bool DirectActivations { get; set; }
         internal int DecoderLimitMiB { get; set; }
-        private Task RegisterProviderAsync(HubConnection connection, string user) =>
+        internal int PipelineProtocol { get; set; } = 2;
+        private Task RegisterProviderAsync(HubConnection connection, string user,
+            long availableRam = 16 * GiB, long availableDisk = 32 * GiB) =>
             connection.InvokeAsync("JoinAvailableTasks", user, "Provider", new HardwareCapabilitiesDto
             {
-                ProtocolVersion = DecoderLimitMiB > 0 ? HardwareCapabilitiesDto.NativeDecoderProtocol : 2,
+                ProtocolVersion = DecoderLimitMiB > 0
+                    ? Math.Max(HardwareCapabilitiesDto.NativeDecoderProtocol, PipelineProtocol) : PipelineProtocol,
                 SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = (long)DecoderLimitMiB << 20,
                 LanguageCacheBytes = DecoderLimitMiB > 0 ? 32 * GiB : 0, MemoryBandwidthGBps = 12,
                 SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = DirectActivations,
-                ExecutionProvider = "cpu", TotalRamBytes = 16 * GiB, AvailableRamBytes = 16 * GiB, CpuEstimatedTops = 8,
-                TotalDiskBytes = 128 * GiB, AvailableDiskBytes = 32 * GiB, MaxConcurrentTasks = 1,
+                ExecutionProvider = "cpu", TotalRamBytes = 16 * GiB, AvailableRamBytes = availableRam, CpuEstimatedTops = 8,
+                TotalDiskBytes = 128 * GiB, AvailableDiskBytes = availableDisk, MaxConcurrentTasks = 1,
                 NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = 25
             }, ct);
 

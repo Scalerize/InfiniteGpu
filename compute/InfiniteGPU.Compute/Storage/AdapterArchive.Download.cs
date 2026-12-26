@@ -27,8 +27,12 @@ public static partial class AdapterArchive
     /// <summary>Transfer authenticated factors directly to a stage in canonical file order.
     /// A legacy file has only a whole-file digest. Its selected data can arrive out of order
     /// and must be verified before sending any of it to a non-seekable destination.</summary>
+    public static Task DownloadToAsync(StageDefinition stage, IReadOnlyList<CheckpointPart> parts,
+        HttpClient client, Func<string, Uri> validate, Stream destination, CancellationToken ct) =>
+        DownloadToAsync(stage, parts, client, validate, destination, null, ct);
+
     public static async Task DownloadToAsync(StageDefinition stage, IReadOnlyList<CheckpointPart> parts,
-        HttpClient client, Func<string, Uri> validate, Stream destination, CancellationToken ct)
+        HttpClient client, Func<string, Uri> validate, Stream destination, string? spoolDirectory, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var target = new AdapterCheckpoint(stage);
@@ -37,7 +41,10 @@ public static partial class AdapterArchive
             await TransferAsync(stage, target, parts, client, validate, destination, ct);
             return;
         }
-        await using var spool = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+        // The provider reserves scratch on the private archive volume, which may differ from TEMP.
+        if (spoolDirectory != null && (File.GetAttributes(spoolDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Unexpected adapter storage redirection.");
+        await using var spool = new FileStream(Path.Combine(spoolDirectory ?? Path.GetTempPath(), Path.GetRandomFileName()),
             FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536,
             FileOptions.DeleteOnClose | FileOptions.Asynchronous);
         await TransferAsync(stage, target, parts, client, validate, spool, ct);
@@ -50,8 +57,14 @@ public static partial class AdapterArchive
         CancellationToken ct)
     {
         var copies = Plan(stage, target, parts, validate);
+        var selection = AdapterSelection.For(stage, target);
         if (destination.CanSeek) destination.Position = 0;
         await destination.WriteAsync(target.HeaderMemory, ct);
+        if (copies.Length == 0)
+        {
+            if (destination.CanSeek) destination.SetLength(target.Length);
+            return;
+        }
         var buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
         {
@@ -59,7 +72,7 @@ public static partial class AdapterArchive
             // Old sources must be read exactly once, in source order. The overlapping
             // layers belong to disjoint intervals of the destination.
             foreach (var legacy in copies.Where(c => c.From.Part.LayerHashes == null).GroupBy(c => c.From))
-                await ReadLegacyAsync(client, legacy.Key, legacy.OrderBy(c => c.Block.Offset), destination, buffer, ct);
+                await ReadLegacyAsync(client, legacy.Key, legacy.OrderBy(c => c.Block.Offset), destination, buffer, selection, ct);
 
             for (int i = 0; i < copies.Length;)
             {
@@ -84,8 +97,14 @@ public static partial class AdapterArchive
                 for (int j = first; j < i; j++)
                 {
                     var block = copies[j].Block;
-                    await AdapterCheckpoint.TransferBlockAsync(stream, destination, block.Length, buffer, hash, null, ct);
                     int offset = (block.Layer - source.First) * SHA256.HashSizeInBytes;
+                    if (selection != null)
+                    {
+                        await TransferSelectionAsync(stream, destination, block, selection, buffer, hash,
+                            hashes.AsMemory(offset, SHA256.HashSizeInBytes), ct);
+                        continue;
+                    }
+                    await AdapterCheckpoint.TransferBlockAsync(stream, destination, block.Length, buffer, hash, null, ct);
                     if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(),
                         hashes.AsSpan(offset, SHA256.HashSizeInBytes)))
                         throw new InvalidDataException("Adapter layer integrity check failed.");
@@ -103,6 +122,11 @@ public static partial class AdapterArchive
     private static Copy[] Plan(StageDefinition stage, AdapterCheckpoint target,
         IReadOnlyList<CheckpointPart> parts, Func<string, Uri> validate)
     {
+        if (target.Matrices.IsEmpty)
+        {
+            if (parts.Count != 0) throw new InvalidDataException("This worker needs no adapter files.");
+            return [];
+        }
         var blocks = new Copy[stage.Layers.Count];
         int next = stage.Layers.Start;
         foreach (var part in parts)
@@ -121,7 +145,8 @@ public static partial class AdapterArchive
             {
                 var block = layout.GetBlock(layer);
                 var dest = target.GetBlock(layer);
-                if (block.Length != dest.Length) throw new InvalidDataException("Adapter layer sizes disagree.");
+                if (stage.Layers.Slice == null && block.Length != dest.Length)
+                    throw new InvalidDataException("Adapter layer sizes disagree.");
                 blocks[layer - stage.Layers.Start] = new(source, block, dest.Offset);
             }
         }
@@ -131,7 +156,7 @@ public static partial class AdapterArchive
     }
 
     private static async Task ReadLegacyAsync(HttpClient client, Source source, IEnumerable<Copy> copies,
-        Stream output, byte[] buffer, CancellationToken ct)
+        Stream output, byte[] buffer, AdapterSelection? selection, CancellationToken ct)
     {
         using var response = await client.GetAsync(source.Address, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength != source.Layout.Length)
@@ -146,11 +171,55 @@ public static partial class AdapterArchive
             long length = copy.Block.Length;
             await AdapterCheckpoint.TransferBlockAsync(input, Stream.Null, copy.Block.Offset - cursor, buffer, null, all, ct);
             output.Position = copy.Target;
-            await AdapterCheckpoint.TransferBlockAsync(input, output, length, buffer, null, all, ct);
+            if (selection == null)
+                await AdapterCheckpoint.TransferBlockAsync(input, output, length, buffer, null, all, ct);
+            else
+                await TransferSelectionAsync(input, output, copy.Block, selection, buffer, all, default, ct);
             cursor = copy.Block.Offset + length;
         }
         await AdapterCheckpoint.TransferBlockAsync(input, Stream.Null, source.Layout.Length - cursor, buffer, null, all, ct);
         if (!CryptographicOperations.FixedTimeEquals(all.GetHashAndReset(), Convert.FromHexString(source.Part.Sha256)))
             throw new InvalidDataException("Checkpoint integrity check failed.");
+    }
+
+    // Hash the unmodified source bytes before compacting each read in place.
+    // Only the assigned factors reach the destination or the legacy spool.
+    private static async Task TransferSelectionAsync(Stream input, Stream output, AdapterCheckpoint.Block block,
+        AdapterSelection selection, byte[] buffer, IncrementalHash hash, ReadOnlyMemory<byte> expected, CancellationToken ct)
+    {
+        using var ranges = selection.Parts(block).GetEnumerator();
+        bool more = ranges.MoveNext();
+        int tail = -1;
+        long offset = 0;
+        while (offset < block.Length)
+        {
+            int count = (int)Math.Min(block.Length - offset, buffer.Length);
+            await input.ReadExactlyAsync(buffer.AsMemory(0, count), ct);
+            hash.AppendData(buffer, 0, count);
+            int kept = 0;
+            while (more && ranges.Current.Start < offset + count)
+            {
+                var part = ranges.Current;
+                long first = Math.Max(offset, part.Start);
+                long end = Math.Min(offset + count, part.Start + part.Length);
+                int size = checked((int)(end - first));
+                buffer.AsSpan((int)(first - offset), size).CopyTo(buffer.AsSpan(kept));
+                kept += size;
+                if (end < part.Start + part.Length) break;
+                more = ranges.MoveNext();
+            }
+            offset += count;
+            if (offset == block.Length && more) throw new InvalidDataException("Truncated adapter factor.");
+            // A trailing discarded row can invalidate this layer. Do not let a
+            // pipe reader finish importing it before authentication succeeds.
+            if (offset == block.Length && !expected.IsEmpty)
+            {
+                VerifyDigest(hash, expected.Span);
+                if (tail >= 0) buffer[kept++] = (byte)tail;
+                if (kept == 0) throw new InvalidDataException("Missing adapter factor.");
+            }
+            else if (kept > 0 && !more && !expected.IsEmpty) tail = buffer[--kept];
+            if (kept > 0) await output.WriteAsync(buffer.AsMemory(0, kept), ct);
+        }
     }
 }

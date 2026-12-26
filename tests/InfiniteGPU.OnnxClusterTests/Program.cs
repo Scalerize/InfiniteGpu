@@ -27,16 +27,20 @@ using Microsoft.Extensions.DependencyInjection;
 using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 
 // The online variant includes a verified Hub transfer. Offline runs keep the existing three-minute deadline.
-using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(args.Contains("--external-minilm") ? 50 : args.Contains("--import-minilm") || args is ["--provider"] ? 15 : 3));
+using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(args.Contains("--external-minilm") || args.Contains("--pinned-minilm") ? 50 : args.Contains("--import-minilm") || args is ["--provider"] ? 15 : 3));
 var ct = limit.Token;
 if (args is ["--provider"]) return await ProviderProcess.RunAsync(ct);
 if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
-    args.Skip(4).Any(flag => flag is not ("--tiny" or "--minilm" or "--import-minilm" or "--external-minilm" or "--check-ui" or "--template-api" or "--personal")) ||
-    args.Contains("--personal") && args.Contains("--template-api"))
-    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny | --minilm | --import-minilm | --external-minilm] [--check-ui] [--template-api | --personal].");
+    args.Skip(4).Any(flag => flag is not ("--tiny" or "--minilm" or "--import-minilm" or "--external-minilm" or "--pinned-minilm" or "--projection" or "--check-ui" or "--template-api" or "--personal" or "--studio-mixed" or "--queued")) ||
+    args.Contains("--queued") && !args.Contains("--projection") && !args.Contains("--studio-mixed") ||
+    args.Count(flag => flag is "--personal" or "--template-api" or "--studio-mixed") > 1)
+    throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline ONNX directory> [--tiny | --minilm | --import-minilm | --external-minilm | --pinned-minilm | --projection] [--check-ui] [--template-api | --personal | --studio-mixed] [--queued].");
 
 var personal = args.Contains("--personal");
-var model = args.Contains("--external-minilm") ? await ModelCase.ExternalMiniLmAsync(fixtures, ct) :
+var mixed = args.Contains("--studio-mixed");
+var model = mixed || args.Contains("--projection") ? ModelCase.Projection() :
+    args.Contains("--pinned-minilm") ? (await ModelCase.ExternalMiniLmAsync(fixtures, ct)) with { Name = "PinnedMiniLM" } :
+    args.Contains("--external-minilm") ? await ModelCase.ExternalMiniLmAsync(fixtures, ct) :
     args.Contains("--import-minilm") || args.Contains("--minilm") ? ModelCase.MiniLm(fixtures) :
     args.Contains("--tiny") ? ModelCase.TinyStories(fixtures) : ModelCase.Bert(fixtures);
 // Reuse only the rate card, engine settings and task limits. Never import deployment credentials or URLs.
@@ -70,7 +74,7 @@ try
     db.ChangeTracker.Clear();
 
     await using var storage = await LocalStorage.StartAsync(script, ct);
-    var identity = new LoopbackIdentity(lifetimeMinutes: args.Contains("--import-minilm") ? 16 : 4);
+    var identity = new LoopbackIdentity(lifetimeMinutes: args.Contains("--import-minilm") || model.Pinned ? 16 : 4);
     var download = new FirstDownload();
     var timings = new LeaseTimings();
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
@@ -106,23 +110,30 @@ try
     var providers = new List<ProviderProcess>();
     try
     {
-        var workerTokens = (personal ? [requester] : users).ToDictionary(user => user, user => identity.Issue(user), StringComparer.Ordinal);
-        foreach (var user in users)
-            providers.Add(await ProviderProcess.StartAsync(host.BaseAddress, storage.Port, user,
-                workerTokens[personal ? requester : user], personal, ct));
-        using (var ready = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        bool Local(string user) => personal || mixed && user == users[0];
+        var workerTokens = users.Select(user => Local(user) ? requester : user).Distinct()
+            .ToDictionary(user => user, user => identity.Issue(user), StringComparer.Ordinal);
+        async Task StartProvidersAsync()
         {
+            foreach (var user in users)
+                providers.Add(await ProviderProcess.StartAsync(host.BaseAddress, storage.Port, user,
+                    workerTokens[Local(user) ? requester : user], Local(user), model.Automatic, ct));
+            using var ready = CancellationTokenSource.CreateLinkedTokenSource(ct);
             ready.CancelAfter(TimeSpan.FromSeconds(15));
-            while (await ProviderProcess.Connected(db, personal, ready.Token) < users.Length)
+            while (await ProviderProcess.Connected(db, true, ready.Token) < users.Count(Local) ||
+                   await ProviderProcess.Connected(db, false, ready.Token) < users.Length - users.Count(Local))
                 await Task.Delay(100, ready.Token);
+            if (providers.Select(p => p.Id).Distinct().Count() != 3)
+                throw new InvalidOperationException("Independent provider processes required.");
+            Console.WriteLine($"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
         }
-        if (providers.Select(p => p.Id).Distinct().Count() != 3)
-            throw new InvalidOperationException("Independent provider processes required.");
-        Console.WriteLine($"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
+        bool queued = args.Contains("--queued");
+        if (!queued) await StartProvidersAsync();
         using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester),
-            personal ? identity.Issue(users[0]) : null);
+            personal ? identity.Issue(users[0]) : null, mixed ? requester : null);
         await owner.VerifyAnonymousDeniedAsync(ct);
-        var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"), args.Contains("--import-minilm"), ct);
+        var frontend = await owner.RunAsync(model, db, workerTokens, rates, download, args.Contains("--template-api"),
+            args.Contains("--import-minilm"), queued ? StartProvidersAsync : null, ct);
         using var current = Process.GetCurrentProcess();
         var bytes = current.WorkingSet64 + providers.Sum(p => p.WorkingSet) + storage.WorkingSet;
         var summaries = await Task.WhenAll(providers.Select(p => p.FinishAsync(ct)));

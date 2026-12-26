@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Language.Numerics;
 using static TorchSharp.torch;
@@ -138,6 +139,7 @@ internal sealed class RotaryTable
 internal sealed class DecoderBlock
 {
     private readonly TransformerShape _shape;
+    private readonly bool _adjacentRotary;
     private readonly DeltaAttention? _delta;
     private readonly LatentAttention? _latent;
     private readonly int _layer;
@@ -161,27 +163,32 @@ internal sealed class DecoderBlock
         IFrozenLinearDevice? deviceExtension = null, bool indexedRows = false)
     {
         _shape = shape;
+        _adjacentRotary = weights.AdjacentRotary;
         _layer = index;
         _matrix = matrix;
         _deviceExtension = deviceExtension;
         var prefix = FormattableString.Invariant($"{shape.LayerRoot}layers.{index}.");
         _attention = attention;
         _feedForward = feedForward;
+        bool ffnOnly = weights.TensorFollower && shape.Heads == 0;
         if (shape.Absolute is { } affine)
         {
             string layer = affine.Layer(index);
-            _inputNorm = weights[layer + "ln_1.weight"];
-            _inputBias = weights[layer + "ln_1.bias"];
+            if (!ffnOnly)
+            {
+                _inputNorm = weights[layer + "ln_1.weight"];
+                _inputBias = weights[layer + "ln_1.bias"];
+                _qkv = weights.Projection(layer + "attn.c_attn.weight", transpose: true);
+                _packedBias = weights[layer + "attn.c_attn.bias"];
+                _o = weights.Projection(layer + "attn.c_proj.weight", transpose: true);
+                if (!weights.TensorFollower) _ob = weights[layer + "attn.c_proj.bias"];
+            }
             _postNorm = weights[layer + "ln_2.weight"];
             _postBias = weights[layer + "ln_2.bias"];
-            _qkv = weights.Projection(layer + "attn.c_attn.weight", transpose: true);
-            _packedBias = weights[layer + "attn.c_attn.bias"];
-            _o = weights.Projection(layer + "attn.c_proj.weight", transpose: true);
-            _ob = weights[layer + "attn.c_proj.bias"];
             _gate = weights.Projection(layer + "mlp.c_fc.weight", transpose: true);
             _gateBias = weights[layer + "mlp.c_fc.bias"];
             _down = weights.Projection(layer + "mlp.c_proj.weight", transpose: true);
-            _downBias = weights[layer + "mlp.c_proj.bias"];
+            if (!weights.TensorFollower) _downBias = weights[layer + "mlp.c_proj.bias"];
             _queryScale = (affine.ScaleAttention ? 1 : Math.Sqrt(shape.HeadWidth)) /
                 (affine.ScaleByLayer ? index + 1 : 1);
             (_qAdapter, _vAdapter) = adapters.CreateLayer(shape, index);
@@ -194,23 +201,25 @@ internal sealed class DecoderBlock
         }
         if (shape.Delta?.Streams is { } streams)
         {
-            _attentionStreams = new(weights, prefix + "attn_hyper_connection.", shape.Width, streams.Count, shape.Epsilon);
-            _feedForwardStreams = new(weights, prefix + "mlp_hyper_connection.", shape.Width, streams.Count, shape.Epsilon);
-            if (streams.Lexical is { } lexical && lexical.Applies(index))
-                _lexical = new(weights, prefix, lexical, shape.Width, streams.Count, shape.Epsilon, indexedRows);
+            if (!weights.TensorFollower)
+            {
+                _attentionStreams = new(weights, prefix + "attn_hyper_connection.", shape.Width, streams.Count, shape.Epsilon);
+                _feedForwardStreams = new(weights, prefix + "mlp_hyper_connection.", shape.Width, streams.Count, shape.Epsilon);
+                if (streams.Lexical is { } lexical && lexical.Applies(index))
+                    _lexical = new(weights, prefix, lexical, shape.Width, streams.Count, shape.Epsilon, indexedRows);
+            }
         }
         else
         {
-            _inputNorm = weights[prefix + "input_layernorm.weight"];
-            var postAttention = weights[prefix + "post_attention_layernorm.weight"];
+            if (!ffnOnly) _inputNorm = weights[prefix + "input_layernorm.weight"];
             if (shape.Residuals is { } residual)
             {
-                _attentionOutputNorm = postAttention;
+                if (!ffnOnly) _attentionOutputNorm = weights[prefix + "post_attention_layernorm.weight"];
                 _postNorm = weights[prefix + "pre_feedforward_layernorm.weight"];
                 _feedForwardOutputNorm = weights[prefix + "post_feedforward_layernorm.weight"];
                 _queryScale = residual.QueryScale;
             }
-            else _postNorm = postAttention;
+            else _postNorm = weights[prefix + "post_attention_layernorm.weight"];
         }
         if (shape.Experts is { } experts && experts.Routed(index))
             _experts = new(weights, experts, index, matrix, deviceExtension, shape.LayerRoot);
@@ -225,18 +234,26 @@ internal sealed class DecoderBlock
         }
         if (shape.Latent != null)
         {
-            _latent = new(weights, shape, prefix + "self_attn.", index, matrix, deviceExtension);
+            if (!ffnOnly) _latent = new(weights, shape, prefix + "self_attn.", index, matrix, deviceExtension);
             return;
         }
         if (shape.Delta is { } delta && delta.Recurrent(index))
         {
+            if (ffnOnly) return;
             IGatedWeights source = adapters.Enabled ? new AdaptedWeights(weights, shape, new(index, 1), adapters) : weights;
             _delta = new DeltaAttention(source, prefix + "linear_attn.", delta, shape.Epsilon,
                 weights.Gradient, weights.DeltaSegment);
             return;
         }
-        if (shape.Delta is { Index: { } selection } indexed && indexed.Indexed(index))
+        if (!ffnOnly && shape.Delta is { Index: { } selection } indexed && indexed.Indexed(index))
             _index = new(weights, prefix + "self_attn.indexer.", selection, shape.Epsilon);
+        if (shape.FeedForwardBias)
+        {
+            _gateBias = weights[prefix + "mlp.gate_proj.bias"];
+            _upBias = weights[prefix + "mlp.up_proj.bias"];
+            if (!weights.TensorFollower) _downBias = weights[prefix + "mlp.down_proj.bias"];
+        }
+        if (ffnOnly) return;
         _q = weights.Projection(prefix + "self_attn.q_proj.weight");
         _k = weights.Projection(prefix + "self_attn.k_proj.weight");
         _v = weights.Projection(prefix + "self_attn.v_proj.weight");
@@ -256,12 +273,6 @@ internal sealed class DecoderBlock
             _kNorm = weights[prefix + "self_attn.k_norm.weight"];
         }
         if (shape.OutputBias) _ob = weights[prefix + "self_attn.o_proj.bias"];
-        if (shape.FeedForwardBias)
-        {
-            _gateBias = weights[prefix + "mlp.gate_proj.bias"];
-            _upBias = weights[prefix + "mlp.up_proj.bias"];
-            _downBias = weights[prefix + "mlp.down_proj.bias"];
-        }
         (_qAdapter, _vAdapter) = adapters.CreateLayer(shape, index);
     }
 
@@ -323,7 +334,58 @@ internal sealed class DecoderBlock
             .MoveToOuterDisposeScope();
     }
 
-    private Tensor FeedForward(Tensor ffn, LayerCache? cache, int count, CancellationToken ct)
+    // Tensor ranks share the full residual width. Attention and FFN use local projections
+    // and local KV caches, but any final normalization must see the sum across all ranks.
+    internal (Tensor Mixed, Tensor Residual, Tensor Injection) SplitStreams(Tensor state, bool attention,
+        LayerCache cache, ReadOnlySpan<int> tokens, CancellationToken ct)
+    {
+        if (attention && _lexical != null) state = _lexical.Apply(state, tokens, cache.Lexical, ct);
+        var (mixed, injection) = (attention ? _attentionStreams : _feedForwardStreams)!.Split(state, ct);
+        return (mixed, state, injection);
+    }
+
+    private Tensor PreparePart(Tensor input, bool attention) => _shape.Delta?.Streams != null ? input :
+        attention ? Normalize(input, _inputNorm!, _inputBias) : Normalize(input, _postNorm!, _postBias);
+
+    internal Tensor AttentionPart(Tensor input, RotaryTable? rotation, LayerCache cache, int position, int count,
+        LatentState? latent, bool leader, int[]? received, out int[]? selected, CancellationToken ct)
+    {
+        var normalized = PreparePart(input, true);
+        selected = null;
+        if (_latent != null)
+        {
+            var result = _latent.Forward(normalized, rotation!, cache, position, count, latent!, _layer, ct, received,
+                wide: normalized.dtype == ScalarType.BFloat16 && TensorCalls.WideAttention(_shape, _layer));
+            if (leader && latent!.Cycle == 0 && _shape.Latent!.Indexed(_layer)) selected = latent.Selection?.Indices;
+            return result;
+        }
+        KeySelection? selection = null;
+        if (_index != null)
+        {
+            selection = leader ? _index.Select(normalized, rotation!, cache, position, count, ct) :
+                KeySelection.Receive(position, count, _shape.Delta!.Index!, received);
+            if (leader) selected = selection?.Indices;
+        }
+        return Attention(normalized, rotation, cache, position, count, ct, partial: true, selection);
+    }
+
+    internal (Tensor Input, int[] Routes) Route(Tensor residual, CancellationToken ct)
+    {
+        var input = PreparePart(residual, false);
+        return (input, _experts!.ExportRoutes(input, ct));
+    }
+
+    internal Tensor FeedForwardPart(Tensor input, LayerCache cache, int count, int[]? routes, CancellationToken ct) =>
+        routes != null ? _experts!.ForwardRouted(input, routes, ct) :
+            FeedForward(PreparePart(input, false), cache, count, ct, partial: true);
+
+    internal Tensor AddResidual(Tensor contribution, Tensor residual, bool attention)
+    {
+        var norm = attention ? _attentionOutputNorm : _feedForwardOutputNorm;
+        return (norm is null ? contribution : Normalize(contribution, norm, _shape.Epsilon)).add_(residual);
+    }
+
+    private Tensor FeedForward(Tensor ffn, LayerCache? cache, int count, CancellationToken ct, bool partial = false)
     {
         using var scope = NewDisposeScope();
         if (_experts != null) return _experts.Forward(ffn, ct).MoveToOuterDisposeScope();
@@ -361,15 +423,16 @@ internal sealed class DecoderBlock
             ? Pointwise.Activate(gate, activation) * up
             : cache is null ? F.silu(gate) * up : gate.silu_().mul_(up);
         var down = Project(activated, _down, _downBias, ct);
-        if (_feedForwardOutputNorm is not null) down = Normalize(down, _feedForwardOutputNorm, _shape.Epsilon);
+        if (!partial && _feedForwardOutputNorm is not null) down = Normalize(down, _feedForwardOutputNorm, _shape.Epsilon);
         return down.MoveToOuterDisposeScope();
     }
 
     private Tensor Attention(Tensor x, RotaryTable? rotation, LayerCache? cache, int position, int count,
-        CancellationToken ct)
+        CancellationToken ct, bool partial = false, KeySelection? selection = null)
     {
         using var scope = NewDisposeScope();
-        if (_delta != null) return _delta.Transform(x, cache, ct).MoveToOuterDisposeScope();
+        bool wide = partial && x.dtype == ScalarType.BFloat16 && TensorCalls.WideAttention(_shape, _layer);
+        if (_delta != null) return _delta.Transform(x, cache, ct, wide).MoveToOuterDisposeScope();
         ArgumentNullException.ThrowIfNull(rotation);
         Tensor q, k, v;
         // A checkpoint can store a single packed projection with no separate
@@ -408,7 +471,7 @@ internal sealed class DecoderBlock
             var update = _qAdapter.Forward(fp32, dtype);
             // Adapters always use the source model's half-vector order. An adjacent-pair archive
             // permutes the frozen query rows, so put the update into that order before addition.
-            if (_shape.Storage?.AdjacentRotary == true)
+            if (_adjacentRotary)
                 update = update.view(count, _shape.Heads, 2, -1).transpose(2, 3).reshape(count, _shape.QueryWidth);
             q = q + update;
             v = v + _vAdapter.Forward(fp32, dtype);
@@ -428,7 +491,7 @@ internal sealed class DecoderBlock
             q = Normalize(q, _qNorm, _shape.Epsilon);
             k = Normalize(k, _kNorm, _shape.Epsilon);
         }
-        if (_shape.Storage?.AdjacentRotary == true)
+        if (_adjacentRotary)
         {
             // Convert adjacent GGML pairs to the half-vector convention used by RotaryTable.
             q = q.view(count, _shape.Heads, -1, 2).transpose(2, 3).reshape(count, _shape.Heads, _shape.HeadWidth);
@@ -443,11 +506,13 @@ internal sealed class DecoderBlock
         }
         if (_queryScale != 1) q = q * _queryScale;
         v = v.view(count, _shape.KeyValueHeads, _shape.HeadWidth).transpose(0, 1);
-        var combined = _index?.Attend(x, q, k, v, rotation, _shape, cache, position, count, ct)
-            ?? Grouped(q, k, v, rotation, _shape, cache, position, count, ct);
+        if (!partial) selection = _index?.Select(x, rotation, cache, position, count, ct);
+        var combined = selection != null
+            ? _index!.Attend(selection, q, k, v, _shape, cache, position, count, ct)
+            : Grouped(q, k, v, rotation, _shape, cache, position, count, ct);
         if (outputGate is not null) combined.mul_(outputGate.sigmoid());
-        var contribution = Project(combined, _o, _ob, ct);
-        if (_attentionOutputNorm is not null) contribution = Normalize(contribution, _attentionOutputNorm, _shape.Epsilon);
+        var contribution = wide ? _o.PartialSum(combined, _ob, ct) : Project(combined, _o, _ob, ct);
+        if (!partial && _attentionOutputNorm is not null) contribution = Normalize(contribution, _attentionOutputNorm, _shape.Epsilon);
         return contribution.MoveToOuterDisposeScope();
     }
 

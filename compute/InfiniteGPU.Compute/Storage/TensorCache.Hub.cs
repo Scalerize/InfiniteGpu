@@ -10,35 +10,43 @@ namespace InfiniteGPU.Compute.Storage;
 
 public sealed partial class TensorCache
 {
-    private static string ModelKey(HubRevision revision) => ModelKey(revision.Repository, revision.Commit);
-
     public async Task<HubManifest> ManifestAsync(HubClient client, HubRevision revision, StageDefinition definition,
         CancellationToken ct)
     {
         // The layout is immutable at a pinned commit. Reusing the header eliminates two remote
         // round trips per shard, including on machines that have already stored every weight.
         revision.Validate();
+        revision.ValidateRanges(definition);
         definition.Config.Validate();
         definition.Layers.Validate(revision.Config.NumHiddenLayers);
-        string prefix = ModelKey(revision);
-        string key = $"{prefix}-{definition.Layers.Start}-{definition.Layers.Count}-{(definition.Workload.ReturnToEmbedding ? 1 : 0)}";
-        if (definition.Config.Hybrid?.Feedback != null) key += "-codes";
-        var path = Path.Combine(_directory, key + ".layout");
-        var existing = new FileInfo(path);
-        if (existing.Exists && existing.Length is > 32 and <= 33554432 && (existing.Attributes & FileAttributes.ReparsePoint) == 0)
+        string prefix = ModelKey(revision.Repository, revision.Commit, definition.Layers.Slice);
+        string suffix = $"-{definition.Layers.Start}-{definition.Layers.Count}-{(definition.Workload.ReturnToEmbedding ? 1 : 0)}";
+        if (definition.Config.Hybrid?.Feedback != null) suffix += "-codes";
+        var path = Path.Combine(_directory, prefix + suffix + ".layout");
+        if (await CachedLayoutAsync(path, ct) is { } entries) return new(revision, definition, entries);
+        if (definition.Layers.Slice is { } rank && revision.HasNativeRows)
         {
-            var file = await File.ReadAllBytesAsync(path, ct);
-            if (SHA256.HashData(file.AsSpan(32)).AsSpan().SequenceEqual(file.AsSpan(0, 32)))
+            // A complete directory already describes every submatrix. A torch.save
+            // file still replays its pinned tape to recheck the ZIP64 structure.
+            rank.Validate(revision.Config.Shape);
+            string key = ModelKey(revision.Repository, revision.Commit);
+            if (await CachedLayoutAsync(Path.Combine(_directory, key + suffix + ".layout"), ct) is { } whole)
             {
                 try
                 {
-                    if (JsonSerializer.Deserialize<HubWeight[]>(file.AsSpan(32)) is { Length: > 0 } entries)
+                    var original = definition with { Layers = new(definition.Layers.Start, definition.Layers.Count) };
+                    ValidateLayout(new(revision, original, whole));
+                    var model = original.Config.Shape;
+                    var weights = new List<HubWeight>(whole.Length);
+                    foreach (var item in whole)
                     {
-                        existing.LastWriteTimeUtc = DateTime.UtcNow;
-                        return new(revision, definition, entries);
+                        ct.ThrowIfCancellationRequested();
+                        if (WeightLayout.TryAssign(model, rank, item.Slice) is { } view)
+                            weights.Add(item with { Slice = view });
                     }
+                    return new(revision, definition, weights.ToArray());
                 }
-                catch (JsonException) { /* Refetch metadata without discarding valid tensor content. */ }
+                catch (Exception e) when (IsCacheMiss(e)) { /* Re-inspect this pinned revision. */ }
             }
         }
         var manifest = await client.ReadManifestAsync(revision, definition, ct);
@@ -60,6 +68,22 @@ public sealed partial class TensorCache
                 if ((headerBytes += old.Length) > 64L * 1024 * 1024) old.Delete();
         }
         return manifest;
+    }
+
+    private static async Task<HubWeight[]?> CachedLayoutAsync(string path, CancellationToken ct)
+    {
+        var existing = new FileInfo(path);
+        if (!existing.Exists || existing.Length is <= 32 or > 33554432 || !Regular(existing)) return null;
+        try
+        {
+            var file = await File.ReadAllBytesAsync(path, ct);
+            if (file.Length <= 32 || !SHA256.HashData(file.AsSpan(32)).AsSpan().SequenceEqual(file.AsSpan(0, 32)) ||
+                JsonSerializer.Deserialize<HubWeight[]>(file.AsSpan(32)) is not { Length: > 0 } entries ||
+                entries.Any(w => w?.Slice is not { Name: not null, File: not null, Dimensions: not null })) return null;
+            existing.LastWriteTimeUtc = DateTime.UtcNow;
+            return entries;
+        }
+        catch (Exception e) when (IsCacheMiss(e)) { return null; }
     }
 
     /// <summary>
@@ -84,7 +108,8 @@ public sealed partial class TensorCache
 
     private static long ValidateLayout(HubManifest manifest)
     {
-        var shapes = WeightLayout.ForStage(manifest.Stage.Config.Shape, manifest.Stage.Layers,
+        var model = manifest.Stage.Config.Shape;
+        var shapes = WeightLayout.RemoteStage(model, manifest.Stage.Layers,
             manifest.Stage.Workload.ReturnToEmbedding).ToDictionary(x => x.Name, StringComparer.Ordinal);
         long total = 0;
         foreach (var item in manifest.Weights)
@@ -93,10 +118,14 @@ public sealed partial class TensorCache
             if (!shapes.Remove(slice.Name, out var shape) || slice.Offset < 8 ||
                 checked(slice.Offset + slice.Length) > item.FileBytes || !manifest.Revision.IsWeightFile(slice.File))
                 throw new InvalidDataException("Invalid remote tensor layout.");
-            slice.Validate(shape);
-            bool kernelView = slice.File.EndsWith(".bin", StringComparison.Ordinal) &&
+            if (manifest.Stage.Layers.Slice is { } assignment)
+                WeightLayout.ValidateAssigned(model, assignment, shape, slice);
+            else if (slice.SourceLayout is { Stride: not 0 } or { Split: true }) throw TensorSource.Invalid();
+            else slice.Validate(shape);
+            bool kernelView = manifest.Stage.Layers.Slice == null && slice.File.EndsWith(".bin", StringComparison.Ordinal) &&
                 slice.SourceLayout is { Kernel: true, Parts: null };
-            if (!kernelView && HubClient.IsConverted(slice.File) != (slice.SourceLayout != null))
+            bool sliced = slice.SourceLayout is { Stride: > 0, Kernel: false, Parts: null } or { Split: true };
+            if (!kernelView && !sliced && HubClient.IsConverted(slice.File) != (slice.SourceLayout != null))
                 throw new InvalidDataException("Mismatched checkpoint tensor storage.");
             if (slice.SourceLayout != null) TensorSource.Validate(slice, item.FileBytes);
             total = checked(total + slice.Length);
@@ -111,6 +140,7 @@ public sealed partial class TensorCache
     {
         if (connections is < 1 or > 8) throw new ArgumentOutOfRangeException(nameof(connections));
         manifest.Revision.Validate();
+        manifest.Revision.ValidateRanges(manifest.Stage);
         manifest.Stage.Validate(memoryBytes);
         long total = part?.Bytes ?? ValidateLayout(manifest);
         if (total > _limit || part?.PrivateBytes > _limit) throw new IOException("Insufficient weight cache.");
@@ -120,25 +150,28 @@ public sealed partial class TensorCache
         if (part is { Replace: true }) ReleasePreviousPhase(directory!);
         var acquired = new HubProgress(total, progress);
         acquired.Report(0, force: true);
-        var model = ModelKey(manifest.Revision);
+        var model = ModelKey(manifest.Revision.Repository, manifest.Revision.Commit, manifest.Stage.Layers.Slice);
         var indexPath = Path.Combine(_directory, model + ".index");
         var hashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
-        var index = new FileInfo(indexPath);
-        if (part?.Fragment != true && index.Exists && index.Length is > 0 and <= 16_777_216 && (index.Attributes & FileAttributes.ReparsePoint) == 0)
+        if (part?.Fragment != true) await ReadHubIndexAsync(indexPath, hashes, ct);
+        string? completeIndex = null;
+        Dictionary<string, string>? whole = null;
+        if (directory != null && part == null && manifest.Stage.Layers.Slice != null)
         {
-            try
+            string key = ModelKey(manifest.Revision.Repository, manifest.Revision.Commit);
+            completeIndex = Path.Combine(_directory, key + ".index");
+            // A warm rank should not need to parse the original model index.
+            if (manifest.Weights.Any(w => !hashes.ContainsKey(w.Slice.Name)))
             {
-                var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(await File.ReadAllBytesAsync(indexPath, ct));
-                if (entries != null)
-                    foreach (var pair in entries)
-                        if (pair.Key.Length <= 1024 && WeightDescriptor.ValidKey(pair.Value)) hashes[pair.Key] = pair.Value;
+                whole = new(StringComparer.Ordinal);
+                await ReadHubIndexAsync(completeIndex, whole, ct);
             }
-            catch (JsonException) { /* An incomplete index is a cache miss. */ }
         }
         await using var archive = directory == null ? null : await StageArchive.CreateAsync(directory,
             Array.ConvertAll(manifest.Weights, static item => item.Slice), memoryBytes, ct,
             bytes => PrepareArchive(directory, bytes, reserveBytes,
-                manifest.Weights.Select(x => hashes.GetValueOrDefault(x.Slice.Name)).OfType<string>(), ct),
+                manifest.Weights.Select(x => hashes.GetValueOrDefault(x.Slice.Name) ??
+                    whole?.GetValueOrDefault(x.Slice.Name)).OfType<string>(), ct),
             phase: part?.Replace == true);
         _mapped.Clear();
         var known = manifest.Weights.Where(t => hashes.ContainsKey(t.Slice.Name))
@@ -156,6 +189,15 @@ public sealed partial class TensorCache
             pending.Add(item);
         }
 
+        if (archive != null && completeIndex != null && pending.Count > 0)
+        {
+            if (whole == null)
+            {
+                whole = new(StringComparer.Ordinal);
+                await ReadHubIndexAsync(completeIndex, whole, ct);
+            }
+            if (whole.Count > 0) await RestoreWholeAsync(manifest.Stage, pending, whole, archive, connections, acquired, ct);
+        }
         long missing = pending.Sum(x => x.Slice.Length);
         if (cachedOnly && missing > 0) throw new InvalidDataException("Missing weights in cache-only mode.");
         var copies = ReserveCache(manifest.Stage, needed,
@@ -170,7 +212,7 @@ public sealed partial class TensorCache
         foreach (var item in pending)
         {
             var previous = ranges.Count == 0 ? null : ranges[^1][^1].Slice;
-            if (previous == null || item.Slice.File != previous.File ||
+            if (previous == null || previous.SourceLayout is { Stride: > 0 } or { Split: true } || item.Slice.File != previous.File ||
                 (item.Slice.SourceLayout?.PreviousEnd ?? item.Slice.Offset) != TensorSource.End(previous) ||
                 TensorSource.End(item.Slice) - ranges[^1][0].Slice.Offset > 128L * 1024 * 1024)
                 ranges.Add([]);
@@ -178,6 +220,7 @@ public sealed partial class TensorCache
         }
         using var checkpoints = new HubIndex(indexPath, hashes);
         int requests = 0;
+        long traffic = 0;
         try
         {
             await Parallel.ForEachAsync(ranges, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = connections },
@@ -197,6 +240,7 @@ public sealed partial class TensorCache
                         await checkpoints.AddedAsync();
                     }
                     Interlocked.Add(ref requests, range.Requests);
+                    Interlocked.Add(ref traffic, range.BytesRead);
                 });
         }
         finally
@@ -214,9 +258,26 @@ public sealed partial class TensorCache
             }
         }
         else archive.Complete();
-        if (recordProvider && (copies.Bytes > 0 || needed.Count > 0)) RecordProviderModel(manifest.Revision);
+        if (recordProvider && (copies.Bytes > 0 || needed.Count > 0))
+            RecordProviderModel(manifest.Revision, manifest.Stage.Layers.Slice);
         acquired.Report(0, force: true);
-        return new(total, missing, manifest.Weights.Length, requests, total - missing);
+        if (missing > 0) HubClient.WeightTraffic.Add(missing);
+        return new(total, missing, manifest.Weights.Length, requests, total - missing) { NetworkBytes = traffic };
+    }
+
+    private static async Task ReadHubIndexAsync(string path, IDictionary<string, string> target, CancellationToken ct)
+    {
+        var index = new FileInfo(path);
+        if (!index.Exists || index.Length is <= 0 or > ModelIndexLimit || (index.Attributes & FileAttributes.ReparsePoint) != 0)
+            return;
+        try
+        {
+            var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(await File.ReadAllBytesAsync(path, ct));
+            if (entries != null)
+                foreach (var pair in entries)
+                    if (pair.Key.Length <= 1024 && WeightDescriptor.ValidKey(pair.Value)) target[pair.Key] = pair.Value;
+        }
+        catch (JsonException) { /* An incomplete index is a cache miss. */ }
     }
 
     private sealed class HubProgress(long total, Action<long>? report)

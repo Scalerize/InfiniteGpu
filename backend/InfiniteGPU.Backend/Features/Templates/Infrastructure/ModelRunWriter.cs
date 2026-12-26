@@ -60,24 +60,32 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         };
         // Prompts are consumed only after all media windows have reached the decoder.
         string? inputName = schedule.Decoder?.PromptField;
-        var encoderInputs = schedule.Decoder == null ? signature.Inputs :
-            schedule.Decoder.PredictsCodes ? [] : signature.Inputs.Where(f => f.Name != inputName).ToArray();
+        var encoderInputs = EncoderInputs(schedule, signature.Inputs);
         var spec = new PipelineJob(def.Model, signature.Revision!, signature.Pipeline!, signature.ModelBytes,
-            encoderInputs, signature.Outputs, def.MaxNewTokens, PipelineBundle.Runtime, schedule.ExecutionLimits);
-        var descriptor = new PipelineSpec("pipeline", spec, schedule.Preferences);
+            encoderInputs, signature.Outputs, def.MaxNewTokens, PipelineBundle.Runtime, schedule.ExecutionLimits)
+            { ExtendedStreaming = schedule.ExtendedStreaming };
+        // Without live offers, the preview minimizes the peak by splitting at legal
+        // block boundaries. Do not start a cheap first block before fitting its successors.
+        bool awaiting = schedule.Deferred != null && (schedule.Distributed || schedule.RequiresTensorProtocol);
+        var descriptor = new PipelineSpec("pipeline", spec, schedule.Preferences)
+            { TensorSections = schedule.RequiresTensorProtocol, AwaitingCapacity = awaiting };
         var serialized = JsonSerializer.Serialize(descriptor, JsonSerializerOptions.Web);
+        string? pending = schedule.Deferred is { } deferred
+            ? JsonSerializer.Serialize(new WaitingPipelineSpec(deferred, spec, schedule.Preferences)
+                { AwaitingCapacity = awaiting }, JsonSerializerOptions.Web)
+            : null;
         var first = schedule.Stages[0];
-        var plan = schedule.Distributed ? AddPlan(job, schedule, spec) : null;
+        var plan = schedule.Distributed && !awaiting ? BuildPlan(job.Id, job.CreatedAt, job.OnnxModelBlobUri, schedule,
+            spec, schedule.Inputs.Length) : null;
+        if (plan != null) job.ExecutionPlans.Add(plan);
         Guid? stageId = plan?.Stages.First().Id;
-        if (schedule.Decoder is { PredictsCodes: true } decoder)
+        if (schedule.Decoder is { PredictsCodes: true })
         {
             if (plan == null || !stageId.HasValue) throw new InvalidDataException("A code predictor requires a codec.");
-            var source = new LanguageParameters(MediaPlanning.SpeechPrompt(data.Items));
-            foreach (var member in LanguageStages.MediaGroup(decoder, stageId.Value, source, job.CreatedAt))
+            foreach (var member in CodePredictors(plan, schedule, descriptor, job.CreatedAt))
                 job.Subtasks.Add(member);
             foreach (var item in schedule.Inputs)
                 job.Items.Add(new TaskItem { TaskId = id, Position = item.Position });
-            plan.MediaDecoderJson = JsonSerializer.Serialize(new OutputCodec(descriptor, schedule.Stages), JsonSerializerOptions.Web);
             await RunAdmission.SaveAsync(db, job, price, scope, ct);
             return;
         }
@@ -101,7 +109,8 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
                 RequiredDiskBytes = job.RequiredDiskBytes - schedule.Stages.Max(s => s.DownloadBytes) + first.DownloadBytes,
                 ExecutionStageId = stageId, BatchGroupId = plan?.Id, PreferredDeviceId = descriptor.Preferred(0),
                 ResourceSafetyFactor = PipelineSchedule.Safety,
-                Params = JsonSerializer.Serialize(parameters, JsonSerializerOptions.Web), ExecutionSpecJson = serialized
+                Params = JsonSerializer.Serialize(parameters, JsonSerializerOptions.Web),
+                ExecutionSpecJson = i == 0 ? pending ?? serialized : serialized
             };
             job.Subtasks.Add(work);
             if (row.Passage == null || i == row.Passage.First)
@@ -110,12 +119,28 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         await RunAdmission.SaveAsync(db, job, price, scope, ct);
     }
 
-    private static ExecutionPlan AddPlan(Job job, PipelineSchedule schedule, PipelineJob spec)
+    internal static ModelField[] EncoderInputs(PipelineSchedule schedule, ModelField[] fields) =>
+        schedule.Decoder == null ? fields : schedule.Decoder.PredictsCodes ? [] :
+            fields.Where(f => f.Name != schedule.Decoder.PromptField).ToArray();
+
+    internal static Subtask[] CodePredictors(ExecutionPlan plan, PipelineSchedule schedule, PipelineSpec descriptor,
+        DateTime created)
+    {
+        if (schedule.Decoder is not { PredictsCodes: true } decoder)
+            throw new InvalidDataException("A code predictor requires a codec.");
+        var inputs = Array.ConvertAll(schedule.Inputs, row => row.Fields);
+        var source = new LanguageParameters(MediaPlanning.SpeechPrompt(inputs));
+        plan.MediaDecoderJson = JsonSerializer.Serialize(new OutputCodec(descriptor, schedule.Stages), JsonSerializerOptions.Web);
+        return LanguageStages.MediaGroup(decoder, plan.Stages.First().Id, source, created);
+    }
+
+    internal static ExecutionPlan BuildPlan(Guid id, DateTime created, string uri, PipelineSchedule schedule,
+        PipelineJob spec, int countItems)
     {
         var plan = new ExecutionPlan
         {
-            TaskId = job.Id, CreatedAtUtc = job.CreatedAt, Status = ExecutionPlanStatus.Running,
-            MicroBatchCount = schedule.Inputs.Length
+            TaskId = id, CreatedAtUtc = created, Status = ExecutionPlanStatus.Running,
+            MicroBatchCount = countItems
         };
         if (schedule.Decoder is { PredictsCodes: false } decoder)
         {
@@ -137,14 +162,13 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
             plan.Stages.Add(new ExecutionStage
             {
                 ExecutionPlanId = plan.Id, Index = index, TopologyLevel = index,
-                ModelBlobUri = job.OnnxModelBlobUri!, ModelSizeBytes = stage.DownloadBytes,
+                ModelBlobUri = uri, ModelSizeBytes = stage.DownloadBytes,
                 EstimatedPeakMemoryBytes = stage.MemoryBytes, IsTerminal = terminal,
                 InputNamesJson = JsonSerializer.Serialize(inputNames),
                 OutputNamesJson = JsonSerializer.Serialize(outputNames),
                 PredecessorIndicesJson = index == 0 ? "[]" : JsonSerializer.Serialize(new[] { index - 1 })
             });
         }
-        job.ExecutionPlans.Add(plan);
         return plan;
     }
 }

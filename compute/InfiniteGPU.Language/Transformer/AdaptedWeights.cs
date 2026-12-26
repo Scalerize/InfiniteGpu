@@ -34,6 +34,13 @@ internal sealed class AdaptedWeights : IGatedWeights
         return Apply(input, ref fp32, name, result);
     }
 
+    public Tensor PartialSum(Tensor input, string name, CancellationToken ct)
+    {
+        var result = _source.PartialSum(input, name, ct);
+        Tensor? fp32 = null;
+        return Apply(input, ref fp32, name, result);
+    }
+
     public (Tensor, Tensor) Pair(Tensor input, string first, string second, CancellationToken ct)
     {
         var (a, b) = _source.Pair(input, first, second, ct);

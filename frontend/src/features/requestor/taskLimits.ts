@@ -9,7 +9,7 @@ export const defaultTaskLimits = {
     maxInferenceSequences: 128, maxDatasetMiB: 1024, maxTrainingSteps: 10000, maxSequencesPerStep: 32, maxAdapterRank: 64,
   },
   onnx: {
-    maxModelMiB: 1536, maxInputMiB: 256, maxStages: 256, maxMicroBatches: 1024,
+    maxModelMiB: 1536, maxExternalModelGiB: 0, maxInputMiB: 256, maxStages: 256, maxMicroBatches: 1024,
     maxStageRuns: 4096, maxItems: 1024, maxTrainingWorkers: 256,
     maxTensorTextMiB: 16, maxEpochs: 10000, maxLocalEpochs: 10000, maxGradientAccumulationSteps: 10000, maxTrainingSteps: 10000000,
   },

@@ -7,6 +7,8 @@ internal sealed record EncoderConfiguration
 {
     public required string ModelType { get; init; }
     public int HiddenSize { get; init; } = 768;
+    public int? IntermediateSize { get; init; }
+    public int? HiddenDim { get; init; }
     public int NumAttentionHeads { get; init; } = 12;
     public int NumHiddenLayers { get; init; } = 12;
     public int? Dim { get; init; }
@@ -25,6 +27,7 @@ internal sealed record EncoderConfiguration
     public bool PairScore { get; init; }
     [JsonPropertyName("id2label")] public Dictionary<int, string>? Labels { get; init; }
     public int Width => Dim ?? HiddenSize;
+    public int Expansion => IntermediateSize ?? HiddenDim ?? checked(Width * 4);
     public int Layers => DistilLayers ?? NumHiddenLayers;
     public int Heads => DistilHeads ?? NumAttentionHeads;
     public bool Roberta => TextEncoderGeometry.UsesPaddedPositions(ModelType);

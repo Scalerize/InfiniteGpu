@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Compute.Hub;
@@ -10,7 +11,8 @@ using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services;
 
-internal sealed record GraphImport(Guid TaskId, string Repository, string? Revision, string? File, int MaxModelMiB, bool Personal);
+internal sealed record GraphImport(Guid TaskId, string Repository, string? Revision, string? File,
+    int MaxModelMiB, bool Personal, int MaxExternalModelGiB = 0);
 internal sealed record ImportedGraph(string Model, string Revision, string File, OnnxSignature Signature);
 
 public sealed partial class BackgroundWorkService
@@ -34,8 +36,13 @@ public sealed partial class BackgroundWorkService
             long maxBytes = (long)Math.Min(maxArtifactMiB, request.MaxModelMiB) << 20;
             var graph = await hub.DownloadGraphAsync(request.Repository, request.Revision, request.File,
                 path, maxBytes, ct).ConfigureAwait(false);
-            var package = await OnnxPackage.PrepareAsync(hub, graph, path, temp.FullName, maxBytes, ct).ConfigureAwait(false);
-            var signature = await Task.Run(() => parser.GetInputOutputNames(package.Path, ct, selfContained: true), ct)
+            OnnxPackageDto? pinned;
+            await using (var source = File.OpenRead(path))
+                pinned = await PinnedOnnxPackage.InspectAsync(hub, graph, source, maxBytes,
+                    (long)Math.Clamp(request.MaxExternalModelGiB, 0, 512) << 30, ct).ConfigureAwait(false);
+            var package = pinned != null ? new PreparedGraph(path, graph.Bytes) :
+                await OnnxPackage.PrepareAsync(hub, graph, path, temp.FullName, maxBytes, ct).ConfigureAwait(false);
+            var signature = await Task.Run(() => parser.GetInputOutputNames(package.Path, ct, selfContained: pinned == null), ct)
                 .ConfigureAwait(false);
             if (signature.Inputs.Count == 0 || signature.Outputs.Count == 0)
                 throw new InvalidDataException("A graph with tensor inputs and outputs is required.");
@@ -55,6 +62,8 @@ public sealed partial class BackgroundWorkService
             using var content = new StreamContent(stream);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             content.Headers.Add("x-ms-blob-type", "BlockBlob");
+            if (pinned != null) content.Headers.Add("x-ms-meta-" + OnnxPackageDto.MetadataKey,
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(pinned, JsonSerializerOptions.Web)));
             using var response = await http.PutAsync(address, content, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             if (auth != currentToken()) throw new OperationCanceledException();

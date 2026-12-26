@@ -39,7 +39,8 @@ internal sealed partial class DispatchScenarios
             new { tensorName = "texts", payloadType = "Json", payload = """["first","second"]""" });
         var checkpoint = CheckpointResults();
         var batches = OrderedResults();
-        db.Tasks.AddRange(one, running, audio, many, language, checkpoint, batches);
+        var examples = ProjectedExamples(65);
+        db.Tasks.AddRange(one, running, audio, many, language, checkpoint, batches, examples);
         await SaveAsync(db);
 
         async Task<TaskResultFileDto[]> Read(Entity.Task task, string owner = Requester, bool inspect = false)
@@ -74,9 +75,33 @@ internal sealed partial class DispatchScenarios
         Require(saved.Sha256 == ResultDigest(2) && saved.FileUrl == ArtifactReference.Create(checkpoint.Id,
             checkpoint.Subtasks.Last().Id, TaskUploadFileType.CheckpointShard, "aggregate", "ckpt"));
         CheckOrderedResults(await Read(batches), batches);
+        var projections = await Read(examples, inspect: true);
+        Require(projections.Length == 65);
+        foreach (var row in examples.Subtasks.Where(s => s.ExecutionStage is { IsTerminal: true }))
+            Require(projections[row.ShardIndex].FileUrl == ResultAddress(row, "prediction", "npy") &&
+                projections[row.ShardIndex].NumpyParts == null);
+        await OnnxCompilerPlacementAsync(db);
         await InvalidResultsAsync(db, query);
         Console.WriteLine("PASS task results, 1 SELECT for 1, 15 and 129 steps, final WAV, inline payloads, ownership, " +
             "shared leader, checkpoint and ordered ONNX microbatches.");
+    }
+
+    private Entity.Task ProjectedExamples(int count)
+    {
+        var task = ResultJobs(2 * count);
+        var rows = task.Subtasks.ToArray();
+        for (int i = 0; i < count; i++)
+        {
+            var compiler = rows[i];
+            var result = rows[rows.Length - i - 1];
+            var stage = ResultPlan(task, 1, 1).Single();
+            result.ExecutionStage = stage;
+            result.ShardIndex = compiler.ShardIndex = i;
+            result.ShardCount = compiler.ShardCount = count;
+            task.Items.Add(new() { Position = i, ResultSubtaskId = compiler.Id });
+            ReportResults(result, FileOutput(result, "prediction", "npy"));
+        }
+        return task;
     }
 
     private Entity.Task ResultJobs(int count, TaskType type = TaskType.Inference)

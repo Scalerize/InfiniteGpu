@@ -11,6 +11,17 @@ internal static class LiveWorkers
     private static readonly Dictionary<string, HashSet<Guid>> Accounts = new(StringComparer.Ordinal);
     private static readonly LinkedList<Guid> Rotation = [];
     private static readonly Dictionary<Guid, LinkedListNode<Guid>> Positions = [];
+    private static int _inferenceWorkers;
+    private static int _languageWorkers;
+    internal static bool CanRefit => Volatile.Read(ref _inferenceWorkers) != 0;
+    internal static bool HasLanguage => Volatile.Read(ref _languageWorkers) != 0;
+
+    private static int LanguageWorker(WorkerConnection? worker) =>
+        worker?.Capabilities?.SupportsLanguage == true ? 1 : 0;
+
+    private static int InferenceWorker(WorkerConnection? worker) =>
+        worker?.Capabilities is { SupportsPipelines: true } or
+            { ProtocolVersion: >= HardwareCapabilitiesDto.TensorProtocol } ? 1 : 0;
 
     public static void Register(WorkerConnection worker)
     {
@@ -21,6 +32,8 @@ internal static class LiveWorkers
             if (current != null && current.ProviderId != worker.ProviderId) RemoveFromAccount(current);
             if (!Accounts.TryGetValue(worker.ProviderId, out var ids)) Accounts.Add(worker.ProviderId, ids = []);
             ids.Add(worker.Id);
+            _inferenceWorkers += InferenceWorker(worker) - InferenceWorker(current);
+            _languageWorkers += LanguageWorker(worker) - LanguageWorker(current);
             Connections[worker.Id] = worker;
         }
     }
@@ -30,6 +43,8 @@ internal static class LiveWorkers
         lock (Gate)
         {
             if (Connections.GetValueOrDefault(worker.Id) != worker) return false;
+            _inferenceWorkers -= InferenceWorker(worker);
+            _languageWorkers -= LanguageWorker(worker);
             RemoveFromAccount(worker);
             Connections.Remove(worker.Id);
             Rotation.Remove(Positions[worker.Id]);
@@ -69,6 +84,11 @@ internal static class LiveWorkers
                     return true;
             return false;
         }
+    }
+
+    internal static bool? DirectLanguage(Guid id)
+    {
+        lock (Gate) return Connections.GetValueOrDefault(id)?.Capabilities?.DirectLanguage;
     }
 
     // Never infer consent from platform, account, model support or an earlier connection.

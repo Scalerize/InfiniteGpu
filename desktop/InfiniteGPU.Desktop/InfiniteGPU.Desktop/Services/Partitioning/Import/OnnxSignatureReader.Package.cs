@@ -12,7 +12,8 @@ internal sealed partial class OnnxSignatureReader
 {
     private enum Part { Other, Model, Training, Function, Graph, Node, Attribute, Sparse, Tensor, Initializer }
 
-    internal OnnxPackage ReadPackage(long maxBytes, int maxMetadata)
+    internal OnnxPackage ReadPackage(long maxBytes, int maxMetadata, List<OnnxExternalTensor>? inspect = null,
+        bool stageBands = false)
     {
         token.ThrowIfCancellationRequested();
         if (!source.CanSeek || !source.CanRead || source.Position != 0 || source.Length > maxBytes)
@@ -56,10 +57,20 @@ internal sealed partial class OnnxSignatureReader
                         if (external || tensor.DataType != 0 && tensor.DataType != 8 && !tensor.Dims.Contains(0) &&
                             !OnnxExternalTensor.HasData(tensor))
                         {
-                            var weight = OnnxExternalTensor.Read(tensor, external);
-                            var header = EmbedHeader(tensor, weight.Bytes);
-                            edits.Add(new(prefix, next, header, weight));
-                            delta = checked(delta + header.Length + weight.Bytes - (next - prefix));
+                            var weight = OnnxExternalTensor.Read(tensor, external, stageBands);
+                            if (inspect != null)
+                            {
+                                if (inspect.Count >= 65536) throw new InvalidDataException("Too many external weights.");
+                                inspect.Add(weight);
+                            }
+                            else
+                            {
+                                if (weight.Bytes > maxBytes || weight.Bytes > Array.MaxLength)
+                                    throw new InvalidDataException("External weight exceeds the model limit.");
+                                var header = EmbedHeader(tensor, (int)weight.Bytes);
+                                edits.Add(new(prefix, next, header, weight));
+                                delta = checked(delta + header.Length + weight.Bytes - (next - prefix));
+                            }
                         }
                     }
                 }

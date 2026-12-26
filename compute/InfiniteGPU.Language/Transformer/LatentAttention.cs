@@ -38,11 +38,12 @@ internal sealed class LatentAttention
             _jointBias = weights[key + "kv_a_proj_with_mqa.bias"];
         }
         if (model.OutputBias) _outputBias = weights[key + "o_proj.bias"];
-        if (_shape.Indexed(layer)) _index = new(weights, key + "indexer.", _shape, matrix, device);
+        if (_shape.Indexed(layer) && !weights.TensorFollower)
+            _index = new(weights, key + "indexer.", _shape, matrix, device);
     }
 
     internal Tensor Forward(Tensor input, RotaryTable rotation, LayerCache cache, int position, int count,
-        LatentState state, int layer, CancellationToken ct)
+        LatentState state, int layer, CancellationToken ct, int[]? received = null, bool wide = false)
     {
         using var scope = NewDisposeScope();
         int heads = _model.Heads, width = _model.HeadWidth;
@@ -56,6 +57,9 @@ internal sealed class LatentAttention
         var q = query.view(count, heads, width).transpose(0, 1);
         q = cat([q.narrow(2, 0, _shape.Content),
             Rotate(q.narrow(2, _shape.Content, _shape.Rotary), rotation, _shape.Interleave)], 2);
+        // YaRN's all-dimension scale belongs to the complete dot product.
+        // RotaryTable has already applied the per-axis factor to both Q and K.
+        if (_model.Scaling is { QueryScale: not 1 } scaling) q.mul_(scaling.QueryScale);
         var joint = _joint.Project(input, _jointBias, ct, _matrix, _device);
         var latent = DecoderBlock.Normalize(joint.narrow(1, 0, _shape.KeyValueRank), _jointNorm, _model.Epsilon);
         var positional = Rotate(joint.narrow(1, _shape.KeyValueRank, _shape.Rotary).unsqueeze(0),
@@ -69,6 +73,7 @@ internal sealed class LatentAttention
         if (state.Cycle == 0)
         {
             if (_index != null) state.Selection = _index.Select(input, reduced, rotation, cache, position, count, ct);
+            else if (_shape.Indexed(layer)) state.Selection = KeySelection.Receive(position, count, _shape.Index!, received);
             else if (!_shape.Shared(layer)) state.Selection = null;
             state.Save(layer);
         }
@@ -90,7 +95,9 @@ internal sealed class LatentAttention
         }
         if (_shape.Value != width)
             attended = attended.view(count, heads, width).narrow(2, 0, _shape.Value).reshape(count, -1);
-        return _output.Project(attended, _outputBias, ct, _matrix, _device).MoveToOuterDisposeScope();
+        var result = wide ? _output.PartialSum(attended, _outputBias, ct)
+            : _output.Project(attended, _outputBias, ct, _matrix, _device);
+        return result.MoveToOuterDisposeScope();
     }
 
     internal static Tensor Rotate(Tensor x, RotaryTable rotation, bool interleave)

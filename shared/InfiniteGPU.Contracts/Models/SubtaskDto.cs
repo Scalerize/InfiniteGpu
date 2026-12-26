@@ -158,6 +158,8 @@ public sealed class SubtaskDto
         public bool SliceInputs { get; init; }
         public IReadOnlyList<string> SliceInputNames { get; init; } = Array.Empty<string>();
         public PartitioningOptionsDto? Partitioning { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public OnnxCompilationDto? Compilation { get; init; }
         public PartitionDto? Partition { get; init; }
         public string? OptimizerModelUrl { get; set; }
         public string? CheckpointUrl { get; set; }

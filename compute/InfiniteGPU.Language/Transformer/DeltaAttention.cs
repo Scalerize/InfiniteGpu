@@ -11,7 +11,7 @@ namespace InfiniteGPU.Language.Transformer;
 internal sealed class DeltaAttention(IGatedWeights weights, string prefix, DeltaGeometry geometry, double epsilon,
     FrozenMatrix.GradientStep? gradient = null, int segment = 0)
 {
-    internal Tensor Transform(Tensor input, LayerCache? cache, CancellationToken ct)
+    internal Tensor Transform(Tensor input, LayerCache? cache, CancellationToken ct, bool wide = false)
     {
         using var scope = NewDisposeScope();
         int count = checked((int)input.size(0));
@@ -40,7 +40,9 @@ internal sealed class DeltaAttention(IGatedWeights weights, string prefix, Delta
         var gate = z.to_type(ScalarType.Float32);
         var output = normalized.view(count, geometry.ValueWidth)
             .mul_(geometry.SigmoidGate ? gate.sigmoid() : F.silu(gate)).to_type(input.dtype);
-        return weights.Project(output, prefix + "out_proj", ct).MoveToOuterDisposeScope();
+        var result = wide ? weights.PartialSum(output, prefix + "out_proj", ct)
+            : weights.Project(output, prefix + "out_proj", ct);
+        return result.MoveToOuterDisposeScope();
     }
 
     private (Tensor, Tensor) Project(Tensor x, string left, string right, string both, int width, bool joint,

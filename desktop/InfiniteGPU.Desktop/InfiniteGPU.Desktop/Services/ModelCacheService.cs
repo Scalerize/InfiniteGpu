@@ -16,7 +16,7 @@ internal sealed record VerifiedModel(byte[] Bytes, byte[] Hash);
 /// <summary>Immutable ONNX objects addressed by content. Only stable, authorized artifact references enter the index.</summary>
 public sealed class ModelCacheService
 {
-    private sealed record Entry(string Reference, string Digest, long Length, long Accessed);
+    private sealed record Entry(string Reference, string Digest, long Length, long Accessed, string? SourceDigest = null);
     private readonly Dictionary<string, Entry> _index = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private readonly SemaphoreSlim _publish = new(1, 1);
@@ -88,6 +88,7 @@ public sealed class ModelCacheService
                         var entry = file.Length is > 0 and <= 8192
                             ? JsonSerializer.Deserialize<Entry>(File.ReadAllBytes(file.FullName)) : null;
                         if (entry == null || !Safe(entry.Reference) || !Digest(entry.Digest) ||
+                            entry.SourceDigest != null && !Digest(entry.SourceDigest) ||
                             Metadata(entry.Reference) != file.FullName || !Available(entry))
                         {
                             TryDelete(file.FullName);
@@ -128,9 +129,12 @@ public sealed class ModelCacheService
     }
 
     internal async Task<VerifiedModel> GetOrFetchAsync(string reference, string? expected,
-        Func<string, CancellationToken, Task<byte[]>> download, CancellationToken ct)
+        Func<string, CancellationToken, Task<byte[]>> download, CancellationToken ct,
+        Func<byte[], CancellationToken, Task<byte[]>>? expand = null, long size = 0)
     {
         ct.ThrowIfCancellationRequested();
+        if (expand != null && (expected == null || size <= 0 || size > _maxFile))
+            throw new InvalidDataException("A verified, bounded ONNX stage is required.");
         if (expected != null && !Digest(expected)) throw new InvalidDataException("Invalid ONNX digest.");
         var safe = Safe(reference) && _capacity > 0;
         if (safe) Initialize();
@@ -138,17 +142,27 @@ public sealed class ModelCacheService
         await stripe.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (safe && _ready && await ReadAsync(reference, expected, ct).ConfigureAwait(false) is { } hit) return hit;
+            if (safe && _ready && await ReadAsync(reference, expected, expand != null ? size : 0, ct)
+                    .ConfigureAwait(false) is { } hit) return hit;
             var bytes = await download(reference, ct).ConfigureAwait(false);
             if (bytes.LongLength == 0 || bytes.LongLength > _maxFile) throw new InvalidDataException("Invalid ONNX length.");
             var hash = SHA256.HashData(bytes);
             var digest = Convert.ToHexString(hash);
             if (expected != null && !expected.Equals(digest, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("ONNX digest mismatch. Execution refused.");
+            // Verify the compiler's compact stage before a range request. The sandbox and
+            // cache use the digest of the reconstructed self-contained model afterwards.
+            if (expand != null)
+            {
+                bytes = await expand(bytes, ct).ConfigureAwait(false);
+                if (bytes.LongLength != size) throw new InvalidDataException("Unexpected ONNX model size.");
+                hash = SHA256.HashData(bytes);
+                digest = Convert.ToHexString(hash);
+            }
             if (safe && _ready && bytes.LongLength <= _capacity)
             {
                 await _publish.WaitAsync(ct).ConfigureAwait(false);
-                try { await StoreAsync(reference, bytes, digest, ct).ConfigureAwait(false); }
+                try { await StoreAsync(reference, bytes, digest, expand == null ? null : expected, ct).ConfigureAwait(false); }
                 catch (Exception e) when (FileError(e)) { /* Caching is optional, the verified bytes are still usable. */ }
                 finally { _publish.Release(); }
             }
@@ -157,14 +171,17 @@ public sealed class ModelCacheService
         finally { stripe.Release(); }
     }
 
-    private async Task<VerifiedModel?> ReadAsync(string reference, string? expected, CancellationToken ct)
+    private async Task<VerifiedModel?> ReadAsync(string reference, string? expected, long size, CancellationToken ct)
     {
         Entry? entry;
         lock (_gate) entry = _index.GetValueOrDefault(reference);
         if (entry == null) return null;
         try
         {
-            if ((expected == null || entry.Digest.Equals(expected, StringComparison.OrdinalIgnoreCase)) && Available(entry))
+            bool matches = size > 0
+                ? entry.Length == size && string.Equals(expected, entry.SourceDigest, StringComparison.OrdinalIgnoreCase)
+                : entry.SourceDigest == null && (expected == null || entry.Digest.Equals(expected, StringComparison.OrdinalIgnoreCase));
+            if (matches && Available(entry))
             {
                 await using var stream = new FileStream(ObjectPath(entry.Digest), FileMode.Open, FileAccess.Read,
                     FileShare.Read | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -211,13 +228,13 @@ public sealed class ModelCacheService
         }
     }
 
-    private async Task StoreAsync(string key, byte[] data, string digest, CancellationToken ct)
+    private async Task StoreAsync(string key, byte[] data, string digest, string? sourceDigest, CancellationToken ct)
     {
         Entry entry;
         lock (_gate)
         {
             Evict(data.LongLength, digest);
-            entry = new(key, digest, data.LongLength, ++_access);
+            entry = new(key, digest, data.LongLength, ++_access, sourceDigest);
         }
         var target = ObjectPath(digest);
         if (!Available(entry) || !await MatchesAsync(target, digest, ct).ConfigureAwait(false))

@@ -18,9 +18,9 @@
 		<UseWinUI>true</UseWinUI>
 		<DefineConstants Condition="'$(InfiniteGpuLocalPreview)' == 'true'">$(DefineConstants);INFINITEGPU_LOCAL_PREVIEW</DefineConstants>
 		<Nullable>enable</Nullable>
-		<Version>1.2.9.0</Version>
-		<AssemblyVersion>1.2.9.0</AssemblyVersion>
-		<FileVersion>1.2.9.0</FileVersion>
+		<Version>1.2.10.0</Version>
+		<AssemblyVersion>1.2.10.0</AssemblyVersion>
+		<FileVersion>1.2.10.0</FileVersion>
 	</PropertyGroup>
 
 	<ItemGroup>

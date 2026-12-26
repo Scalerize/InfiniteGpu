@@ -1,3 +1,4 @@
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Pipelines.Runtime;
 using InfiniteGPU.Pipelines.Text;
 using TorchSharp;
@@ -9,6 +10,7 @@ internal sealed class WhisperModel(StageContext stage, SequenceConfiguration con
 {
     internal PipelineReply Run()
     {
+        stage.Weights.UseFilters(PipelineFamily.SpeechEncoder);
         bool transcribe = stage.Task == "automatic-speech-recognition";
         bool classify = stage.Task == "audio-classification";
         string prefix = config.SpeechEncoder?.Prefix ?? config.Prefix;
@@ -88,6 +90,5 @@ internal sealed class WhisperModel(StageContext stage, SequenceConfiguration con
     }
 
     private Tensor Convolve(Tensor x, string prefix, int stride) =>
-        nn.functional.conv1d(x, stage.Weights[prefix + ".weight"], stage.Weights[prefix + ".bias"],
-            stride: stride, padding: 1).gelu();
+        stage.Weights.Convolve(x, prefix, [stride], [1], hasBias: true).gelu();
 }

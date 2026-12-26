@@ -425,6 +425,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
         long rowScratch = 0;
         var matrices = new HashSet<MatrixOperand>();
         var projections = new List<ProjectionCost>();
+        var sections = TensorBlocks.For(this);
         // Use the verified storage plan. A packed row is expanded exactly once, with its
         // coefficients read alongside it. Only the original on-disk bytes cross the network.
         var packedTensors = PackedRows != null ? PackedRows.Bind(tensors) :
@@ -432,6 +433,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
             WeightLayout.ForStage(decoder.Shape, new(0, decoder.NumHiddenLayers), false)
                 .ToDictionary(t => t.Name, StringComparer.Ordinal);
         var index = Hybrid?.Model.Text.Compressed == true ? new BlockMatrixIndex(tensors) : null;
+        var filters = new ProjectionTiles.Filters(Family, ImageLayers, DepthwiseImage, RecurrentVideo?.Stem);
         foreach (WeightSlice tensor in tensors)
         {
             int block = BlockFor(tensor.Name);
@@ -473,10 +475,14 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
                 if (Family is not (PipelineFamily.Causal or PipelineFamily.Whole) &&
                     (Family != PipelineFamily.VisionLanguage || block != Blocks - 1 || DualAttention != null) &&
                     ProjectionTiles.ResidentBytes(physical?.Packing is { Channels: false }
-                        ? tensor with { DType = "F32", Dimensions = [rows, columns] } : tensor) is > 0 and var bytes)
-                    projections.Add(new(block, bytes, columns));
+                        ? tensor with { DType = "F32", Dimensions = [rows, columns] } : tensor, out bool newer) is > 0 and var bytes)
+                    projections.Add(new(block, bytes, columns, newer));
             }
+            else if (retained && tensor.Dimensions.Length is 3 or 4 or 5 &&
+                filters.ResidentBytes(tensor) is > 0 and var filterBytes)
+                projections.Add(new(block, filterBytes, elements / tensor.Dimensions[0], true, (int)tensor.Dimensions[0]));
             var cost = new BlockFootprint(resident, tensor.Length);
+            sections?.Include(block, tensor, cost);
             if (block == Shared) shared += cost;
             else if (block == BothEnds)
             {
@@ -490,7 +496,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
         return new(this, blocks, shared, metadataBytes,
             Family == PipelineFamily.Diffusion ? DiffusionLayout.Measure(tensors, Denoising) : null)
         {
-            Matrices = matrices.ToArray(), Tied = tied, Projections = projections.ToArray(),
+            Matrices = matrices.ToArray(), Tied = tied, Projections = projections.ToArray(), Sections = sections,
             Feedback = VisualBoundary is int boundary && decoder != null ? new(boundary, decoder.Shape, 0) : null
         };
     }
@@ -504,7 +510,7 @@ public readonly record struct BlockFootprint(long Resident, long Transfer)
 
 internal readonly record struct MatrixOperand(int Block, long Input, long Output);
 
-public sealed record PipelineLayout(PipelineNetwork Network, BlockFootprint[] Blocks, BlockFootprint Shared, long MetadataBytes,
+public sealed partial record PipelineLayout(PipelineNetwork Network, BlockFootprint[] Blocks, BlockFootprint Shared, long MetadataBytes,
     DiffusionLayout? Diffusion = null)
 {
     internal BlockFootprint Tied { get; init; }

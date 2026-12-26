@@ -18,7 +18,7 @@ internal sealed partial class StagePlanner
             if ((start & 255) == 0) token.ThrowIfCancellationRequested();
             _window.Prepend();
             if (!graph.CanCut[start]) continue;
-            int eligible = budget.Eligible(_window.Required, _window.WireBytes);
+            int eligible = budget.Eligible(_window);
             if (eligible > 0) costs[start] = Cost(eligible);
         }
         return costs;
@@ -34,7 +34,7 @@ internal sealed partial class StagePlanner
         {
             if (!Advance(ref cursor, end)) break;
             if (!_window.HasOutput || !double.IsFinite(tail[end])) continue;
-            int eligible = budget.Eligible(_window.Required, _window.WireBytes);
+            int eligible = budget.Eligible(_window);
             if (eligible == 0) continue;
             double candidate = Cost(eligible) + tail[end];
             if (candidate >= minimum) continue;

@@ -36,27 +36,37 @@ internal sealed partial class BrokerScenarios
     private Guid[] _devices = [Guid.NewGuid(), Guid.NewGuid()];
 
     // Pinned metadata exercises the real model parser and planner. Never issue an external request.
-    private sealed class SyntheticHub(Task? wait = null) : HttpMessageHandler
+    private sealed class SyntheticHub : HttpMessageHandler
     {
         internal int RepositoryReads;
         private const string Checkpoint = "model.safetensors";
-        private static readonly TransformerShape Shape = new(2, 64, 96, 4, 2, 16, 1024, 512, false, false, 10000, 1e-5);
-        private static readonly WeightSlice[] Weights = WeightLayout.ForStage(Shape, new(0, Shape.Layers), false)
-            .Select(t => new WeightSlice(t.Name, Checkpoint, 0, t.Elements * 4, "F32", t.Dimensions)).ToArray();
-        private static readonly byte[] Header = HubClient.CompactHeader(Weights);
-        private static readonly long Length = Header.Length + Weights.Sum(t => t.Length);
+        private readonly Task? _wait;
+        private readonly int _layers;
+        private readonly byte[] _header;
+        private readonly long _length;
+
+        internal SyntheticHub(Task? wait = null, int layers = 2)
+        {
+            _wait = wait;
+            _layers = layers;
+            var shape = new TransformerShape(layers, 64, 96, 4, 2, 16, 1024, 512, false, false, 10000, 1e-5);
+            var weights = WeightLayout.ForStage(shape, new(0, shape.Layers), false)
+                .Select(t => new WeightSlice(t.Name, Checkpoint, 0, t.Elements * 4, "F32", t.Dimensions)).ToArray();
+            _header = HubClient.CompactHeader(weights);
+            _length = _header.Length + weights.Sum(t => t.Length);
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri!.AbsolutePath.StartsWith("/api/models/", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref RepositoryReads);
-                if (wait != null) await wait.WaitAsync(ct);
+                if (_wait != null) await _wait.WaitAsync(ct);
             }
             return await RespondAsync(request);
         }
 
-        private static Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request)
+        private Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request)
         {
             var uri = Present(request.RequestUri);
             Require(uri is { Scheme: "https", Host: "huggingface.co" } && request.Method == HttpMethod.Get);
@@ -68,15 +78,15 @@ internal sealed partial class BrokerScenarios
                     {
                         sha = model.Revision,
                         siblings = new[] { Checkpoint, "tokenizer.json", "config.json", "generation_config.json" }
-                            .Select(name => new { rfilename = name, size = name == Checkpoint ? Length : 256 })
+                            .Select(name => new { rfilename = name, size = name == Checkpoint ? _length : 256 })
                     });
                 if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/{Checkpoint}")
                 {
                     var range = request.Headers.Range!.Ranges.Single();
                     int start = (int)range.From!.Value, end = (int)range.To!.Value;
-                    Require(start >= 0 && end < Header.Length, "Admission must only inspect the tensor header.");
-                    var content = new ByteArrayContent(Header, start, end - start + 1);
-                    content.Headers.ContentRange = new(start, end, Length);
+                    Require(start >= 0 && end < _header.Length, "Admission must only inspect the tensor header.");
+                    var content = new ByteArrayContent(_header, start, end - start + 1);
+                    content.Headers.ContentRange = new(start, end, _length);
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content });
                 }
                 if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/generation_config.json")
@@ -84,7 +94,7 @@ internal sealed partial class BrokerScenarios
                 if (uri.AbsolutePath == $"/{model.Id}/resolve/{model.Revision}/config.json")
                     return Reply(new
                     {
-                        model_type = "llama", num_hidden_layers = 2, hidden_size = 64, intermediate_size = 96,
+                        model_type = "llama", num_hidden_layers = _layers, hidden_size = 64, intermediate_size = 96,
                         num_attention_heads = 4, num_key_value_heads = 2, max_position_embeddings = 512,
                         vocab_size = 1024, tie_word_embeddings = false, eos_token_id = 44
                     });
@@ -96,7 +106,7 @@ internal sealed partial class BrokerScenarios
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(data) });
     }
 
-    private void ConfigureCompletions(WebApplicationBuilder builder)
+    private void ConfigureCompletions(WebApplicationBuilder builder, int layers)
     {
         builder.Configuration.AddConfiguration(database.Settings);
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -109,7 +119,7 @@ internal sealed partial class BrokerScenarios
         services.AddSessionAuthentication();
         services.AddSingleton<TimeProvider>(database.Clock);
         services.AddSingleton<DispatchWakeup>();
-        services.AddSingleton(_ => new HubClient(new SyntheticHub()));
+        services.AddSingleton(_ => new HubClient(new SyntheticHub(layers: layers)));
         services.AddSingleton<ModelCatalog>();
         services.AddSingleton(new BlobServiceClient("UseDevelopmentStorage=true"));
         services.AddSingleton(Options.Create(new AzureStorageOptions()));
@@ -200,9 +210,41 @@ internal sealed partial class BrokerScenarios
         finally { await app.StopAsync(CancellationToken.None); }
     }
 
-    private async Task SeedApiAsync()
+    internal async Task TensorCompletionAsync()
+    {
+        await SeedApiAsync(tensor: true);
+        await using var app = await HostAsync(CompletionLimits(), completions: true, layers: 1);
+        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+        { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(30) };
+        try
+        {
+            // A normal API request with no worker_count. Neither provider can store the only block
+            // and its input/output matrices. A successful response must join the vocabulary as well.
+            var body = new { model = Model, prompt = "private synthetic text", max_tokens = 1, temperature = 0 };
+            using var accepted = await ApiAsync(http, TextRoute, body, preference: "respond-async");
+            await JsonAsync(accepted, HttpStatusCode.Accepted);
+            var group = await AssignAsync(app, 2);
+            Require(group.Job.TensorParallel && group.Job.Layers.All(l => l.Slice is { TokenCount: > 0 }));
+            await using var session = await TicketsAsync(app, group);
+            await StartAsync(session, group);
+            var elapsed = Task.Delay(250, _ct);
+            var link = await ExchangeAsync(session, 1, Route.Relay, race: false);
+            await CompleteAsync(session, group, Results(group, [link]), elapsed);
+            using var result = await ApiAsync(http, Present(accepted.Headers.Location).OriginalString);
+            var json = await JsonAsync(result);
+            Require(json.GetProperty("choices")[0].GetProperty("text").GetString() == "synthetic");
+            Require(json.GetProperty("usage").GetProperty("total_tokens").GetInt32() == 2);
+            Require(await StateAsync(group) is { Earnings: 2, Charges: 2, Open: 0 });
+            await CheckPaymentsAsync();
+            Console.WriteLine("PASS automatic API split, one layer and vocabulary on two providers, one result.");
+        }
+        finally { await app.StopAsync(CancellationToken.None); }
+    }
+
+    private async Task SeedApiAsync(bool tensor = false)
     {
         await using var db = database.Open();
+        int protocol = tensor ? HardwareCapabilitiesDto.TensorProtocol : HardwareCapabilitiesDto.NativeDecoderProtocol;
         void AddUser(string name, string key, decimal balance)
         {
             db.Users.Add(new Entity.ApplicationUser { Id = name, UserName = name, Balance = balance });
@@ -224,15 +266,15 @@ internal sealed partial class BrokerScenarios
             {
                 Id = _devices[i], ProviderUserId = worker, DeviceIdentifier = $"native-api-{i}", LastConnectionId = $"api-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 12L << 30, AvailableDiskBytes = 16L << 30,
-                LanguageMemoryBytes = 4L << 30, LanguageCacheBytes = 8L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol, IsConnected = true,
+                LanguageMemoryBytes = 4L << 30, LanguageCacheBytes = tensor ? 510L << 10 : 8L << 30, MaxConcurrentTasks = 1,
+                SupportsLanguage = true, ProtocolVersion = protocol, IsConnected = true,
                 CapabilitiesMeasuredAtUtc = database.Clock.GetUtcNow().UtcDateTime
             });
             LiveWorkers.Register(new WorkerConnection(_devices[i], worker, $"api-{i}")
             {
                 Capabilities = new HardwareCapabilitiesDto
                 {
-                    SupportsLanguage = true, ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol
+                    SupportsLanguage = true, ProtocolVersion = protocol
                 }
             });
         }

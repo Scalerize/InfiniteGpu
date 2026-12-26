@@ -11,6 +11,8 @@ public static partial class AdapterArchive
     {
         var layout = new AdapterCheckpoint(stage);
         var output = layout.Allocate(out int offset);
+        if (layout.Matrices.IsEmpty) return output;
+        var selection = AdapterSelection.For(stage, layout);
         var required = new Dictionary<string, (AdapterCheckpoint.Matrix Matrix, int Offset)>(StringComparer.Ordinal);
         foreach (var item in layout.Matrices)
         {
@@ -29,10 +31,22 @@ public static partial class AdapterArchive
             foreach (var (name, tensor) in contents)
             {
                 if (!required.TryGetValue(name, out var item)) continue;
-                tensor.Validate(new TensorShape(name, [item.Matrix.Rows, item.Matrix.Columns]));
+                var source = selection?.Source(item.Matrix) ?? new AdapterSelection.Factor(item.Matrix.Rows, item.Matrix.Columns, default);
+                tensor.Validate(new TensorShape(name, [source.Rows, source.Columns]));
                 if (tensor.DType != "F32" || !written.Add(name))
                     throw new InvalidDataException("Duplicate or incompatible adapter.");
-                file.AsSpan(checked((int)tensor.Offset), checked((int)tensor.Length)).CopyTo(output.AsSpan(item.Offset));
+                if (selection == null)
+                {
+                    file.AsSpan(checked((int)tensor.Offset), checked((int)tensor.Length)).CopyTo(output.AsSpan(item.Offset));
+                    continue;
+                }
+                var remaining = output.AsSpan(item.Offset, checked((int)item.Matrix.Length));
+                foreach (var part in source.Parts(item.Matrix, tensor.Offset))
+                {
+                    file.AsSpan(checked((int)part.Start), checked((int)part.Length)).CopyTo(remaining);
+                    remaining = remaining[(int)part.Length..];
+                }
+                if (!remaining.IsEmpty) throw new InvalidDataException("Incomplete adapter matrix.");
             }
         }
         if (written.Count != required.Count) throw new InvalidDataException("Missing adapter layer.");

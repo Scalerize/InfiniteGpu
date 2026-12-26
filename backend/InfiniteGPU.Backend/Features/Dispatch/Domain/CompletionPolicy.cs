@@ -151,6 +151,10 @@ internal static class CompletionPolicy
                         !stage.TryGetProperty("layerCount", out var count) || !count.TryGetInt32(out var layers) || layers < 1)
                         return null;
                     effort = layers;
+                    if (spec.RootElement.TryGetProperty("tensorEffort", out var share))
+                    {
+                        if (!share.TryGetDecimal(out effort) || effort <= 0 || effort > layers) return null;
+                    }
                     if (work.StageId.HasValue)
                     {
                         if (!spec.RootElement.TryGetProperty("mediaEffort", out var value) ||

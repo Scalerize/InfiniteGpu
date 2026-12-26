@@ -130,10 +130,26 @@ internal sealed partial class VisionTransformer
         }
     }
 
-    private Tensor DividedAttention(Tensor state, string layer, PatchVideoGeometry clip)
+    private Tensor DividedAttention(Tensor state, string layer, PatchVideoGeometry clip, TensorSection? section = null)
     {
         using var scope = NewDisposeScope();
-        var tokens = state.narrow(1, 1, clip.Tokens - 1).view(clip.Patches, clip.NumFrames, clip.Width);
+        var target = section == null ? state.alias() : zeros_like(state);
+        if (section == null || !section.Second(true))
+            TemporalProjection(state, target, layer, clip, section?.Count ?? 0);
+        if (section == null || section.Second(true))
+            SpatialProjection(state, target, layer, clip, section?.Count ?? 0);
+        return target.MoveToOuterDisposeScope();
+    }
+
+    private static Tensor PatchRows(Tensor state, PatchVideoGeometry clip) =>
+        state.narrow(1, 1, clip.Tokens - 1).view(clip.Patches, clip.NumFrames, clip.Width);
+
+    private void TemporalProjection(Tensor source, Tensor target, string layer, PatchVideoGeometry clip,
+        int partialHeads = 0, bool reduced = false)
+    {
+        using var scope = NewDisposeScope();
+        var tokens = PatchRows(source, clip);
+        var output = PatchRows(target, clip);
         int batch = Math.Max(1, stage.Limits.PrefillChunkTokens / clip.NumFrames);
         for (int patch = 0; patch < clip.Patches;)
         {
@@ -141,14 +157,23 @@ internal sealed partial class VisionTransformer
             using var step = NewDisposeScope();
             int length = Math.Min(batch, clip.Patches - patch);
             var window = tokens.narrow(0, patch, length);
-            var input = _weights.Norm(window, layer + "temporal_layernorm", config.LayerNormEps);
-            var attended = ProjectAttention(input, layer + "temporal_attention.");
-            window.add_(_weights.Linear(attended, layer + "temporal_dense"));
+            var delta = output.narrow(0, patch, length);
+            var attended = reduced ? window : ProjectAttention(
+                _weights.Norm(window, layer + "temporal_layernorm", config.LayerNormEps),
+                layer + "temporal_attention.", partialHeads);
+            if (partialHeads == 0) delta.add_(_weights.Linear(attended, layer + "temporal_dense"));
+            else delta.copy_(attended);
             patch += length;
         }
+    }
 
+    private void SpatialProjection(Tensor source, Tensor target, string layer, PatchVideoGeometry clip, int partialHeads)
+    {
+        using var scope = NewDisposeScope();
+        var tokens = PatchRows(source, clip);
+        var output = PatchRows(target, clip);
         // Every frame sees the same class token. Only the projected deltas are averaged.
-        var cls = state.narrow(1, 0, 1);
+        var cls = source.narrow(1, 0, 1);
         var update = zeros_like(cls);
         for (int time = 0; time < clip.NumFrames; ++time)
         {
@@ -156,11 +181,10 @@ internal sealed partial class VisionTransformer
             using var step = NewDisposeScope();
             var frame = tokens.select(1, time).unsqueeze(0);
             var input = _weights.Norm(cat([cls, frame], 1), layer + "layernorm_before", config.LayerNormEps);
-            var delta = ProjectAttention(input, layer + "attention.");
-            frame.add_(delta.narrow(1, 1, clip.Patches));
+            var delta = ProjectAttention(input, layer + "attention.", partialHeads);
+            output.select(1, time).unsqueeze(0).add_(delta.narrow(1, 1, clip.Patches));
             update.add_(delta.narrow(1, 0, 1));
         }
-        cls.add_(update.div_(clip.NumFrames));
-        return state.alias().MoveToOuterDisposeScope();
+        target.narrow(1, 0, 1).add_(update.div_(clip.NumFrames));
     }
 }

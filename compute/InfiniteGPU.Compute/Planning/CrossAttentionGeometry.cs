@@ -61,6 +61,36 @@ public sealed record CrossAttentionGeometry(string Root, string Tokens, string H
     internal long BlockElements(int width, int expansion) =>
         checked(8L * width * width + 2L * width * expansion + expansion + 15L * width);
 
+    // Both attentions use the same head interval. The output of each reduction adds
+    // the bias once on the input provider. Feed-forward-only peers need just one norm.
+    internal long TensorElements(TransformerShape local, bool leader, bool stream)
+    {
+        checked
+        {
+            long width = local.Width, query = local.QueryWidth, layers = local.Layers;
+            bool attention = local.Heads > 0;
+            long elements = (attention ? 3 : 1) * width * layers;
+            if (!stream)
+                elements += width * layers * (8 * query + (Relative?.Gated == true ? 3L : 2L) * local.Expansion);
+            if (Relative is { } relative)
+                return elements + (relative.PerLayerBias ? layers : 1L) * relative.Buckets * local.Heads;
+            if (leader && LogitBias) elements += local.Vocabulary;
+            foreach (int mask in Biases)
+            {
+                if (attention)
+                {
+                    // The q, k and v biases are parallel. Norms are shared by all attention peers.
+                    elements += System.Numerics.BitOperations.PopCount((uint)(mask & 0x77)) * query;
+                    elements += System.Numerics.BitOperations.PopCount((uint)(mask & 0xc00)) * width;
+                }
+                if (leader) elements += System.Numerics.BitOperations.PopCount((uint)(mask & 0x288)) * width;
+                if ((mask & 0x100) != 0) elements += local.Expansion;
+                if ((mask & 0x1000) != 0) elements += width;
+            }
+            return elements;
+        }
+    }
+
     internal void Validate(TransformerShape model)
     {
         Relative?.Validate(this);

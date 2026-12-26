@@ -267,7 +267,8 @@ public sealed class WorkerRegistry(
         }
         if (model.StartsWith("https://huggingface.co/", StringComparison.Ordinal) &&
             Uri.TryCreate(model, UriKind.Absolute, out var hf) && hf.Query == "" &&
-            hf.Fragment.StartsWith("#layers-", StringComparison.Ordinal) &&
+            (hf.Fragment.StartsWith("#layers-", StringComparison.Ordinal) ||
+             hf.Fragment.StartsWith(LanguageStageDto.TensorMarker, StringComparison.Ordinal)) &&
             hf.Fragment.AsSpan(8).IndexOfAnyExcept("0123456789-") == -1) return true;
         return Uri.TryCreate(model, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
             string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment);

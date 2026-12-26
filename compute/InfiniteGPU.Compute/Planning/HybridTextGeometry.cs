@@ -26,6 +26,8 @@ public sealed record HybridTextGeometry(HybridGeometry Geometry, string Prefix, 
     private static readonly ConditionalWeakTable<HybridTextGeometry, HybridTextLayout> Layouts = new();
     internal HybridTextLayout Layout => Layouts.GetValue(this, static model => HybridTextLayout.Compile(model));
 
+    internal long SliceBytes(TransformerShape model, Workload job, TensorSlice slice) => Layout.SliceBytes(model, job, slice);
+
     [JsonIgnore] public string Tokens => Prefix + "embed_tokens.weight";
     [JsonIgnore] public bool Tied => Head == Tokens;
     [JsonIgnore] public bool Quantized => Packing != null || Compressed;

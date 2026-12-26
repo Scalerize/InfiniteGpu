@@ -15,10 +15,68 @@ public readonly record struct GatedLayerStorage(ProjectionStorage Query, Project
 /// <summary>Compact decoder-only storage plan. A peer can reconstruct and verify every assigned physical tensor.</summary>
 public sealed record GatedStorage(ProjectionStorage Tokens, ProjectionStorage Head, GatedLayerStorage[] Layers, string NormType)
 {
+    private sealed record SliceIndex(TransformerShape Model, TensorStorage? Storage,
+        int Queries, int Keys, int Channels, bool Calibrated);
+    private SliceIndex? _slices;
+
     public bool Equals(GatedStorage? other) => other != null && Tokens == other.Tokens && Head == other.Head &&
         NormType == other.NormType && Layers.AsSpan().SequenceEqual(other.Layers);
 
     public override int GetHashCode() => HashCode.Combine(Tokens, Head, NormType, Layers.Length);
+
+    internal TensorStorage? SliceStorage(TransformerShape model)
+    {
+        var index = Volatile.Read(ref _slices);
+        if (index != null && index.Model == model) return index.Storage;
+        Validate(model.Layers);
+        var shapes = WeightLayout.Enumerate(model, new(0, model.Layers), false);
+        var measured = TensorStorage.Mixed(model, shapes);
+        int queries = 0, keys = 0, channels = 0;
+        bool calibrated = Head >= ProjectionStorage.NvFp4WithInput;
+        foreach (var layer in Layers)
+        {
+            Add(layer.Query, ref queries);
+            Add(layer.AttentionGate, ref queries);
+            Add(layer.Output, ref queries);
+            Add(layer.Key, ref keys);
+            Add(layer.Value, ref keys);
+            Add(layer.Gate, ref channels);
+            Add(layer.Up, ref channels);
+            Add(layer.Down, ref channels);
+        }
+        Volatile.Write(ref _slices, new(model, measured, queries, keys, channels, calibrated));
+        return measured;
+
+        void Add(ProjectionStorage type, ref int count)
+        {
+            if (Dense(type)) count++;
+            if (type >= ProjectionStorage.NvFp4WithInput) calibrated = true;
+        }
+    }
+
+    // Called with the local geometry after the original storage index has been validated.
+    // Compressed projections stream in every mode. Calibrated W4A4 makes one FP32 copy on
+    // the CPU and may need a second copy on the target device.
+    internal long SliceBytes(TransformerShape local, Workload job, TensorSlice slice)
+    {
+        var index = Volatile.Read(ref _slices) ?? throw new InvalidDataException("Unmeasured gated storage.");
+        checked
+        {
+            long width = local.Width;
+            long widest = Math.Max(width, Math.Max(local.QueryWidth, local.Expansion));
+            long buffers = 3L * Math.Max(PipelinePlanner.ConversionBufferBytes, widest * sizeof(float));
+            if (index.Calibrated) buffers += 2L * job.ChunkTokens * widest * sizeof(float);
+            long norms = width * ((slice.Heads == 0 ? 2L : 4L) * local.Layers + (slice.Index == 0 ? 1 : 0));
+            long elements = 0;
+            if (!job.StreamWeights)
+            {
+                int rows = slice.TokenCount > 0 ? slice.TokenCount : slice.Index == 0 ? local.Vocabulary : 0;
+                elements = width * ((long)index.Queries * local.QueryWidth + (long)index.Keys * local.KeyValueWidth +
+                    (long)index.Channels * local.Expansion + (Dense(Head) ? rows : 0));
+            }
+            return buffers + (norms + elements) * job.WeightBytes;
+        }
+    }
 
     // The input vocabulary is a row lookup. Quantized projections stream through
     // the same bounded conversion tile, never through an immutable dense transform.

@@ -13,8 +13,23 @@ public sealed partial class DevicePlanner
         int windowSearchSteps = DefaultWindowSearchSteps, long maximumTransfer = long.MaxValue)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(windowSearchSteps);
+        if (RequiresCompatibility)
+            return Compatible(p => p.PlanWithTiles(target, requested, maxStages, windows, generation,
+                workspaceFor, transferBytes, windowSearchSteps, maximumTransfer));
+        var rawTransfer = transferBytes;
         var planner = Limit(target).Boundaries(maximumTransfer, ref transferBytes);
-        var plan = planner.SelectTile(requested, maxStages, windows, generation, workspaceFor, transferBytes);
+        TiledPlan plan;
+        try { plan = planner.SelectTile(requested, maxStages, windows, generation, workspaceFor, transferBytes); }
+        catch (InvalidOperationException failure) when (failure is StageCapacityException or StageLimitException)
+        {
+            if (planner.TensorPlan(maxStages, windows, generation, workspaceFor, rawTransfer, maximumTransfer)
+                is { } split) return split;
+            throw;
+        }
+        if (plan.Stages.Any(s => s.StreamFromBytes > 0) &&
+            planner.TensorPlan(maxStages, windows, generation, workspaceFor, rawTransfer, maximumTransfer)
+                is { } partial && planner.PreferSections(plan, partial, generation.PromptTokens, rawTransfer))
+            return partial;
         if (windows == 1 && transferBytes != null && plan.Stages.Length > 1 &&
             devices.Length > 0 && plan.Stages.All(s => s.StreamFromBytes == 0))
         {
@@ -122,6 +137,7 @@ public sealed partial class DevicePlanner
         long traffic = 0, uncached = 0;
         int passes = 1 + (tokens - 1) / plan.PrefillChunkTokens;
         PipelineDevice? previous = null;
+        LayerRange prior = default;
         foreach (var placement in plan.Stages)
         {
             int index = Array.FindIndex(devices, d => d.Id == placement.PreferredDevice);
@@ -136,8 +152,11 @@ public sealed partial class DevicePlanner
             seconds += pc.ServiceTime(stage);
             if (previous is { } upstream)
             {
-                if (transferBytes(stage.Range.Start - 1) is not { } bytes ||
-                    bytes <= 0 || bytes > long.MaxValue - traffic) return null;
+                var boundary = transferBytes(prior.End - 1);
+                long bytes = prior.Section is { } last && !last.Operator(layout.Network.PairedAttention(prior.Start)).Ends
+                    ? SectionTransfer(layout.Network, new(tokens, 1, plan.PrefillChunkTokens), boundary)
+                    : boundary ?? 0;
+                if (bytes <= 0 || bytes > long.MaxValue - traffic) return null;
                 traffic += bytes;
                 seconds += bytes / (125000 * Math.Max(.01, upstream.NetworkMbps)) +
                     bytes / (125000 * Math.Max(.01, pc.NetworkMbps));
@@ -146,7 +165,9 @@ public sealed partial class DevicePlanner
             // streamed pass fills the row buffer before multiplication. For a resident
             // matrix the first read is already represented by the stage service cost.
             double local = 0;
-            foreach (var matrix in layout.Projections)
+            if (stage.Range.Section is { } section)
+                local = layout.TensorBytes(stage.Range.Start, section).Resident * (passes - 1d);
+            else foreach (var matrix in layout.Projections)
             {
                 if (!matrix.In(stage.Range, layout.Network)) continue;
                 bool stream = placement.StreamFromBytes > 0 && matrix.Bytes >= placement.StreamFromBytes;
@@ -154,6 +175,7 @@ public sealed partial class DevicePlanner
             }
             seconds += local / (Math.Max(.1, pc.Bandwidth) * 1e9);
             previous = pc;
+            prior = stage.Range;
         }
         return new(seconds, traffic, uncached);
     }

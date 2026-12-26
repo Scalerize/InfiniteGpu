@@ -39,11 +39,13 @@ public sealed record SequenceClassifierGeometry(string Prefix, string Head, int 
         int ReadInt(string property) => config.GetProperty(property).GetInt32();
         int encoder = ReadInt("encoder_layers");
         int decoder = ReadInt("decoder_layers");
+        int encoderExpansion = ReadInt("encoder_ffn_dim"), decoderExpansion = ReadInt("decoder_ffn_dim");
+        int encoderHeads = ReadInt("encoder_attention_heads"), decoderHeads = ReadInt("decoder_attention_heads");
         return new(PipelineFamily.Sequence, checked(encoder + decoder), ReadInt("d_model"),
-            Math.Max(ReadInt("encoder_ffn_dim"), ReadInt("decoder_ffn_dim")),
-            Math.Max(ReadInt("encoder_attention_heads"), ReadInt("decoder_attention_heads")),
+            Math.Max(encoderExpansion, decoderExpansion), Math.Max(encoderHeads, decoderHeads),
             ReadInt("max_position_embeddings"), EncoderLayers: encoder)
         {
+            ClassifierSections = (encoderHeads, encoderExpansion, decoderHeads, decoderExpansion),
             SequenceClassifier = config.GetProperty(Implementation).Deserialize<SequenceClassifierGeometry>(Options)
                 ?? throw new InvalidDataException("Missing sequence classifier geometry.")
         };
@@ -53,6 +55,24 @@ public sealed record SequenceClassifierGeometry(string Prefix, string Head, int 
 public sealed partial record PipelineNetwork
 {
     public SequenceClassifierGeometry? SequenceClassifier { get; init; }
+    internal (int EncoderHeads, int EncoderExpansion, int DecoderHeads, int DecoderExpansion)? ClassifierSections { get; init; }
+
+    public bool PairedAttention(int block) => block > 0 && block <= Layers &&
+        (SequenceClassifier != null && block > EncoderLayers ||
+            PatchVideo is { Grid: null, Attention: PatchVideoAttention.Divided });
+
+    public (int Width, int Heads, int Expansion) SectionShape(int block)
+    {
+        if (Contrastive is { } pair)
+        {
+            var tower = block > pair.Bridge ? pair.Text : pair.Vision;
+            return (tower.Width, tower.Heads, tower.Expansion);
+        }
+        if (ClassifierSections is { } stacks)
+            return PairedAttention(block) ? (Width, stacks.DecoderHeads, stacks.DecoderExpansion)
+                : (Width, stacks.EncoderHeads, stacks.EncoderExpansion);
+        return (Width, Heads, Expansion);
+    }
 
     private int ClassifierBlock(string name, SequenceClassifierGeometry model)
     {

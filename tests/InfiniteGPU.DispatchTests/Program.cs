@@ -32,6 +32,8 @@ if (args is ["--files", ..] && args.Length is 2 or 3) { await scenarios.ApiFiles
 if (args is ["--files", ..]) throw new ArgumentException("Expected --files <path to azurite/dist/src/blob/main.js> [spoken.flac]");
 if (args is ["--templates" or "--templates-online"]) { await scenarios.TemplatesAsync(args[0].EndsWith("-online")); return; }
 if (args is ["--placement"]) { await scenarios.LivePlacementAsync(); return; }
+if (args is ["--tensor-queue"]) { await scenarios.TensorQueueAsync(); return; }
+if (args is ["--waiting"]) { await scenarios.WaitingPipelinesAsync(); return; }
 if (args is ["--pricing"]) { await scenarios.MeteringAsync(); return; }
 if (args is ["--pricing-admission"]) { await scenarios.PricingAdmissionAsync(); return; }
 if (args is ["--training-quotes"]) { await scenarios.TrainingQuotesAsync(); return; }

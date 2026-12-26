@@ -14,7 +14,7 @@ internal static class TiledLinear
     /// <summary>Compute a contiguous range of output channels from a packed projection.
     /// Only the selected weight rows are read, including for nonresident matrices.</summary>
     internal static Tensor Project(IMatrixRows source, Tensor input, Tensor? bias, CancellationToken cancellation,
-        int firstRow, int rowCount)
+        int firstRow, int rowCount, bool wide = false)
     {
         if (firstRow < 0 || rowCount < 1 || firstRow > source.Rows - rowCount ||
             input.dim() < 1 || input.size(-1) != source.Columns ||
@@ -27,10 +27,11 @@ internal static class TiledLinear
         int rows = Math.Min(rowCount, Math.Max(1, PipelinePlanner.ConversionBufferBytes / sizeof(float) / source.Columns));
         var shape = input.shape;
         shape[^1] = rowCount;
-        var output = empty(shape, dtype: input.dtype, device: input.device);
+        var output = empty(shape, dtype: wide ? ScalarType.Float32 : input.dtype, device: input.device);
         input = Activations(source, input);
+        if (wide) input = input.to_type(ScalarType.Float32);
         long length = input.numel();
-        if (rowCount == source.Rows && !source.Transposed && source is IMatrixVector vector &&
+        if (!wide && rowCount == source.Rows && !source.Transposed && source is IMatrixVector vector &&
             length > 0 && length <= (long)vector.MaxBatch * source.Columns && input.is_cpu() &&
             length <= int.MaxValue / sizeof(float) && output.numel() <= int.MaxValue / sizeof(float) &&
             input.dtype == ScalarType.Float32 && input.is_contiguous() && !is_grad_enabled() &&
@@ -55,6 +56,7 @@ internal static class TiledLinear
             int take = Math.Min(rowCount - first, rows);
             var matrix = staging.narrow(0, 0, take);
             reader.Read(firstRow + first, take, matrix, cancellation);
+            if (wide) FrozenMatrix.RoundBFloat16(matrix.bytes);
             if (transfer) matrix = matrix.to(input.dtype, input.device);
             // The same storage is overwritten on every tile. Caches for immutable transforms cannot retain it.
             var intercept = bias?.narrow(0, firstRow + first, take);

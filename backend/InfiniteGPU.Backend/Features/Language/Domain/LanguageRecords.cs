@@ -11,6 +11,8 @@ internal sealed record LanguageSpec(string RunMode, LanguageStageDto Language, C
 {
     public long? MediaEffort { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? TensorEffort { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? CodebookFiles { get; init; }
 }
 internal sealed record LanguageParameters(string? Prompt, string? DatasetUrl = null, string? DatasetSha256 = null,

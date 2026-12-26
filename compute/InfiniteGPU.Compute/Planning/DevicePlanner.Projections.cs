@@ -1,8 +1,28 @@
 namespace InfiniteGPU.Compute.Planning;
 
-internal readonly record struct ProjectionCost(int Block, long Bytes, long Columns)
+/// <summary>One convolution group and its partial output share one FP32 buffer budget.
+/// If even one channel would cost more than the filter, write the full result directly.</summary>
+public readonly record struct FilterTile(int Channels, long ScratchBytes)
+{
+    public static FilterTile Select(int channels, long columns, long planeElements)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(columns);
+        ArgumentOutOfRangeException.ThrowIfNegative(planeElements);
+        const int elements = PipelinePlanner.ConversionBufferBytes / sizeof(float);
+        long filter = checked(channels * columns), channel = checked(columns + planeElements);
+        long budget = Math.Min(filter, Math.Max(elements, channel));
+        return new(budget == filter ? channels : (int)(budget / channel), checked(budget * sizeof(float)));
+    }
+}
+
+internal readonly record struct ProjectionCost(int Block, long Bytes, long Columns, bool Extended = false, int Filters = 0)
 {
     internal long Tile => Math.Min(Bytes, Math.Max(PipelinePlanner.ConversionBufferBytes, Columns * sizeof(float)));
+
+    // The workspace includes the complete output and bounds the size of one plane.
+    internal long Scratch(long workspace) => Filters == 0 ? Tile :
+        FilterTile.Select(Filters, Columns, workspace / Filters / sizeof(float)).ScratchBytes;
 
     internal bool In(LayerRange range, PipelineNetwork network) => Block switch
     {
@@ -19,7 +39,25 @@ public sealed partial class DevicePlanner
     /// Keep transfer and disk costs intact. A disconnected queue cannot select a PC-specific policy.</summary>
     public DeviceStage[] PlanWithStreaming(long target, int requested, int maxStages, int windows,
         GenerationBudget? generation = null) =>
-        Limit(target).PlanProjections(requested, maxStages, windows, generation);
+        RequiresCompatibility ? Compatible(p => p.PlanWithStreaming(target, requested, maxStages, windows, generation)) :
+            Limit(target).PlanProjections(requested, maxStages, windows, generation);
+
+    private bool RequiresCompatibility => devices.Any(d => !d.SupportsTensorSections && d.Id != Guid.Empty)
+        && layout.Projections.Any(p => p.Extended);
+
+    // Old clients can still run ordinary jobs, including their original streaming
+    // paths. Only reduce the reservation for additional operators on capable PCs.
+    private T Compatible<T>(Func<DevicePlanner, T> select)
+    {
+        var legacy = layout with { Projections = layout.Projections.Where(p => !p.Extended).ToArray() };
+        try { return select(new(legacy, runtime, workspace, devices, scratchDisk, inputDisk)); }
+        catch (InvalidOperationException failure) when (failure is StageCapacityException or StageLimitException)
+        {
+            var modern = Array.FindAll(devices, d => d.SupportsTensorSections || d.Id == Guid.Empty);
+            if (modern.Length == 0) throw;
+            return select(new(layout, runtime, workspace, modern, scratchDisk, inputDisk));
+        }
+    }
 
     private DeviceStage[] PlanProjections(int requested, int maxStages, int windows, GenerationBudget? generation = null)
     {
@@ -84,7 +122,7 @@ public sealed partial class DevicePlanner
             void Reduce(int index)
             {
                 blocks[index] = Remove(blocks[index]);
-                tiles[index] = Math.Max(tiles[index], matrix.Tile);
+                tiles[index] = Math.Max(tiles[index], matrix.Scratch(workspace[index]));
             }
             switch (matrix.Block)
             {
@@ -129,7 +167,12 @@ public sealed partial class DevicePlanner
         {
             long cost = checked(group.LongCount() * WithMargin(group.Key));
             if (cost > capacity - memory)
-                return placement with { Stage = stage with { MemoryBytes = memory }, StreamFromBytes = group.Key };
+                return placement with
+                {
+                    Stage = stage with { MemoryBytes = memory }, StreamFromBytes = group.Key,
+                    ExtendedStreaming = layout.Projections.Any(p =>
+                        p.Extended && p.Bytes >= group.Key && p.In(range, layout.Network))
+                };
             memory += cost;
         }
         throw new InvalidOperationException("Inconsistent matrix allocation estimate.");

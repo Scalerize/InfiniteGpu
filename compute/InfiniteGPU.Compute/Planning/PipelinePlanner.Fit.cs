@@ -17,8 +17,20 @@ public static partial class PipelinePlanner
         if (offers.Count == 0 || requested > offers.Count) return new(initial, null);
         options = options.Snapshot();
         var result = FitCore(model, initial, offers, requested, options, allowNativeBfloat16, ct);
-        if (result.Placement != null)
-            return automatic ? RetainProjections(model, result, offers, options) : result;
+        if (automatic && result.Placement != null) result = RetainProjections(model, result, offers, options);
+        if (options.AllowTensorSlices && requested != 1 && options.MaximumStages > 1 &&
+            (result.Placement == null || result.Workload.StreamWeights || result.Workload.AttentionPageTokens > 0) &&
+            !initial.Training && !initial.PhaseWeights && TensorSlice.Supports(model) &&
+            offers.Count(o => o.SupportsTensorSlices) >= Math.Max(2, requested))
+        {
+            var split = FitTensors(model, initial, offers, requested, options, allowNativeBfloat16, ct);
+            if (split != null)
+            {
+                if (automatic) split = RetainProjections(model, split, offers, options);
+                if (result.Placement == null || PreferTensorPlan(model, result, split, offers, options)) return split;
+            }
+        }
+        if (result.Placement != null) return result;
 
         // Only a host with a pinned, random-access source can reload projections. First
         // exhaust ordinary placements across the entire cohort, including paged history.
@@ -161,16 +173,62 @@ public static partial class PipelinePlanner
         checked
         {
             long channels = model.Width;
+            bool follower = layers.Slice is { Index: > 0 };
             long vectors = model.Absolute == null
                 ? (model.Residuals == null ? 2 : 4) * channels + (model.QueryKeyNorm ? 2L * model.HeadWidth : 0L)
                     + (model.AttentionBias ? model.QueryWidth + 2L * model.KeyValueWidth : 0L)
-                    + (model.OutputBias ? channels : 0L) + (model.FeedForwardBias ? 2L * model.Expansion + channels : 0L)
+                    + (model.OutputBias ? channels : 0L) +
+                    (model.FeedForwardBias ? 2L * model.Expansion + (follower ? 0 : channels) : 0L)
                     + (model.Gated != null ? 2 * channels : 0L)
-                : 9 * channels + model.Expansion;
-            long retained = vectors * layers.Count + (layers.Start == 0 ? model.ResidentPositions(true) : 0) +
-                (layers.End == model.Layers ? model.FinalElements : 0);
+                : (follower ? 4 : 6) * channels + 3L * model.QueryWidth + model.Expansion;
+            if (layers.Slice is { Heads: 0 })
+                vectors = model.Absolute == null
+                    ? (model.Residuals == null ? 1 : 2) * channels + (model.FeedForwardBias ? 2L * model.Expansion : 0)
+                    : 2 * channels + model.Expansion;
+            else if (model.Latent is { } latent && layers.Slice != null)
+                vectors = 2 * channels + latent.TensorElements(model, true) +
+                    (model.FeedForwardBias ? 2L * model.Expansion + (follower ? 0 : channels) : 0);
+            long retained = vectors * layers.Count + (!follower && layers.Start == 0 ? model.ResidentPositions(true) : 0) +
+                (!follower && layers.End == model.Layers ? model.FinalElements : 0);
+            if (model.CrossAttention is { } cross && layers.Slice != null)
+                retained = cross.TensorElements(model, !follower, true) +
+                    (follower ? 0 : model.ResidentPositions(true) + model.FinalElements);
             long widest = Math.Max(Math.Max(channels, model.Expansion), model.QueryWidth);
-            if (model.Absolute != null) widest = Math.Max(widest, 3 * channels);
+            if (model.StateSpace is { } state && layers.Slice != null)
+            {
+                long vectorsPerChannel = state.States + (long)state.Kernel + 2 +
+                    (state.Bias ? 2 : 0) + (state.ConvolutionBias ? 1 : 0);
+                retained = ((state.Bias && !follower ? 2 : 1) * channels +
+                    vectorsPerChannel * model.Expansion) * layers.Count + (follower ? 0 : model.FinalElements);
+                widest = Math.Max(widest, Math.Max(state.Rank, state.Projected));
+            }
+            if (model.Latent is { } mla && layers.Slice is { Heads: > 0 })
+                widest = Math.Max(widest, Math.Max(mla.QueryRank, Math.Max(mla.KeyValueRank, (long)model.Heads * mla.Value)));
+            if (model.Delta is { } delta && layers.Slice is { Heads: > 0 })
+            {
+                retained += delta.TensorElements(model, true) - 2L * model.HeadWidth * layers.Count;
+                widest = Math.Max(widest, Math.Max(delta.ValueWidth, model.ProjectedQueryWidth));
+            }
+            if (layers.Slice is { Index: 0 } && TensorSelection.For(model) is { } selection)
+                retained += selection.Elements(model, true);
+            if (layers.Slice is { Index: 0 } && model.Latent?.Loop is { } loop)
+                retained += (channels + 1) * loop.Cycles;
+            if (layers.Slice is { } rank && model.Delta?.Streams is { } streams)
+            {
+                retained -= (rank.Heads == 0 ? 1 : 2) * channels * layers.Count;
+                if (!follower)
+                {
+                    retained += streams.TensorElements(model, true);
+                    widest = Math.Max(widest, Math.Max(model.StateWidth, streams.Lexical?.Width ?? 0));
+                }
+            }
+            if (model.Experts is { } experts)
+            {
+                if (!follower && experts.CorrectionBias)
+                    retained += (long)experts.Pattern.AsSpan().Count('e') * experts.Count;
+                widest = Math.Max(widest, Math.Max(experts.Channels, experts.SharedChannels));
+            }
+            if (model.Absolute != null) widest = Math.Max(widest, 3L * model.QueryWidth);
             long tile = Math.Max(ConversionBufferBytes, widest * sizeof(float));
             return retained * width + 3 * tile;
         }

@@ -6,7 +6,7 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 
 public sealed partial class DispatchStore
 {
-    private sealed record Mode(string RunMode);
+    private sealed record Mode(string RunMode, OnnxCompilationDto? Compilation);
 
     private static bool IsCompiler(Subtask job) =>
         !job.Pipeline && !job.Cooperative && job.ExecutionStageId == null && job.OnnxModelBlobUri != null &&
@@ -32,18 +32,13 @@ public sealed partial class DispatchStore
     {
         var task = row.Parent;
         var safety = row.Work.ResourceSafetyFactor;
+        bool pinned = JsonSerializer.Deserialize<Mode>(row.Work.ExecutionSpecJson, Json)?.Compilation?.Package != null;
         var options = new List<StageCapacityDto>();
         foreach (var pc in offers)
         {
-            if (!pc.Eligible(task.UserId, task.Personal, task.Mixed, task.ReferenceHourly)) continue;
-            if (task.RequiredComputeTops > (pc.Tops ?? 0) || task.RequiredNetworkMbps > (pc.Network ?? 0)) continue;
-            if (task.RequiresGpu && !(pc.Gpu && pc.Provider == "gpu" && pc.Video > 0)) continue;
-            if (task.RequiresNpu && !(pc.Npu && (pc.Provider == "npu" || pc.Provider == "gpu" && task.RequiredComputeTops <= 0)))
-                continue;
-            long ram = OnnxMemory.GraphCapacity((long)(pc.Ram * safety), task.RequiresGpu || task.RequiresNpu);
-            if (task.RequiresGpu) ram = Math.Min(ram, (long)(pc.Video * safety));
-            long disk = (long)(pc.Disk * safety);
-            if (ram > 0 && disk >= StageCapacityDto.RequiredDisk(0)) options.Add(new(ram, disk));
+            if (pinned && pc.ProtocolVersion < HardwareCapabilitiesDto.TensorProtocol ||
+                !pc.Eligible(task.UserId, task.Personal, task.Mixed, task.ReferenceHourly)) continue;
+            if (OnnxCompilerAdmission.Capacity(task, pc, safety) is { } capacity) options.Add(capacity);
         }
         // Never combine the RAM of one PC with the available disk of another PC.
         return options.OrderByDescending(c => c.MemoryBytes).ThenByDescending(c => c.DiskBytes)

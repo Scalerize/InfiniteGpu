@@ -8,9 +8,10 @@ public readonly record struct AttentionLayout(int Global, int Local, int Recurre
 
     public static AttentionLayout For(TransformerShape model, LayerRange layers)
     {
+        if (model.StateSpace != null) return new(0, 0, layers.Count, 0);
+        if (layers.Slice is { Heads: 0 }) return default;
         if (model.Latent?.Loop is { } loop)
             return new(layers.Count, checked(loop.Overlap(layers) * (loop.Cycles - 1)), 0, 0);
-        if (model.StateSpace != null) return new(0, 0, layers.Count, 0);
         if (model.Hybrid is { } hybrid)
         {
             var operators = hybrid.Geometry.Operators.AsSpan(layers.Start, layers.Count);
@@ -58,7 +59,7 @@ public readonly record struct AttentionLayout(int Global, int Local, int Recurre
                     ?? model.Delta!.RecurrentBytes(job.WeightBytes));
             if (Convolutions > 0)
                 state += (long)Convolutions * Math.Min(model.Hybrid!.Geometry.Kernel - 1, job.ContextTokens)
-                    * model.Width * job.WeightBytes;
+                    * model.ConvolutionWidth * job.WeightBytes;
             return state * job.EvaluationSlots;
         }
     }

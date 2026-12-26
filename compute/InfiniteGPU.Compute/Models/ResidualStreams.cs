@@ -57,4 +57,30 @@ public sealed record ResidualStreams(int Count, int Rank, PerLayerEmbedding? Lex
     }
 
     internal long FinalElements(int width) => checked((long)width * Count * (1L + 2L * Rank));
+
+    // Both branch mixers and the optional n-gram injection precede the broadcast.
+    // The row tables stay on disk, while their I64 addressing tables stay in RAM.
+    internal long TensorElements(TransformerShape model, bool stream)
+    {
+        checked
+        {
+            long state = model.StateWidth;
+            long mixers = state * (stream ? 1 : 1L + 2L * Rank + Count) * 2 * model.Layers;
+            if (Lexical is not { } rows) return mixers;
+            long injection = state * (3L + rows.Kernel);
+            if (!stream) injection += (state + model.Width) * rows.Width;
+            return mixers + rows.Layers.LongLength * injection;
+        }
+    }
+
+    internal long TensorBytes(TransformerShape model, Workload job)
+    {
+        checked
+        {
+            long persistent = (model.StateWidth + (long)Count) * job.ChunkTokens * job.WeightBytes * job.EvaluationSlots;
+            if (Lexical is not { } rows) return persistent;
+            long indices = rows.Layers.LongLength * (rows.Order + 2L * rows.Heads) * sizeof(long);
+            return persistent + indices + 4L * model.LookupBytes * job.ChunkTokens;
+        }
+    }
 }

@@ -22,7 +22,7 @@ public static partial class AdapterArchive
         HttpClient client, Func<string, Uri> validate, Stream destination, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!stage.First || !stage.Last || !destination.CanWrite)
+        if (!stage.First || !stage.Last || stage.Layers.Slice != null || !destination.CanWrite)
             throw new ArgumentException("Expected a complete adapter and writable output.");
         var target = new AdapterCheckpoint(stage);
         var copies = Plan(stage, target, parts, validate);

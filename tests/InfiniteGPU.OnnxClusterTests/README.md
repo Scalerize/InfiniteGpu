@@ -45,3 +45,26 @@ Chaque scénario exige une compilation et douze sous-tâches d'inférence, répa
 Les réponses HTTP 401 de l'appel anonyme et 403 de l'ancien provider font partie des contrôles d'accès. Une exécution réussie affiche `PASS ONNX desktop cluster` et renvoie un code de sortie nul.
 
 Le délai de renouvellement des baux provient de `Execution:HeartbeatSeconds` dans la configuration desktop. Il détermine aussi le délai accordé à SignalR pour confirmer la progression. Le banc affiche les durées maximales côté serveur de ces appels et des soumissions, sans journaliser leur contenu. La réception du résultat final peut prendre jusqu'à deux minutes dans la limite globale de trois minutes.
+
+## Subdivision automatique d'un opérateur
+
+Ces scénarios utilisent les mêmes variables PowerShell et la même vérification des résultats.
+
+```powershell
+& $exe @common --projection
+& $exe @common --projection --personal
+& $exe @common --projection --template-api
+& $exe @common --studio-mixed
+& $exe @common --projection --queued
+& $exe @common --pinned-minilm --template-api
+```
+
+Les cinq premiers scénarios soumettent un seul `MatMul` de 24 Mio sans réglage de partition. Le banc limite les capacités annoncées pour empêcher l'exécution en un bloc. Il vérifie deux fragments indépendants et une étape `Concat` sur les PC du périmètre choisi. Le scénario Studio combine un PC personnel et un PC du réseau. Les scénarios vérifient les tenseurs NPY, les écritures comptables et l'ordre des sorties.
+
+L'option `--queued` attend que la requête soit en file avant de connecter les trois PC. Le test vérifie que le serveur convertit l'inférence directe en compilation quand les capacités deviennent connues. Cette option fonctionne aussi avec `--projection --personal`, `--projection --template-api` et `--studio-mixed`.
+
+Le dernier scénario nécessite un accès au Hub public. Il abaisse le plafond d'import autonome du banc à 1 Mio pour exercer les plages HTTP sur les poids externes de MiniLM. Le compilateur transmet des descripteurs compacts aux PC. Chaque PC écrit les octets demandés directement dans le fichier ONNX en mémoire du fragment et vérifie sa longueur avant exécution isolée.
+
+Le test `PlansNinetyGiBProjectionFromMetadataAlone` de `InfiniteGPU.PartitionTests` vérifie séparément le plan d'une matrice de 90 Gio et la couverture exacte de ses plages, sans télécharger les poids. Il mesure la planification. Le débit et le temps de calcul d'une matrice aussi grande restent à mesurer sur des machines physiques.
+
+Les coupes automatiques concernent les projections `MatMul`, `Gemm`, `MatMulInteger`, les convolutions `Conv` et les tables `Gather` dont les dimensions et les poids sont connus. Les sommes de produits partiels peuvent modifier les arrondis. Une activation trop grande, une forme inconnue ou une opération indivisible peut empêcher l'exécution même si la somme des mémoires disponibles paraît suffisante.

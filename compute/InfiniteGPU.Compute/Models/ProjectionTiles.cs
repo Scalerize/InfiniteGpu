@@ -1,17 +1,29 @@
 namespace InfiniteGPU.Compute.Models;
 
 /// <summary>Storage shared by the planner and the offline worker. Only matrices consumed via
-/// Linear, Lookup, CopyRows or AddPositions may leave the resident set. Direct indexing, normalization, convolution and
-/// arbitrary tensor views retain their full allocation, even if a particular tensor has rank two.</summary>
-public static class ProjectionTiles
+/// Linear, Lookup, CopyRows, AddPositions or an explicitly supported filter may leave the resident set.
+/// Direct indexing, normalization and arbitrary tensor views retain their full allocation.</summary>
+public static partial class ProjectionTiles
 {
     // A full streaming decision also applies to the recurrent decoder of a compound stage.
     public const long All = 1;
 
-    public static long ResidentBytes(WeightSlice tensor)
+    public static long ResidentBytes(WeightSlice tensor, bool extended = true)
     {
-        if (tensor.DType is not ("F32" or "F16" or "BF16") ||
-            tensor.Dimensions is not [> 0 and <= int.MaxValue, > 0 and <= int.MaxValue / sizeof(float)])
+        long bytes = ResidentBytes(tensor, out bool newer);
+        return extended || !newer ? bytes : 0;
+    }
+
+    internal static long ResidentBytes(WeightSlice tensor, out bool newer)
+    {
+        newer = false;
+        if (tensor.DType is not ("F32" or "F16" or "BF16")) return 0;
+        if (tensor.Dimensions.Length is 4 or 5 && Filter(tensor.Name))
+        {
+            newer = true;
+            return FilterBytes(tensor);
+        }
+        if (tensor.Dimensions is not [> 0 and <= int.MaxValue, > 0 and <= int.MaxValue / sizeof(float)])
             return 0;
 
         if (tensor.Name.EndsWith(".pos_mtx", StringComparison.Ordinal) ||
@@ -60,6 +72,67 @@ public static class ProjectionTiles
                 path.EndsWith(".net.0.proj", StringComparison.Ordinal) ||
                 path.EndsWith(".net.2", StringComparison.Ordinal)
         };
-        return rows ? checked(tensor.Dimensions[0] * tensor.Dimensions[1] * sizeof(float)) : 0;
+        newer = !rows && Additional(path);
+        return rows || newer ? checked(tensor.Dimensions[0] * tensor.Dimensions[1] * sizeof(float)) : 0;
+    }
+
+    // Restrict these names to the paths that call Linear. Other encoders (for
+    // instance Zipformer) can use a view of a similarly named position matrix.
+    private static bool Additional(ReadOnlySpan<char> path)
+    {
+        int last = path.LastIndexOf('.');
+        if (last < 0) return path is "encoder_projector" or "projector" or "qa_outputs" or "image_projection";
+        var root = path[..last];
+        var role = path[(last + 1)..];
+        if (root is "class_labels_classifier.layers" or "bbox_predictor.layers")
+            return !role.IsEmpty && !role.ContainsAnyExceptInRange('0', '9');
+        return role switch
+        {
+            "linear_fc1" or "linear_fc2" => root.EndsWith(".merger", StringComparison.Ordinal) ||
+                root.EndsWith(".mlp", StringComparison.Ordinal) && root.Contains(".blocks.", StringComparison.Ordinal),
+            "proj" => root.EndsWith(".merger", StringComparison.Ordinal) ||
+                root.StartsWith("prompts_generator.decoder.", StringComparison.Ordinal) &&
+                root.EndsWith(".cross_attn", StringComparison.Ordinal) ||
+                root.EndsWith(".attn", StringComparison.Ordinal) && root.Contains(".blocks.", StringComparison.Ordinal),
+            "intermediate_dense" or "output_dense" => root.EndsWith(".feed_forward", StringComparison.Ordinal) ||
+                root.EndsWith(".ffn1", StringComparison.Ordinal) || root.EndsWith(".ffn2", StringComparison.Ordinal),
+            "linear_k" or "linear_v" or "linear_pos" => root.Contains("encoder.layers.", StringComparison.Ordinal)
+                && root.EndsWith(".self_attn", StringComparison.Ordinal),
+            "qkp_in_proj" or "vg_in_proj" => root.EndsWith(".self_attn", StringComparison.Ordinal),
+            "gru_rel_pos_linear" => root.EndsWith(".attention", StringComparison.Ordinal),
+            "message_fc" => root.StartsWith("vision_model.encoder.layers.", StringComparison.Ordinal),
+            "0" or "2" => root.EndsWith(".continuous_position_bias_mlp", StringComparison.Ordinal),
+            "3" => root.EndsWith(".mlp", StringComparison.Ordinal) &&
+                root.StartsWith("prompts_generator.", StringComparison.Ordinal),
+            "proj_in" => root is "backbone" || root.StartsWith("unet.", StringComparison.Ordinal),
+            "time_emb_proj" => root.StartsWith("unet.", StringComparison.Ordinal),
+            "projection" => root.EndsWith("feature_projection", StringComparison.Ordinal) ||
+                root.Contains("encoder.layers.", StringComparison.Ordinal) &&
+                (root.EndsWith(".self_attn", StringComparison.Ordinal) || root.EndsWith(".message_attn", StringComparison.Ordinal)),
+            "patchifier" => root is "vision_tower" || root.EndsWith(".vision_tower", StringComparison.Ordinal),
+            "image_projection" => true,
+            "from_quantizer" => root is "audio_tokenizer",
+            "project_out" => root is "audio_tokenizer.quantizer",
+            "lin" => root is "audio_tokenizer.decoder",
+            "out" => root is "encoder_embed",
+            "decoder_projector" or "conv2_in" or "conv2_out" or "lstm_proj" => root is "decoder",
+            "encoder_proj" or "decoder_proj" or "duration_linear" or "output_linear" => root is "joiner",
+            "head" => root is "joint" or "text_model",
+            _ => false
+        };
+    }
+
+    // The diffusion loader supplies canonical component-qualified names. Its
+    // 2D and 3D kernels are dense and contiguous on the output-channel axis.
+    private static bool Filter(string name)
+    {
+        if (name == "transformer.patch_embedding.weight") return true;
+        if (!name.EndsWith(".weight", StringComparison.Ordinal) ||
+            !(name.StartsWith("unet.", StringComparison.Ordinal) || name.StartsWith("vae.", StringComparison.Ordinal)))
+            return false;
+        var path = name.AsSpan()[..^7];
+        return path[(path.LastIndexOf('.') + 1)..] is "conv" or "conv1" or "conv2" or "conv_shortcut" or "conv_in"
+            or "conv_out" or "time_conv" or "time_conv_out" or "quant_conv" or "post_quant_conv" or "proj_in"
+            or "proj_out" or "to_qkv" or "proj" || path.EndsWith(".resample.1", StringComparison.Ordinal);
     }
 }

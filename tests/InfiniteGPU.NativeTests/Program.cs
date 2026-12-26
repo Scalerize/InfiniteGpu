@@ -8,6 +8,18 @@ using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Pipelines;
 using InfiniteGPU.Pipelines.Speech;
 
+if (args is ["tensor-parallel"])
+{
+    await TensorParallelChecks.VerifyAsync();
+    return;
+}
+
+if (args is ["tensor-sections"])
+{
+    await TensorSectionChecks.VerifyAsync();
+    return;
+}
+
 if (args is ["byte-level-tokens", var tokenizerFolder, .. var variants])
 {
     await ByteLevelChecks.VerifyAsync(tokenizerFolder, variants.SingleOrDefault());
@@ -184,6 +196,7 @@ if (args is ["media-fixtures", var mediaDestination])
     HybridPipelineFixture.Write(root.CreateSubdirectory("packed").FullName, true);
     MixedPrecisionChecks.WriteModel(root.CreateSubdirectory("gated"), true);
     HybridSpeechFixture.Write(root.CreateSubdirectory("voice").FullName, false);
+    HybridSpeechFixture.Write(root.CreateSubdirectory("voice-tensor").FullName, false, singleLayer: true);
     return;
 }
 

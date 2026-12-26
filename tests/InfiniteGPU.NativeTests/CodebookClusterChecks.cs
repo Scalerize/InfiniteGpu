@@ -32,20 +32,30 @@ internal static class CodebookClusterChecks
         await Run([whole], work, 1);
         await Run([new(0, 2), new(2, 2)], work with { StreamWeights = true }, 2);
         await Run([new(0, 1), new(1, 2), new(3, 1)], work with { ChunkTokens = 1 }, 2);
-        Console.WriteLine($"PASS codebook feedback {frames} frames, 1/2/3 stages, repeated prompts, " +
-            "disjoint archives, byte-exact matrix before the codec");
+        await Run([
+            whole with { Slice = new(0, 2, 0, 2, 0, 1, 0, 16) },
+            whole with { Slice = new(1, 2, 2, 2, 1, 1, 16, 16) }
+        ], work, 2);
+        await Run([
+            whole with { Slice = new(0, 3, 0, 2, 0, 1, 0, 12) },
+            whole with { Slice = new(1, 3, 2, 2, 1, 1, 12, 12) },
+            whole with { Slice = new(2, 3, 4, 0, 2, 0, 24, 8) }
+        ], work with { StreamWeights = true }, 2);
+        Console.WriteLine($"PASS codebook feedback {frames} frames, 1/2/3 stages and 2/3 tensor ranks, " +
+            "repeated prompts, private predictor, byte-exact matrix before the codec");
 
         async Task Run(LayerRange[] ranges, Workload job, int rows)
         {
             var stages = new List<IDecoderStage>();
             var names = new HashSet<string>();
-            var path = root.CreateSubdirectory($"p{ranges.Length}");
+            bool tensor = ranges[0].Slice != null;
+            var path = root.CreateSubdirectory(tensor ? $"t{ranges.Length}" : $"p{ranges.Length}");
             CodebookFeedback? predictor = null;
             try
             {
                 foreach (var range in ranges)
                 {
-                    var folder = path.CreateSubdirectory($"stage{range.Start}").FullName;
+                    var folder = path.CreateSubdirectory($"stage{range.Slice?.Index ?? range.Start}").FullName;
                     var stage = new StageDefinition(config, job, range);
                     var wire = JsonSerializer.SerializeToUtf8Bytes(stage);
                     var lease = JsonSerializer.Deserialize<StageDefinition>(wire)!;
@@ -59,7 +69,7 @@ internal static class CodebookClusterChecks
                         PipelinePlanner.DiskBytes(shape, job, range) != bytes + (stage.First ? reference.Length : 0))
                         throw new InvalidDataException("Invalid predictor budget or cached manifest.");
                     foreach (var s in weights.Tensors)
-                        if (!names.Add(s.Name) || s.Name.StartsWith("audio_tokenizer.", StringComparison.Ordinal) ||
+                        if (!names.Add(s.Name) && !tensor || s.Name.StartsWith("audio_tokenizer.", StringComparison.Ordinal) ||
                             !stage.First && (s.Name.Contains("depth_decoder.") || s.Name.Contains("codebook_embedding.")))
                             throw new InvalidDataException("Wrong feedback assignment.");
                     var decoder = new DecoderStage(lease, weights, lease.PeakBytes);

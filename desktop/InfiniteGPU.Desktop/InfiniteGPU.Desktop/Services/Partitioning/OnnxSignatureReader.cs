@@ -15,6 +15,7 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
     private readonly List<OnnxPort> _inputs = [];
     private readonly List<OnnxPort> _outputs = [];
     private long LengthPosition { get; set; }
+    private long FieldPosition { get; set; }
     private int _fieldsRemaining = 4_000_000;
     private int _nameBytesRemaining = 8 * 1024 * 1024;
 
@@ -178,6 +179,7 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
         {
             if (--_fieldsRemaining < 0) throw new InvalidDataException("Too many fields to preview.");
             if ((_fieldsRemaining & 1023) == 0) token.ThrowIfCancellationRequested();
+            FieldPosition = source.Position;
             ulong tag = Varint(end);
             if (tag is < 8 or > uint.MaxValue) throw Invalid();
             switch (tag & 7)

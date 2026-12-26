@@ -19,7 +19,13 @@ Modifiez la section `TaskLimits` de [appsettings.json](../backend/InfiniteGPU.Ba
 
 - Pour un lot de prompts natifs, le texte sérialisé doit tenir dans `MaxPromptBytes`. Le nombre de séquences multiplié par les nouveaux tokens demandés par séquence doit tenir dans `MaxNewTokens`.
 - `Language.MaxWorkers` doit rester inférieur ou égal à `Dispatch.BatchSize` et à `Language.OfferLimit`. Le répartiteur accepte au plus 128 appareils par lot.
-- Pour ONNX, les tenseurs texte et JSON sont aussi limités par `MaxTensorTextMiB` (16 Mio au plus). Utilisez NPY ou NPZ pour les tenseurs plus grands. Le produit du nombre d'étapes et du nombre de micro-lots doit tenir dans `MaxStageRuns`.
+- Pour ONNX, les tenseurs texte et JSON sont aussi limités par `MaxTensorTextMiB` (16 Mio au plus). Utilisez NPY ou NPZ pour les tenseurs plus grands. Le produit du nombre d'étapes par le nombre de micro-lots et d'exemples doit tenir dans `MaxStageRuns`.
 - Les limites en durée, dimensions et octets s'appliquent ensemble. Le contexte du modèle et la mémoire de l'appareil peuvent réduire la taille exploitable. Augmenter la taille du champ de synthèse vocale ne découpe pas automatiquement un texte entre plusieurs appareils.
 
 Les bornes acceptées au démarrage figurent dans [PipelineLimits](../backend/InfiniteGPU.Backend/Features/Templates/Application/PipelineLimits.cs), [PipelineRuntimeLimits](../shared/InfiniteGPU.Contracts/Models/PipelineLimits.cs), [LanguageOptions](../backend/InfiniteGPU.Backend/Features/Language/Domain/LanguageOptions.cs) et [InferenceOptions](../backend/InfiniteGPU.Backend/Features/Inference/Application/InferenceOptions.cs).
+
+## Poids ONNX externes
+
+`Onnx.MaxModelMiB` limite un fichier autonome et chaque fragment reconstruit à 2 047 Mio dans la configuration fournie. Pour les exports publics du Hub avec des fichiers `external_data` nommés, `Onnx.MaxExternalModelGiB` limite le graphe et la somme des fichiers de poids référencés à 128 Gio. Une valeur de zéro désactive ce mode d'import. Le graphe seul doit respecter les deux limites de 128 Mio et de `MaxModelMiB`.
+
+La révision du dépôt est fixée lors de l'import. Un PC compatible avec le protocole 4 prépare les fragments à partir des métadonnées. Chaque PC chargé d'un fragment externe doit lui aussi prendre en charge le protocole 4 et pouvoir lire ses plages HTTP. Le compilateur privilégie les lignes contiguës et vérifie la limite de 65 536 plages de poids par étape avant leur regroupement pour le téléchargement. Les transferts prévus pour un plan sont bornés par le plafond du paquet et par deux fois le volume des poids, augmenté du graphe et de 16 Mio. La mémoire des activations et le nombre maximal d'étapes peuvent limiter la taille exploitable avant ces plafonds.

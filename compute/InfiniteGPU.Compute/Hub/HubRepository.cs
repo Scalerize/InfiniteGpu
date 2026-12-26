@@ -2,7 +2,21 @@ using System.Text.Json;
 
 namespace InfiniteGPU.Compute.Hub;
 
-public sealed record HubGraph(string Repository, string Revision, string License, string File, long Bytes, string? Digest);
+public sealed record HubGraph(string Repository, string Revision, string License, string File, long Bytes, string? Digest)
+{
+    // Keep the already downloaded manifest only on the importing PC. A small named
+    // tensor can occupy a slice of a file much larger than the inline upload limit.
+    internal IReadOnlyList<PipelineFile> Sources { get; init; } = [];
+
+    public bool WeightFilesExceed(IEnumerable<string> locations, long limit)
+    {
+        string folder = File[..(File.LastIndexOf('/') + 1)];
+        var names = locations.Select(name => folder + name).ToHashSet(StringComparer.Ordinal);
+        foreach (var source in Sources)
+            if (names.Contains(source.Remote) && (limit -= source.Bytes) < 0) return true;
+        return false;
+    }
+}
 
 public sealed partial class HubClient
 {
@@ -71,6 +85,7 @@ public sealed partial class HubClient
         if (file.Bytes > maxBytes) throw new InvalidDataException("This ONNX export exceeds the configured model size.");
         var bundle = new PipelineBundle(repository, manifest.Revision, manifest.Tag, "onnx", manifest.License, [file]);
         await DownloadShardAsync(bundle, file, destination, ct);
-        return new(repository, manifest.Revision, manifest.License, file.Remote, file.Bytes, file.Digest);
+        return new(repository, manifest.Revision, manifest.License, file.Remote, file.Bytes, file.Digest)
+            { Sources = manifest.Files };
     }
 }

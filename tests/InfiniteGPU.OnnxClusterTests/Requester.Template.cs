@@ -26,7 +26,7 @@ internal sealed partial class Requester
         bool Terminal, bool Synthetic, string MaximumUsd, string ChargedUsd, ResultItem[] Items, int? Next);
 
     private async Task<TemplateRun> SubmitTemplateAsync(ModelCase fixture, string modelUrl,
-        PartitioningOptionsDto partitioning, Quote preview, CancellationToken ct)
+        PartitioningOptionsDto? partitioning, Quote preview, CancellationToken ct)
     {
         var key = await ApiAsync<Key>("/api/keys",
             new { name = "ONNX cluster test", templatesOnly = true, synthetic = true }, ct);

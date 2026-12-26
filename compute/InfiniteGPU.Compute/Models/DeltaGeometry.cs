@@ -23,6 +23,25 @@ public sealed record DeltaGeometry(string Pattern, int KeyHeads, int ValueHeads,
     [JsonIgnore] public int ConvWidth => checked(2 * KeyWidth + ValueWidth);
     public bool Recurrent(int layer) => Pattern[layer] == 'r';
 
+    // Attention only. The two layer norms and the feed-forward branch are counted by the
+    // surrounding block. Convolution filters and normalization coefficients stay resident.
+    internal long TensorElements(TransformerShape model, bool stream)
+    {
+        if (model.Heads == 0) return 0;
+        checked
+        {
+            long recurrent = Pattern.AsSpan().Count('r');
+            long linear = (long)ConvWidth * Kernel + 2L * ValueHeads + Channels;
+            long causal = 2L * model.HeadWidth;
+            if (!stream)
+            {
+                linear += (long)model.Width * (ConvWidth + 2L * ValueWidth + 2L * ValueHeads);
+                causal += (long)model.Width * (3L * model.QueryWidth + 2L * model.KeyValueWidth);
+            }
+            return recurrent * linear + (model.Layers - recurrent) * causal;
+        }
+    }
+
     internal void Validate(TransformerShape model)
     {
         if (string.IsNullOrEmpty(Prefix) || !Prefix.EndsWith('.') || Prefix.Any(char.IsControl) ||
@@ -51,12 +70,12 @@ public sealed record DeltaGeometry(string Pattern, int KeyHeads, int ValueHeads,
         checked
         {
             long bytes = 0;
-            if (Index != null && Index.RequiresSelection(job.ContextTokens))
+            if (Index != null && layers.Slice is not { Index: > 0 } && Index.RequiresSelection(job.ContextTokens))
             {
                 int count = Pattern.AsSpan(layers.Start, layers.Count).Count('i');
                 bytes = count * Index.HistoryBytes(model, job);
             }
-            if (Streams?.Lexical is { } rows)
+            if (layers.Slice is not { Index: > 0 } && Streams?.Lexical is { } rows)
             {
                 bytes += (long)rows.CountIn(layers) * rows.History * model.StateWidth * job.WeightBytes;
                 if (layers.Start == 0) bytes += (long)(rows.Order - 1) * sizeof(int);
@@ -69,9 +88,9 @@ public sealed record DeltaGeometry(string Pattern, int KeyHeads, int ValueHeads,
     {
         checked
         {
-            long bytes = Streams?.Workspace(model, job.ChunkTokens, layers) ?? 0;
-            if (Index != null && Pattern.AsSpan(layers.Start, layers.Count).Contains('i'))
-                bytes += Index.Workspace(model, job);
+            long bytes = layers.Slice is { Index: > 0 } ? 0 : Streams?.Workspace(model, job.ChunkTokens, layers) ?? 0;
+            if (Index != null && layers.Slice is not { Heads: 0 } && Pattern.AsSpan(layers.Start, layers.Count).Contains('i'))
+                bytes += Index.Workspace(model, job, layers.Slice is { Index: > 0 });
             return bytes;
         }
     }

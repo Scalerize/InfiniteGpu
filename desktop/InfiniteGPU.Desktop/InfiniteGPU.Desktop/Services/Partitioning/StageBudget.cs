@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services.Partitioning;
@@ -11,11 +12,16 @@ internal sealed class StageBudget
     private readonly StageCapacityDto[] _devices;
     internal long Ceiling { get; }
     internal long WireCeiling { get; }
+    internal int MaximumStages { get; }
     internal int Count => _devices.Length;
 
-    internal StageBudget(long target, IReadOnlyList<StageCapacityDto>? available = null)
+    internal StageBudget(long target, IReadOnlyList<StageCapacityDto>? available = null,
+        OnnxCompilationDto? compilation = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(target);
+        if (compilation is { MaxStageModelBytes: <= 0 } or { MaxStages: < 1 or > StagePlanner.MaxStages })
+            throw new ArgumentOutOfRangeException(nameof(compilation));
+        MaximumStages = compilation?.MaxStages ?? StagePlanner.MaxStages;
         if (available is { Count: > 0 })
         {
             _devices = available.OrderByDescending(c => c.MemoryBytes).ToArray();
@@ -38,6 +44,7 @@ internal sealed class StageBudget
             long bytes = Math.Min(Array.MaxLength, Math.Min(Ceiling, both) / 2);
             WireCeiling = Math.Max(WireCeiling, bytes);
         }
+        if (compilation != null) WireCeiling = Math.Min(WireCeiling, compilation.MaxStageModelBytes);
     }
 
     private static long AvailableMemory()
@@ -48,9 +55,11 @@ internal sealed class StageBudget
         return Math.Max(1L, (long)(free * 0.8m));
     }
 
-    internal int Eligible(long peak, long modelBytes)
+    internal int Eligible(StageWindow window) => Eligible(window.Required, window.WireBytes, window.RemoteRuns);
+
+    internal int Eligible(long peak, long modelBytes, long remoteRuns = 0)
     {
-        if (peak > Ceiling || modelBytes > WireCeiling) return 0;
+        if (peak > Ceiling || modelBytes > WireCeiling || remoteRuns > HubClient.GraphRanges.MaxRuns) return 0;
         long disk = StageCapacityDto.RequiredDisk(modelBytes);
         long memory = Math.Max(peak, modelBytes * 2);
         int count = 0;

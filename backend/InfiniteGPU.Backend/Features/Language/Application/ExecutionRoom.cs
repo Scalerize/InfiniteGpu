@@ -6,6 +6,7 @@ using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Shared.Hubs;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Transport;
 using InfiniteGPU.Contracts;
 using InfiniteGPU.Contracts.Models;
@@ -390,8 +391,7 @@ internal sealed class ExecutionRoom
 
     private static long CallLimit(ClusterJob job, int work) => job.Epochs > 0
         ? checked(2L * work * (job.SequencesPerStep + 1))
-        : checked(job.MaximumGenerationCalls() * (job.Model.Config.Latent?.Loop is { } loop
-            ? job.Layers.Max(loop.Visits) : 1));
+        : job.MaximumPeerCalls();
 
     private static long Chunks(long positions, int chunk) => 1 + (positions - 1) / chunk;
 
@@ -401,6 +401,15 @@ internal sealed class ExecutionRoom
         if (reports.Length != job.Layers.Length || reports.Length != links.Length + 1)
             throw new InvalidDataException("Incomplete execution group.");
         var leader = reports[0];
+        // A standalone audio decoder still runs its codebook projection separately for
+        // every generated frame. With peers their calls already exclude this local step.
+        if (reports.Length == 1 && job.Model.Config.Hybrid?.Feedback != null && job.Epochs == 0)
+        {
+            if (leader.Usage?.GeneratedTokens is not { } frames || frames.Length != job.DecoderSequences ||
+                frames.Any(n => n < 1 || n > job.MaxNewTokens))
+                throw new InvalidDataException("Missing audio frame counts.");
+            leader = leader with { Calls = checked(leader.Calls - frames.Sum()) };
+        }
         var loop = job.Model.Config.Latent?.Loop;
         // A release occurs once per sequence. Each chunk crosses an unsplit
         // stage once, while a split loop revisits its physical owners.
@@ -414,20 +423,24 @@ internal sealed class ExecutionRoom
             calls < 1 || calls > CallLimit(job, work))
             throw new InvalidDataException("The workers did not agree on the result.");
         var logicalLeader = loop == null ? leader : leader with { Calls = checked(leader.Calls - ExtraCalls(0)) };
-        CheckCalls(job, work, progress, logicalLeader, calls);
+        TensorCalls tensor = default;
+        if (job.TensorParallel)
+            tensor = CheckTensorCalls(job, work, progress, leader);
+        else CheckCalls(job, work, progress, logicalLeader, calls);
 
         long sent = 0, received = 0;
         for (int i = 0; i < links.Length; i++)
         {
             var link = links[i];
             var peer = reports[i + 1];
-            if (peer.Index != i + 1 || peer.Calls != checked(calls + ExtraCalls(i + 1)) || peer.Paths != null ||
+            long expected = job.Layers[i + 1].Slice is { } rank ? tensor.For(rank) : checked(calls + ExtraCalls(i + 1));
+            if (peer.Index != i + 1 || peer.Calls != expected || peer.Paths != null ||
                 peer.DirectLinks != (link.Direct ? 1 : 0) || peer.InitialLoss != null || peer.Loss != null ||
                 leader.Paths != null && (uint)leader.Paths[i].Exchanges > peer.Calls)
                 throw new InvalidDataException("Incompatible peer report.");
             if (!link.Direct && (link.Exchanges != peer.Calls || peer.SentBytes != link.ToLeader || peer.ReceivedBytes != link.ToWorker))
                 throw new InvalidDataException("Relay traffic does not match the peer report.");
-            CheckTransfer(job, work, logicalLeader, peer, link, calls);
+            CheckTransfer(job, work, logicalLeader, peer, link, calls, tensor.Generated);
             // The leader snapshots totals before disposing the pipeline. Followers include its final Finish frame.
             sent = checked(sent + peer.ReceivedBytes - (link.Direct ? PeerLink.DirectHeader : PeerLink.SocketHeader));
             received = checked(received + peer.SentBytes);
@@ -436,8 +449,21 @@ internal sealed class ExecutionRoom
             throw new InvalidDataException("Inconsistent aggregate transfer counts.");
     }
 
+    private static TensorCalls CheckTensorCalls(ClusterJob job, int work, int progress, WorkerResult leader)
+    {
+        if (leader.Usage is not { PromptTokensBySequence: not null } usage)
+            throw new InvalidDataException("A tensor group requires per-sequence counters.");
+        var physical = GenerationWork.Measure(job, usage);
+        var calls = TensorCalls.Measure(job, usage, physical.Calls, physical.Generated);
+        if (work != job.MaximumOutputSteps() || physical.Generated < job.DecoderSequences || physical.Generated > work ||
+            (job.JsonLines ? progress != work : progress != physical.Generated) ||
+            leader.TokenCount != physical.Positions || leader.Calls != calls.Leader)
+            throw new InvalidDataException("Incomplete tensor reductions.");
+        return calls;
+    }
+
     private static void CheckTransfer(ClusterJob job, int work, WorkerResult leader, WorkerResult peer, PeerLink.Traffic link,
-        int logicalCalls)
+        int logicalCalls, long generated)
     {
         // No activation data is retained. The model fixes the number of hidden-state elements per
         // position even if a particular BF16 packet needs the full FP32 representation.
@@ -449,10 +475,30 @@ internal sealed class ExecutionRoom
         long outputs = last ? checked((long)(leader.Calls - logicalCalls) * config.HiddenSize) : states;
         // A projected rotary grid sends an exact time, row and column for every position.
         // This payload is independent of BF16 compression and is never echoed by a follower.
-        int addresses = DecoderPayload.AddressesPerRow(config.Delta?.Streams?.Lexical, job.Layers[peer.Index]);
+        int addresses = job.TensorParallel ? 0 :
+            DecoderPayload.AddressesPerRow(config.Delta?.Streams?.Lexical, job.Layers[peer.Index]);
         long sideBytes = checked(positions * (job.Workload.PositionBytes(config.Shape) + (long)addresses * sizeof(int)));
+        if (job.TensorParallel)
+        {
+            var rank = job.Layers[peer.Index].Slice!;
+            inputs = outputs = config.StateSpace is { } state
+                ? checked(positions * (config.HiddenSize + (long)state.Projected) * config.NumHiddenLayers)
+                : checked(positions * config.HiddenSize * TensorCalls.RowsPerPosition(config, rank));
+            if (rank.Heads > 0) inputs = checked(inputs + job.SourcePositions() * config.HiddenSize);
+            if (rank.TokenCount > 0) inputs = checked(inputs + generated * config.HiddenSize);
+            sideBytes = checked((rank.Heads == 0 ? 0 : sideBytes * TensorCalls.ExecutedLayers(config)) +
+                positions * TensorSlice.RouteBytes(config.Shape));
+            if (rank.Heads > 0 && TensorSelection.For(config.Shape) is { } selection)
+            {
+                if (leader.Usage is not { PromptTokensBySequence: { } prompts } usage)
+                    throw new InvalidDataException("Missing lengths for indexed attention.");
+                for (int i = 0; i < prompts.Length; ++i)
+                    sideBytes = checked(sideBytes + selection.GenerationBytes(config.Shape, job.Workload,
+                        prompts[i], usage.GeneratedTokens[i]));
+            }
+        }
         long returned = 0;
-        if (config.Latent is { } latent)
+        if (!job.TensorParallel && config.Latent is { } latent)
         {
             var layers = job.Layers[peer.Index];
             long repeated = checked(states * ((latent.Loop?.Visits(layers) ?? 1) - 1));

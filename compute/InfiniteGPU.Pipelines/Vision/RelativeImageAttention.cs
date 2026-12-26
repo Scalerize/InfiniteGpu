@@ -15,13 +15,14 @@ internal static class RelativeImageAttention
         const string suffix = "relative_position_bias.";
         string shared = encoder + suffix, local = attention + suffix;
         var weights = stage.Weights;
-        int heads = config.NumAttentionHeads;
+        int heads = stage.Section?.Count ?? config.NumAttentionHeads;
         var global = weights.Optional(shared + "relative_position_bias_table");
         var perLayer = weights.Optional(local + "relative_position_bias_table");
         using var scope = NewDisposeScope();
         int side = config.ImageSize / config.PatchSize;
         int count = checked(1 + side * side);
-        if (!q.shape.AsSpan().SequenceEqual([1L, count, config.HiddenSize]))
+        long channels = (long)heads * config.HiddenSize / config.NumAttentionHeads;
+        if (!q.shape.AsSpan().SequenceEqual([1L, count, channels]))
             throw new InvalidDataException("Mismatched relative patch grid.");
         var sharedIndex = weights.Optional(shared + "relative_position_index");
         var localIndex = weights.Optional(local + "relative_position_index");

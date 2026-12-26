@@ -52,8 +52,9 @@ internal static class ClusterParticipant
         int[]? windows = null;
         var root = config["cache"] ?? TensorCache.ProviderRoot;
         long codes = job.Workload.LeaderCodeFileBytes(job.Model.Config.Shape);
-        long history = PipelinePlanner.AttentionFileBytes(job.Model.Config.Shape, job.Workload, definition.Layers);
-        long scratch = checked(history + (self.Index == 0
+        long stageScratch = checked(PipelinePlanner.AttentionFileBytes(job.Model.Config.Shape, job.Workload, definition.Layers)
+            + PipelinePlanner.AdapterSpoolBytes(job.Model.Config.Shape, job.Workload, definition.Layers));
+        long scratch = checked(stageScratch + (self.Index == 0
             ? job.Workload.LeaderScratchBytes + job.Workload.LeaderMediaFileBytes + codes : 0));
         var tokenizerBytes = self.Index == 0 ? job.Workload.LeaderTokenizerFileBytes : 0;
         long localLimit = (long)options.WeightCacheMiB << 20;
@@ -72,8 +73,10 @@ internal static class ClusterParticipant
         using var hub = new HubClient();
         HubTransfer? transfer = null;
         HubPhases? phases = null;
+        string? jobDirectory = null;
         async Task<DecoderInputs> StageInputsAsync(string directory, CancellationToken cancellation)
         {
+            jobDirectory = directory;
             // Redeem short-lived activation URLs directly in the private job directory, before contacting the Hub.
             MediaInput[]? media = null;
             if (self.Index == 0 && job.Workload.LeaderMediaFileBytes > 0)
@@ -87,7 +90,7 @@ internal static class ClusterParticipant
             var manifest = await cache.ManifestAsync(hub, job.Model, definition, cancellation);
             var tokenizerPath = self.Index == 0 ? await cache.FetchTokenizerAsync(hub, job.Model, cancellation) : null;
             long start = Stopwatch.GetTimestamp();
-            long reserve = checked(history + (self.Index == 0 ? job.Workload.LeaderScratchBytes + tokenizerBytes + codes : 0));
+            long reserve = checked(stageScratch + (self.Index == 0 ? job.Workload.LeaderScratchBytes + tokenizerBytes + codes : 0));
             IsolatedPhases? source = null;
             if (job.Workload.PhaseWeights)
             {
@@ -108,7 +111,7 @@ internal static class ClusterParticipant
             return new(tokenizerPath, media, source);
         }
         await using var local = await DecoderSession.StartAsync(options, definition, StageInputsAsync, token);
-        if (transfer == null) throw new InvalidDataException("The private weight archive is missing.");
+        if (transfer == null || jobDirectory == null) throw new InvalidDataException("The private weight archive is missing.");
         var tokenizer = local.Tokenizer;
         int[][] tokens = [];
         using var training = self.Index == 0 && job.Epochs > 0 ? new TrainingCorpus(job, root) : null;
@@ -133,7 +136,7 @@ internal static class ClusterParticipant
                 total = training.Steps;
             }
         }
-        int startVersion = job.Resume ? await broker.RestoreAsync(control, self, local, token) : 0;
+        int startVersion = job.Resume ? await broker.RestoreAsync(control, self, local, jobDirectory, token) : 0;
         var stage = new MeasuredStage(local.Stage, startVersion);
         var ready = new WorkerReady(transfer.AssignedBytes, transfer.DownloadedBytes, transfer.Tensors,
             local.Initial.WorkingSet, local.ProcessId, startVersion, total)
@@ -192,9 +195,10 @@ internal static class ClusterParticipant
         var job = self.Job;
         // A leader is another provider, not an administrator. Bound its work with the assigned job.
         long maxPositions = job.Epochs > 0 ? (long)job.MaxTrainingSteps * job.SequencesPerStep * job.Workload.ChunkTokens
-            : job.MaximumGenerationPositions();
+            : checked(job.MaximumGenerationPositions() * stage.RowsPerPosition);
+        int projections = stage.Definition.Layers.Slice is { TokenCount: > 0 } ? job.MaximumOutputSteps() : 0;
         long maxCalls = job.Epochs > 0 ? (long)job.MaxTrainingSteps * (3 * job.SequencesPerStep + 4) + 4 :
-            checked(job.MaximumGenerationCalls() * (job.Model.Config.Latent?.Loop?.Visits(stage.Definition.Layers) ?? 1));
+            job.MaximumPeerCalls(stage.Definition.Layers);
         long sourceCalls = job.SourceCalls(), sourceRows = job.SourcePositions();
         int sourceWindow = 0, nextRow = 0;
         while (true)
@@ -219,15 +223,23 @@ internal static class ClusterParticipant
                 if ((nextRow += take) == length) { nextRow = 0; sourceWindow++; }
             }
             int count = DecoderPayload.ValidateFollower(stage.Definition, request);
+            if (request.Op == DecoderOp.TensorProject)
+            {
+                if (projections-- < 1) throw new InvalidDataException("Too many vocabulary projections.");
+                count = 0;
+            }
             if (stage.Calls >= maxCalls || request.Op is DecoderOp.Snapshot or DecoderOp.Restore ||
-                stage.Positions + (long)count > maxPositions ||
-                job.Epochs == 0 && request.Op is not (DecoderOp.Decode or DecoderOp.Revisit or DecoderOp.Release or DecoderOp.Source) ||
+                job.TensorParallel && request.Version != stage.Version ||
+                stage.Rows + count > maxPositions ||
+                job.Epochs == 0 && request.Op is not (DecoderOp.Decode or DecoderOp.Revisit or DecoderOp.Release or DecoderOp.Source or
+                    DecoderOp.TensorAttention or DecoderOp.TensorCrossAttention or DecoderOp.TensorFeedForward or
+                    DecoderOp.TensorProject or DecoderOp.TensorStateParameters or DecoderOp.TensorStateStep) ||
                 job.Epochs > 0 && request.Op is DecoderOp.Decode or DecoderOp.Revisit or DecoderOp.Project or DecoderOp.Source ||
                 request.Op == DecoderOp.Commit && (request.StepSize <= 0 || request.StepSize > job.LearningRate))
                 throw new InvalidDataException("Operation outside the assignment.");
             var start = Stopwatch.GetTimestamp();
             var reply = await stage.RunAsync(request, ct);
-            if (reply.LookupRows != null && (stage.Definition.Last ||
+            if (reply.LookupRows != null && (job.TensorParallel || stage.Definition.Last ||
                 stage.Definition.Config.Latent?.Shared(stage.Definition.Layers.End) != true) || reply.RotaryPositions != null)
                 throw new InvalidDataException("Unexpected side data from a follower.");
             float workMs = (float)Stopwatch.GetElapsedTime(start).TotalMilliseconds;

@@ -80,7 +80,15 @@ public static class PipelineRunner
         using var inference = inference_mode();
         using var scope = NewDisposeScope();
         archive ??= new SafeTensorArchive(model, limits.MaxHeaderMiB << 20, limits.MaxHubFiles);
-        var assignment = parameters.Partition is { } partition ? partition.Stages[partition.Index] : null;
+        PipelineStage? assignment = null;
+        if (parameters.Partition is { } partition)
+        {
+            if (partition.Stages == null || (uint)partition.Index >= partition.Stages.Length ||
+                partition.Stages[partition.Index] == null)
+                throw new InvalidDataException("Invalid pipeline stage index.");
+            if (partition.Stages.Any(s => s?.Tensor != null)) partition.ValidateStages();
+            assignment = partition.Stages[partition.Index];
+        }
         long reserved = assignment?.MatrixWorkspaceBytes ?? parameters.MatrixWorkspaceBytes;
         long streamFrom = assignment?.StreamFromBytes ?? parameters.StreamFromBytes;
         if (reserved < 0 || reserved > (long)limits.MatrixWorkspaceMiB << 20 || streamFrom < 0 ||
@@ -91,8 +99,11 @@ public static class PipelineRunner
         using var description = archive.Tensors.Any(BlockMatrixIndex.NeedsConfiguration)
             ? Configuration.Read<JsonDocument>(model) : null;
         var packed = description == null ? null : new BlockMatrixIndex(archive.Tensors, description.RootElement);
-        using var weights = new ModelWeights(archive, ct, matrix: matrix, streamFromBytes: streamFrom, compressed: packed);
+        using var weights = new ModelWeights(archive, ct, matrix: matrix, streamFromBytes: streamFrom,
+            compressed: packed, extendedStreaming: parameters.Pipeline.ExtendedStreaming);
         var stage = new StageContext(directory, model, weights, parameters, limits, ct);
+        if (assignment?.Tensor != null)
+            return RunSection(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
         if (File.Exists(Path.Combine(model, "model_index.json")))
             return DiffusionRun.Execute(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
         var architecture = Configuration.Read<ModelType>(model).ModelTypeName;
@@ -171,6 +182,43 @@ public static class PipelineRunner
         if (stage.FrameEnds != null)
             reply = reply with { Windows = ActivationStream.Split(stage) };
         return reply with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+    }
+
+    private static PipelineReply RunSection(StageContext stage)
+    {
+        string model = stage.Model;
+        var architecture = Configuration.Read<ModelType>(model).ModelTypeName;
+        return architecture switch
+        {
+            "bert" or "roberta" or "xlm-roberta" or "camembert" or "distilbert" or "electra" or
+                "mpnet" or "layoutlm" => new EncoderModel(stage, Configuration.Read<EncoderConfiguration>(model)).RunSection(),
+            "t5" or "mt5" or "umt5" => new T5Transformer(stage, Configuration.Read<T5Configuration>(model)).RunSection(),
+            SequenceClassifierGeometry.Implementation when stage.Task is "text-classification" or "zero-shot-classification" =>
+                new SequenceClassification(stage, Configuration.Read<SequenceConfiguration>(model)).Run(),
+            "bart" or "mbart" or "marian" or "pegasus" or "whisper" => Sequence(),
+            "clip" or "xclip" or "siglip" => new ClipModel(stage, Configuration.Read<ClipConfiguration>(model)).RunSection(),
+            AxialImageGeometry.Implementation or AxialImageGeometry.Learned =>
+                new AxialImageEncoder(stage, Configuration.Read<AxialImageConfiguration>(model)).Run(),
+            "depth_anything" => new DepthEstimator(stage, Configuration.Read<DepthConfiguration>(model)).Run(),
+            "vit" or "deit" or "beit" or "vilt" or "audio-spectrogram-transformer" or
+                "videomae" or "vivit" or "timesformer" => Vision(),
+            "wav2vec2" or "hubert" or "wavlm" =>
+                new WaveformEncoder(stage, Configuration.Read<WaveformConfiguration>(model)).RunSection(),
+            _ => throw new InvalidDataException("This pipeline has no independent tensor section.")
+        };
+
+        PipelineReply Sequence()
+        {
+            var config = Configuration.Read<SequenceConfiguration>(model);
+            if (config.SpeechEncoder is { } speech) config = config with { Prefix = speech.Prefix };
+            return new SequenceTransformer(stage, config).RunSection();
+        }
+
+        PipelineReply Vision()
+        {
+            var config = Configuration.Read<VisionConfiguration>(model);
+            return new VisionTransformer(stage, config, config.SpectrogramPrefix).RunSection();
+        }
     }
 
     private sealed record ModelType([property: JsonPropertyName("model_type")] string ModelTypeName);

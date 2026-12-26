@@ -197,25 +197,74 @@ internal sealed partial class VisionTransformer(StageContext stage, VisionConfig
         int dense = FeedForwardRows(plan, tokens, config.HiddenSize, expansion, 11);
         var skip = config.PatchVideo is { Attention: PatchVideoAttention.Divided } clip
             ? DividedAttention(x, prefix, clip) : AttentionResidual(x, prefix, dino, rotation, plan);
-        AddFeedForward(skip, FeedForward, dense, plan.Count != 0);
+        AddFeedForward(skip, rows => FeedForward(rows, prefix, dino), dense, plan.Count != 0);
         return skip.MoveToOuterDisposeScope();
+    }
 
-        Tensor FeedForward(Tensor state)
+    private Tensor FeedForward(Tensor state, string prefix, bool dino)
+    {
+        var after = _weights.Norm(state, prefix + (dino ? "norm2" : "layernorm_after"), config.LayerNormEps);
+        Tensor output;
+        if (config.AxialImage is { } axial) output = AxialMlp(after, prefix + "mlp.", axial);
+        else
         {
-            var after = _weights.Norm(state, prefix + (dino ? "norm2" : "layernorm_after"), config.LayerNormEps);
-            Tensor output;
-            if (config.AxialImage is { } axial) output = AxialMlp(after, prefix + "mlp.", axial);
-            else
-            {
-                var names = config.PatchImage?.Stack;
-                var intermediate = Neural.Activate(_weights.Linear(after, prefix + (dino ? "mlp.fc1" : names?.Expand ?? "intermediate.dense")),
-                    config.HiddenAct);
-                output = _weights.Linear(intermediate, prefix + (dino ? "mlp.fc2" : names?.Contract ?? "output.dense"));
-            }
-            if ((_weights.Optional(prefix + "layer_scale2.lambda1") ?? _weights.Optional(prefix + "lambda_2")) is { } scale2)
-                output.mul_(scale2);
-            return output;
+            var names = config.PatchImage?.Stack;
+            var intermediate = Neural.Activate(_weights.Linear(after, prefix + (dino ? "mlp.fc1" : names?.Expand ?? "intermediate.dense")),
+                config.HiddenAct);
+            output = _weights.Linear(intermediate, prefix + (dino ? "mlp.fc2" : names?.Contract ?? "output.dense"));
         }
+        if ((_weights.Optional(prefix + "layer_scale2.lambda1") ?? _weights.Optional(prefix + "lambda_2")) is { } scale2)
+            output.mul_(scale2);
+        return output;
+    }
+
+    internal PipelineReply RunSection()
+    {
+        if (config.AxialImage != null || config.PatchVideo is { Grid: not null } or { Attention: PatchVideoAttention.Spatial })
+            throw new InvalidDataException("This patch geometry requires an intact attention block.");
+        if (config.PatchVideo != null) ValidateVideo(config.PatchVideo);
+        bool audio = config.ModelType == "audio-spectrogram-transformer";
+        bool video = config.PatchVideo != null || config.ModelType == "videomae";
+        bool divided = config.PatchVideo?.Attention == PatchVideoAttention.Divided;
+        int side = config.ImageSize / config.PatchSize;
+        bool paired = config.ModelType == "vilt";
+        int positions = audio ? new SpectrogramGeometry(config.MaxLength, config.NumMelBins)
+            .Positions(config.PatchSize, config.FrequencyStride, config.TimeStride)
+            : video ? config.PatchVideo?.Tokens ?? checked(side * side * (config.NumFrames / config.LegacyTubeletFrames))
+            : config.PatchImage?.Tokens ?? checked(paired ? 2 * side * side + 2 + config.MaxPositionEmbeddings : side * side + 2);
+        int expansion = config.PatchImage?.Expansion ?? config.PatchVideo?.Expansion ?? config.IntermediateSize ??
+            checked(config.HiddenSize * 4);
+        return TensorSectionRunner.Run(stage, config.NumHiddenLayers, config.HiddenSize, positions,
+            config.NumAttentionHeads, expansion, SectionProjection, Merge, [ActivationLimit.Integers()], Validate,
+            pairedAttention: divided);
+
+        Tensor Merge(Tensor x, Tensor update)
+        {
+            if (!divided || stage.Section is not { Attention: true } part || part.Second(true)) return update.add_(x);
+            TemporalProjection(update, x, Stack + (stage.Start - 1) + ".", config.PatchVideo!, reduced: true);
+            return x.alias();
+        }
+
+        void Validate(Tensor[] frame)
+        {
+            int value = frame[1].item<int>();
+            if ((audio || video || config.PatchImage != null) && frame[0].size(1) != positions ||
+                (audio ? value < 1 || value > config.MaxLength : value < 0 || value > (paired ? config.MaxPositionEmbeddings : 0)))
+                throw new InvalidDataException("Invalid patch section metadata.");
+        }
+    }
+
+    internal Tensor SectionProjection(Tensor x)
+    {
+        string prefix = Stack + (stage.Start - 1) + ".";
+        bool dino = config.ModelType == AxialImageGeometry.Learned || config.AxialImage != null;
+        var part = stage.Section!;
+        if (!part.Attention) return FeedForward(x, prefix, dino);
+        if (config.PatchVideo is { Attention: PatchVideoAttention.Divided } clip)
+            return DividedAttention(x, prefix, clip, part);
+        AxialRotation? rotation = config.AxialImage is { Rotary: true } grid
+            ? new(grid.Channels / grid.Heads, grid.Theta, 1, grid.Rows, grid.Columns, x, normalizedCenters: true) : null;
+        return AttentionResidual(x, prefix, dino, rotation, default, part.Count);
     }
 
     private int FeedForwardRows(HeadGroupPlan plan, int tokens, int width, int expansion, int copies)
@@ -251,7 +300,7 @@ internal sealed partial class VisionTransformer(StageContext stage, VisionConfig
     }
 
     private Tensor AttentionResidual(Tensor x, string prefix, bool dino, AxialRotation? rotation,
-        HeadGroupPlan plan)
+        HeadGroupPlan plan, int partialHeads = 0)
     {
         using var scope = NewDisposeScope();
         var before = _weights.Norm(x, prefix + (dino ? "norm1" : "layernorm_before"), config.LayerNormEps);
@@ -269,14 +318,14 @@ internal sealed partial class VisionTransformer(StageContext stage, VisionConfig
             projection = ProjectedHeads.Project(_weights, context, attention + names.Output, rows, stage.Cancellation);
         }
         else projection = config.AxialImage is { } axial
-            ? AxialProjection(before, attention, axial, rotation)
-            : ProjectAttention(before, attention);
+            ? AxialProjection(before, attention, axial, rotation, partialHeads)
+            : ProjectAttention(before, attention, partialHeads);
         if ((_weights.Optional(prefix + "layer_scale1.lambda1") ?? _weights.Optional(prefix + "lambda_1")) is { } scale)
             projection.mul_(scale);
-        return projection.add_(x).MoveToOuterDisposeScope();
+        return (partialHeads == 0 ? projection.add_(x) : projection).MoveToOuterDisposeScope();
     }
 
-    private Tensor ProjectAttention(Tensor before, string prefix)
+    private Tensor ProjectAttention(Tensor before, string prefix, int partialHeads = 0)
     {
         using var scope = NewDisposeScope();
         string attention = prefix + "attention.";
@@ -292,7 +341,8 @@ internal sealed partial class VisionTransformer(StageContext stage, VisionConfig
         if (_weights.Optional(attention + "v_bias") is { } valueBias) v.add_(valueBias);
         var attended = config.PatchImage is { RelativeBias: true }
             ? RelativeImageAttention.Apply(stage, config, q, k, v, _root + "encoder.", attention)
-            : Attend(q, k, v);
+            : partialHeads == 0 ? Attend(q, k, v) :
+                Neural.AttentionRows(q, k, v, partialHeads, stage.Limits.PrefillChunkTokens, stage.Cancellation);
         return _weights.Linear(attended, prefix + names.Output).MoveToOuterDisposeScope();
     }
 

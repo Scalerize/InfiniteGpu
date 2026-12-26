@@ -28,15 +28,16 @@ internal static partial class DenoisingChecks
     }
 
     private static void CompareSlabs(ModelWeights root, Tensor latent, WanAutoencoderConfig config, CancellationToken ct,
-        int[] tiles)
+        int[] tiles, ModelWeights? streamed = null)
     {
         using var scope = NewDisposeScope();
         using var weights = root.Component("vae");
-        var reference = Run(int.MaxValue);
+        using var filtered = streamed?.Component("vae");
+        var reference = Run(weights, int.MaxValue);
         foreach (int tile in tiles)
         {
             using var batch = NewDisposeScope();
-            var actual = Run(tile);
+            var actual = Run(filtered ?? weights, tile);
             var difference = (actual - reference).abs();
             float maximum = difference.max().item<float>();
             double rms = Math.Sqrt(difference.square().mean().item<float>());
@@ -48,11 +49,11 @@ internal static partial class DenoisingChecks
 
         static Tensor Raster(Tensor x) => ((x + 1) * 127.5).clamp(0, 255).round().to_type(ScalarType.Byte);
 
-        Tensor Run(int tile)
+        Tensor Run(ModelWeights source, int tile)
         {
             using var pass = NewDisposeScope();
             long start = Stopwatch.GetTimestamp();
-            var decoder = new WanAutoencoder(weights, config, ct, tile);
+            var decoder = new WanAutoencoder(source, config, ct, tile);
             var state = latent.alias();
             for (int i = 0; i < config.DimMult.Length + 2; ++i)
             {
@@ -75,12 +76,14 @@ internal static partial class DenoisingChecks
             VolumeSlab.ConditioningTile(32, 48, 3, 1536, 3) != 3)
             throw new InvalidDataException("A video conditioning frame exceeded its scratch budget.");
         using var random = new Generator(291, CPU);
-        using var weights = new ModelWeights(new SafeTensorArchive(checkpoint), ct);
+        var archive = new SafeTensorArchive(checkpoint);
+        using var weights = new ModelWeights(archive, ct);
+        using var streamed = new ModelWeights(archive, ct, streamFromBytes: ProjectionTiles.All, extendedStreaming: true);
         var config = Configuration.Read<WanAutoencoderConfig>(Path.Combine(checkpoint, "vae"));
         foreach (int frames in new[] { 1, 3 })
         {
             var latent = randn([1, 3, frames, 5, 7], generator: random);
-            CompareSlabs(weights, latent, config, ct, [5, 2, 1]);
+            CompareSlabs(weights, latent, config, ct, [5, 2, 1], streamed);
         }
     }
 }

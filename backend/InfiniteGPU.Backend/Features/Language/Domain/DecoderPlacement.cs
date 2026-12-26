@@ -1,5 +1,6 @@
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Transport;
 
 namespace InfiniteGPU.Backend.Features.Language.Domain;
 
@@ -12,14 +13,37 @@ internal static class DecoderPlacement
         CancellationToken ct)
     {
         var shape = revision.Config.Shape;
+        if (shape.RequiresTensorProtocol)
+            offers = Array.FindAll(offers, o => o.SupportsTensorSlices);
+        // A stored request may have outlived its original workers or the old
+        // frame limit. Losing eligibility must not abort the dispatch cycle.
+        if (offers.Length == 0 || requested > offers.Length || requested > routing.MaximumStages ||
+            policy.OfferLimit > 0 && requested > policy.OfferLimit) return new(job, null);
+        if (policy.OfferLimit > 0 && offers.Length > policy.OfferLimit)
+        {
+            var standard = Fit(revision, job, offers[..policy.OfferLimit], requested, routing,
+                allowBfloat16, policy, direct, ct);
+            if (!revision.HasTensorRanges || job.Training || requested == 1 ||
+                standard.Placement != null && !standard.Workload.StreamWeights && standard.Workload.AttentionPageTokens == 0)
+                return standard;
+            var current = offers.Where(o => o.SupportsTensorSlices).Take(policy.OfferLimit).ToArray();
+            if (current.Length < Math.Max(2, requested)) return standard;
+            var other = Fit(revision, job, current, requested, routing, allowBfloat16, policy, direct, ct);
+            return other.Placement != null && (standard.Placement == null ||
+                PipelinePlanner.PreferTensorPlan(shape, standard, other, offers, routing)) ? other : standard;
+        }
         routing = routing with
         {
             AllowWeightPhases = policy.AllowWeightPhases,
-            AllowWeightRows = revision.HasNativeRows
+            AllowWeightRows = revision.HasNativeRows,
+            AllowTensorSlices = revision.HasTensorRanges && DecoderPayload.TensorRowBytes(shape,
+                job.LeaderMediaFileBytes > 0, job.ContextTokens) <= policy.FrameBytes - DecoderPayload.FrameOverhead
         };
+        if (requested > shape.Layers && !routing.AllowTensorSlices) return new(job, null);
         var initial = PipelinePlanner.Fit(shape, job, offers, requested, routing, allowBfloat16, ct);
         if (initial.Placement is not { Stages.Count: > 1 }) return initial;
         long budget = (long)Math.Min(policy.MaxRelayMiB, policy.MaxHourlyRelayMiB) << 20;
+        var excluded = offers.Where(o => o.DirectLanguage == false).Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         if (Fits(initial)) return initial;
         // A smaller route search must not turn a viable set of complete archives
         // into repeated downloads on one PC. Unknown direct links can still succeed.
@@ -33,11 +57,25 @@ internal static class DecoderPlacement
         // would require more relay bytes than available. Keep the extra search bounded.
         if (direct != null)
         {
-            var peers = DirectPeers(offers, direct);
+            var peers = DirectPeers(offers, Connected);
             if (peers.Length >= Math.Max(2, requested) && peers.Length < offers.Length)
             {
                 var known = PipelinePlanner.Fit(shape, job, peers, requested, routing, allowBfloat16, ct);
                 if (Fits(known)) return known;
+            }
+        }
+
+        // A newly connected fleet may have no route history. When a large reduction is
+        // unlikely to fit the relay, prefer a group that can at least attempt all its links.
+        // The estimate cannot authorize peer traffic or override either provider's choice.
+        if (initial.Placement.Stages[0].Layers.Slice != null)
+        {
+            var peers = Array.FindAll(offers, o => o.DirectLanguage == true && o.SupportsTensorSlices);
+            if (peers.Length >= Math.Max(2, requested))
+            {
+                if (peers.Length == offers.Length) return initial;
+                var possible = PipelinePlanner.Fit(shape, job, peers, requested, routing, allowBfloat16, ct);
+                if (possible.Placement != null) return possible;
             }
         }
 
@@ -58,12 +96,16 @@ internal static class DecoderPlacement
             if (bytes.MaximumStages(budget, stages.Count) == stages.Count) return true;
             if (direct == null) return false;
             Span<bool> known = stackalloc bool[stages.Count - 1];
-            for (int i = 1; i < stages.Count; ++i) known[i - 1] = direct(stages[0].Worker, stages[i].Worker);
+            for (int i = 1; i < stages.Count; ++i) known[i - 1] = Connected(stages[0].Worker, stages[i].Worker);
             return bytes.Fits(known, budget);
         }
 
+        bool Connected(string a, string b) =>
+            !excluded.Contains(a) && !excluded.Contains(b) && direct?.Invoke(a, b) == true;
+
         RelayTraffic Traffic(PlacementAttempt attempt) => RelayTraffic.Estimate(shape, attempt.Workload, routing,
-            shape.LookupBytes == 0 && shape.Latent?.Loop == null ? [] : attempt.Placement!.Stages.Select(s => s.Layers).ToArray());
+            shape.LookupBytes == 0 && shape.Latent?.Loop == null && attempt.Placement!.Stages[0].Layers.Slice == null
+                ? [] : attempt.Placement!.Stages.Select(s => s.Layers).ToArray());
     }
 
     private static WorkerOffer[] DirectPeers(WorkerOffer[] offers, Func<string, string, bool> direct)

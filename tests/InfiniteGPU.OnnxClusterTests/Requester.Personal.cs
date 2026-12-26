@@ -8,7 +8,7 @@ internal sealed partial class Requester
 {
     private sealed record Accepted(Guid TaskId);
 
-    private static TemplateDefinition Definition(ModelCase fixture, string modelUrl, PartitioningOptionsDto partitioning) =>
+    private static TemplateDefinition Definition(ModelCase fixture, string modelUrl, PartitioningOptionsDto? partitioning) =>
         new("onnx", modelUrl,
             fixture.Files.Keys.Select(field => new ModelField(field, "binary", "npy")).ToArray(),
             fixture.Expected.Keys.Select(field => new ModelField(field, "binary", "npy")).ToArray(),
@@ -16,7 +16,7 @@ internal sealed partial class Requester
 
     // Mirror New request, including its separate validation, quote and idempotent submission.
     private async Task<Quote> SubmitPersonalAsync(ModelCase fixture, Guid taskId, string modelUrl,
-        PartitioningOptionsDto partitioning, Quote preview, CancellationToken ct)
+        PartitioningOptionsDto? partitioning, Quote preview, CancellationToken ct)
     {
         const string personal = "/api/personal/model-runs";
         const string network = "/api/model-runs";

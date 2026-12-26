@@ -62,8 +62,8 @@ internal sealed class SemanticMask(StageContext stage, PyramidNames names)
     {
         using var scope = NewDisposeScope();
         const string norm = "decode_head.batch_norm";
-        var weights = _weights["decode_head.linear_fuse.weight"];
-        long height = levels[0].size(2), width = levels[0].size(3), channels = weights.size(0);
+        long height = levels[0].size(2), width = levels[0].size(3);
+        long channels = _weights.KernelShape("decode_head.linear_fuse", 4)[0];
         var input = empty(1, channels * levels.Count, height, width, device: CPU);
         for (int i = 0; i < levels.Count; ++i)
         {
@@ -75,11 +75,10 @@ internal sealed class SemanticMask(StageContext stage, PyramidNames names)
             output.copy_(i == 0 ? projected : Resize(projected, height, width));
             map.Dispose();
         }
-        var merged = nn.functional.conv2d(input, weights, _weights.Optional("decode_head.linear_fuse.bias"));
+        var merged = _weights.Convolve(input, "decode_head.linear_fuse", [1, 1], [0, 0]);
         var features = nn.functional.batch_norm(merged, _weights[norm + ".running_mean"], _weights[norm + ".running_var"],
             _weights[norm + ".weight"], _weights[norm + ".bias"], training: false).relu_();
-        return nn.functional.conv2d(features, _weights["decode_head.classifier.weight"],
-            _weights.Optional("decode_head.classifier.bias")).MoveToOuterDisposeScope();
+        return _weights.Convolve(features, "decode_head.classifier", [1, 1], [0, 0]).MoveToOuterDisposeScope();
     }
 
     private static Tensor Resize(Tensor map, long h, long w) =>

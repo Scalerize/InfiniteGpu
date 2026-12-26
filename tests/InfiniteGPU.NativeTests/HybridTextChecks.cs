@@ -113,14 +113,15 @@ internal static class HybridTextChecks
         }));
     }
 
-    internal static void WriteFixture(string path, bool tied, bool compressed, string? tower = null, bool bfloat16 = false)
+    internal static void WriteFixture(string path, bool tied, bool compressed, string? tower = null, bool bfloat16 = false,
+        bool singleLayer = false)
     {
         string prefix = tower ?? (tied ? "renamed.text_core." : "custom.");
         var description = new
         {
-            model_type = "unrelated_name", hidden_size = 16, intermediate_size = 32, num_hidden_layers = 4,
+            model_type = "unrelated_name", hidden_size = 16, intermediate_size = 32, num_hidden_layers = singleLayer ? 1 : 4,
             num_attention_heads = 4, num_key_value_heads = 2, head_dim = 4, max_position_embeddings = 128,
-            layer_types = new[] { "conv", "full_attention", "conv", "sliding_attention" },
+            layer_types = singleLayer ? ["full_attention"] : new[] { "conv", "full_attention", "conv", "sliding_attention" },
             sliding_window = 3, conv_L_cache = 3, conv_bias = !tied, use_sandwich_norm = tied,
             vocab_size = 32, tie_word_embeddings = tied, norm_eps = 1e-5,
             rope_parameters = new

@@ -6,6 +6,13 @@ internal static partial class DenoisingChecks
     internal static Task RunAsync(string[] args, CancellationToken ct)
     {
         set_num_threads(1);
+        if (args is ["--filters"])
+        {
+            long before = Tensor.TotalCount;
+            CompareFilters(ct);
+            if (Tensor.TotalCount != before) throw new InvalidDataException("A streamed filter retained a tensor.");
+            return Task.CompletedTask;
+        }
         if (args is ["--shortcut", "compact" or "dense"])
         {
             ProfileShortcut(args[1] == "compact", ct);
@@ -28,6 +35,7 @@ internal static partial class DenoisingChecks
         Console.WriteLine("PASS tanh GELU inference, non-finite tails, immutable input, boundaries and autograd.");
         Shortcuts(ct);
         ComparePredictions(ct);
+        CompareFilters(ct);
         if (Tensor.TotalCount != baseline) throw new InvalidDataException("A video denoiser retained a tensor.");
         return args switch
         {

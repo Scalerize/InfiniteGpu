@@ -10,6 +10,7 @@ namespace InfiniteGPU.Pipelines.Text;
 internal sealed record T5Configuration
 {
     [JsonPropertyName("d_model")] public int Width { get; init; }
+    [JsonPropertyName("d_ff")] public int? Expansion { get; init; }
     [JsonPropertyName("n_positions")] public int? Positions { get; init; }
     public int? MaxPositionEmbeddings { get; init; }
     public int? MaxTargetPositions { get; init; }
@@ -77,7 +78,7 @@ internal sealed class T5Transformer(StageContext stage, T5Configuration config) 
     }
 
     private Tensor Attention(Tensor x, int layer, string path, Func<long, long, Tensor>? bias, DecoderMemory? cache = null,
-        int position = 0, Tensor? encoder = null)
+        int position = 0, Tensor? encoder = null, int partialHeads = 0)
     {
         using var scope = NewDisposeScope();
         string prefix = path + (encoder is null ? "SelfAttention" : "EncDecAttention");
@@ -95,22 +96,52 @@ internal sealed class T5Transformer(StageContext stage, T5Configuration config) 
                 cache.Static(layer, () => _weights.Linear(encoder, prefix + ".k"), () => _weights.Linear(encoder, prefix + ".v"));
         }
         // T5 folds the attention scale into its trained query weights.
-        RelativeBlock.ScaleQuery(query, query.size(-1) / config.NumHeads);
-        var attention = Neural.AttentionRows(query, keys, values, config.NumHeads,
+        int heads = partialHeads == 0 ? config.NumHeads : partialHeads;
+        RelativeBlock.ScaleQuery(query, query.size(-1) / heads);
+        var attention = Neural.AttentionRows(query, keys, values, heads,
             stage.Limits.PrefillChunkTokens, stage.Cancellation, bias);
-        return (x + _weights.Linear(attention, prefix + ".o")).MoveToOuterDisposeScope();
+        var output = _weights.Linear(attention, prefix + ".o");
+        return (partialHeads == 0 ? x + output : output).MoveToOuterDisposeScope();
     }
 
     private Tensor FeedForward(Tensor x, string path) =>
-        Neural.TransformRows(x, stage.Limits.PrefillChunkTokens, stage.Cancellation, (part, _) => Project(part, path));
+        Neural.TransformRows(x, stage.Limits.PrefillChunkTokens, stage.Cancellation, (part, _) => part + Project(part, path));
 
     private Tensor Project(Tensor x, string path)
     {
         string prefix = path + "DenseReluDense.";
         var normalized = Normalize(x, path + "layer_norm");
         bool gated = _weights.Has(prefix + "wi_0.weight");
-        return x + RelativeBlock.Project(_weights, normalized, prefix, gated,
+        return RelativeBlock.Project(_weights, normalized, prefix, gated,
             RelativeDecoderProjection.Activation(config.FeedForwardProj));
+    }
+
+    public PipelineReply RunSection()
+    {
+        bool decoder = config.SequenceClassifier != null && stage.Start > Layers;
+        var section = stage.Section!;
+        var part = section.Operator(decoder);
+        bool cross = section.Second(decoder);
+        int layer = stage.Start - 1 - (decoder ? Layers : 0);
+        string prefix = $"{_root}{(decoder ? "decoder" : "encoder")}.block.{layer}.layer.";
+        int positions = Math.Min(Positions, stage.Limits.MaxEmbeddingTokens);
+        int expansion = config.Expansion ?? checked(Width * 4);
+        if (config.SequenceClassifier != null)
+            return SequenceClassification.Section(stage, Layers, config.NumDecoderLayers ?? Layers, Width, positions,
+                config.NumHeads, expansion, Contribution, Merge);
+        return TensorSectionRunner.Run(stage, Layers, Width, positions, config.NumHeads, expansion,
+            x => Contribution(x, null), Merge);
+
+        Tensor Contribution(Tensor x, Tensor? encoded)
+        {
+            if (!part.Attention) return Project(x, prefix + (decoder ? "2." : "1."));
+            var bias = cross ? null : Bias(checked((int)x.size(1)), decoder, 0,
+                config.ScalableAttention ? layer : 0, fullSequence: decoder);
+            return Attention(x, layer, prefix + (cross ? "1." : "0."), bias, encoder: encoded, partialHeads: part.Count);
+        }
+
+        Tensor Merge(Tensor x, Tensor update) => !part.Attention && stage.Start == Layers
+            ? Normalize(x + update, _root + "encoder.final_layer_norm") : x + update;
     }
 
     public Tensor Encode(Tensor x)

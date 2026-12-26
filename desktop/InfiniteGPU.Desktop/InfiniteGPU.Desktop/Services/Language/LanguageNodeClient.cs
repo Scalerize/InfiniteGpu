@@ -66,8 +66,11 @@ public sealed class LanguageNodeClient
     }
 
     internal IReadOnlyList<string> CachedModels(CancellationToken ct) => !Enabled ? [] :
-        TensorCache.ProviderInventory(_cache, ct: ct).Select(x =>
-            LanguageStageDto.CacheKey(x.Repository, x.Commit, x.Layers.Start, x.Layers.Count)).ToArray();
+        TensorCache.ProviderInventory(_cache, ct: ct).Select(x => x.Layers.Slice is { } slice
+            ? LanguageStageDto.TensorKey(x.Repository, x.Commit, slice.Index == 0, slice.FirstHead, slice.Heads,
+                slice.FirstNeuron, slice.Neurons, slice.FirstToken, slice.TokenCount)
+            : x.RequiresTensorProtocol ? LanguageStageDto.TensorLayerKey(x.Repository, x.Commit, x.Layers.Start, x.Layers.Count)
+            : LanguageStageDto.CacheKey(x.Repository, x.Commit, x.Layers.Start, x.Layers.Count)).ToArray();
 
     internal void UseBudget(LanguageBudget? approved)
     {

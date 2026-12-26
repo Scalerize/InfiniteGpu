@@ -64,10 +64,12 @@ internal static partial class DenoisingChecks
                 var context = prompt.narrow(0, 0, branches);
                 var expected = Reference(all, config, latent, context, 917, image);
                 float maximum = 0;
-                foreach ((int tile, long threshold) in new[] { (64, 0L), (7, 0L), (3, 1L), (1, 1L) })
+                foreach ((int tile, long threshold, bool extended) in new[]
+                         { (64, 0L, false), (7, 0L, false), (3, 1L, false), (1, 1L, true) })
                 {
                     using var attempt = NewDisposeScope();
-                    using var weights = new ModelWeights(archive, ct, "transformer.", streamFromBytes: threshold);
+                    using var weights = new ModelWeights(archive, ct, "transformer.", streamFromBytes: threshold,
+                        extendedStreaming: extended);
                     var model = new WanTransformer(weights, config, ct, tile);
                     var text = model.Prompt(context);
                     var actual = model.Predict(latent, 917, text, image);

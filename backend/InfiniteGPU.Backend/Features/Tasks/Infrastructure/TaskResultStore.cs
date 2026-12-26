@@ -17,13 +17,16 @@ internal sealed class TaskResultStore(AppDbContext db) : ITaskResultStore
         string? FileUrl, string? Sha256, long? Bytes, TrainingCheckpointReportDto? Training);
 
     // TaskItems contains the authoritative output pointers for Hub runs, including audio assembly,
-    // a shared language leader, and retries. Native ONNX plans have no TaskItems.
+    // a shared language leader, and retries. ONNX template items point to their
+    // compiler, so only terminal stages may supply the downloadable results.
     private static readonly Func<AppDbContext, string, Guid, IAsyncEnumerable<Source>> CompletedOutputs =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id) =>
             d.Subtasks.TagWith("TaskResults.CompletedOutputs").Where(s =>
                 s.TaskId == id && s.Task.UserId == owner && s.Task.User.IsActive && s.Task.Status == State.Completed &&
                 s.Status == SubtaskStatus.Completed && s.ReplacedById == null &&
-                (s.Task.Items.Any(item => item.ResultSubtaskId == s.Id) ||
+                (!s.Pipeline && !s.Cooperative && s.Task.Type == TaskType.Inference && s.ExecutionStage!.IsTerminal ||
+                 s.Task.Items.Any(item => item.ResultSubtaskId == s.Id) &&
+                     (s.Pipeline || s.Cooperative || !s.Task.ExecutionPlans.Any()) ||
                  !s.Task.Items.Any() && (
                      s.Cooperative && s.ShardIndex == 0 ||
                      !s.Cooperative && s.Task.Type == TaskType.Train && s.Id == s.Task.Subtasks
@@ -34,7 +37,9 @@ internal sealed class TaskResultStore(AppDbContext db) : ITaskResultStore
                          (s.ExecutionStageId == null && !s.Task.ExecutionPlans.Any() || s.ExecutionStage!.IsTerminal))))
                 .OrderBy(s => s.ShardIndex).ThenBy(s => s.Id)
                 .Select(s => new Source(s.Id, s.ShardIndex, s.ShardCount, s.Cooperative, s.Task.Type == TaskType.Train,
-                    !s.Pipeline && !s.Cooperative && s.ExecutionStageId != null && !s.Task.Items.Any(),
+                    !s.Pipeline && !s.Cooperative && s.ExecutionStageId != null &&
+                        s.ExecutionStage!.ExecutionPlan.MicroBatchCount > 1,
+                    !s.Pipeline && !s.Cooperative && s.ExecutionStageId != null ? s.ShardCount :
                     d.TaskItems.Where(i => i.TaskId == id)
                         .Select(i => i.ResultSubtaskId ?? Guid.Empty).Distinct().Count(), s.ResultsJson)));
 

@@ -35,6 +35,7 @@ internal sealed class ImageLayerRunner(StageContext stage, ImageLayerRunner.Conf
     {
         using var scope = NewDisposeScope();
         Check(input, graph.Input);
+        weights.UseFilters(PipelineFamily.Whole, graph);
         int[] last = graph.LastUses();
         var values = new Tensor[graph.Layers.Length + 1];
         values[0] = input.alias();

@@ -67,18 +67,51 @@ public sealed class LatentTests : IDisposable
     [Fact]
     public void LatentProjectionsAreIndependentOfLoopsAndIndexing()
     {
-        LatentFixture.Write(_root.FullName, packed: false);
-        var description = LatentFixture.Description()["text_config"]!.AsObject();
-        foreach (string field in description.Select(kv => kv.Key).ToArray())
-            if (field.StartsWith("loop_") || field.StartsWith("index") || field == "layer_types") description.Remove(field);
-        var tensors = new SafeTensorArchive(_root.FullName).Tensors.Where(t =>
-            !t.Name.Contains(".indexer.") && !t.Name.StartsWith("loop_region_gate_")).Reverse().ToArray();
+        var (description, tensors) = Classic();
         var result = TensorSchema.Bind(JsonSerializer.SerializeToElement(description), tensors);
         Assert.True(result.Program.Supports("text-generation"));
         var model = Assert.IsType<LatentAttentionGeometry>(result.Decoder!.Latent);
         Assert.Equal("fffff", model.Pattern);
         Assert.Null(model.Index);
         Assert.Null(model.Loop);
+    }
+
+    [Theory]
+    [InlineData(.707, .707, 1.58962616512087)]
+    [InlineData(1, 1, 1.87385420709263)]
+    [InlineData(.5, 0, 1)]
+    public void LatentYarnScalesOnlyTheIntendedChannels(double rotary, double common, double expected)
+    {
+        var (description, tensors) = Classic();
+        description.Remove("rope_parameters");
+        description["max_position_embeddings"] = 163840;
+        description["rope_scaling"] = new JsonObject
+        {
+            ["type"] = "yarn", ["factor"] = 40, ["original_max_position_embeddings"] = 4096,
+            ["beta_fast"] = 32, ["beta_slow"] = 1, ["mscale"] = rotary, ["mscale_all_dim"] = common
+        };
+        var bound = TensorSchema.Bind(JsonSerializer.SerializeToElement(description), tensors).Decoder!;
+        var shape = bound.Shape;
+        Assert.True(TensorSlice.Supports(shape));
+        var scale = Assert.IsType<RotaryScaling>(shape.Scaling);
+        Assert.Equal(expected, scale.QueryScale, 10);
+        Assert.Equal(1 + .1 * rotary * Math.Log(40), scale.AttentionScale * Math.Sqrt(scale.QueryScale), 12);
+        Assert.Equal(scale, new TensorSlice(0, 2, 0, 1, 0, 1, 0, 8).Local(shape).Scaling);
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+        Assert.Equal(shape, DecoderConfig.Parse(JsonSerializer.SerializeToUtf8Bytes(bound, options)).Shape);
+        description["rope_scaling"]!["mscale_all_dim"] = -1;
+        Assert.Throws<InvalidDataException>(() => TensorSchema.Bind(JsonSerializer.SerializeToElement(description), tensors));
+    }
+
+    private (JsonObject Description, WeightSlice[] Tensors) Classic()
+    {
+        LatentFixture.Write(_root.FullName, packed: false);
+        var description = LatentFixture.Description()["text_config"]!.AsObject();
+        foreach (string field in description.Select(kv => kv.Key).ToArray())
+            if (field.StartsWith("loop_") || field.StartsWith("index") || field == "layer_types") description.Remove(field);
+        var tensors = new SafeTensorArchive(_root.FullName).Tensors.Where(t =>
+            !t.Name.Contains(".indexer.") && !t.Name.StartsWith("loop_region_gate_")).Reverse().ToArray();
+        return (description, tensors);
     }
 
     public void Dispose() => _root.Delete(true);

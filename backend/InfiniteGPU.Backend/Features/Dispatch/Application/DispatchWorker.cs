@@ -7,15 +7,61 @@ using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 
+internal interface IWaitingInference
+{
+    Task<(Guid Next, bool Changed)> RefitAsync(Guid after, CancellationToken ct);
+}
+
 internal sealed partial class DispatchWorker(
     IServiceScopeFactory scopes, DispatchWakeup wakeup, TimeProvider clock, IOptions<DispatchOptions> options,
     IHubContext<TaskHub, ITaskHubClient> hub, IHostApplicationLifetime lifetime, ILogger<DispatchWorker> logger) : BackgroundService
 {
     private static readonly ActivitySource ActivitySource = new("InfiniteGPU.Dispatch");
     private readonly DispatchOptions _limits = options.Value;
+    private readonly DispatchWakeup _refit = new();
 
     [LoggerMessage(7111, LogLevel.Error, "Dispatch cycle ended with {ExceptionType}, durable leases will be recovered")]
     private static partial void DispatchCycleFailed(ILogger logger, string exceptionType);
+
+    [LoggerMessage(7112, LogLevel.Warning, "Pending inference could not be resized ({ExceptionType})")]
+    private static partial void RefitFailed(ILogger logger, string exceptionType);
+
+    // A cold metadata lookup must never occupy the SQL grant lock or delay other
+    // reservations. Only one bounded probe may be outstanding on this instance.
+    private async Task RefitAsync(CancellationToken ct)
+    {
+        Guid cursor = Guid.Empty;
+        var spacing = TimeSpan.FromMilliseconds(_limits.RefitIntervalMilliseconds);
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                // While a pass is in progress, leave any new hint in the channel.
+                // Arrivals sorting before the cursor then get a fresh pass even if
+                // the fleet changed while the last SQL query was running.
+                if (cursor == Guid.Empty) await _refit.WaitAsync(Timeout.InfiniteTimeSpan, ct);
+                if (!LiveWorkers.CanRefit)
+                {
+                    cursor = Guid.Empty;
+                    continue;
+                }
+                await using (var scope = scopes.CreateAsyncScope())
+                {
+                    if (scope.ServiceProvider.GetService<IWaitingInference>() is not { } queue) return;
+                    var result = await queue.RefitAsync(cursor, ct);
+                    cursor = result.Next;
+                    if (result.Changed) wakeup.Signal();
+                }
+                await Task.Delay(spacing, clock, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex)
+            {
+                cursor = Guid.Empty;
+                RefitFailed(logger, ex.GetType().Name);
+            }
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -26,6 +72,7 @@ internal sealed partial class DispatchWorker(
             await ready.Task.WaitAsync(stoppingToken);
         }
         var next = clock.GetUtcNow();
+        var probe = RefitAsync(stoppingToken);
         var interval = TimeSpan.FromSeconds(_limits.SweepSeconds);
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -48,6 +95,7 @@ internal sealed partial class DispatchWorker(
                 }
 
                 var grants = await assignments.ReserveConnectedAsync(stoppingToken);
+                if (grants.Count < _limits.BatchSize && LiveWorkers.CanRefit) _refit.Signal();
                 if (grants.Count == 0) continue;
                 if (grants.Count == _limits.BatchSize || LiveWorkers.Count > _limits.CandidateWindow ||
                     grants.Any(g => g.Subtask.AssignedProviderId == g.Subtask.Task.UserId)) wakeup.Signal();
@@ -59,8 +107,10 @@ internal sealed partial class DispatchWorker(
             {
                 DispatchCycleFailed(logger, ex.GetType().Name);
                 next = clock.GetUtcNow() + interval;
-                await Task.Delay(interval, clock, stoppingToken);
+                try { await Task.Delay(interval, clock, stoppingToken); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             }
         }
+        await probe;
     }
 }

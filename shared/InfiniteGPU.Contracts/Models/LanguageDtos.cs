@@ -38,10 +38,23 @@ public sealed record LanguagePlanDto(string Model, string Revision, bool Queued,
 public sealed record LanguageStageDto(string Model, string Revision, int Index, int Count, int FirstLayer,
     int LayerCount, int TotalLayers, long PeakBytes, long DiskBytes, int AdapterRank)
 {
-    public static string CachePrefix(string model, string revision) =>
-        $"https://huggingface.co/{model}/tree/{revision}#layers-";
+    public static string CacheRoot(string model, string revision) =>
+        $"https://huggingface.co/{model}/tree/{revision}#";
+    public static string CachePrefix(string model, string revision) => CacheRoot(model, revision) + "layers-";
     public static string CacheKey(string model, string revision, int start, int count) =>
         $"{CachePrefix(model, revision)}{start}-{count}";
+    public const string TensorMarker = "#tensor-";
+    // Two numbers describe whole layers on a modern worker. Partial layers
+    // have a role and four or six interval coordinates instead.
+    public static string TensorLayerKey(string model, string revision, int start, int count) =>
+        FormattableString.Invariant($"{CacheRoot(model, revision)}tensor-{start}-{count}");
+    public static string TensorKey(string model, string revision, bool leader, int firstHead, int heads,
+        int firstNeuron, int neurons, int firstToken = 0, int tokenCount = 0)
+    {
+        string prefix = FormattableString.Invariant(
+            $"{CacheRoot(model, revision)}tensor-{(leader ? 1 : 0)}-{firstHead}-{heads}-{firstNeuron}-{neurons}");
+        return tokenCount == 0 ? prefix : FormattableString.Invariant($"{prefix}-{firstToken}-{tokenCount}");
+    }
 }
 public sealed record LanguageProgressDto(string Phase, int Completed, int Total, int Version,
     double? Loss, double? GradientNorm, string? Text);

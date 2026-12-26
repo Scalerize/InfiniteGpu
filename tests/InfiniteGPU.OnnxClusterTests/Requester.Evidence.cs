@@ -98,6 +98,10 @@ internal sealed partial class Requester
             return;
         }
         VerifyMeter(receipt, rates, leases, held);
+        if (_mixedOwner != null)
+            Check(leases.Values.Any(l => l.ProviderUserId == _mixedOwner && l.ExecutionStageId != null) &&
+                leases.Values.Any(l => l.ProviderUserId != _mixedOwner && l.ExecutionStageId != null),
+                "expected both personal and network inference for the mixed studio");
 
         decimal debit = receipt.Lines.Sum(l => Usd(l.ChargedUsd));
         decimal credit = receipt.Lines.Sum(l => Usd(l.ProviderUsd));
@@ -107,6 +111,7 @@ internal sealed partial class Requester
             receipt.Lines.Select(l => Usd(l.ChargedUsd)));
         foreach (var (provider, token) in tokens)
         {
+            if (provider == _mixedOwner) continue;
             var earnings = receipt.Lines.Where(l => leases[l.SubtaskId].ProviderUserId == provider);
             VerifyLedger(await SummaryAsync(ct, token), taskId, FinanceLedgerEntryKind.Credit,
                 earnings.Select(l => Usd(l.ProviderUsd)));
@@ -146,7 +151,7 @@ internal sealed partial class Requester
     private static bool SameReceipt(Receipt first, Receipt second) =>
         first with { Lines = second.Lines } == second && first.Lines.SequenceEqual(second.Lines);
 
-    private static void VerifyMeter(Receipt receipt, RateCard rates, IReadOnlyDictionary<Guid, Lease> leases,
+    private void VerifyMeter(Receipt receipt, RateCard rates, IReadOnlyDictionary<Guid, Lease> leases,
         TimeSpan held)
     {
         var compiler = receipt.Lines.Single(l => l.Phase == "compile");
@@ -165,6 +170,11 @@ internal sealed partial class Requester
         decimal total = 0;
         foreach (var line in receipt.Lines)
         {
+            if (leases[line.SubtaskId].ProviderUserId == _mixedOwner)
+            {
+                Check(Usd(line.ChargedUsd) == 0 && Usd(line.ProviderUsd) == 0, "private studio lease charged");
+                continue;
+            }
             Check(line.Engine == "cpu" && line.ActiveSeconds > 0 && line.RamBytes > 0 && line.VideoBytes == 0 &&
                 line.Weight > 0 && Math.Abs(line.NormalizedSeconds - line.Weight * rates.CpuSecondsPerItem) <= Precision &&
                 line.MemoryFactor >= compute && line.MemoryFactor <= compute + .20m * rates.RamMultiplier,
@@ -184,10 +194,13 @@ internal sealed partial class Requester
     private static void VerifyLedger(FinanceSummaryDto wallet, Guid taskId, FinanceLedgerEntryKind kind,
         IEnumerable<decimal> amounts)
     {
-        var expected = amounts.Where(amount => amount > 0).Order().ToArray();
+        var lines = amounts.ToArray();
+        var expected = lines.Where(amount => amount > 0).Order().ToArray();
         decimal debit = kind == FinanceLedgerEntryKind.Debit ? expected.Sum() : 0;
         decimal credit = kind == FinanceLedgerEntryKind.Credit ? expected.Sum() : 0;
-        Check(expected.Length > 0 && wallet.TotalDebits == debit && wallet.TotalCredits == credit &&
+        // A two-way projection may leave one of the three workers entirely idle.
+        Check((expected.Length > 0 || kind == FinanceLedgerEntryKind.Credit && lines.Length == 0) &&
+            wallet.TotalDebits == debit && wallet.TotalCredits == credit &&
             wallet.Balance == OpeningBalance + credit - debit && wallet.ReservedUsd == 0 &&
             wallet.AvailableBalance == wallet.Balance && wallet.LedgerEntries.All(e => e.TaskId == taskId && e.Kind == kind) &&
             wallet.LedgerEntries.Select(e => e.Amount).Order().SequenceEqual(expected),

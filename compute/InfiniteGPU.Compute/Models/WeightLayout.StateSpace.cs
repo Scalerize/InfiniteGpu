@@ -4,6 +4,18 @@ namespace InfiniteGPU.Compute.Models;
 
 public static partial class WeightLayout
 {
+    private static TensorComponent SelectiveProjection(ReadOnlySpan<char> role, ReadOnlySpan<char> field) => role switch
+    {
+        "norm" => TensorComponent.Shared,
+        "mixer.in_proj" => TensorComponent.StateInput,
+        "mixer.conv1d" => TensorComponent.StateFilter,
+        "mixer.dt_proj" => TensorComponent.FeedForwardRows,
+        "mixer" when field is "A_log" or "D" => TensorComponent.FeedForwardRows,
+        "mixer.x_proj" => TensorComponent.FeedForwardInputs,
+        "mixer.out_proj" => field is "bias" ? TensorComponent.Leader : TensorComponent.FeedForwardInputs,
+        _ => throw TensorSource.Invalid()
+    };
+
     private static IEnumerable<TensorShape> Selective(TransformerShape model, SelectiveStateGeometry state,
         LayerRange layers, bool returnToEmbedding)
     {

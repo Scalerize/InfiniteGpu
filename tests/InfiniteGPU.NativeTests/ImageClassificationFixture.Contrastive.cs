@@ -2,7 +2,7 @@ using System.Text.Json;
 
 internal sealed partial class ImageClassificationFixture
 {
-    internal void Contrastive(string folder, bool video, bool sigmoid, bool fused, bool tokenizer)
+    internal void Contrastive(string folder, bool video, bool sigmoid, bool fused, bool tokenizer, int factor = 2)
     {
         const int image = 16, text = 12, patch = 4;
         const int imageLayers = 2, textLayers = 2;
@@ -100,8 +100,9 @@ internal sealed partial class ImageClassificationFixture
                 Norm(path + "layer_norm1", width);
                 Norm(path + "layer_norm2", width);
                 Attention(path + "self_attn.", width, "out_proj", fused && root != "mit.");
-                Linear(path + "mlp.fc1", 2 * width, width);
-                Linear(path + "mlp.fc2", width, 2 * width);
+                int expansion = (root == "mit." || sigmoid && root == visual ? 2 : factor) * width;
+                Linear(path + "mlp.fc1", expansion, width);
+                Linear(path + "mlp.fc2", width, expansion);
             }
         }
 

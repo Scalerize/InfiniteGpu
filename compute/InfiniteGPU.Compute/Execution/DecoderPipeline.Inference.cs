@@ -228,7 +228,7 @@ public sealed partial class DecoderPipeline
                         overlapping = false;
                         Volatile.Write(ref _prefillBusy, 0);
                     }
-                    if (ProjectionStage != last || feedback != null)
+                    if (ProjectionStage != last || feedback != null && _stages[last].Definition.Layers.Slice == null)
                     {
                         if (reply.Activations?.Length != _config.HiddenSize)
                             throw new InvalidDataException("Invalid final activation length.");

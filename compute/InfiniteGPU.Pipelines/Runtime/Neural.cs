@@ -25,6 +25,14 @@ internal static class Neural
             (part, first) => Attention(part, key, value, heads, bias?.Invoke(first, part.size(1))));
     }
 
+    internal static Tensor CausalRows(Tensor query, Tensor key, Tensor value, int heads, int tile, CancellationToken ct)
+    {
+        long length = query.size(1);
+        if (length <= tile) return Attention(query, key, value, heads, causal: true);
+        return AttentionRows(query, key, value, heads, tile, ct,
+            (first, rows) => full(new[] { rows, length }, float.NegativeInfinity).triu(first + 1));
+    }
+
     // Only the query or feed-forward rows are sliced. Keys, values and absolute offsets
     // are unchanged, including on the shorter final tile.
     internal static Tensor TransformRows(Tensor input, int tile, CancellationToken ct, Func<Tensor, long, Tensor> transform)

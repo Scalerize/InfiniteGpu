@@ -162,6 +162,7 @@ internal static class SubtaskMapping
                 }
                 : null,
             Partitioning = spec?.Partitioning,
+            Compilation = spec?.Compilation,
             Partition = spec?.Partition,
             SliceInputNames = spec?.SliceInputNames ?? Array.Empty<string>(),
             SliceInputs = spec?.SliceInputs ?? false
@@ -293,6 +294,7 @@ internal static class SubtaskMapping
         public ShardDescriptorModel? Shard { get; set; }
 
         public PartitioningOptionsDto? Partitioning { get; set; }
+        public OnnxCompilationDto? Compilation { get; set; }
         public SubtaskDto.PartitionDto? Partition { get; set; }
         public bool SliceInputs { get; set; }
 

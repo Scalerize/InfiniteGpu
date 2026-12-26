@@ -59,6 +59,36 @@ internal sealed class LatentState : IDisposable
     internal KeySelection? Selected(int layer) => Cycle == 0 ? Selection : _selections[layer - _first];
     internal LayerCache? Window(int layer) => Cycle == 0 ? null : _windows[(Cycle - 1) * _length + layer - _first];
 
+    internal void Enter(int cycle, Tensor hidden, StageWeights? leader, CancellationToken ct)
+    {
+        Cycle = cycle;
+        if (leader == null) return;
+        string key = _shape.Loop!.Gate(cycle);
+        using var scope = NewDisposeScope();
+        double epsilon = hidden.dtype == ScalarType.BFloat16 ? 1.0 / 128 : 1.0 / 8388608;
+        var normalized = DecoderBlock.Normalize(hidden, null, epsilon);
+        _gate = leader.Projection(key + "weight").Project(normalized, leader[key + "bias"], ct, null, null)
+            .sigmoid_().DetachFromDisposeScope();
+        _residual = hidden.alias().DetachFromDisposeScope();
+    }
+
+    internal Tensor Blend(Tensor hidden)
+    {
+        using var scope = NewDisposeScope();
+        var update = (hidden - _residual!).mul_(_gate!).add_(_residual!);
+        _gate!.Dispose();
+        _residual!.Dispose();
+        _gate = _residual = null;
+        return update.MoveToOuterDisposeScope();
+    }
+
+    internal void Finish()
+    {
+        Cycle = 0;
+        Array.Clear(_selections);
+        Positions = null;
+    }
+
     internal int[]? Outgoing()
     {
         if (_layers.End >= _shape.Pattern.Length || !_shape.Shared(_layers.End)) return null;
@@ -79,19 +109,10 @@ internal sealed class LatentState : IDisposable
         var loop = _shape.Loop!;
         bool entry = loop.ContainsStart(_layers), exit = loop.ContainsEnd(_layers);
         if (Cycle == 0) Run(_layers.Start, _first);
-        else if (entry) Blend();
+        else if (entry) BlendPass();
         while (Cycle < loop.Cycles)
         {
-            if (entry)
-            {
-                string key = loop.Gate(Cycle);
-                using var scope = NewDisposeScope();
-                double epsilon = hidden.dtype == ScalarType.BFloat16 ? 1.0 / 128 : 1.0 / 8388608;
-                var normalized = DecoderBlock.Normalize(hidden, null, epsilon);
-                _gate = weights.Projection(key + "weight").Project(normalized, weights[key + "bias"], ct, null, null)
-                    .sigmoid_().DetachFromDisposeScope();
-                _residual = hidden.alias().DetachFromDisposeScope();
-            }
+            if (entry) Enter(Cycle, hidden, weights, ct);
             Run(_first, _first + _length);
             Cycle++;
             if (!entry || !exit)
@@ -99,7 +120,7 @@ internal sealed class LatentState : IDisposable
                 if (Cycle == _visits) Finish();
                 return hidden;
             }
-            Blend();
+            BlendPass();
         }
         Finish();
         if (exit) Run(loop.End, _layers.End);
@@ -117,22 +138,11 @@ internal sealed class LatentState : IDisposable
             }
         }
 
-        void Blend()
+        void BlendPass()
         {
-            using var scope = NewDisposeScope();
-            var update = (hidden - _residual!).mul_(_gate!).add_(_residual!);
+            var update = Blend(hidden);
             if (!ReferenceEquals(hidden, input)) hidden.Dispose();
-            hidden = update.MoveToOuterDisposeScope();
-            _gate!.Dispose();
-            _residual!.Dispose();
-            _gate = _residual = null;
-        }
-
-        void Finish()
-        {
-            Cycle = 0;
-            Array.Clear(_selections);
-            Positions = null;
+            hidden = update;
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Compute.Transport;
 using InfiniteGPU.Peer;
@@ -77,15 +78,20 @@ internal sealed partial class ProviderConnection(PeerIdentity identity, ComputeO
     }
 
     public async Task<int> RestoreAsync(IMessageChannel control, WorkerAssignment self,
-        IAdapterChannel stage, CancellationToken ct)
+        IAdapterChannel stage, string jobDirectory, CancellationToken ct)
     {
         await control.SendAsync(MessageKind.GetCheckpoint, default, ct);
         var manifest = (await control.ReceiveAsync(ClusterProtocol.ControlBytes, ct))
             .Read<TrainingCheckpointSource>(MessageKind.Checkpoint);
-        if (manifest.Version <= 0 || manifest.Parts.Count is < 1 || manifest.Parts.Count > self.Definition.Layers.Count)
+        var stageLayers = self.Definition.Layers;
+        bool empty = AdapterLayout.Empty(self.Definition.Config.Shape, stageLayers);
+        if (manifest.Version <= 0 || manifest.Parts == null || manifest.Parts.Count > stageLayers.Count ||
+            (manifest.Parts.Count == 0) != empty || manifest.Parts.Any(p => p == null ||
+                stageLayers.Slice != null && !self.Job.Workload.SpoolAdapter && p.LayerHashes == null))
             throw new InvalidDataException("Incomplete checkpoint metadata.");
         await stage.RestoreAsync(manifest.Version, (destination, token) =>
-            AdapterArchive.DownloadToAsync(self.Definition, manifest.Parts, _blob, ValidateStorage, destination, token), ct);
+            AdapterArchive.DownloadToAsync(self.Definition, manifest.Parts, _blob, ValidateStorage, destination,
+                jobDirectory, token), ct);
         return manifest.Version;
     }
 

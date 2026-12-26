@@ -120,6 +120,24 @@ internal sealed partial class BrokerScenarios
                 ? new DecoderReply(Activations: activation) : new DecoderReply(TokenId: 7)),
             DecoderCodec.Encode(new DecoderReply())
         ];
+        if (job.Layers[target].Slice is { } slice)
+        {
+            var packets = new List<DecoderRequest>();
+            if (slice.Heads != 0)
+                packets.Add(new(DecoderOp.TensorAttention, job.TaskId, Activations: activation));
+            packets.Add(new(DecoderOp.TensorFeedForward, job.TaskId, Activations: activation));
+            if (slice.TokenCount > 0) packets.Add(new(DecoderOp.TensorProject, job.TaskId, 1, Activations: activation));
+            packets.Add(new(DecoderOp.Release, job.TaskId));
+            var definition = session.Assignments[target].Definition;
+            foreach (var packet in packets) DecoderPayload.ValidateFollower(definition, packet);
+            requests = packets.Select(p => DecoderCodec.Encode(p)).ToArray();
+            replies = packets.Select(p => DecoderCodec.Encode(p.Op switch
+            {
+                DecoderOp.Release => new DecoderReply(),
+                DecoderOp.TensorProject => new DecoderReply(TokenId: slice.FirstToken),
+                _ => new DecoderReply(Activations: activation)
+            })).ToArray();
+        }
 
         if (route != Route.Relay)
         {
@@ -174,7 +192,7 @@ internal sealed partial class BrokerScenarios
         var duration = TimeSpan.FromMilliseconds(220).Ticks;
         var reports = new WorkerResult[group.Leases.Length];
         reports[0] = new WorkerResult(0, 0, duration,
-            paths.Length > 0 && group.Job.Workload.ReturnToEmbedding ? 3 : 2,
+            group.Job.TensorParallel ? 5 : paths.Length > 0 && group.Job.Workload.ReturnToEmbedding ? 3 : 2,
             paths.Sum(p => p.Sent), paths.Sum(p => p.Received), 1, "synthetic", null, null, null, 0,
             paths.Count(p => p.Route == Route.Direct), paths.Select(_ => new LinkSample(3, null, 2)).ToArray(),
             new GenerationUsage(1, [1], ["length"], [1], [null]));
@@ -182,7 +200,9 @@ internal sealed partial class BrokerScenarios
         {
             var path = paths[i];
             var direct = path.Route == Route.Direct;
-            reports[i + 1] = new WorkerResult(i + 1, 0, duration, 2, path.Received,
+            var rank = group.Job.Layers[i + 1].Slice;
+            int calls = rank == null ? 2 : (rank.Heads > 0 ? 3 : 2) + (rank.TokenCount > 0 ? 1 : 0);
+            reports[i + 1] = new WorkerResult(i + 1, 0, duration, calls, path.Received,
                 path.Sent + (direct ? 13 : 12), 1, null, null, null, null, 0, direct ? 1 : 0);
         }
         return reports;

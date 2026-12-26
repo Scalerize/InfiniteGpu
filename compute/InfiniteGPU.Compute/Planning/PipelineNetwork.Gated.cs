@@ -67,8 +67,8 @@ public sealed partial record PipelineNetwork
             if (t.Dimensions is [var rows, var columns])
             {
                 matrices.Add(new(block, columns, rows));
-                if (ProjectionTiles.ResidentBytes(t) is > 0 and var bytes)
-                    projections.Add(new(block, bytes, columns));
+                if (ProjectionTiles.ResidentBytes(t, out bool newer) is > 0 and var bytes)
+                    projections.Add(new(block, bytes, columns, newer));
             }
         }
         if (blocks.Any(x => x.Transfer <= 0)) throw new NotSupportedException(TensorProgram.Incomplete);
