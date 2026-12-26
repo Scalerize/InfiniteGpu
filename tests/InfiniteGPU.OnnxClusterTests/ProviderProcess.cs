@@ -141,6 +141,16 @@ internal sealed class ProviderProcess : IAsyncDisposable
             Console.WriteLine("READY");
             await Console.In.ReadLineAsync(ct);
             var isolation = runtime.InferenceStatistics;
+            // The requester can see the final output before SubmitResult returns to the
+            // desktop. Only that acknowledgement advances the completed job counter.
+            int dispatched = isolation.Starts + isolation.Replacements + isolation.Reuses;
+            long started = Stopwatch.GetTimestamp();
+            while (worker.SharingStatus.LastHour < dispatched)
+            {
+                if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(heartbeat))
+                    throw new TimeoutException($"Only {worker.SharingStatus.LastHour} of {dispatched} isolated jobs acknowledged.");
+                await Task.Delay(20, ct);
+            }
             var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
                 isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes);
             await worker.UpdateAuthTokenAsync(null);
