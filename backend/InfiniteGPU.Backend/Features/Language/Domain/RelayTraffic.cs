@@ -22,6 +22,8 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
         {
             long inputs = Math.Min(int.MaxValue, (long)routing.EstimatedInputTokens * job.Frames);
             long frames = Math.Max(job.Frames, Chunks(inputs, job.ChunkTokens));
+            if (layers is [{ Slice: not null }, ..])
+                return TensorUpdates(job, shape, layers, inputs, frames, frames, estimate: true);
             return Training(job, shape, inputs, frames, frames).WithLookups(shape, inputs, layers);
         }
 
@@ -52,6 +54,8 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
             int steps = leader.TotalSteps;
             if (positions < steps || positions > int.MaxValue || frames > (long)steps * job.SequencesPerStep)
                 throw new InvalidDataException("Invalid training position count.");
+            if (job.TensorParallel)
+                return TensorUpdates(work, shape, job.Layers, positions, Math.Max(frames, steps), steps, estimate: false);
             return Training(work, shape, positions, Math.Max(frames, steps), steps)
                 .WithLookups(shape, positions, job.Layers);
         }
@@ -155,6 +159,28 @@ internal readonly record struct RelayTraffic(long IntermediateBytes, long FinalB
             source.Positions * bytes);
         return new(checked(requests + states * positions),
             checked(requests + (job.ReturnToEmbedding ? bytes * (tokens + source.ExtraProjections) : 0)));
+    }
+
+    // Every non-empty training run must commit at least one frame and one gradient
+    // barrier. This is safe to check before admitting any model or dataset transfer.
+    internal static RelayTraffic FirstTensorUpdate(Workload job, TransformerShape shape, ReadOnlySpan<LayerRange> layers) =>
+        TensorUpdates(job, shape, layers, positions: 1, frames: 1, steps: 1, estimate: false);
+
+    private static RelayTraffic TensorUpdates(Workload job, TransformerShape shape, ReadOnlySpan<LayerRange> layers,
+        long positions, long frames, long steps, bool estimate)
+    {
+        if (layers.Length < 2) throw new InvalidDataException("A tensor update requires multiple ranks.");
+        long minimum = long.MaxValue;
+        var costs = new long[layers.Length - 1];
+        for (int i = 0; i < costs.Length; i++)
+        {
+            var slice = layers[i + 1].Slice!;
+            long calls = TensorTraining.Calls(shape, job, slice, frames, steps);
+            costs[i] = checked(Headers(calls) + TensorTraining.LinkBytes(shape, job, slice, positions, steps, estimate));
+            minimum = Math.Min(minimum, costs[i]);
+        }
+        for (int i = 0; i < costs.Length; i++) costs[i] -= minimum;
+        return new(minimum, minimum) { Lookups = costs };
     }
 
     private static RelayTraffic Training(Workload job, TransformerShape shape, long positions, long frames, long steps)

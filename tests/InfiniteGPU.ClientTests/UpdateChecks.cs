@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using InfiniteGPU.Desktop.Services.Updates;
 
-internal static class UpdateChecks
+internal static partial class UpdateChecks
 {
     private static void Require(bool ok, string detail)
     {

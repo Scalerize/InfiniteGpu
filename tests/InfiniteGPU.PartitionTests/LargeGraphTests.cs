@@ -60,8 +60,9 @@ public sealed class LargeGraphTests
 
     private static void VerifySuffixes(OnnxGraph graph)
     {
-        var suffix = new StageWindow(graph);
-        var direct = new StageWindow(graph);
+        var limits = new StageLimits(32, 24);
+        var suffix = new StageWindow(graph, limits);
+        var direct = new StageWindow(graph, limits);
         suffix.StartSuffix();
         for (int start = graph.Nodes.Length - 1; start >= 0; start--)
         {
@@ -71,6 +72,11 @@ public sealed class LargeGraphTests
             Assert.Equal(direct.WireBytes, suffix.WireBytes);
             Assert.Equal(direct.RuntimePeak, suffix.RuntimePeak);
             Assert.Equal(direct.FeedBytes, suffix.FeedBytes);
+            Assert.Equal(direct.OutputBytes, suffix.OutputBytes);
+            Assert.Equal(direct.Incoming, suffix.Incoming);
+            Assert.Equal(direct.Outgoing, suffix.Outgoing);
+            Assert.Equal(direct.FitsTransfer(), suffix.FitsTransfer());
+            Assert.Equal(direct.FitsTransfer(repeat: true), suffix.FitsTransfer(repeat: true));
             Assert.Equal(direct.TransferBytes, suffix.TransferBytes);
             Assert.Equal(direct.Required, suffix.Required);
         }

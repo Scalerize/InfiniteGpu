@@ -43,6 +43,7 @@ internal sealed record OnnxPackage(long SourceBytes, long FinalBytes, IReadOnlyL
         if (source.Length != SourceBytes || output.Position != 0 || output.Length != 0)
             throw new InvalidDataException("Invalid graph stream positions.");
         var named = assets.Where(f => f.Location.Length != 0).ToDictionary(f => f.Location, StringComparer.Ordinal);
+        var files = assets.ToDictionary(f => f.LocalFile, StringComparer.Ordinal);
         var checkpoint = new Dictionary<string, WeightSlice>(StringComparer.Ordinal);
         if (Edits.Any(edit => edit.Tensor is { Location: null }))
             foreach (var asset in assets)
@@ -71,8 +72,8 @@ internal sealed record OnnxPackage(long SourceBytes, long FinalBytes, IReadOnlyL
                     last = new FileStream(slice.File, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
                         FileOptions.Asynchronous | FileOptions.RandomAccess);
                 }
-                last.Position = slice.Start;
-                await CopyAsync(last, slice.Length).ConfigureAwait(false);
+                await files[slice.File].CopyRangeAsync(last, output, slice.Start, slice.Length, buffer, ct)
+                    .ConfigureAwait(false);
             }
             await CopyAsync(source, SourceBytes - source.Position).ConfigureAwait(false);
             if (output.Position != FinalBytes) throw new InvalidDataException("Unexpected assembled ONNX length.");

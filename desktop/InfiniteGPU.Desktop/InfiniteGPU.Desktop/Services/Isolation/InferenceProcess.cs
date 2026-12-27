@@ -14,6 +14,20 @@ namespace InfiniteGPU.Desktop.Services.Isolation;
 internal sealed class InferenceProcess : IDisposable
 {
     internal const string Executable = "InfiniteGPU.Inference.Worker.exe";
+    private static readonly Lazy<bool> Extension = new(() =>
+    {
+        try
+        {
+            using var image = CpuRuntimeImage.OpenVerified(StartInfo().WorkingDirectory);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+    });
+    internal static bool HasCpuExtension => Extension.Value;
     private readonly AppContainerWorker _worker;
     private readonly BinaryReader _responses;
     private readonly BinaryWriter _commands;

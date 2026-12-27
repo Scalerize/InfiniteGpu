@@ -1,4 +1,10 @@
 using InfiniteGPU.Backend.Features.Dispatch.Application;
+using FluentValidation;
+using InfiniteGPU.Backend.Features.Language.Application;
+using InfiniteGPU.Backend.Features.Language.Web;
+using InfiniteGPU.Backend.Features.Tasks.Commands;
+using InfiniteGPU.Backend.Features.Tasks.Endpoints;
+using InfiniteGPU.Backend.Features.Tasks.Handlers;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Backend.Features.Tasks.Application;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -14,6 +20,7 @@ using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Backend.Shared.Options;
+using InfiniteGPU.Compute.Hub;
 using Microsoft.AspNetCore.Http.Metadata;
 using State = InfiniteGPU.Contracts.Models.TaskStatus;
 using Microsoft.AspNetCore.Authorization;
@@ -105,7 +112,7 @@ public static partial class ProgrammaticAccess
             return new
             {
                 pipelines = new { p.MaxLabels, p.MaxLabelCharacters, p.MaxWordBoxes, p.MaxWordBytes,
-                    p.MaxItems, p.MaxNewTokens },
+                    p.MaxItems, p.MaxNewTokens, p.MaxStages },
                 language = new { l.MaxWorkers, l.MaxPromptBytes, l.MaxContext, l.MaxNewTokens,
                     l.MaxInferenceSequences, l.MaxDatasetMiB, l.MaxTrainingSteps, l.MaxSequencesPerStep, l.MaxAdapterRank },
                 onnx = new { config.MaxModelMiB, config.MaxExternalModelGiB, config.MaxInputMiB, config.MaxStages, config.MaxMicroBatches,
@@ -136,6 +143,14 @@ public static partial class ProgrammaticAccess
         Errors(api);
         Evidence(api.MapGroup("/runs"));
         api.MapGet("/key", Key);
+        var tasks = api.MapGroup("/tasks").RequireAuthorization(policy => policy.RequireAssertion(context =>
+            context.Resource is HttpContext http &&
+            http.RequestServices.GetRequiredService<RunContext>() is { KeyId: not null, TemplatesOnly: false }));
+        tasks.MapPost("/training/quote", PublicTrainingQuote);
+        tasks.MapPost("/upload-url", TaskEndpoints.GenerateTaskUploadUrlAsync).WithMetadata(new Mutation("StageTaskInput"));
+        tasks.MapPost("/plan", PreviewTaskAsync).Produces<Contracts.Models.LanguagePlanDto>();
+        tasks.MapPost("/create", CreateTaskAsync).WithMetadata(new Mutation("CreateTask"))
+            .Produces<Contracts.Models.TaskDto>(StatusCodes.Status201Created);
         api.MapPost("/uploads", UploadsAsync).WithMetadata(new Mutation("StageUploadGroup"));
         var published = api.MapGroup("/templates/{id:guid}");
         published.MapGet("", SignatureAsync);
@@ -151,7 +166,11 @@ public static partial class ProgrammaticAccess
 
     private sealed record KeyDto(Guid? KeyId, bool TemplatesOnly, bool Synthetic);
     private sealed record Mutation(string Operation);
-    private sealed record ErrorDto(string Error);
+    private sealed record ErrorDto(string Error,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? Code = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        ModelAlternatives? Alternatives = null);
     private sealed record PriceDto(string Version, string InputPerMillion, string OutputPerMillion,
         string CpuPerThousand, string GpuPerThousand, string PayoutMode);
     private sealed record DesktopRunDto(Guid TaskId, string Status);
@@ -205,6 +224,43 @@ public static partial class ProgrammaticAccess
 
     private static Ok<QuoteDto> TrainingQuote(HttpContext http, TrainingQuoteRequest request, TrainingPrices prices) =>
         TypedResults.Ok(prices.Issue(Owner(http), request));
+
+    private static Ok<QuoteDto> PublicTrainingQuote(HttpContext http, TrainingQuoteRequest request, TrainingPrices prices) =>
+        TrainingQuote(http, request.Source switch
+        {
+            PublicTaskRequest.Onnx => request,
+            PublicTaskRequest.HuggingFace => request with { Source = "language" },
+            _ => throw new AdmissionException(400, "Choose onnx or huggingface.")
+        }, prices);
+
+    private static Task<IResult> PreviewTaskAsync(HttpContext http, PublicTaskRequest request,
+        LanguageTaskHandler handler, CancellationToken ct) =>
+        request is PublicTaskRequest.Decoder text
+            ? LanguageEndpoints.PreviewAsync(text.Request, http.User, handler, ct)
+            : throw new AdmissionException(400, "The placement preview requires a Hugging Face text model.");
+
+    private static async Task<IResult> CreateTaskAsync(HttpContext http, PublicTaskRequest request, RunContext scope,
+        [FromServices] CreateTaskCommandHandler graphs, [FromServices] IValidator<CreateTaskCommand> validator,
+        LanguageTaskHandler languages, ModelRuns runs, CancellationToken ct)
+    {
+        switch (request)
+        {
+            case PublicTaskRequest.Graph graph:
+                return await TaskEndpoints.CreateTaskAsync(http.User, scope, graphs, validator, graph.Request, ct);
+            case PublicTaskRequest.Decoder text:
+                return await LanguageEndpoints.SubmitAsync(text.Request, http.User, languages, scope, ct);
+            case PublicTaskRequest.Inference inference:
+                var started = await runs.RunDirectAsync(Owner(http), Replay(http), inference.Request, ct);
+                var ticket = started.Ticket ?? throw new KeyNotFoundException();
+                return TaskEndpoints.CreatedTask(new Contracts.Models.TaskDto
+                {
+                    Id = ticket.TaskId, Type = Contracts.Models.TaskType.Inference, Status = ticket.Status,
+                    CreatedAt = ticket.CreatedAt, EstimatedCost = ticket.Maximum, Name = inference.Request.Name
+                }, scope);
+            default:
+                throw new AdmissionException(400, "Choose onnx or huggingface.");
+        }
+    }
 
     private static Ok<QuoteDto> Preview(QuoteRequest request, Quotes quotes) => TypedResults.Ok(quotes.Preview(request));
 
@@ -349,7 +405,11 @@ public static partial class ProgrammaticAccess
             status = error.Item1;
             if (status >= 500) logger.LogError(new EventId(4701, "ModelRequestFailed"),
                 "Model request failed with {Type} ({StatusCode}) on trace {TraceId}", ex.GetType().Name, status, trace);
-            return TypedResults.Json(new ErrorDto(error.Item2), statusCode: error.Item1);
+            var body = ex is ModelLoadException model
+                ? new ErrorDto(error.Item2,
+                    System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(model.Failure.ToString()), model.Alternatives)
+                : new ErrorDto(error.Item2);
+            return TypedResults.Json(body, statusCode: error.Item1);
         }
         finally
         {

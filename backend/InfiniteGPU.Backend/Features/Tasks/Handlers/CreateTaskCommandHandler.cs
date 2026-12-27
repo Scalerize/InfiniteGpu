@@ -2,6 +2,7 @@ using InfiniteGPU.Backend.Features.Dispatch.Web;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Inference.Application;
+using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
@@ -73,17 +74,21 @@ public class CreateTaskCommandHandler
         // A refresh of a price with the same accepted ceiling must not change replay identity.
         var fingerprint = request.Training is { QuoteId: not null } train
             ? request with { Training = train with { QuoteId = null } } : request;
-        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fingerprint)));
+        var body = JsonSerializer.SerializeToUtf8Bytes(fingerprint);
+        var digest = Convert.ToHexString(SHA256.HashData(body));
+        var pricedBody = request.Training?.MaxCostUsd == null ? null : body;
         var account = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken)
             ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest is not null)
-            return await ReplayAsync(request, digest, account.ExistingDigest, cancellationToken);
+            return await ReplayAsync(request, digest, account.ExistingDigest, pricedBody, cancellationToken);
         if (request.FillBindingsViaApi && _scope?.Target is RunTarget.Personal or RunTarget.Mixed)
             throw new ArgumentException("Use request templates to save this destination.");
         if (_scope?.Personal != true && account.Balance <= 0) throw new InsufficientFundsException();
 
         var now = DateTime.UtcNow;
-        var uris = new[] { request.ModelUrl, request.OptimizerModelUrl, request.CheckpointUrl, request.EvalModelUrl }
+        var capture = request.Training?.CapturedSgd;
+        var uris = new[] { request.ModelUrl, request.OptimizerModelUrl, request.CheckpointUrl, request.EvalModelUrl,
+                capture?.ProgramUrl, capture?.ManifestUrl }
             .Concat(request.Training?.Inputs.Select(x => x.FileUrl) ?? [])
             .Concat(request.Training?.Outputs.Select(x => x.FileUrl) ?? [])
             .Concat(request.Inference?.Bindings.Select(x => x.FileUrl) ?? []);
@@ -91,6 +96,11 @@ public class CreateTaskCommandHandler
             request.UserId, request.Type, uris,
             request.Resources,
             cancellationToken);
+        var kernelProfile = request.Type == TaskType.Inference ? resources.InferenceProfile(_scope?.DefaultGraphProfile) : null;
+        if (request.Type == TaskType.Inference && !resources.CanPlaceInference(kernelProfile))
+            throw new ArgumentException("Unsupported graph runtime requirements.");
+        if (capture?.Weights is { } weights && weights.GraphBytes != resources.TrainingProgramBytes)
+            throw new ArgumentException("The captured training graph has a different size from its pinned declaration.");
         var inferenceBindings = MapInferenceBindings(request.Inference, request.FillBindingsViaApi);
         var outputBindings = MapOutputBindings(request.Inference);
         var task = new TaskEntity
@@ -130,7 +140,7 @@ public class CreateTaskCommandHandler
             var batchGroupId = workerCount > 1 ? Guid.NewGuid() : (Guid?)null;
             for (var workerIndex = 0; workerIndex < workerCount; workerIndex++)
             {
-                var initialSubtask = CreateInitialSubtask(task, request, now, workerIndex, workerCount, batchGroupId);
+                var initialSubtask = CreateInitialSubtask(task, request, now, workerIndex, workerCount, batchGroupId, kernelProfile);
                 initialSubtasks.Add(initialSubtask);
                 task.Subtasks.Add(initialSubtask);
             }
@@ -142,17 +152,21 @@ public class CreateTaskCommandHandler
             {
                 var keys = await TemplateStore.CurrentKeys(_context, task.UserId, now).ToArrayAsync(cancellationToken);
                 _context.RequestTemplates.Add(TemplateStore.ConvertLegacy(task, keys.Length == 1 ? keys[0] : null,
-                    resources.OnnxPackage, request.Partitioning));
+                    resources.OnnxPackage, request.Partitioning, kernelProfile));
                 _context.Tasks.Add(task);
                 await _context.SaveChangesAsync(cancellationToken);
             }
             else
             {
                 var ram = resources.WorkloadRamBytes > 0 ? resources.WorkloadRamBytes : 1L << 30;
+                // Price the entire workload as for pinned inference. Only executors
+                // reserve their own assigned ranges, never the entire immutable base.
+                if (capture?.Weights is { } pinned) ram = checked(ram + 2 * pinned.WeightBytes);
                 var price = Price(request, ram, task.RequiresGpu, task.RequiresNpu);
+                bool autoBatches = OnnxCompilerAdmission.CanChooseBatches(request);
                 if (task.Type == TaskType.Inference && await OnnxCompilerAdmission.SelectAsync(_context, task,
                         _scope, price, request.Partitioning, resources.InputBytes, 1, _dispatch, _inference,
-                        cancellationToken, resources.OnnxPackage) is { } compiler)
+                        cancellationToken, resources.OnnxPackage, autoBatches, kernelProfile) is { } compiler)
                 {
                     var work = initialSubtasks.Single();
                     work.ExecutionSpecJson = compiler.Spec;
@@ -161,7 +175,8 @@ public class CreateTaskCommandHandler
                     work.RequiredVideoMemoryBytes = 0;
                     work.RequiresGpu = work.RequiresNpu = false;
                 }
-                else if (OnnxCompilerAdmission.DeferredSpec(task, request.Partitioning, resources.InputBytes, 1, _inference) is { } pending)
+                else if (OnnxCompilerAdmission.DeferredSpec(task, request.Partitioning, resources.InputBytes, 1, _inference,
+                    autoBatches, kernelProfile) is { } pending)
                 {
                     initialSubtasks.Single().ExecutionSpecJson = pending;
                 }
@@ -177,7 +192,7 @@ public class CreateTaskCommandHandler
             // SaveChanges rolled back the aggregate. Only the transaction that won the race dispatches.
             _context.ChangeTracker.Clear();
             var winner = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken);
-            return await ReplayAsync(request, digest, winner?.ExistingDigest, cancellationToken);
+            return await ReplayAsync(request, digest, winner?.ExistingDigest, pricedBody, cancellationToken);
         }
 
         if (initialSubtasks.Count > 0)
@@ -225,19 +240,23 @@ public class CreateTaskCommandHandler
     }
 
     private async Task<TaskDto> ReplayAsync(CreateTaskCommand request, string digest, string? stored,
-        CancellationToken ct)
+        byte[]? pricedBody, CancellationToken ct)
     {
-        if (!string.Equals(digest, stored, StringComparison.Ordinal))
+        if (!string.Equals(digest, stored, StringComparison.Ordinal) &&
+            (pricedBody == null || !MaximumCostIdentity.MatchesOtherScale(stored, pricedBody, "MaxCostUsd"u8, "Training"u8)))
             throw new SubmissionConflictException();
-        var existing = await TaskReadStore.Detail(_context, request.UserId, request.TaskId, ct);
+        var existing = await TaskReadStore.Detail(_context, request.UserId, request.TaskId, _scope?.KeyId, true, ct);
         if (existing == null || existing.Personal != (_scope?.Personal == true) || existing.Mixed != (_scope?.Mixed == true))
             throw new SubmissionConflictException();
         return existing;
     }
 
     private Subtask CreateInitialSubtask(TaskEntity task, CreateTaskCommand request, DateTime createdAtUtc,
-        int shardIndex, int shardCount, Guid? batchGroupId)
+        int shardIndex, int shardCount, Guid? batchGroupId, KernelProfileDto? kernelProfile)
     {
+        if (request.Training?.CapturedSgd != null)
+            return CapturedProgramPlan.Start(task, request, createdAtUtc, _inference);
+
         var serializationOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -261,6 +280,8 @@ public class CreateTaskCommandHandler
         var executionSpecPayload = JsonSerializer.Serialize(new
         {
             runMode = executionSpecRunMode,
+            kernelProfile,
+            trainingProtocol = task.Type == TaskType.Train ? HardwareCapabilitiesDto.CaptureProtocol : (int?)null,
             onnxModelUrl = task.OnnxModelBlobUri,
             optimizerModelUrl = task.OptimizerModelBlobUri,
             checkpointUrl = task.CheckpointBlobUri,

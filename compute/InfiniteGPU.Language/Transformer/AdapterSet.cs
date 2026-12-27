@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Storage;
@@ -11,19 +12,36 @@ using F = TorchSharp.torch.nn.functional;
 
 namespace InfiniteGPU.Language.Transformer;
 
-internal sealed record LowRankProjection(Tensor A, Tensor B)
+internal sealed record LowRankProjection(Tensor A, Tensor B, TensorTraining.Factor Input = default,
+    TensorTraining.Factor Output = default)
 {
     // alpha == rank. Keep adapters and gradient accumulation in FP32.
     public Tensor Forward(Tensor fp32Input, ScalarType outputType)
     {
-        var result = F.linear(F.linear(fp32Input, A), B);
+        // The leader owns canonical factors. Build differentiable local views for each
+        // graph, including after restore. A packed B never needs a dense temporary copy.
+        var columns = Input.Width == 0 || Input.Width == A.size(1) ? A : A.narrow(1, Input.Offset, Input.Width);
+        var hidden = F.linear(fp32Input, columns);
+        Tensor result;
+        if (Output.Width == 0 || Output.Width == B.size(0)) result = F.linear(hidden, B);
+        else if (Output.Bands == 1) result = F.linear(hidden, B.narrow(0, Output.Offset, Output.Width));
+        else
+        {
+            long stride = B.size(0) / Output.Bands;
+            var parts = new Tensor[Output.Bands];
+            for (int i = 0; i < parts.Length; ++i)
+                parts[i] = F.linear(hidden, B.narrow(0, i * stride + Output.Offset, Output.Width / Output.Bands));
+            result = cat(parts, -1);
+        }
         return outputType == ScalarType.Float32 ? result : result.to_type(outputType);
     }
 }
 
 /// <summary>Train only the low-rank projections. Frozen base tensors are never written to a checkpoint.</summary>
-internal sealed partial class AdapterSet(int rank, Device device, bool restoreOnly = false) : IDisposable
+internal sealed partial class AdapterSet(int rank, Device device, bool restoreOnly = false,
+    StageDefinition? training = null) : IDisposable
 {
+    private readonly TransformerShape? _canonical = training?.Layers.Slice is { Index: 0 } ? training.Config.Shape : null;
     private readonly SortedDictionary<string, Tensor> _parameters = new(StringComparer.Ordinal);
     private double _preparedNorm;
     private float _parameterBound = 1;
@@ -33,11 +51,22 @@ internal sealed partial class AdapterSet(int rank, Device device, bool restoreOn
     internal (LowRankProjection?, LowRankProjection?) CreateLayer(TransformerShape shape, int layer)
     {
         if (!Enabled) return (null, null);
-        var targets = AdapterLayout.Layer(shape, layer);
-        return (Create(targets.First, layer * 2), Create(targets.Second, layer * 2 + 1));
+        var targets = AdapterLayout.Layer(_canonical ?? shape, layer);
+        if (training == null)
+            return (Create(targets.First, layer * 2), Create(targets.Second, layer * 2 + 1));
+        var model = training.Config.Shape;
+        var local = TensorTraining.Factors.For(model, layer, training.Layers.Slice);
+        var full = TensorTraining.Factors.For(model, layer);
+        return (Build(targets.First, layer * 2, local.FirstA, local.FirstB, full.FirstA.Width),
+            Build(targets.Second, layer * 2 + 1, local.SecondA, local.SecondB, full.SecondA.Width));
+
+        LowRankProjection Build(AdapterTarget target, int seed, TensorTraining.Factor a, TensorTraining.Factor b,
+            int globalWidth) => _canonical == null
+            ? Create(target, seed, globalWidth, a.Offset)
+            : Create(target, seed) with { Input = a, Output = b };
     }
 
-    internal LowRankProjection Create(AdapterTarget target, int seed)
+    internal LowRankProjection Create(AdapterTarget target, int seed, int globalWidth = 0, int offset = 0)
     {
         int width = target.Input, rows = target.Output;
         using var scope = NewDisposeScope();
@@ -52,8 +81,19 @@ internal sealed partial class AdapterSet(int rank, Device device, bool restoreOn
         {
             var values = new float[checked(rank * width)];
             var random = new Random(2317 + seed);
-            var bound = 1f / MathF.Sqrt(width);
-            for (var i = 0; i < values.Length; i++) values[i] = (2 * random.NextSingle() - 1) * bound;
+            if (globalWidth == 0) globalWidth = width;
+            if (offset < 0 || offset > globalWidth - width)
+                throw new InvalidDataException("Invalid adapter input interval.");
+            var bound = 1f / MathF.Sqrt(globalWidth);
+            // Advance the same row-major stream as the canonical initializer. A sharded
+            // input retains only its columns and needs no copy of the complete factor.
+            int cursor = 0;
+            for (int row = 0; row < rank; ++row)
+            {
+                int skip = row == 0 ? offset : globalWidth - width;
+                for (int i = 0; i < skip; ++i) random.NextSingle();
+                for (int i = 0; i < width; ++i) values[cursor++] = (2 * random.NextSingle() - 1) * bound;
+            }
             a = tensor(values, device: device).view(rank, width).requires_grad_(true);
             b = zeros(rows, rank, ScalarType.Float32, device, requires_grad: true);
         }

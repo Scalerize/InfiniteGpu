@@ -139,7 +139,7 @@ public static partial class PipelinePlanner
             for (int i = 0; i < n; i++)
             {
                 var worker = workers[i];
-                rates[i] = 1 / (_frames * (double)Projections * model.Width * model.Layers * job.WeightBytes /
+                rates[i] = 1 / (_frames * (double)Projections * model.Width * model.Layers * job.ProjectionBytes /
                     worker.ComputeBytesPerSecond + (worker.Cached ? 0 : _storage.NeuronBytes *
                     options.BandwidthWeight / worker.LinkBytesPerSecond));
             }

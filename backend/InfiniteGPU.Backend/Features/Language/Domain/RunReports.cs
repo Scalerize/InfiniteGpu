@@ -72,7 +72,13 @@ internal static class RunReports
                 throw new InvalidDataException("Invalid generation counters.");
             CheckTermination(member, usage);
         }
-        if (training)
+        if (training && !TensorTraining.OwnsCheckpoint(member.Assignment.Definition))
+        {
+            if (result.AdapterSha256 != null || result.AdapterBytes != 0 || result.AdapterLayerHashes != null ||
+                result.Loss != null || result.InitialLoss != null || result.Text != null)
+                throw new InvalidDataException("A tensor follower cannot publish another checkpoint.");
+        }
+        else if (training)
         {
             if (result.AdapterSha256 is not { Length: 64 } || !result.AdapterSha256.All(char.IsAsciiHexDigit) ||
                 result.Text != null || result.AdapterBytes != new AdapterCheckpoint(member.Assignment.Definition).Length ||
@@ -176,7 +182,7 @@ internal static class RunReports
                 }, JsonSerializerOptions.Web)
             }
         };
-        if (assignment.Job.Epochs > 0)
+        if (TensorTraining.OwnsCheckpoint(assignment.Definition))
             outputs.Add(new { tensorName = "adapter", payloadType = "Binary", format = "safetensors",
                 fileUrl = ArtifactReference.Create(assignment.Job.TaskId, assignment.SubtaskId,
                     TaskUploadFileType.Output, "adapter", "safetensors"), sha256 = result.AdapterSha256,

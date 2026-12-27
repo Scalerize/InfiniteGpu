@@ -41,8 +41,15 @@ internal static class VisualCppRuntime
     internal static void Verify(Package package)
     {
         if (!Required(package.Version)) return;
+        foreach (string source in FilesToAuthenticate(package.Files)) VisualCppTrust.Verify(source);
+    }
+
+    internal static IReadOnlyCollection<string> FilesToAuthenticate(IEnumerable<Payload> payloads)
+    {
         var expected = Copies().ToDictionary(item => item.Path, item => item.File, StringComparer.OrdinalIgnoreCase);
-        var files = package.Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        var files = payloads.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        if (CaptureRuntime.VerifyIfPresent(files))
+            foreach (var (path, file) in CaptureRuntime.Libraries()) expected.Add(path, file);
         foreach (string path in files.Keys)
         {
             string name = Path.GetFileName(path);
@@ -55,16 +62,17 @@ internal static class VisualCppRuntime
 
         // All copies must match the pinned bytes. One Windows trust check per distinct image
         // is sufficient because cabinet verification also hashes each extracted copy.
-        var verified = new HashSet<string>(StringComparer.Ordinal);
+        var distinct = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (path, file) in expected)
         {
             if (!files.TryGetValue(path, out var item) || item.Size != file.Size || item.Sha256 != file.Digest)
                 throw new InvalidDataException($"Missing or altered Microsoft Visual C++ runtime. {path}");
-            if (verified.Add(file.Digest)) VisualCppTrust.Verify(item.Source);
+            distinct.TryAdd(file.Digest, item.Source);
         }
         if (!files.TryGetValue(Notice, out var notice) ||
             notice.Sha256 != Convert.ToHexString(SHA256.HashData(NoticeBytes())))
             throw new InvalidDataException("Missing or altered Microsoft Visual C++ redistributable notice.");
+        return distinct.Values;
     }
 
     private static bool IsRuntime(string name)

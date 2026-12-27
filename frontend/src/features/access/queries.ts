@@ -1,9 +1,23 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "../auth/stores/authStore";
-import { changeTemplate, issueKey, listActivity, listKeys, listTemplates, readTemplate, revokeKey } from "./api";
-import type { IssuedKey, KeyOptions, Page } from "./contracts";
+import { changeTemplate, inspectModel, issueKey, listActivity, listKeys, listTemplates, readTemplate, revokeKey } from "./api";
+import type { IssuedKey, KeyOptions, Page, PipelineAdapter } from "./contracts";
 
 export const accessKey = (owner: string) => ["api-access", owner] as const;
+
+export function modelInspection(owner: string, selection: {
+  model: string; revision?: string; pipeline?: string; source?: "language" | "pipeline"; studio: boolean;
+  componentPins?: Record<string, string>; adapter?: PipelineAdapter;
+}, cancellation: AbortSignal) {
+  const { model, revision, pipeline, source, studio } = selection;
+  // Signatures depend on the pinned model. Capacity and pricing are refreshed separately.
+  return queryOptions({
+    queryKey: ["model-inspection", owner, selection] as const,
+    queryFn: ({ signal }) => inspectModel(model, revision, pipeline, AbortSignal.any([signal, cancellation]),
+      source, studio, selection.componentPins, selection.adapter),
+    staleTime: revision ? 300_000 : 15_000, gcTime: 300_000, retry: false,
+  });
+}
 function useAccessKey() {
   const owner = useAuthStore(state => state.user?.id);
   return accessKey(owner ?? "");

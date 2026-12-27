@@ -68,6 +68,11 @@ public sealed partial class TensorSchema
 
     private void SequenceStack(string prefix, string name, int width, bool decoder)
     {
+        if (!decoder)
+        {
+            CheckActivation("activation_function");
+            CheckEncoderEpsilon();
+        }
         if (Has(prefix + "layernorm_embedding.weight")) SequenceNorm(prefix + "layernorm_embedding", width);
         if (Has(prefix + "layer_norm.weight")) SequenceNorm(prefix + "layer_norm", width);
         int layers = Count(prefix + "layers.", ".self_attn.q_proj.weight");
@@ -125,30 +130,15 @@ public sealed partial class TensorSchema
         SequenceProjection(geometry.Head + "dense", geometry.HeadWidth, width);
         SequenceProjection(geometry.Head + "out_proj", labels, geometry.HeadWidth);
         Dimension("num_labels", labels);
-        var names = new Dictionary<int, string>();
-        if (_config.TryGetProperty("id2label", out var map) && map.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var item in map.EnumerateObject())
-            {
-                if (!int.TryParse(item.Name, out int id) || id < 0 || id >= labels ||
-                    item.Value.ValueKind != JsonValueKind.String || !names.TryAdd(id, item.Value.GetString()!))
-                    throw new NotSupportedException(TensorProgram.Incomplete);
-            }
-        }
-        if (_config.TryGetProperty("label2id", out var inverse) && inverse.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var item in inverse.EnumerateObject())
-            {
-                if (item.Value.ValueKind != JsonValueKind.Number || !item.Value.TryGetInt32(out int id) ||
-                    id < 0 || id >= labels) throw new NotSupportedException(TensorProgram.Incomplete);
-                names.TryAdd(id, item.Name);
-            }
-        }
-        Resolved["id2label"] = JsonSerializer.SerializeToNode(names);
-        bool entailment = names.Values.Any(v => v.StartsWith("entail", StringComparison.OrdinalIgnoreCase));
-        bool contradiction = names.Values.Any(v => v.StartsWith("contradict", StringComparison.OrdinalIgnoreCase));
-        return entailment && (contradiction || labels == 2)
-            ? Model(implementation, "zero-shot-classification", "text-classification")
-            : Model(implementation, "text-classification");
+        var evidence = ClassificationLabels.Read(_config, labels);
+        Resolved["id2label"] = JsonSerializer.SerializeToNode(evidence.Names);
+        if (evidence.Inference != null && !NonEntailment())
+            return Model(implementation, TensorProgram.Hypothesis, TensorProgram.SequenceLabel);
+
+        var names = evidence.Names.Values;
+        bool previous = names.Any(v => v.StartsWith("entail", StringComparison.OrdinalIgnoreCase)) &&
+            (labels == 2 || names.Any(v => v.StartsWith("contradict", StringComparison.OrdinalIgnoreCase)));
+        return Model(implementation, TensorProgram.SequenceLabel) with
+        { ReplayOnly = previous ? [TensorProgram.Hypothesis] : [] };
     }
 }

@@ -99,8 +99,7 @@ public sealed class ExecutionBroker(
 
     private static bool Matches(Active room, Reservation access) =>
         room.Seats.Length == access.Count && (uint)access.Index < room.Seats.Length &&
-        room.Seats[access.Index].Room.Members[access.Index] is { } member &&
-        member.Owner == access.Owner && member.Lease == access.Lease;
+        access.Matches(room.Seats[access.Index].Room.Members[access.Index]);
 
     private LanguageTicketDto Issue(Active active, Reservation access)
     {
@@ -227,7 +226,7 @@ public sealed class ExecutionBroker(
                     new LanguageTicketRequest(member.Lease.SubtaskId, member.Lease.LeaseId),
                     member.Lease.ProviderId, lifetime.Token);
                 if (current.Job != seat.Room.JobId || current.Index != seat.Index || current.Count != seat.Room.Members.Length ||
-                    current.Lease != member.Lease || current.Owner != member.Owner)
+                    !current.Matches(member))
                     throw new UnauthorizedAccessException();
             }
 

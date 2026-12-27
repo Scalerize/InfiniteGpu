@@ -1,12 +1,17 @@
 import type { ModelField } from "../access/contracts";
-import { extension } from "../requestor/requestValidation";
-import { layout } from "../requestor/npyAssembly";
+import { extension } from "../requestor/requestValidation.ts";
+import { layout } from "../requestor/npyAssembly.ts";
+import { encodedImage, imageInputFormats, imageLengthError } from "../../shared/encodedImage.ts";
 
-export const formats = (field: ModelField) => field.format?.split(",").filter(Boolean) ?? [];
+export function formats(field: ModelField) {
+  const declared = field.format?.split(",").filter(Boolean).map(ext => ext.toLowerCase());
+  if (!encodedImage(field)) return declared ?? [];
+  return declared ? declared.filter(ext => imageInputFormats.includes(ext)) : imageInputFormats;
+}
 export const compatible = (field: ModelField, ext: string) =>
   field.fixed == null &&
   ["image", "audio", "binary"].includes(field.kind) &&
-  (!field.format || formats(field).includes(ext.toLowerCase()));
+  ((!field.format && !encodedImage(field)) || formats(field).includes(ext.toLowerCase()));
 
 export async function validateFile(field: ModelField, file: File) {
   const ext = extension(file);
@@ -14,6 +19,8 @@ export async function validateFile(field: ModelField, file: File) {
     throw new Error("Choose " + (field.format ?? "a supported file") + " for " + field.name + ".");
   if (!file.size || (field.maxBytes && file.size > field.maxBytes))
     throw new Error("File is empty or too large for " + field.name + ".");
+  const sizeError = imageLengthError(field, ext, file.size);
+  if (sizeError) throw new Error(sizeError);
   if (ext !== "npy") return;
   const header = new Uint8Array(await file.slice(0, 4106).arrayBuffer());
   if (header.length < 10 || ![147, 78, 85, 77, 80, 89, 1, 0].every((v, i) => header[i] === v))

@@ -186,7 +186,7 @@ internal sealed partial class DispatchScenarios
     }
 
     private SubmitResultDto CheckpointResult(Assignment grant, int samples = 4, bool extraSample = false, double active = 5,
-        Func<TrainingCheckpointReportDto, TrainingCheckpointReportDto>? alter = null)
+        Func<TrainingCheckpointReportDto, TrainingCheckpointReportDto>? alter = null, long workingBytes = GiB)
     {
         var job = grant.Subtask;
         var spec = Present(JsonSerializer.Deserialize<TrainingExecutionSpec>(job.ExecutionSpecJson, JsonSerializerOptions.Web));
@@ -213,7 +213,8 @@ internal sealed partial class DispatchScenarios
             SubtaskId = job.Id, LeaseId = grant.LeaseId, CompletedAtUtc = database.Clock.GetUtcNow(),
             Metrics = new ExecutionMetricsDto
             {
-                Device = "cpu", ComputeSeconds = active, DurationSeconds = 10, MemoryGBytes = 1, WorkingBytes = GiB
+                Device = "cpu", ComputeSeconds = active, DurationSeconds = 10,
+                MemoryGBytes = (double)workingBytes / GiB, WorkingBytes = workingBytes
             },
             Outputs = new[]
             {

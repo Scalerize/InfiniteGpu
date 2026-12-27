@@ -17,14 +17,19 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
+    <Compile Include="../../Shared/ComputeLeaseProbe.cs" Link="TestHost/ComputeLeaseProbe.cs" />
     <None Include="../../InfiniteGPU.DispatchTests/TestHost/appsettings.json" Link="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/linear/*" Link="fixtures/linear/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
     <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />
     <Compile Include="$(Desktop)/Services/WorkerEnvironment.cs" Link="Services/WorkerEnvironment.cs" />
     <Compile Include="$(Desktop)/Services/Sandbox/*.cs" Link="Services/Sandbox/%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/Inference/**/*.cs;$(Desktop)/Services/ArtifactClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs;$(Desktop)/Services/TokenizerService.cs;$(Desktop)/Services/InputParsingService.cs;$(Desktop)/Services/Partitioning/TensorLayout.cs;$(Desktop)/Services/Training/*.cs"
+    <Compile Include="$(Desktop)/Services/Inference/**/*.cs;$(Desktop)/Services/ArtifactClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs;$(Desktop)/Services/TokenizerService.cs;$(Desktop)/Services/InputParsingService.cs;$(Desktop)/Services/Training/*.cs"
              Link="Client/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
+  <Import Project="../TrainingGraph.targets" />
   <Import Project="$(Desktop)/../InfiniteGPU.Training.Worker/TrainingWorker.targets" />
+  <ItemGroup>
+    <Compile Include="../../../shared/Media/Mp4Frames.cs" Link="Media/Mp4Frames.cs" />
+  </ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Storage;
 using Xunit;
 
@@ -99,6 +100,59 @@ public sealed partial class HubTransferTests
         damaged[^1] ^= 0x40;
         var invalid = worker with { Sources = [source with { CheckpointHeader = damaged }] };
         await Assert.ThrowsAsync<InvalidDataException>(() => hub.ReadManifestAsync(invalid, stage, default));
+
+        // A pre-fix index is keyed by repository, commit and assignment only. A
+        // larger archive must miss both caches and re-check its own pinned tape.
+        var wideSource = worker with { Sources = [source with { Bytes = 5L << 30 }] };
+        await Assert.ThrowsAsync<InvalidDataException>(() => cache.ManifestAsync(hub, wideSource, another, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => cache.FetchAsync(hub,
+            manifest with { Revision = wideSource }, Memory, default, cachedOnly: true));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void Zip64ReaderRequirementIsDerivedFromPinnedDecoderSourcesOnly()
+    {
+        var original = Fixture().Manifest.Revision;
+        Assert.False(original.RequiresZip64Reader);
+        var file = new PipelineFile("pytorch_model-00001-of-00002.bin", "pytorch_model-00001-of-00002.bin",
+            3L << 30, null) { TorchRows = true };
+        var other = file with { Name = "pytorch_model-00002-of-00002.bin", Remote = "pytorch_model-00002-of-00002.bin" };
+        var split = original with { Sharded = true, Sources = [file, other] };
+        Assert.False(split.RequiresZip64Reader);
+        var large = split with { Sources = [file, other with { Bytes = 5L << 30, TorchRows = false }] };
+        Assert.True(large.RequiresZip64Reader);
+        var stored = JsonSerializer.SerializeToElement(large, JsonSerializerOptions.Web);
+        Assert.False(stored.TryGetProperty("requiresZip64Reader", out _));
+        Assert.True(stored.Deserialize<HubRevision>(JsonSerializerOptions.Web)!.RequiresZip64Reader);
+        var safe = large with { Sources = [new("model.safetensors", "model.safetensors", 6L << 30, null)] };
+        Assert.False(safe.RequiresZip64Reader);
+    }
+
+    [Fact]
+    public async Task TorchStorageDescriptorFixIsolatesOlderCompactedStages()
+    {
+        var (bundle, _, _, _, _, _) = EncoderFixture("bert");
+        var range = new LayerRange(0, 1);
+        Assert.Equal(1, await Stage("old", uint.MaxValue, 1));
+        Assert.Equal(1, await Stage("corrected", 5L << 30, 2));
+        Assert.Equal(0, await Stage("warm", 5L << 30, 2));
+        Assert.Equal(0, await Stage("small", uint.MaxValue, 1));
+
+        async Task<long> Stage(string root, long length, byte marker)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(_directory, root)).FullName;
+            string path = Path.Combine(directory, "model.safetensors");
+            var selected = bundle with { Files = [new("source.pt", "pytorch_model.bin", length, null)] };
+            long read = await TensorCache.StagePipelineAsync(_directory, Memory, selected, range, directory,
+                async ct =>
+                {
+                    await File.WriteAllBytesAsync(path, new[] { marker }, ct);
+                    return 1;
+                }, default);
+            Assert.Equal(new[] { marker }, await File.ReadAllBytesAsync(path));
+            return read;
+        }
     }
 
     private static byte[] WithZip64Directory(byte[] archive)

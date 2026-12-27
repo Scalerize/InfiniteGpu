@@ -29,7 +29,8 @@ internal sealed partial class WanTransformer
         return normalized;
     }
 
-    private Tensor Fuse(Tensor state, Tensor projected, Tensor text, Tensor cosine, Tensor sine, string layer, int frame)
+    private Tensor Fuse(Tensor state, Tensor projected, Tensor text, Tensor cosine, Tensor sine, string layer, int frame,
+        int pairedColumns, int history)
     {
         using var scope = NewDisposeScope();
         var gates = (projected + weights[layer + "scale_shift_table"]).unbind(2);
@@ -37,11 +38,13 @@ internal sealed partial class WanTransformer
         using (var context = NewDisposeScope())
         {
             var normalized = Modulate(state, gates[0], gates[1], frame);
-            var contextual = Attention(normalized, layer + "attn1", cosine, sine);
+            var contextual = Attention(normalized, layer + "attn1", cosine, sine, history: history);
             Scale(contextual, gates[2], null, frame);
             contextual.add_(state);
             var cross = weights.Has(layer + "norm2.weight") ? weights.Norm(contextual, layer + "norm2", config.Eps) : contextual;
+            if (pairedColumns > 0) cross = Split(cross, pairedColumns);
             var delta = Attention(cross, layer + "attn2", cosine, sine, text);
+            if (pairedColumns > 0) delta = Combine(delta.narrow(0, 0, 1), delta.narrow(0, 1, 1), pairedColumns);
             fused = contextual.add_(delta).MoveToOuterDisposeScope();
         }
 
@@ -57,21 +60,5 @@ internal sealed partial class WanTransformer
             chunk.add_(branch);
         }
         return fused.MoveToOuterDisposeScope();
-    }
-
-    private Tensor Attend(Tensor query, Tensor key, Tensor value)
-    {
-        int rows = Math.Min(tile, checked(2 * config.AttentionHeadDim));
-        int heads = config.NumAttentionHeads;
-        int length = checked((int)query.size(1));
-        int group = HeadMajorAttention.BatchHeads(heads, length, rows);
-        if (group == 0) return Neural.AttentionRows(query, key, value, heads, rows, ct);
-        for (int i = 0; i < query.size(0); i++)
-        {
-            using var branch = NewDisposeScope();
-            Tensor Split(Tensor x) => HeadMajorAttention.Split(x.narrow(0, i, 1), heads).contiguous();
-            HeadMajorAttention.Apply(query.narrow(0, i, 1), Split(key), Split(value), length, rows, group, ct);
-        }
-        return query;
     }
 }

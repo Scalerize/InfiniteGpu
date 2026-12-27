@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { fetchProviderDevices } from "../api";
@@ -22,5 +23,6 @@ export function useProviderDevices() {
 }
 
 export function deviceName(device?: ProviderDevice) {
-  return device?.displayName?.trim() || (device?.id ? "PC " + device.id.slice(0, 6).toUpperCase() : "This PC");
+  const prefix = device?.deviceKind === "phone" ? "Phone " : "PC ";
+  return device?.displayName?.trim() || (device?.id ? prefix + device.id.slice(0, 6).toUpperCase() : host.currentDevice);
 }

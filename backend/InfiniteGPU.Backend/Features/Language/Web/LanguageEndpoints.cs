@@ -5,6 +5,7 @@ using InfiniteGPU.Backend.Features.Pricing.Web;
 using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
+using InfiniteGPU.Backend.Features.Tasks.Endpoints;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -54,16 +55,18 @@ public static class LanguageEndpoints
     private static Task SessionAsync(HttpContext context, ExecutionBroker broker) => broker.AcceptAsync(context, null);
     private static Task LinkAsync(HttpContext context, ExecutionBroker broker, int slot) => broker.AcceptAsync(context, slot);
 
-    private static Task<IResult> PreviewAsync([FromBody] LanguageTaskRequest request, ClaimsPrincipal principal,
+    internal static Task<IResult> PreviewAsync([FromBody] LanguageTaskRequest request, ClaimsPrincipal principal,
         LanguageTaskHandler handler, CancellationToken ct) =>
-        TranslateAsync(principal, async user => Results.Ok(await handler.PreviewAsync(request, user, ct)), ct);
+        TranslateAsync(principal, async user => TypedResults.Ok(await handler.PreviewAsync(request, user, ct)), ct);
 
-    private static Task<IResult> SubmitAsync([FromBody] LanguageTaskRequest request, ClaimsPrincipal principal,
-        LanguageTaskHandler handler, CancellationToken ct) =>
+    internal static Task<IResult> SubmitAsync([FromBody] LanguageTaskRequest request, ClaimsPrincipal principal,
+        LanguageTaskHandler handler, RunContext run, CancellationToken ct) =>
         TranslateAsync(principal, async user =>
         {
+            if (run.KeyId.HasValue && request.Type == TaskType.Train && request.MaxTrainingSteps == null)
+                throw new ArgumentException("Request a training quote and supply maxTrainingSteps.");
             var task = await handler.CreateAsync(request, user, ct);
-            return Results.Created($"/api/tasks/{task.Id}", task);
+            return TaskEndpoints.CreatedTask(task, run);
         }, ct);
 
     private static Task<IResult> LeaseAsync([FromBody] LanguageTicketRequest request, ClaimsPrincipal principal,

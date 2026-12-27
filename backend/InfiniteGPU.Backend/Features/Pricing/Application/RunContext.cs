@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Pricing.Application;
 
@@ -6,6 +7,11 @@ namespace InfiniteGPU.Backend.Features.Pricing.Application;
 public sealed class RunContext
 {
     internal RunTarget Target { get; set; }
+    // A direct API key can submit an uninspected graph through either public endpoint.
+    // Saved templates and the desktop keep their declared compatibility requirements.
+    internal KernelProfileDto? DefaultGraphProfile =>
+        KeyId.HasValue && !TemplateId.HasValue ? KernelRuntimeDto.Current.Profile : null;
+
     internal bool Personal
     {
         get => Target == RunTarget.Personal;

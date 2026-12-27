@@ -17,12 +17,14 @@ internal static class DispatchEvents
         {
             LeaseId = assignment.LeaseId,
             CompilerCapacities = assignment.CompilerCapacities,
+            CompilerTensorBytes = assignment.CompilerTensorBytes,
             GraphBytes = assignment.GraphBytes,
             ActivationLinks = assignment.ActivationLinks,
+            GuidanceLink = assignment.GuidanceLink,
             Personal = job.AssignedProviderId == job.Task.UserId,
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
-            Subtask = SubtaskMapping.CreateDto(job)
+            Subtask = SubtaskMapping.CreateDto(job, allowIterationReuse: assignment.AllowIterationReuse)
         });
         await Task.WhenAll(
             clients.Group(TaskHub.TaskGroupName(job.TaskId)).OnSubtaskAccepted(TaskHub.CreateAvailabilityDto(job)),

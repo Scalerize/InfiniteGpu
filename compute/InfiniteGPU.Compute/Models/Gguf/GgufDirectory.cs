@@ -66,7 +66,8 @@ public sealed partial class GgufHeader
             string name = await reader.TextAsync();
             reader.Guaranteed = floor + 12;
             int rank = await reader.CountAsync(4, 8);
-            if (rank is < 1 or > 4 || name.Length == 0 || name.Any(char.IsControl) || !names.Add(name))
+            // Dense Conv3d filters have five axes (output, input, time, height, width).
+            if (rank is < 1 or > 5 || name.Length == 0 || name.Any(char.IsControl) || !names.Add(name))
                 throw Invalid();
             var dimensions = new long[rank];
             long rows = 1;
@@ -80,6 +81,7 @@ public sealed partial class GgufHeader
             }
             reader.Guaranteed = floor + 8;
             var type = (GgmlType)await reader.IntegerAsync(4);
+            if (rank == 5 && type is not (GgmlType.F32 or GgmlType.F16 or GgmlType.Bf16)) throw Invalid();
             var length = checked(rows * GgmlBlock.For(type).RowBytes(dimensions[^1]));
             reader.Guaranteed = floor;
             long offset = checked((long)await reader.IntegerAsync(8));

@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <_CpuRuntimeRid>$(RuntimeIdentifier)</_CpuRuntimeRid>
+    <_CpuRuntimeRid Condition="'$(_CpuRuntimeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_CpuRuntimeRid>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_CpuRuntimeRid)' == 'win-x64' or '$(_CpuRuntimeRid)' == 'win-arm64'">
+    <!-- Use only the native library. The default assembly and its DirectML provider stay together. -->
+    <CpuRuntimeFile Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/runtimes/$(_CpuRuntimeRid)/native/onnxruntime.dll" />
+    <PackageDownload Include="Microsoft.ML.OnnxRuntime" Version="[1.32.0]" />
+    <None Include="@(CpuRuntimeFile)" Link="InfiniteGPU.Inference.Worker.Cpu.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/LICENSE"
+          Link="InfiniteGPU.Inference.Worker.Cpu.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/ThirdPartyNotices.txt"
+          Link="InfiniteGPU.Inference.Worker.Cpu.ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,5 @@
 using InfiniteGPU.Training.Infrastructure.Model;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Training.Infrastructure;
 
@@ -16,17 +17,70 @@ internal static class TrainingModelGuard
         VerifyGraph(model.Graph, 0, ref remaining);
         if (requireSgd && !StatelessSgd(model.Graph))
             throw new NotSupportedException("Synchronous SGD requires the stateless ORT SGD optimizer.");
-        if (requireMeanLoss)
-            VerifyMeanLoss(model.Graph);
+        if (requireMeanLoss && !HasMeanLoss(model.Graph))
+            throw new NotSupportedException("Synchronous SGD requires a deterministic scalar mean loss with one contribution per sample.");
         return model.Graph;
     }
 
-    private static bool StatelessSgd(Graph graph) => graph.Node is
-        [{ Domain: "com.microsoft", OpType: "SGDOptimizerV2", Input.Count: 3, Attribute.Count: 0 }];
+    private static bool StatelessSgd(Graph graph) =>
+        graph is { Node.Count: 1 or 2, Initializer.Count: 0, SparseInitializer.Count: 0,
+            Output: [{ Type.TensorType: { } type } output] } &&
+        (graph.Node.Count == 1 || type.Shape is { Dim.Count: 0 }) &&
+        SgdOptimizer.IsStateless(graph.Node.Select(n =>
+            new SgdOptimizer.Node(n.Domain, n.OpType, n.Input, n.Output, n.Attribute.Count)).ToArray(),
+            output.Name, type.ElemType);
 
     internal static bool CanReuse(Graph training, Graph optimizer) =>
         StatelessSgd(optimizer) && IsDeterministic(training) &&
         training.Node.Any(n => n.OpType == "InPlaceAccumulatorV2" && n.Input.Count >= 3);
+
+    // Validate the final partial batch before advancing the optimizer on any preceding
+    // mini-batch. InputNames(true) later checks the exact set of user-supplied names,
+    // excluding parameters and private accumulation buffers.
+    internal static void VerifyBatches(Graph model, TrainingJob job)
+    {
+        if (model.Input.Any(input => FrozenWeightPorts.IsPrivate(input.Name)))
+            throw new InvalidDataException("This training model can only apply a verified external gradient.");
+        if (job.ShardIndex < 0) return;
+        var (_, samples) = TrainingShardPlanner.ComputeRange(job.Round, job.TotalSamples, job.ShardIndex, job.ShardCount);
+        int batch = job.BatchSize == 0 ? samples : Math.Min(job.BatchSize, samples);
+        var types = model.Input.ToDictionary(x => x.Name, x => x.Type?.TensorType, StringComparer.Ordinal);
+        var shared = TrainingInputAxes.SharedNames(job.Tensors.Select(input =>
+        {
+            if (!types.TryGetValue(input.Name, out var type) || type == null || type.ElemType != input.ElementType)
+                throw new InvalidDataException("A training input does not match the declared name or type.");
+            return (input.Name, type.Shape?.Dim.Select(d => d.HasDimValue ? null : d.DimParam).ToArray() ?? [string.Empty]);
+        }));
+        if (shared.Count != 0 && job.SlicesDataset && !HasMeanLoss(model))
+            throw new NotSupportedException("Shared training inputs require an independent mean loss for row splits.");
+        Validate(batch);
+        if (samples % batch != 0) Validate(samples % batch);
+
+        void Validate(int rows)
+        {
+            var symbols = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var input in job.Tensors)
+            {
+                var type = types[input.Name]!;
+                if (shared.Contains(input.Name) != input.Shared || input.Dimensions is not { Length: <= 32 } ||
+                    !input.Shared && (input.Dimensions.Length == 0 || input.Dimensions[0] != samples))
+                    throw new InvalidDataException("A training input does not match the declared name, type or shard.");
+                if (type.Shape == null) continue;
+                var dims = type.Shape.Dim;
+                if (dims.Count != input.Dimensions.Length)
+                    throw new InvalidDataException("A training input has an incompatible rank.");
+                for (int axis = 0; axis < dims.Count; ++axis)
+                {
+                    long size = axis == 0 && !input.Shared ? rows : input.Dimensions[axis];
+                    var dim = dims[axis];
+                    if (size < 1 || dim.HasDimValue && size != dim.DimValue ||
+                        dim.HasDimParam && dim.DimParam.Length > 0 &&
+                        !symbols.TryAdd(dim.DimParam, size) && symbols[dim.DimParam] != size)
+                        throw new InvalidDataException("A training batch violates the graph's shape constraints.");
+                }
+            }
+        }
+    }
 
     private static bool IsDeterministic(Graph graph) => !graph.Node.Any(static n =>
         n.OpType is "BatchNormalization" or "Dropout" or "Multinomial" or "Bernoulli" ||
@@ -34,27 +88,23 @@ internal static class TrainingModelGuard
         n.Attribute.Any(static a => a.Graph is not null || a.Graphs.Count != 0));
 
     // Sample independence is also a model contract. Reject graph patterns known to invalidate the equivalence.
-    private static void VerifyMeanLoss(Graph graph)
+    internal static bool HasMeanLoss(Graph graph)
     {
-        if (graph.Output.Count == 0 || !IsDeterministic(graph))
-            throw new NotSupportedException("Synchronous SGD requires deterministic, sample-independent operations.");
+        if (graph.Output.Count == 0 || !IsDeterministic(graph)) return false;
         var producer = graph.Node.SingleOrDefault(n => n.Output.FirstOrDefault() == graph.Output[0].Name);
-        var valid = producer is { Domain: "" or "ai.onnx" } && producer.OpType switch
-        {
-            "ReduceMean" => producer.Input.Count == 1 && !producer.Attribute.Any(a => a.Name == "axes"),
-            "SoftmaxCrossEntropyLoss" => producer.Input.Count == 2 && producer.Attribute.All(a =>
-                a.Name != "ignore_index" && (a.Name != "reduction" || a.StringValue.Span.SequenceEqual("mean"u8))),
-            _ => false
-        };
-        if (!valid)
-            throw new NotSupportedException("Synchronous SGD requires a scalar mean loss with one contribution per sample.");
+        return producer != null && TrainingMeanLoss.Accepts(producer.Domain, producer.OpType,
+            producer.Input.Count, producer.Attribute.Select(a => (a.Name, a.IntValue, a.StringValue.Memory)));
     }
 
     private static void VerifyGraph(Graph graph, int depth, ref int remaining)
     {
         if (depth > 8 || graph.Node.Count > remaining || graph.Initializer.Count > 65536 ||
-            graph.SparseInitializer.Count > 65536 || graph.Output.Count > 4096)
+            graph.SparseInitializer.Count > 65536 || graph.Input.Count > FrozenWeightPorts.MaxInputs || graph.Output.Count > 4096)
             throw new NotSupportedException("The training graph exceeds local operator or metadata limits.");
+        var inputs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var port in graph.Input)
+            if (string.IsNullOrWhiteSpace(port.Name) || InvalidName(port.Name) || !inputs.Add(port.Name))
+                throw new InvalidDataException("A graph input name must be unique and nonempty.");
         remaining -= graph.Node.Count;
         foreach (var initializer in graph.Initializer)
             VerifyTensor(initializer);

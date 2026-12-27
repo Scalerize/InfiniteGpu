@@ -1,6 +1,7 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Contracts.Models;
@@ -31,7 +32,8 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
 
     private static readonly Func<AppDbContext, Guid, Guid, string, DateTime, CancellationToken, Task<Scope?>> Producer =
         EF.CompileAsyncQuery((AppDbContext d, Guid taskId, Guid sub, string user, DateTime now, CancellationToken ct) =>
-            d.ExecutionLeases.Where(l => l.SubtaskId == sub && l.Subtask.TaskId == taskId &&
+            d.ExecutionLeases.Where(DispatchQueries.SupportsGraph)
+                .Where(l => l.SubtaskId == sub && l.Subtask.TaskId == taskId &&
                 l.ProviderUserId == user && l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
                 l.Subtask.AssignedProviderId == user && l.Subtask.DeviceId == l.DeviceId && l.Device.IsConnected &&
                 l.Device.ProviderUserId == user && l.Device.Provider.IsActive &&
@@ -44,7 +46,8 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
             d.Tasks.Where(t => t.Id == job && t.User.IsActive && (t.UserId == user ||
                 t.Subtasks.Any(s => s.AssignedProviderId == user &&
                     (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing) &&
-                    s.ExecutionLeases.Any(l => l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
+                    d.ExecutionLeases.Where(DispatchQueries.SupportsGraph).Any(l => l.SubtaskId == s.Id &&
+                        l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
                         l.ProviderUserId == user && l.DeviceId == s.DeviceId && l.Device.IsConnected && l.Device.Provider.IsActive) &&
                     (s.OnnxModelBlobUri == uri || s.ExecutionSpecJson.Contains(quoted) || s.Params.Contains(quoted)))))
              .Select(t => new Scope(t.UserId, d.ExecutionLeases
@@ -59,7 +62,8 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
     private static readonly Func<AppDbContext, Guid, string, string, string, DateTime, CancellationToken, Task<Scope?>> SourceConsumer =
         EF.CompileAsyncQuery((AppDbContext d, Guid sourceId, string user, string uri, string quoted,
                 DateTime now, CancellationToken ct) =>
-            d.ExecutionLeases.Where(l => l.ProviderUserId == user && l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
+            d.ExecutionLeases.Where(DispatchQueries.SupportsGraph)
+                .Where(l => l.ProviderUserId == user && l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
                     l.Device.IsConnected && l.Device.Provider.IsActive && l.Subtask.AssignedProviderId == user &&
                     l.Subtask.DeviceId == l.DeviceId && l.Subtask.Task.User.IsActive &&
                     (l.Subtask.Status == SubtaskStatus.Assigned || l.Subtask.Status == SubtaskStatus.Executing) &&
@@ -75,7 +79,8 @@ public sealed class TaskUploadUrlService(TaskArtifactStorage storage, AppDbConte
         if (string.IsNullOrWhiteSpace(name) || name.Length > 512 || string.IsNullOrWhiteSpace(extension) ||
             extension.Length > 16 || !ArtifactReference.TryParse(ArtifactReference.Create(task, subtask, type, name, extension), out var address))
             throw new ArgumentException("Invalid task artifact reference.");
-        if (type == TaskUploadFileType.Model && name is not ("model" or "checkpoint" or "optimizer" or "eval"))
+        if (type == TaskUploadFileType.Model && name is not ("model" or "checkpoint" or "optimizer" or "eval") &&
+            (name, extension) is not (("program", "onnx") or ("manifest", "json")))
             throw new ArgumentException("Unknown model slot.");
         return address;
     }

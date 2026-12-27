@@ -1,0 +1,7 @@
+# Windows x64, CPython 3.12. External checkers for CPU tests, excluded from the desktop package.
+coloredlogs==15.0.1 --hash=sha256:612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934
+flatbuffers==26.12.11 --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
+gguf==0.19.0 --hash=sha256:70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd
+humanfriendly==10.1 --hash=sha256:4b81ab6caae69668d04ba85f5446bf193a96e98ecc585ed211043892e912ac87
+onnxruntime==1.23.2 --hash=sha256:25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435
+pyreadline3==5.0.5 --hash=sha256:b22425ab6c426eec6e039be4090202ab57f22ba5bc07bf446396a5d9f5a990d3

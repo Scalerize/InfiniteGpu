@@ -49,6 +49,10 @@ internal sealed partial class StagePlanner
         // Dimensionless work variance plus the fraction of total activation
         // volume crossing machines. Prefer stages that more devices can run.
         double fraction = _window.Work / Math.Max(1, graph.TotalWork);
-        return fraction * fraction * budget.Count / eligible + _window.FeedBytes / Math.Max(1, graph.ActivationVolume);
+        double cost = fraction * fraction * budget.Count / eligible + _window.FeedBytes / Math.Max(1, graph.ActivationVolume);
+        if (requested != 0) return cost;
+        // Balance automatic cuts by resource pressure as well as work. Charging
+        // each serialized byte also discourages repeated use of a shared weight.
+        return cost + fraction * _window.Required / budget.Ceiling + (double)_window.WireBytes / budget.WireCeiling;
     }
 }

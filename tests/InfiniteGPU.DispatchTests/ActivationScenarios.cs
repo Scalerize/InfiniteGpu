@@ -25,25 +25,41 @@ internal sealed partial class DispatchScenarios
         SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = direct
     };
 
-    private async Task<Subtask> ActivationPlanAsync(AppDbContext db, int stages = 2, int windows = 1, bool personal = false)
+    private async Task<Subtask> ActivationPlanAsync(AppDbContext db, int stages = 2, int windows = 1,
+        bool personal = false, PipelineGuidance? guidance = null, bool mixed = false,
+        PipelineParameters? model = null)
     {
         var task = Jobs();
         var job = task.Subtasks.Single();
         var spec = new PipelineJob("test/activation", new string('a', 40), "text-classification", 1024,
             [new("text", "text")], [new("label", "text")], 4, PipelineBundle.Runtime);
+        if (model != null) spec = model.Pipeline;
+        else if (guidance != null)
+            spec = spec with
+            {
+                Runtime = PipelineBundle.ComponentRuntime,
+                Pipeline = "text-to-video",
+                Limits = new() { DiffusionSteps = guidance.Steps, DiffusionSeed = 41 }
+            };
         var plan = new Entity.ExecutionPlan
         {
             TaskId = task.Id, Status = ExecutionPlanStatus.Running, CreatedAtUtc = Now
         };
-        var parts = new PipelineStage[stages];
+        var parts = model?.Partition?.Stages ?? new PipelineStage[stages];
+        Require(parts.Length == stages && (model == null || model.Partition!.ValidateStages() > stages));
         for (int i = 0; i < stages; i++)
         {
             plan.Stages.Add(new Entity.ExecutionStage
             {
-                ExecutionPlanId = plan.Id, Index = i, TopologyLevel = i, ModelBlobUri = Model, ModelSizeBytes = 512,
-                EstimatedPeakMemoryBytes = GiB, IsTerminal = i == stages - 1
+                ExecutionPlanId = plan.Id, Index = i, TopologyLevel = i, ModelBlobUri = Model,
+                ModelSizeBytes = model == null ? 512 : parts[i].DownloadBytes,
+                EstimatedPeakMemoryBytes = model == null ? GiB : parts[i].MemoryBytes, IsTerminal = i == stages - 1
             });
-            parts[i] = new(i, 1, GiB, 512);
+            if (model == null)
+            {
+                parts[i] = new(i, 1, GiB, 512);
+                if (i == guidance?.Block) parts[i] = parts[i] with { Guidance = guidance };
+            }
         }
         task.ExecutionPlans.Add(plan);
         task.Items.Add(new Entity.TaskItem { TaskId = task.Id, Position = 0 });
@@ -51,10 +67,11 @@ internal sealed partial class DispatchScenarios
         job.Pipeline = true;
         job.ExecutionStageId = plan.Stages.First().Id;
         job.BatchGroupId = plan.Id;
-        job.Params = JsonSerializer.Serialize(new PipelineParameters(spec, new() { ["text"] = JsonSerializer.SerializeToElement("test") },
+        job.Params = JsonSerializer.Serialize(model ?? new PipelineParameters(spec,
+            new() { ["text"] = JsonSerializer.SerializeToElement("test") },
             new(parts, MaxWindows: windows)), JsonSerializerOptions.Web);
         await RunAdmission.SaveAsync(db, task, new RateCard().Compute(1, GiB, 0, false, false),
-            new RunContext { Personal = personal }, _ct);
+            new RunContext { Target = mixed ? RunTarget.Mixed : personal ? RunTarget.Personal : RunTarget.Network }, _ct);
         db.ChangeTracker.Clear();
         return job;
     }

@@ -7,6 +7,7 @@ using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Domain;
+using InfiniteGPU.Compute.Hub;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
@@ -68,16 +69,34 @@ internal sealed partial class WaitingInference(AppDbContext db, TimeProvider tim
         if (JsonSerializer.Deserialize<WaitingPipelineSpec>(row.Spec, JsonSerializerOptions.Web) is not
             { DeferredPipeline: { } saved, Pipeline: { } job } original) return false;
         var target = row.Personal ? RunTarget.Personal : row.Mixed ? RunTarget.Mixed : RunTarget.Network;
-        string uri = $"https://huggingface.co/{job.Model}/tree/{job.Revision}#pipeline";
-        var snapshot = await capacity.ReadAsync(row.Owner, target, row.Hourly, uri, ct);
+        string uri = Compute.Hub.ComponentSelection.Uri(job.Model, job.Revision, job.ComponentPins, job.Adapter);
+        var snapshot = await capacity.ReadAsync(row.Owner, target, row.Hourly, uri, ct,
+            job.Runtime == Compute.Hub.PipelineBundle.ComponentRuntime);
         var devices = snapshot.Devices(row.Hourly);
-        if (devices.Length == 0 || !original.AwaitingCapacity &&
-            devices.Any(d => d.MemoryBytes >= row.Memory && d.DiskBytes >= row.Disk))
-            return false;
-        var bundle = await catalog.ReadAsync(job.Model, job.Revision, ct);
-        if (bundle.CacheKey != uri || job.Runtime != Compute.Hub.PipelineBundle.Runtime) return false;
+        if (devices.Length == 0) return false;
+        bool fits = !original.AwaitingCapacity && devices.Any(d => d.MemoryBytes >= row.Memory && d.DiskBytes >= row.Disk);
+        // The aggregate size can rule out a large archive. It cannot prove
+        // that any individual file uses the widened reader.
+        if (fits && (job.Runtime != PipelineBundle.Runtime || job.ModelBytes <= uint.MaxValue)) return false;
+        var bundle = (await catalog.ReadSelectedAsync(job.Model, job.Revision, job.ComponentPins, ct, job.Adapter))
+            .ForSavedOperation(job.Pipeline, job.Revision, job.Runtime);
+        if (bundle.CacheKey != uri) return false;
+        if (job.Runtime == PipelineBundle.Runtime && PipelineFile.RequiresZip64Reader(bundle.Files) &&
+            bundle.SupportsAssignment(job.Pipeline, PipelineBundle.ComponentRuntime))
+            return await UpgradeReaderAsync(row, uri, ct);
+        if (fits || !bundle.SupportsAssignment(job.Pipeline, job.Runtime)) return false;
         PipelineSchedule? RefitStages()
         {
+            if (saved.Guidance != GuidancePreference.Serial)
+            {
+                var direct = snapshot.GuidanceWindow(devices, row.Hourly, 0);
+                if (!ReferenceEquals(direct, devices))
+                {
+                    try { return PipelineSchedule.Refit(original, bundle, direct, row.Count); }
+                    catch (Exception error) when (saved.Guidance == GuidancePreference.PreferPair &&
+                        error is AdmissionException or InvalidOperationException) { }
+                }
+            }
             try { return PipelineSchedule.Refit(original, bundle, devices, row.Count); }
             catch (InvalidOperationException)
             {
@@ -110,6 +129,44 @@ internal sealed partial class WaitingInference(AppDbContext db, TimeProvider tim
         return await ReplaceAsync(row, uri, schedule, spec, pending, disk, fixedDisk, outputs, ct);
     }
 
+    // Both refits and runtime upgrades are fenced by the same snapshot. No
+    // metadata lookup happens while holding the grant or parent lock.
+    private async Task<bool> LockPendingAsync(Entry row, string uri, long? memory, long? disk, CancellationToken ct)
+    {
+        if (!await DispatchStore.TryLockGrantAsync(db, ct)) return false;
+        int locked = await db.Tasks.Where(t => t.Id == row.Task && t.Status == TaskState.Pending &&
+                t.RowVersion == row.Version && t.OnnxModelBlobUri == uri &&
+                t.Subtasks.Count == row.Count && t.Subtasks.Any(s => s.Id == row.Id && s.ExecutionSpecJson == row.Spec) &&
+                !t.Subtasks.Any(s => !s.Pipeline || s.Cooperative || s.Status != SubtaskStatus.Pending ||
+                    s.DeviceId != null || s.ExecutionStageId != null || s.BatchGroupId != null ||
+                    s.PriorAttempts != 0 || s.RequiresReassignment || s.ExecutionLeases.Any()))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.RequiredRamBytes, t => memory ?? t.RequiredRamBytes)
+                .SetProperty(t => t.RequiredDiskBytes, t => disk ?? t.RequiredDiskBytes), ct);
+        return locked == 1;
+    }
+
+    // The existing cut may still fit. Upgrade just the pinned reader, including
+    // every sibling, before reconsidering the schedule with V5-only offers.
+    private Task<bool> UpgradeReaderAsync(Entry row, string uri, CancellationToken ct) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async token =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(token);
+            if (!await LockPendingAsync(row, uri, null, null, token)) return false;
+            int changed = await db.Database.ExecuteSqlAsync($"""
+                UPDATE [Subtasks]
+                SET [ExecutionSpecJson] = JSON_MODIFY([ExecutionSpecJson], 'strict $.pipeline.runtime', {PipelineBundle.ComponentRuntime}),
+                    [Params] = JSON_MODIFY([Params], 'strict $.pipeline.runtime', {PipelineBundle.ComponentRuntime})
+                WHERE [TaskId] = {row.Task} AND [Status] = {(int)SubtaskStatus.Pending}
+                    AND [DeviceId] IS NULL AND [Pipeline] = 1 AND [ExecutionStageId] IS NULL
+                    AND [ShardCount] = {row.Count}
+                    AND JSON_VALUE([ExecutionSpecJson], '$.pipeline.runtime') = {PipelineBundle.Runtime}
+                    AND JSON_VALUE([Params], '$.pipeline.runtime') = {PipelineBundle.Runtime}
+                """, token);
+            if (changed != row.Count) return false;
+            await tx.CommitAsync(token);
+            return true;
+        }, ct);
+
     private async Task<bool> ReplaceAsync(Entry row, string uri, PipelineSchedule schedule,
         PipelineSpec spec, string? pending, long disk, long fixedDisk, int outputs, CancellationToken ct)
     {
@@ -122,18 +179,7 @@ internal sealed partial class WaitingInference(AppDbContext db, TimeProvider tim
         {
             db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(token);
-            if (!await DispatchStore.TryLockGrantAsync(db, token)) return false;
-            // Acquire the task row in the same order as dispatch. A concurrent grant,
-            // cancellation or second planner invalidates the snapshot before any stage is inserted.
-            int locked = await db.Tasks.Where(t => t.Id == row.Task && t.Status == TaskState.Pending &&
-                    t.RowVersion == row.Version && t.OnnxModelBlobUri == uri &&
-                    t.Subtasks.Count == row.Count && t.Subtasks.Any(s => s.Id == row.Id && s.ExecutionSpecJson == row.Spec) &&
-                    !t.Subtasks.Any(s => !s.Pipeline || s.Cooperative || s.Status != SubtaskStatus.Pending ||
-                        s.DeviceId != null || s.ExecutionStageId != null || s.BatchGroupId != null ||
-                        s.PriorAttempts != 0 || s.RequiresReassignment || s.ExecutionLeases.Any()))
-                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.RequiredRamBytes, schedule.PeakBytes)
-                    .SetProperty(t => t.RequiredDiskBytes, disk), token);
-            if (locked != 1) return false;
+            if (!await LockPendingAsync(row, uri, schedule.PeakBytes, disk, token)) return false;
             Guid? planId = null, stageId = null;
             if (schedule.Distributed)
             {

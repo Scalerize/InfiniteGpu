@@ -19,16 +19,21 @@
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" Version="3.33.2" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+    <!-- Match the desktop's root DLLs. Only a standalone worker copies its own libraries. -->
+    <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" />
     <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="1.8.2109" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
     <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
   </ItemGroup>
+  <Import Project="CpuRuntime.props" />
   <ItemGroup>
-    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
     <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs" Link="Runtime/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Hardware/WindowsAdapter.cs;$(Services)/Hardware/AcceleratorMetrics.cs;$(Services)/Hardware/ComputeCalibration.cs;$(Services)/Hardware/Npu*.cs;$(Services)/WinMlCatalog.cs" Link="Devices/%(Filename)%(Extension)" />
-    <Compile Include="$(Services)/Partitioning/*.cs" Exclude="$(Services)/Partitioning/StagePlanner*.cs;$(Services)/Partitioning/StageBudget.cs;$(Services)/Partitioning/ProjectionPlanner*.cs;$(Services)/Partitioning/MicroBatches.cs;$(Services)/Partitioning/OnnxSignatureReader.cs" Link="Admission/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/Partitioning/*.cs" Exclude="$(Services)/Partitioning/StagePlanner*.cs;$(Services)/Partitioning/StageBudget.cs;$(Services)/Partitioning/ProjectionPlanner*.cs;$(Services)/Partitioning/MicroBatches*.cs;$(Services)/Partitioning/OnnxSignatureReader*.cs;$(Services)/Partitioning/CapturedSgdProgram.cs;$(Services)/Partitioning/GradientContribution.cs" Link="Admission/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Isolation/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Sandbox/AppContainerToken.cs" Link="Runtime/AppContainerToken.cs" />
   </ItemGroup>

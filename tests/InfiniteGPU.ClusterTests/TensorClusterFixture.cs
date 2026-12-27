@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -26,6 +28,9 @@ internal sealed class TensorClusterFixture : IDisposable
     internal long ModelBytes => _checkpoint.ModelBytes;
     internal long AssignedBytes { get; private set; }
     internal long Downloaded { get; private set; }
+    internal long ExportBytes { get; private set; }
+    internal int RestoredCopies { get; private set; }
+    internal int Checkpoints { get; private set; }
 
     internal TensorClusterFixture(AppDbContext db, int heads)
     {
@@ -47,12 +52,26 @@ internal sealed class TensorClusterFixture : IDisposable
         if (_job.Layers.Length != workers.Count || _job.TensorParallel != (workers.Count > model.Layers) ||
             _job.Resume != request.ResumeFromTaskId.HasValue)
             throw new InvalidDataException("A forced tensor plan was not assigned.");
+        if (_job.Resume) RestoredCopies += _job.TensorParallel ? _job.Layers.Count(l => l.Slice!.Heads > 0) : 1;
         AssignedBytes = Downloaded = 0;
         using var hub = Open();
         foreach (var (provider, grant) in workers)
         {
             var stage = grant.Subtask.ExecutionSpec!.Language!;
             var definition = new StageDefinition(_job.Model.Config, work, _job.Layers[stage.Index]);
+            if (definition.Layers.Slice is { } slice)
+            {
+                var expected = new LanguageTensorDto(slice.FirstHead, slice.Heads, slice.FirstKeyValueHead,
+                    slice.KeyValueHeads, slice.FirstNeuron, slice.Neurons, slice.FirstToken, slice.TokenCount,
+                    work.Training ? HardwareCapabilitiesDto.TensorTrainingProtocol : HardwareCapabilitiesDto.TensorProtocol,
+                    GradientReduction: work.Training ? "sum" : null);
+                if (stage.Tensor != expected) throw new InvalidDataException("Missing tensor protocol or placement.");
+            }
+            if (TensorTraining.OwnsCheckpoint(definition))
+            {
+                Checkpoints++;
+                ExportBytes += new AdapterCheckpoint(definition).Length;
+            }
             using var cache = new TensorCache(Path.Combine(Cache, provider), quota);
             var manifest = await cache.ManifestAsync(hub, _job.Model, definition, ct);
             if (definition.First) await cache.FetchTokenizerAsync(hub, _job.Model, ct);
@@ -80,7 +99,23 @@ internal sealed class TensorClusterFixture : IDisposable
         if (reports.Any(r => r.GetProperty("version").GetInt32() != version) ||
             (version > 0) != (_job.Resume || _job.Workload.Training))
             throw new InvalidDataException("Worker adapter versions diverged.");
-        if (_job.Workload.Training) return;
+        if (_job.Workload.Training)
+        {
+            foreach (var member in stages)
+            {
+                int rank = member.ExecutionSpec!.Language!.Index;
+                bool owner = TensorTraining.OwnsCheckpoint(_job.Workload, _job.Layers[rank]);
+                if (member.OutputArtifacts.Count(a => a.TensorName == "adapter") != (owner ? 1 : 0))
+                    throw new InvalidDataException("Invalid checkpoint ownership.");
+                if (_job.Layers[rank].Slice is not { } slice) continue;
+                var expected = TensorTraining.Calls(_job.Model.Config.Shape, _job.Workload, slice,
+                    request.Epochs, request.Epochs);
+                if (reports[rank].GetProperty("calls").GetInt32() != expected ||
+                    reports[rank].GetProperty("tokenCount").GetInt32() != request.Epochs * 6)
+                    throw new InvalidDataException("Invalid packed update counters.");
+            }
+            return;
+        }
         var usage = reports[0].GetProperty("usage");
         var prompts = usage.GetProperty("promptTokensBySequence").Deserialize<int[]>()!;
         var generated = usage.GetProperty("generatedTokens").Deserialize<int[]>()!;
@@ -164,5 +199,51 @@ internal sealed partial class ClusterScenario
             restored.Version == checkpoint.Version, "repartitioned read-only adapter predictions");
         Check(!_grants.Reader.TryPeek(out _), "no duplicate assignment after idempotent submissions");
         Console.WriteLine("PASS 2 training stages, same restored adapter version and predictions on 1 and 4 workers.");
+        var sharded = await ExecuteAsync(training with { TaskId = Guid.NewGuid(), WorkerCount = 4 });
+        await CompareAdaptersAsync(checkpoint, sharded, 4);
+        var resumed = await ExecuteAsync(training with
+        {
+            TaskId = Guid.NewGuid(), WorkerCount = 3, ResumeFromTaskId = sharded.Id
+        });
+        var continued = await ExecuteAsync(training with
+        {
+            TaskId = Guid.NewGuid(), WorkerCount = 2, ResumeFromTaskId = checkpoint.Id
+        });
+        await CompareAdaptersAsync(continued, resumed, 8);
+        var serial = await ExecuteAsync(inference with { TaskId = Guid.NewGuid(), ResumeFromTaskId = resumed.Id });
+        var parallel = await ExecuteAsync(inference with
+        {
+            TaskId = Guid.NewGuid(), ResumeFromTaskId = continued.Id, WorkerCount = 4
+        });
+        Check(serial.Text == parallel.Text && serial.Version == 8 && parallel.Version == 8,
+            "restore tensor training on a single worker and whole-layer training across four workers");
+        Check(!_grants.Reader.TryPeek(out _), "all tensor training grants consumed");
+    }
+
+    private async Task CompareAdaptersAsync(Output reference, Output actual, int version)
+    {
+        Check(reference.Version == version && actual.Version == version &&
+            Math.Abs(reference.Loss!.Value - actual.Loss!.Value) <= 1e-5, "tensor update and resumed loss");
+        var expected = await ExportAsync(reference.Id);
+        var file = await ExportAsync(actual.Id);
+        int offset = checked(8 + (int)BinaryPrimitives.ReadInt64LittleEndian(expected));
+        Check(file.Length == expected.Length && file.AsSpan(0, offset).SequenceEqual(expected.AsSpan(0, offset)),
+            "canonical adapter names and dimensions");
+        var original = MemoryMarshal.Cast<byte, float>(expected.AsSpan(offset));
+        var candidate = MemoryMarshal.Cast<byte, float>(file.AsSpan(offset));
+        float error = 0;
+        for (int i = 0; i < original.Length; i++)
+            error = Math.Max(error, Math.Abs(original[i] - candidate[i]));
+        Check(original.Length == 2 * 4 * (64 + 64 + 64 + 32) && error <= 1e-5f, "all exported adapter factors");
+        Console.WriteLine($"PASS tensor update {version}, loss {actual.Loss:G8}, {original.Length} factors, max error {error:E3}.");
+
+        async Task<byte[]> ExportAsync(Guid id)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/tasks/{id:D}/results/0");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", identity.Issue(_owner));
+            using var response = await _http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsByteArrayAsync(ct);
+        }
     }
 }

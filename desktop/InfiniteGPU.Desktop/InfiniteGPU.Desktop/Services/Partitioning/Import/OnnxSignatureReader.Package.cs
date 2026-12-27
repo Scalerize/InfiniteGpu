@@ -10,7 +10,6 @@ namespace InfiniteGPU.Desktop.Services.Partitioning;
 /// <summary>Locate tensor storage without reading inline weights. Only changed length prefixes and tensors are rewritten.</summary>
 internal sealed partial class OnnxSignatureReader
 {
-    private enum Part { Other, Model, Training, Function, Graph, Node, Attribute, Sparse, Tensor, Initializer }
 
     internal OnnxPackage ReadPackage(long maxBytes, int maxMetadata, List<OnnxExternalTensor>? inspect = null,
         bool stageBands = false)
@@ -91,24 +90,6 @@ internal sealed partial class OnnxSignatureReader
         }
     }
 
-    private static Part Nested(Part parent, int field) => (parent, field) switch
-    {
-        (Part.Model, ModelProto.GraphFieldNumber) => Part.Graph,
-        (Part.Model, ModelProto.FunctionsFieldNumber) => Part.Function,
-        (Part.Model, ModelProto.TrainingInfoFieldNumber) => Part.Training,
-        (Part.Training, TrainingInfoProto.InitializationFieldNumber or TrainingInfoProto.AlgorithmFieldNumber) => Part.Graph,
-        (Part.Function, FunctionProto.NodeFieldNumber) => Part.Node,
-        (Part.Function, FunctionProto.AttributeProtoFieldNumber) => Part.Attribute,
-        (Part.Graph, GraphProto.NodeFieldNumber) => Part.Node,
-        (Part.Graph, GraphProto.InitializerFieldNumber) => Part.Initializer,
-        (Part.Graph, GraphProto.SparseInitializerFieldNumber) => Part.Sparse,
-        (Part.Node, NodeProto.AttributeFieldNumber) => Part.Attribute,
-        (Part.Attribute, AttributeProto.TFieldNumber or AttributeProto.TensorsFieldNumber) => Part.Tensor,
-        (Part.Attribute, AttributeProto.SparseTensorFieldNumber or AttributeProto.SparseTensorsFieldNumber) => Part.Sparse,
-        (Part.Attribute, AttributeProto.GFieldNumber or AttributeProto.GraphsFieldNumber) => Part.Graph,
-        (Part.Sparse, SparseTensorProto.ValuesFieldNumber or SparseTensorProto.IndicesFieldNumber) => Part.Tensor,
-        _ => Part.Other
-    };
 
     private static byte[] VarintBytes(long length)
     {

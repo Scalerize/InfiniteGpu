@@ -13,10 +13,24 @@ internal static class TrainingPipeChecks
 {
     internal static async Task RunAsync()
     {
+        await CheckBatchSymbolsAsync();
         await CheckFramingAsync();
         await CheckTransferAsync();
         await CheckDownloadsAsync();
         Console.WriteLine("PASS bounded binary pipe, fragmented reads, tensor slices, deferred downloads, invalid report and digest rejection");
+    }
+
+    private static async Task CheckBatchSymbolsAsync()
+    {
+        (string Name, string?[] Shape)[] legacy = [("x", ["batch", null]), ("label", ["B"])];
+        Check(TrainingInputAxes.SharedNames(legacy).Count == 0);
+        Check(TrainingInputAxes.SharedNames([("x", [null, null]), ("label", [string.Empty])]).Count == 0);
+        await RejectAsync<NotSupportedException>(() =>
+            Task.FromResult(TrainingInputAxes.SharedNames(legacy, requireSingleAxis: true)));
+        await RejectAsync<NotSupportedException>(() =>
+            Task.FromResult(TrainingInputAxes.SharedNames([.. legacy, ("bias", [null])])));
+        await RejectAsync<NotSupportedException>(() =>
+            Task.FromResult(TrainingInputAxes.SharedNames([("x", ["batch", null]), ("mask", [null, "batch"])])));
     }
 
     private static async Task CheckFramingAsync()
@@ -65,6 +79,20 @@ internal static class TrainingPipeChecks
         buffer.Position = 0;
         var parsed = await TrainingWire.ReadAsync(buffer, TrainingJson.Default.TrainingRequest, TrainingWire.CommandBytes, default);
         Check(parsed.Id == request.Id && parsed.InputBytes.SequenceEqual(request.InputBytes));
+        Check(buffer.GetBuffer()[3] == 1);
+        using var shared = new MemoryStream();
+        await TrainingWire.WriteRequestAsync(shared, request with
+        {
+            Job = job with { Tensors = [new TrainingTensor("gain", 1, []) { Shared = true }] }
+        }, default);
+        Check(shared.GetBuffer()[3] == 2);
+        shared.Position = 0;
+        var accepted = await TrainingWire.ReadAsync(shared, TrainingJson.Default.TrainingRequest, TrainingWire.CommandBytes, default);
+        Check(accepted.Job.Tensors is [{ Shared: true, Dimensions.Length: 0 }]);
+        shared.GetBuffer()[3] = 1;
+        shared.Position = 0;
+        await RejectAsync<InvalidDataException>(() =>
+            TrainingWire.ReadAsync(shared, TrainingJson.Default.TrainingRequest, TrainingWire.CommandBytes, default));
         var large = Enumerable.Repeat(new TrainingTensor(new string('f', 4096), 1, [1]), 1100).ToArray();
         using var rejected = new MemoryStream();
         await RejectAsync<InvalidDataException>(() => TrainingWire.WriteRequestAsync(rejected,

@@ -1,5 +1,5 @@
 using System;
-using System.Buffers.Binary;
+using InfiniteGPU.Desktop.Services.Inference;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -60,37 +60,12 @@ internal sealed partial class OnnxWeights
                     if (Source.RawData.Length != 0)
                         Source.RawData.Span.Slice(checked((int)offset), run).CopyTo(target);
                     else
-                        CopyTyped(Source, offset, target, token);
+                        DenseTensorData.CopyTyped(Source, offset, target, token);
                 }
             }
             value.RawData = UnsafeByteOperations.UnsafeWrap(buffer);
             return value;
         }
 
-        // Normalize protobuf's packed numeric fields to fixed-width raw_data.
-        // The serialized size stays predictable without scanning values at planning time.
-        private static void CopyTyped(TensorProto source, long offset, Span<byte> destination, CancellationToken token)
-        {
-            int size = (int)TensorLayout.Bytes(source.DataType, 1);
-            int index = checked((int)(offset / size));
-            for (; !destination.IsEmpty; destination = destination[size..], index++)
-            {
-                if ((index & 16383) == 0) token.ThrowIfCancellationRequested();
-                switch (source.DataType)
-                {
-                    case 1: BinaryPrimitives.WriteSingleLittleEndian(destination, source.FloatData[index]); break;
-                    case 2 or 3 or 9: destination[0] = unchecked((byte)source.Int32Data[index]); break;
-                    case 4 or 5 or 10 or 16:
-                        BinaryPrimitives.WriteUInt16LittleEndian(destination, unchecked((ushort)source.Int32Data[index]));
-                        break;
-                    case 6: BinaryPrimitives.WriteInt32LittleEndian(destination, source.Int32Data[index]); break;
-                    case 7: BinaryPrimitives.WriteInt64LittleEndian(destination, source.Int64Data[index]); break;
-                    case 11: BinaryPrimitives.WriteDoubleLittleEndian(destination, source.DoubleData[index]); break;
-                    case 12: BinaryPrimitives.WriteUInt32LittleEndian(destination, unchecked((uint)source.Uint64Data[index])); break;
-                    case 13: BinaryPrimitives.WriteUInt64LittleEndian(destination, source.Uint64Data[index]); break;
-                    default: throw new NotSupportedException("Unsupported ONNX initializer type.");
-                }
-            }
-        }
     }
 }

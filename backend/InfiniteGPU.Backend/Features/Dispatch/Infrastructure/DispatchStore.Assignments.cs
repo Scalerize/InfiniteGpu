@@ -2,6 +2,7 @@ using System.Data;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Templates.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Hardware = InfiniteGPU.Contracts.Models.HardwareCapabilitiesDto;
@@ -43,6 +44,7 @@ public sealed partial class DispatchStore
         var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
             db, devices, subtaskId, providerId, retryBefore,
             _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly, null), ct);
+        await FilterLegacyArchivesAsync(pairs, ct);
         var freeSessions = pairs.Any(p => p.Cooperative)
             ? MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct) : 0;
         var selected = MatchPlanner.Select(pairs, take, freeSessions);
@@ -131,6 +133,10 @@ public sealed partial class DispatchStore
         var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, reservations.Keys.ToArray()), ct);
         Expect(rows.Count, selected.Count);
         var byJob = selected.ToDictionary(p => p.Id);
+        if (rows.Any(row => row.Work.Pipeline &&
+                row.Work.ExecutionSpecJson.StartsWith(PipelineSpec.GuidancePrefix, StringComparison.Ordinal) &&
+                !LiveWorkers.SupportsGuidance(byJob[row.Work.Id].DeviceId, byJob[row.Work.Id].ConnectionId)))
+            return null;
         var budgets = await CompilerCapacitiesAsync(rows, now, ct);
         return rows.Select(row =>
         {
@@ -140,9 +146,13 @@ public sealed partial class DispatchStore
             if (job.Cooperative) job.Params = "{}";
             else if (job.Pipeline && job.OnnxModelBlobUri is { } uri && checkpointHeaders?.Invoke(uri) is { } headers)
                 job.Params = AttachCheckpointHeaders(job.Params, uri, headers);
+            var compiler = budgets?.GetValueOrDefault(job.Id);
             return new Assignment(job, row.Siblings, reservations[job.Id].Id, byJob[job.Id].ConnectionId)
             {
-                CompilerCapacities = budgets?.GetValueOrDefault(job.Id),
+                CompilerCapacities = compiler?.Capacities,
+                CompilerTensorBytes = compiler == null ? null :
+                    CompilerTensorLimit(inference?.Value.MaxInputMiB, byJob[job.Id].ProtocolVersion),
+                AllowIterationReuse = compiler?.CanRepeat == true && byJob[job.Id].ProtocolVersion >= Hardware.CaptureProtocol,
                 GraphBytes = row.GraphBytes
             };
         }).ToArray();

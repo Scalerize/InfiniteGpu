@@ -14,7 +14,8 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
     private sealed record Report(Output?[]? Outputs);
     private sealed record Output(string TensorName, string? FileUrl, string? Sha256, int Version, byte[]? LayerHashes);
 
-    internal static bool NeedsSpool(AdapterRow[] shards) => shards.Any(s => ReadOutput(s.Results).LayerHashes == null);
+    internal static bool NeedsSpool(AdapterRow[] shards, bool canonical = false) => canonical
+        ? ReadOutput(shards[0].Results).LayerHashes == null : shards.Any(s => ReadOutput(s.Results).LayerHashes == null);
 
     internal TrainingCheckpointSource Resolve(ReservedMember member, AdapterRow[] shards) =>
         Resolve(member.Owner, member.ResumeFromTaskId ?? throw new InvalidDataException("This task has no checkpoint."),
@@ -25,12 +26,16 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
     {
         if (shards.Length == 0) throw new InvalidDataException("Missing checkpoint.");
         var saved = ReadJob(shards[0], id, shards.Length);
+        if (saved.TensorParallel)
+        {
+            saved.ValidatePurpose();
+            if (!saved.Workload.TrainingOnly) throw new InvalidDataException("Expected a trained tensor adapter.");
+        }
         var job = assignment?.Job ?? saved;
         var stage = assignment?.Definition ??
             new StageDefinition(job.Model.Config, job.Workload, new(0, job.Model.Config.NumHiddenLayers));
         var selected = stage.Layers;
-        bool noFactors = job is { TensorParallel: true, Resume: true, Epochs: 0,
-            Workload: { AdapterRank: > 0, InferenceOnly: true } } &&
+        bool noFactors = job is { TensorParallel: true, Resume: true, Workload.AdapterRank: > 0 } &&
             AdapterLayout.Empty(job.Model.Config.Shape, selected);
         var parts = new List<CheckpointPart>();
         int? version = null;
@@ -46,6 +51,14 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
                 !prior.Layers.AsSpan().SequenceEqual(saved.Layers))
                 throw new InvalidDataException("Incompatible checkpoint.");
             var range = prior.Layers[i];
+            // Tensor ranks cover the same layers. Only the input rank publishes the
+            // canonical rows, including those reduced from the attention followers.
+            if (saved.TensorParallel && i != 0)
+            {
+                if (!prior.Workload.TrainingOnly || prior.Epochs != saved.Epochs || FindOutput(shard.Results) != null)
+                    throw new InvalidDataException("Unexpected tensor checkpoint owner.");
+                continue;
+            }
             if (range.Start != position || range.Count <= 0 || range.Count > job.Model.Config.NumHiddenLayers - position)
                 throw new InvalidDataException("Invalid checkpoint layer range.");
             position = range.End;
@@ -86,7 +99,10 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
         return job;
     }
 
-    private static Output ReadOutput(string? report)
+    private static Output ReadOutput(string? report) =>
+        FindOutput(report) ?? throw new InvalidDataException("Missing adapter checkpoint.");
+
+    private static Output? FindOutput(string? report)
     {
         var outputs = JsonSerializer.Deserialize<Report>(report ?? "{}", LanguageStore.Json)?.Outputs;
         Output? adapter = null;
@@ -96,6 +112,6 @@ internal sealed class AdapterStorage(TaskArtifactStorage storage)
             if (adapter != null) throw new InvalidDataException("Duplicate adapter checkpoint.");
             adapter = output;
         }
-        return adapter ?? throw new InvalidDataException("Missing adapter checkpoint.");
+        return adapter;
     }
 }

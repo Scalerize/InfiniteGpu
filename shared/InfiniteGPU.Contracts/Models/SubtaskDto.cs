@@ -152,14 +152,29 @@ public sealed class SubtaskDto
 
         public TrainingRoundDto? TrainingRound { get; init; }
 
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public CapturedSgdDto? CapturedSgd { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public SgdMicroBatchDto? SgdBatch { get; init; }
+
         public InferenceConfigDto? InferenceConfig { get; init; }
 
         public ShardDescriptorDto? Shard { get; init; }
         public bool SliceInputs { get; init; }
         public IReadOnlyList<string> SliceInputNames { get; init; } = Array.Empty<string>();
+        /// <summary>The compiler may distinguish shared inputs from batched rows in its submission.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool CanReplicateInputs { get; init; }
+        /// <summary>The compiler may reuse one bounded iteration program across consecutive stages.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool AllowIterationReuse { get; init; }
+        /// <summary>The compiler uses CPU, but the eventual executors have an accelerator reservation.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool CompilerRequiresAccelerator { get; init; }
         public PartitioningOptionsDto? Partitioning { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public OnnxCompilationDto? Compilation { get; init; }
+        public KernelProfileDto? KernelProfile { get; init; }
         public PartitionDto? Partition { get; init; }
         public string? OptimizerModelUrl { get; set; }
         public string? CheckpointUrl { get; set; }

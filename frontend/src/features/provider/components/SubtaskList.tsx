@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ClipboardList, Monitor } from "lucide-react";
@@ -58,9 +59,9 @@ export function SubtaskList({ devices, scope, deviceId, pending, identified, sou
       resolved && query.isError && !rows ? <Message variant="danger">Unable to load subtasks.</Message> :
       !rows?.length ? <ListPanel>
         {missingDevice ? <EmptyState icon={Monitor}
-          title={scope === "this" ? "This PC couldn’t be identified" : "This device isn’t on your account"}
-          description="Choose another device or see the history for all your PCs.">
-          <Link to="/tasks" className={detailLink}>View all PCs</Link>
+          title={scope === "this" ? host.currentDevice + " couldn’t be identified" : "This device isn’t on your account"}
+          description="Choose another device or see the history for all your devices.">
+          <Link to="/tasks" className={detailLink}>View all {host.mobile || devices.some(d => d.deviceKind === "phone") ? "devices" : "PCs"}</Link>
         </EmptyState> : source !== "all" ? <EmptyState icon={ClipboardList}
           title={source === "personal" ? "No personal workloads" : "No network subtasks"}
           description="No subtasks match these filters. Try a different device or show all task sources.">

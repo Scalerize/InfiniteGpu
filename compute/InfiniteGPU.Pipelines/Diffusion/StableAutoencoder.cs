@@ -1,23 +1,14 @@
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Diffusion;
 
-internal sealed record StableVaeConfig
-{
-    public required int[] BlockOutChannels { get; init; }
-    public int LatentChannels { get; init; } = 4;
-    public int LayersPerBlock { get; init; } = 1;
-    public int NormNumGroups { get; init; } = 32;
-    public double ScalingFactor { get; init; } = 0.18215;
-    public double? ShiftFactor { get; init; }
-    public int SpatialScale => BlockOutChannels.Length is > 0 and < 32 ? 1 << (BlockOutChannels.Length - 1)
-        : throw new InvalidDataException("Invalid VAE resolution hierarchy.");
-}
 
-internal sealed class StableAutoencoder(ModelWeights weights, StableVaeConfig config, int frames, CancellationToken ct)
+internal sealed class StableAutoencoder(ModelWeights weights, StableVaeConfig config, int frames, CancellationToken ct,
+    int tile = int.MaxValue)
 {
-    private readonly DiffusionBlocks _blocks = new(weights, config.NormNumGroups, 1e-6, frames, ct);
+    private readonly DiffusionBlocks _blocks = new(weights, config.NormNumGroups, 1e-6, frames, ct, tile);
 
     internal (Tensor Mean, Tensor LogVariance) Encode(Tensor image)
     {

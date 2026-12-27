@@ -68,9 +68,10 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     } : null
                 }));
 
-    internal static readonly Func<AppDbContext, string, Guid, CancellationToken, Task<TaskDto?>> Detail =
-        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id, CancellationToken token) =>
-            d.Tasks.AsNoTracking().AsSplitQuery().Where(t => t.Id == id && t.UserId == owner && t.User.IsActive)
+    internal static readonly Func<AppDbContext, string, Guid, Guid?, bool, CancellationToken, Task<TaskDto?>> Detail =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid id, Guid? key, bool replay, CancellationToken token) =>
+            d.Tasks.AsNoTracking().AsSplitQuery().Where(t => t.Id == id && t.UserId == owner && t.User.IsActive &&
+                    (key == null || t.BillingKeyId == key))
                 .Select(t => new TaskDto
                 {
                     Id = t.Id, Name = t.Name, Type = t.Type, ModelUrl = t.OnnxModelBlobUri ?? "",
@@ -83,7 +84,9 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                             .Select(turn => (Guid?)turn.ConversationId).FirstOrDefault() : null,
                     ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     SubtasksCount = t.Subtasks.Count, DurationSeconds = t.Subtasks.Sum(s => s.DurationSeconds) ?? 0,
-                    EstimatedCost = t.PricingJson == null
+                    // A create retry returns the accepted ceiling even after settlement or cancellation.
+                    // History instead shows the actual charge when the task is terminal.
+                    EstimatedCost = replay ? t.EstimatedCost : t.PricingJson == null
                         ? t.Withdrawals.Where(w => w.Status == WithdrawalStatus.Settled).Sum(w => w.Amount)
                         : t.ChargedUsd ?? (t.Status == TaskState.Failed ? 0m : t.EstimatedCost),
                     Inference = t.Type == TaskType.Inference ? new TaskDto.InferenceParametersDto
@@ -154,7 +157,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
     public Task<TaskDto[]> ListAsync(RequestHistory request, CancellationToken ct) =>
         Page(db, request.Owner, request.Status, request.Page.Skip, request.Page.Take).ToArrayAsync(ct).AsTask();
 
-    public Task<TaskDto?> FindAsync(string owner, Guid id, CancellationToken ct) => Detail(db, owner, id, ct);
+    public Task<TaskDto?> FindAsync(string owner, Guid id, CancellationToken ct) => Detail(db, owner, id, null, false, ct);
 
     public async Task<SubtaskDto[]> ListWorkAsync(WorkHistory request, CancellationToken ct)
     {

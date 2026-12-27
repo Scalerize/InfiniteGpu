@@ -31,7 +31,7 @@ type NavItem = {
 const NAV_GROUPS: { title?: string; items: NavItem[] }[] = [
   { items: [{ to: "/", label: "Dashboard", Icon: LayoutDashboard }] },
   {
-    title: "Share on PCs",
+    title: "Run models",
     items: [
       { to: "/requests", label: "Requests", Icon: Send },
       { to: "/studio", label: "Studio", Icon: MessagesSquare },
@@ -39,7 +39,7 @@ const NAV_GROUPS: { title?: string; items: NavItem[] }[] = [
     ],
   },
   {
-    title: "Share your PC",
+    title: "Share your device",
     items: [{ to: "/tasks", label: "Provider tasks", Icon: Cpu }],
   },
   { items: [{ to: "/finance", label: "Payments & earnings", Icon: Wallet }] },

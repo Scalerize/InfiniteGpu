@@ -1,4 +1,5 @@
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Operators;
 
 namespace InfiniteGPU.Compute.Planning;
 
@@ -93,7 +94,7 @@ public sealed record TensorSlice(int Index, int Count, int FirstHead, int Heads,
         Validate(model);
         // The physical directory describes the original checkpoint. The local runtime receives
         // dense tensors whose dimensions are already reduced to this interval.
-        bool bias = Index == 0 && model.OutputBias;
+        bool bias = model.OutputBias && ProjectionPartition.Linear(ProjectionAxis.Contracted).IncludesBias(Index);
         var experts = model.Experts;
         if (experts != null)
             experts = experts with
@@ -255,7 +256,8 @@ public sealed record TensorSlice(int Index, int Count, int FirstHead, int Heads,
     {
         Validate(model);
         if (layers.Start != 0 || layers.Count != model.Layers || layers.Section != null ||
-            job.Training || job.TrainingOnly || job.AdapterRank is < 0 or > 512 ||
+            !TensorTraining.Supports(model, job) || job.Training && (TokenCount != 0 || layers.SliceRetention != null) ||
+            job.AdapterRank is < 0 or > 512 ||
             job.PhaseWeights || job.ResidentProjections != null || job.MatrixWorkspaceBytes != 0 ||
             Index > 0 && TokenCount == 0 && layers.SliceRetention?.Head == true ||
             !CanRetain(model) && layers.SliceRetention != null)

@@ -1,8 +1,9 @@
+import type { Platform } from "../../shared/host";
 import type { HardwareMetrics } from "../../shared/services/DesktopBridge";
 
 export type SubtaskStatus = 'Pending' | 'Assigned' | 'Executing' | 'Completed' | 'Failed';
 
-export interface ProviderDevice {
+export type ProviderDevice = Platform & {
   id: string;
   displayName: string | null;
   isCurrent: boolean;

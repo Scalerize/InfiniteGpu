@@ -340,6 +340,7 @@ internal sealed class ExecutionRoom
         _ready[index].TrySetResult(ready);
         await _started.Task.WaitAsync(ct);
         await channel.SendAsync(MessageKind.Begin, default, ct);
+        bool adapter = TensorTraining.OwnsCheckpoint(member.Assignment.Definition);
         bool uploaded = false;
         while (true)
         {
@@ -350,8 +351,7 @@ internal sealed class ExecutionRoom
                 await ProgressAsync(progress, ready, ct);
                 continue;
             }
-            if (message.Kind == MessageKind.SaveAdapter && message.Body.Length == 0 &&
-                member.Assignment.Job.Epochs > 0 && !uploaded)
+            if (message.Kind == MessageKind.SaveAdapter && message.Body.Length == 0 && adapter && !uploaded)
             {
                 await using var scope = _services.CreateAsyncScope();
                 var grant = await scope.ServiceProvider.GetRequiredService<ITaskUploadUrlService>()
@@ -372,7 +372,7 @@ internal sealed class ExecutionRoom
             var result = message.Read<WorkerResult>(MessageKind.Completed);
             if (index == 0 ? _links.Skip(1).Any(l => !l.Established) : !_links[index].Established)
                 throw new InvalidDataException("Missing peer.");
-            if (uploaded != (member.Assignment.Job.Epochs > 0)) throw new InvalidDataException("Missing adapter upload.");
+            if (uploaded != adapter) throw new InvalidDataException("Missing adapter upload.");
             var work = (await _ready[0].Task).TotalSteps;
             RunReports.Check(member, ready, result, work, Stopwatch.GetElapsedTime(_beginTimestamp).TotalSeconds);
             if (index == 0) _codes?.Check(result);
@@ -395,7 +395,8 @@ internal sealed class ExecutionRoom
     }
 
     private static long CallLimit(ClusterJob job, int work) => job.Epochs > 0
-        ? checked(2L * work * (job.SequencesPerStep + 1))
+        ? job.TensorParallel ? job.MaximumTrainingCalls(job.Layers[1].Slice!, work)
+            : checked(2L * work * (job.SequencesPerStep + 1))
         : job.MaximumPeerCalls();
 
     private static long Chunks(long positions, int chunk) => 1 + (positions - 1) / chunk;
@@ -429,7 +430,10 @@ internal sealed class ExecutionRoom
             throw new InvalidDataException("The workers did not agree on the result.");
         var logicalLeader = loop == null ? leader : leader with { Calls = checked(leader.Calls - ExtraCalls(0)) };
         TensorCalls tensor = default;
-        if (job.TensorParallel)
+        long packedFrames = 0;
+        if (job.TensorParallel && job.Workload.Training)
+            packedFrames = TensorTraining.MeasureFrames(job, work, progress, leader);
+        else if (job.TensorParallel)
             tensor = CheckTensorCalls(job, work, progress, leader);
         else CheckCalls(job, work, progress, logicalLeader, calls);
 
@@ -438,7 +442,10 @@ internal sealed class ExecutionRoom
         {
             var link = links[i];
             var peer = reports[i + 1];
-            long expected = job.Layers[i + 1].Slice is { } rank ? tensor.For(rank) : checked(calls + ExtraCalls(i + 1));
+            long expected = job.Layers[i + 1].Slice is { } rank
+                ? packedFrames > 0 ? TensorTraining.Calls(job.Model.Config.Shape, job.Workload, rank, packedFrames, work)
+                    : tensor.For(rank)
+                : checked(calls + ExtraCalls(i + 1));
             if (peer.Index != i + 1 || peer.Calls != expected || peer.Paths != null ||
                 peer.DirectLinks != (link.Direct ? 1 : 0) || peer.InitialLoss != null || peer.Loss != null ||
                 leader.Paths != null && (uint)leader.Paths[i].Exchanges > peer.Calls)
@@ -483,7 +490,15 @@ internal sealed class ExecutionRoom
         int addresses = job.TensorParallel ? 0 :
             DecoderPayload.AddressesPerRow(config.Delta?.Streams?.Lexical, job.Layers[peer.Index]);
         long sideBytes = checked(positions * (job.Workload.PositionBytes(config.Shape) + (long)addresses * sizeof(int)));
-        if (job.TensorParallel)
+        long packedBytes = 0;
+        if (job.TensorParallel && job.Workload.Training)
+        {
+            var rank = job.Layers[peer.Index].Slice!;
+            inputs = outputs = TensorTraining.WireElements(config.Shape, job.Workload, rank, positions, work);
+            packedBytes = TensorTraining.PackedBytes(config.Shape, rank, positions, (long)work * job.SequencesPerStep);
+            sideBytes = 0;
+        }
+        else if (job.TensorParallel)
         {
             var rank = job.Layers[peer.Index].Slice!;
             inputs = outputs = config.StateSpace is { } state
@@ -519,8 +534,7 @@ internal sealed class ExecutionRoom
                 if (!last && latent.Shared(layers.End)) returned = bytes;
             }
         }
-        long packedBytes = 0;
-        if (job.Epochs > 0)
+        if (job.Epochs > 0 && !job.TensorParallel)
         {
             // A projection on the last stage receives target IDs. Other stages exchange both
             // forward activations and backward gradients. Only packed forwards add segment lengths.

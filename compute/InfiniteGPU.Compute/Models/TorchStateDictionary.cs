@@ -92,9 +92,16 @@ internal sealed partial class TorchStateDictionary
     {
         if (value is not Table map || map.Count == 0) throw Invalid();
         JsonElement? description = null;
-        if (map.TryGetValue("state_dict", out var stateDictionary) && stateDictionary is Table tensors)
+        // A training export may preserve a singleton {"module": state_dict}
+        // wrapper. Never guess which of several nested tables contains weights.
+        if (map.TryGetValue("module", out var module) && module is Table wrapped)
         {
-            if (tensors.Count == 0) throw Invalid();
+            if (map.Count != 1 || wrapped.Count == 0) throw Invalid();
+            map = wrapped;
+        }
+        else if (map.TryGetValue("state_dict", out var stateDictionary) && stateDictionary is Table tensors)
+        {
+            if (tensors.Count == 0 || map.ContainsKey("module")) throw Invalid();
             description = ReadDescription(map, length, ct);
             map = tensors;
         }

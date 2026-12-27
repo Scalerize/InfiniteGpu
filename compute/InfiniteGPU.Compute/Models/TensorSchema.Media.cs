@@ -6,15 +6,35 @@ namespace InfiniteGPU.Compute.Models;
 
 public sealed partial class TensorSchema
 {
+    // A name present in a checkpoint is insufficient. Every low-rank target
+    // must also correspond to a matrix consumed by the selected graph.
+    private HashSet<string>? _declaredVideoProjections;
+
     private CheckpointBinding Diffusion()
     {
         string implementation = DiffusionArchitecture.Read(_config);
-        if (!Has("vae.decoder.conv_out.weight") || !Has("vae.decoder.conv_in.weight"))
+        if (implementation == DiffusionArchitecture.Packed && _tensors.Keys.Any(CalibratedProjection.IsScale))
+            return TensorSchema.Bind(_config, CalibratedProjection.Logical(_tensors.Values).Values);
+        if (GroupedCheckpoint.HasPacked(_config, _tensors.Values))
+        {
+            if (implementation is not (DiffusionArchitecture.Wan or DiffusionArchitecture.Ltx or DiffusionArchitecture.Packed) ||
+                !ByteCheckpoint.Described(_config) ||
+                _tensors.Values.Any(w => GroupedCheckpoint.IsPacked(w) || ByteCheckpoint.IsWeight(w) &&
+                    (w.Dimensions.Length != 2 || !(w.Name.StartsWith("transformer.", StringComparison.Ordinal) ||
+                        w.Name.StartsWith("transformer_2.", StringComparison.Ordinal)))))
+                throw new NotSupportedException("The selected diffusion component uses an unsupported packed operator.");
+            return GroupedCheckpoint.Bind(_config, _tensors, null);
+        }
+        bool joint = DiffusionArchitecture.JointVideo(implementation);
+        if (!joint &&
+            (!Has("vae.decoder.conv_out.weight") || !Has("vae.decoder.conv_in.weight")))
             throw new NotSupportedException(TensorProgram.Incomplete);
         bool edit = Has("vae.encoder.conv_in.weight");
         bool frame = implementation == DiffusionArchitecture.Wan && VideoConditioning(edit);
         var plan = implementation switch
         {
+            DiffusionArchitecture.Parallel when edit => Model(implementation, "text-to-video", "image-to-video"),
+            _ when joint => Model(implementation, "text-to-video"),
             DiffusionArchitecture.Wan when Has("transformer.patch_embedding.weight") &&
                 (Has("text_encoder.shared.weight") || Has("text_encoder.encoder.embed_tokens.weight")) =>
                     frame ? Model(implementation, "text-to-video", "image-to-video") :
@@ -22,14 +42,45 @@ public sealed partial class TensorSchema
             DiffusionArchitecture.Stable when Has("unet.conv_in.weight") &&
                 Has("text_encoder.text_model.embeddings.token_embedding.weight") => edit
                 ? Model(implementation, "text-to-image", "image-to-image") : Model(implementation, "text-to-image"),
+            DiffusionArchitecture.TemporalUnet when Has("unet.transformer_in.proj_in.weight") &&
+                Has("unet.down_blocks.0.temp_convs.0.conv1.2.weight") &&
+                Has("text_encoder.text_model.embeddings.token_embedding.weight") => Model(implementation, "text-to-video"),
             DiffusionArchitecture.Video when Has("unet.conv_in.weight") && Has("image_encoder.visual_projection.weight")
                 && edit => Model(implementation, "image-to-video"),
             _ => throw new NotSupportedException(TensorProgram.Incomplete)
         };
         var network = PipelineNetwork.FromConfig(_config);
-        if (implementation == DiffusionArchitecture.Wan)
+        if (implementation == DiffusionArchitecture.Wan || joint)
         {
-            var shape = Denoising(frame);
+            _declaredVideoProjections = LowRankProjection.Targets(_tensors.Values);
+            var shape = implementation switch
+            {
+                DiffusionArchitecture.Wan => Denoising(frame),
+                DiffusionArchitecture.Hunyuan => BindDualStream(),
+                DiffusionArchitecture.GlyphVideo => BindDualStream(glyph: true),
+                DiffusionArchitecture.Sana => BindAudioVideo(),
+                DiffusionArchitecture.Packed => BindPackedVideo(),
+                DiffusionArchitecture.Ltx => BindLtx(),
+                DiffusionArchitecture.Parallel => BindParallelVideo(),
+                _ => BindJointVideo()
+            };
+            if (_declaredVideoProjections is { Count: > 0 })
+                throw new NotSupportedException("The selected adapter targets an inactive video projection.");
+            if (_declaredVideoProjections != null)
+            {
+                // The widest input/output factor plus rank bounds one tile.
+                int workspace = _tensors.Values.Where(t => LowRankProjection.IsFactor(t.Name) && t.Dimensions.Length == 2)
+                    .Max(t => checked((int)(t.Dimensions[0] + t.Dimensions[1])));
+                shape = shape with { AdapterWorkspace = workspace };
+                if (shape.ExpertPartitionVersion.HasValue)
+                    shape = shape with
+                    {
+                        HighNoiseFactors = _tensors.Keys.Count(n => LowRankProjection.IsFactor(n) &&
+                            n.StartsWith("transformer.", StringComparison.Ordinal)),
+                        LowNoiseFactors = _tensors.Keys.Count(n => LowRankProjection.IsFactor(n) &&
+                            n.StartsWith("transformer_2.", StringComparison.Ordinal))
+                    };
+            }
             network = network with
             {
                 Denoising = shape, Layers = shape.Blocks - 2, Width = Math.Max(shape.TextWidth, shape.Channels),

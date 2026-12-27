@@ -84,13 +84,15 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
                 int limit = (int)Math.Min(policy.MaxStages, (policy.MaxStageRuns - assemblies) / passages);
                 if (limit > 0 && bundle.Layout!.Blocks.Length > limit) preview = limit;
             }
-            var (stages, preferences, executionLimits, extended) = PlanStages(bundle, sizes, preview, target, policy,
-                definition.Pipeline, windowsPerItem, devices, definition.MaxNewTokens, decoder, textBudget);
+            var preference = options?.Guidance ?? GuidancePreference.Serial;
+            var placement = PlanStages(bundle, sizes, preview, target, policy, definition.Pipeline,
+                windowsPerItem, devices, definition.MaxNewTokens, decoder, textBudget, preference, inputs.Items.Length);
+            var (stages, preferences, executionLimits, extended) = placement;
             if (target > 0 && stages.Any(stage => stage.MemoryBytes > target))
                 throw new AdmissionException(422, "A stage requires more memory than the configured per-stage limit.");
             if (stages.Length < 3) windowsPerItem = 1;
             var rows = new List<PipelineInput>(inputs.Items.Length);
-            long runs = checked(passages * stages.Length + assemblies);
+            long runs = checked(passages * stages.Length + assemblies + (placement.Guidance?.PairedStages ?? 0));
             int projected = decoder?.TextOnly?.Count(text => !text) ?? inputs.Items.Length;
             if (decoder != null) runs = checked((long)projected * (stages.Length - 1) + decoder.Job.Layers.Length);
             windowsPerItem = LimitWindows(stages.Length, projected, runs, windowsPerItem, policy);
@@ -126,9 +128,10 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
             return new(stages, rows.ToArray(), AssemblyStage(assemblies, policy), windowsPerItem)
             {
                 Preferences = preferences, ExecutionLimits = executionLimits, Decoder = decoder, ExtendedStreaming = extended,
+                Guidance = placement.Guidance,
                 Deferred = canDefer && (devices.Length == 0 || !join && stages.Length == 1 && !extended)
                     ? new(sizes, requested, target, desiredWindows, textBudget, executionLimits)
-                        { AssemblyItems = assemblies } : null
+                        { AssemblyItems = assemblies, Guidance = preference } : null
             };
         }
         catch (StageCapacityException e) when (e.Stage.Range.Count > 1)
@@ -171,20 +174,37 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
     }
 
     private sealed record StagePlan(PipelineStage[] Stages, Guid?[] Preferences, PipelineLimits Limits,
-        bool ExtendedStreaming = false);
+        bool ExtendedStreaming = false)
+    {
+        internal GuidanceQuote? Guidance { get; init; }
+    }
 
     private static StagePlan PlanStages(PipelineBundle bundle, PipelineSizes inputs, int requested, long target,
         PipelineLimits policy, string? task, int parallelWindows, PipelineDevice[] devices, int maxNewTokens, MediaDecoder? decoder,
-        TextInputBudget? textBudget)
+        TextInputBudget? textBudget, GuidancePreference guidance = GuidancePreference.Serial, int items = 1)
     {
+        if (guidance != GuidancePreference.Serial && (!bundle.RequiresComponentRuntime || decoder != null ||
+            parallelWindows != 1 || bundle.Layout?.Diffusion?.SupportsPairedGuidance(task) != true))
+            throw new AdmissionException(422, "The selected worker profile does not support paired guidance.");
+        if (policy.Adapter != null && policy.Adapter != bundle.Adapter)
+            throw new AdmissionException(422, "The selected adapter changed since inspection.");
+        if (bundle.Adapter != null) policy = policy with { Adapter = bundle.Adapter };
         // A worker only needs references used by this checkpoint. Other server pins are irrelevant to its lease.
-        if (policy.PinnedComponents.Count > 0)
+        if (policy.PinnedComponents.Count > 0 || bundle.ComponentPins.Count > 0)
         {
             var required = bundle.Files.Where(f => f.Component != null).Select(f => f.Component!).ToHashSet();
-            policy = policy with { PinnedComponents = policy.PinnedComponents.Where(p =>
+            var pins = policy.PinnedComponents.Where(p =>
                 p.Key == bundle.Network?.Triplane?.ImageRepository ||
                 required.Any(c => p.Value == $"{c.Repository}@{c.Revision}/{c.File}"))
-                .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) };
+                .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            foreach (var (component, reference) in bundle.ComponentPins)
+            {
+                if (policy.PinnedComponents.TryGetValue(component, out var configured) &&
+                    !reference.Equals(configured, StringComparison.OrdinalIgnoreCase))
+                    throw new AdmissionException(422, "A configured base revision differs from this model's inspected version.");
+                pins[component] = reference;
+            }
+            policy = policy with { PinnedComponents = pins };
         }
         long runtime = (long)policy.RuntimeMiB << 20;
         if (bundle.Layout is not { } layout)
@@ -193,7 +213,7 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
             return new([new(0, 1, checked(runtime + bundle.Bytes * 2 + inputs.MaxBinaryBytes), bundle.Bytes)], [], policy);
         }
 
-        layout = layout.WithAllocationMargin(policy.AllocationMarginPercent);
+        layout = layout.ForProgram(bundle.Program).WithAllocationMargin(policy.AllocationMarginPercent);
         int tokens = inputs.TextBytes;
         int promptBytes = layout.Network.Hybrid is { } mediaPath
             ? MediaPlanning.PromptBytes(MediaLayout.ForHybrid(mediaPath, bundle.Markers), tokens) : tokens;
@@ -318,10 +338,16 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
         var placements = selection.Stages;
         if (selection.PrefillChunkTokens != generation.PrefillChunkTokens)
         {
+            if (guidance != GuidancePreference.Serial)
+                planner = new DevicePlanner(linear, runtime, Slice(Workspace(selection.PrefillChunkTokens, out _)),
+                    devices, disk, inputs.MaxBinaryBytes);
             policy = audioTiles ? policy with { SpeechFrameTile = selection.PrefillChunkTokens }
                 : policy with { PrefillChunkTokens = selection.PrefillChunkTokens };
             encoder = WaveformEncoderBudget(selection.PrefillChunkTokens);
         }
+
+        var pairing = PairGuidance(placements, planner, layout.Diffusion, diffusion, policy, task, devices, target, guidance, items);
+        placements = pairing.Stages;
 
         // DevicePlanner operates on the linear slice. Restore checkpoint block numbers before
         // measuring the transfer boundary and materializing the worker's actual weight ranges.
@@ -344,6 +370,7 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
             return new PipelineStage(offset + p.Range.Start, p.Range.Count, checked(p.MemoryBytes + extra), p.DownloadBytes, extra)
             {
                 StreamFromBytes = placement.StreamFromBytes,
+                Guidance = pairing.Pairs.GetValueOrDefault(p.Range.Start),
                 Tensor = p.Range.Section is { } section
                     ? new(section.Attention, section.First, section.Count, section.Total) : null
             };
@@ -358,9 +385,10 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
             stages = codec ? [group, .. stages] : [.. stages, group];
             preferences = codec ? [decoder.Preferred[0], .. preferences] : [.. preferences, decoder.Preferred[0]];
         }
-        if (stages.Any(s => s.Tensor != null) && new PipelinePartition(stages).ValidateStages() != layout.Blocks.Length)
+        if (stages.Any(s => s.Tensor != null || s.Guidance != null) &&
+            new PipelinePartition(stages).ValidateStages() != layout.Blocks.Length)
             throw new InvalidDataException("Incomplete pipeline stage chain.");
-        return new(stages, preferences, policy, placements.Any(p => p.ExtendedStreaming));
+        return new(stages, preferences, policy, placements.Any(p => p.ExtendedStreaming)) { Guidance = pairing.Summary };
 
         long[] Slice(long[] all) => decoder == null ? all : all[offset..boundary];
 
@@ -468,13 +496,19 @@ internal sealed partial record PipelineSchedule(PipelineStage[] Stages, Pipeline
     internal static long ScratchDisk(PipelineRuntimeLimits limits) =>
         checked(((long)limits.MaxOutputMiB + 2L * limits.MaxActivationMiB) << 20);
 
+    private static RenderExtent RenderSize(PipelineRuntimeLimits policy, string? task)
+    {
+        bool video = task is "text-to-video" or "image-to-video";
+        return new RenderExtent(video ? policy.DiffusionVideoWidth : policy.DiffusionImageWidth,
+            video ? policy.DiffusionVideoHeight : policy.DiffusionImageHeight, video ? policy.DiffusionVideoFrames : 1,
+            policy.DiffusionTextLength, task is "image-to-video" or "image-to-image");
+    }
+
     private static DiffusionWorkspace EstimateRender(DiffusionLayout geometry, long binaryBytes,
         PipelineLimits policy, string? task)
     {
         bool video = task is "text-to-video" or "image-to-video";
-        var size = new RenderExtent(video ? policy.DiffusionVideoWidth : policy.DiffusionImageWidth,
-            video ? policy.DiffusionVideoHeight : policy.DiffusionImageHeight, video ? policy.DiffusionVideoFrames : 1,
-            policy.DiffusionTextLength, task is "image-to-video" or "image-to-image");
+        var size = RenderSize(policy, task);
         if (size.Width > policy.MaxImageSide || size.Height > policy.MaxImageSide ||
             (long)size.Width * size.Height > policy.MaxImagePixels || size.Frames > policy.MaxVideoFrames ||
             video && ((size.Width | size.Height) & 1) != 0)

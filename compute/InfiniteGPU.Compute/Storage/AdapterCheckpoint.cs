@@ -39,10 +39,11 @@ public sealed partial class AdapterCheckpoint
         ArgumentOutOfRangeException.ThrowIfLessThan(rank, 1);
         if (Layers.Slice is { } slice)
         {
-            if (!stage.Workload.InferenceOnly || shape.Latent != null || shape.Hybrid?.Feedback != null ||
+            if (shape.Latent != null || shape.Hybrid?.Feedback != null ||
                 shape.CrossAttention != null)
-                throw new InvalidDataException("This adapter cannot be divided across inference workers.");
-            shape = slice.Local(shape);
+                throw new InvalidDataException("This adapter cannot be divided across workers.");
+            if (stage.Workload.Training) slice.ValidateAssignment(shape, stage.Workload, Layers);
+            if (!stage.Workload.Training || slice.Index != 0) shape = slice.Local(shape);
         }
         bool empty = AdapterLayout.Empty(shape, Layers);
         _matrices = empty ? [] : new Matrix[checked(Layers.Count * 4)];

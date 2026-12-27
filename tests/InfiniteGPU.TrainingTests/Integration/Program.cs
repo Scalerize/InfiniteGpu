@@ -54,6 +54,7 @@ try
     });
     var scenario = new TrainingScenario(host.BaseAddress, identity, token);
     await scenario.RunAsync(requester, providerIds);
+    InfiniteGPU.TestHost.ComputeLeaseProbe.Report();
     Console.WriteLine($"PASS training over JWT HTTP + SignalR with isolated LocalDB and {storage.Count} in-memory artifacts.");
 }
 finally

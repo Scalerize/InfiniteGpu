@@ -4,18 +4,26 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Coordination\**\*.cs;Integration\**\*.cs" />
     <ProjectReference Include="..\..\shared\InfiniteGPU.Contracts\InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <PackageReference Include="Google.Protobuf" Version="3.36.1" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
+    <Compile Include="$(Desktop)/Services/Inference/ModelInputs.cs" Link="Client/Inference/ModelInputs.cs" />
+    <Compile Include="$(Desktop)/Services/Inference/NumpyTensor.cs;$(Desktop)/Services/Inference/TensorCodec.cs;$(Desktop)/Services/Inference/InferenceResults.cs;$(Desktop)/Services/Inference/InferenceTensors.cs"
+             Link="Client/Inference/%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/Services/OnnxParsingService.cs;$(Desktop)/Services/OnnxModelCompilerService.cs;$(Desktop)/Services/OnnxPartitionerService.cs;$(Desktop)/Services/OnnxSizeService.cs;$(Desktop)/Services/Partitioning/*.cs"
+             Link="Client/Compiler/%(Filename)%(Extension)" />
+    <Compile Include="$(Desktop)/Services/Inference/Safety/*.cs" Link="Client/Inference/Safety/%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" Condition="'$(EnableDirectML)' != 'true'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(EnableDirectML)' == 'true'" />
     <Compile Include="..\..\desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\Services\Training\*.cs"
              Link="Client\%(Filename)%(Extension)" />
     <Compile Include="..\..\desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\Services\Sandbox\*.cs"
              Link="Client\Sandbox\%(Filename)%(Extension)" />
-    <Compile Include="..\..\desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\Services\Inference\Safety\WindowsWorkerJob.cs"
-             Link="Client\WindowsWorkerJob.cs" />
     <Compile Include="..\..\desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\Services\WorkerEnvironment.cs"
              Link="Client\WorkerEnvironment.cs" />
     <None Update="fixtures\linear\*" CopyToOutputDirectory="PreserveNewest" />

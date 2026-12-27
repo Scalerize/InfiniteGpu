@@ -22,11 +22,15 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
     <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
     <Compile Include="$(Services)/OnnxRuntimeService.cs;$(Services)/WinMlCatalog.cs;$(Services)/ExecutionHeartbeat.cs" Link="Client/%(Filename)%(Extension)" />
-    <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs;$(Services)/Partitioning/TensorLayout.cs" Link="Runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(Services)/OnnxParsingService.cs;$(Services)/OnnxModelCompilerService.cs;$(Services)/OnnxPartitionerService.cs;$(Services)/OnnxSizeService.cs;$(Services)/Partitioning/*.cs"
+             Link="Client/Compiler/%(Filename)%(Extension)" />
+    <Compile Include="../InfiniteGPU.PartitionTests/Graphs.cs" Link="Client/Graphs.cs" />
+    <Compile Include="$(Services)/Inference/InferenceDevices.cs;$(Services)/Inference/InferenceResults.cs;$(Services)/Inference/InferenceTensors.cs;$(Services)/Inference/InferenceSessionCache.cs;$(Services)/Inference/PinnedInferenceInputs.cs;$(Services)/Inference/TensorCodec.cs;$(Services)/Inference/Safety/*.cs;$(Services)/Inference/ModelInputs.cs" Link="Runtime/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Hardware/*.cs" Exclude="$(Services)/Hardware/TransferMetrics.cs" Link="Hardware/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/Training/*.cs;$(Services)/Isolation/**/*.cs" Link="Processes/%(Filename)%(Extension)" />
     <Compile Include="$(Services)/WorkerEnvironment.cs" Link="Processes/WorkerEnvironment.cs" />

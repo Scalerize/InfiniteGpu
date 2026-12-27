@@ -4,7 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 
@@ -15,16 +15,15 @@ namespace InfiniteGPU.Compute.Hub;
 
 public sealed partial record HubRevision(string Repository, string Commit, bool Sharded, DecoderConfig Config)
 {
-    [GeneratedRegex(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex HubName();
-
-    public static bool ValidName(string? repository) => repository is { Length: > 2 and <= 193 } &&
-        HubName().IsMatch(repository) && !repository.Contains("..", StringComparison.Ordinal) &&
-        !repository.Contains("--", StringComparison.Ordinal) && !repository.EndsWith(".git", StringComparison.OrdinalIgnoreCase);
-    public static bool ValidCommit(string? revision) => revision is { Length: 40 } && revision.All(char.IsAsciiHexDigit);
+    public static bool ValidName(string? repository) => HubReference.Repository(repository);
+    public static bool ValidCommit(string? revision) => HubReference.Commit(revision);
     public HubReadPolicy ReadPolicy { get; init; } = new();
     public GgufSource? Gguf { get; init; }
     public PipelineFile[]? Sources { get; init; }
+    /// <summary>Earlier torch.save readers can shift a storage past the 4 GiB boundary.
+    /// Recompute eligibility from the immutable sources on every assignment.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresZip64Reader => PipelineFile.RequiresZip64Reader(Sources);
     public bool CompatibleTokenizer { get; init; }
     public long VocabularyBytes { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -259,7 +258,13 @@ public sealed partial class HubClient : IDisposable
                 if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("Oversized model metadata.");
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromMinutes(3));
-                await response.Content.LoadIntoBufferAsync(limit, deadline.Token);
+                try { await response.Content.LoadIntoBufferAsync(limit, deadline.Token); }
+                catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+                {
+                    // Unknown Content-Length (for example an HTTP/2 streaming response).
+                    // Enforce the same limit and non-retriable error as a known length.
+                    throw new InvalidDataException("Oversized model metadata.", ex);
+                }
                 return await response.Content.ReadAsByteArrayAsync(ct);
             }
             catch (Exception ex) when (RetryDelay(ex, attempt, ct) is { } delay)

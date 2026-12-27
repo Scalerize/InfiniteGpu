@@ -10,6 +10,9 @@ public sealed record WorkerOffer(string Id, long MemoryBytes, double ComputeByte
     LayerRange? CachedRange = null, long CacheLimitBytes = long.MaxValue)
 {
     public bool SupportsTensorSlices { get; init; }
+    public bool SupportsTensorTraining { get; init; }
+    public bool SupportsTensorWork(Workload job) =>
+        SupportsTensorSlices && (!job.Training || SupportsTensorTraining);
     public bool? DirectLanguage { get; init; }
     public CachedTensor? CachedTensor { get; init; }
 }
@@ -74,6 +77,9 @@ public sealed partial record Workload(int ContextTokens, int ChunkTokens, int Co
 
     public bool Training => AdapterRank > 0 && !InferenceOnly;
 
+    // Keep the projection cost model identical across layer and tensor plans.
+    internal double ProjectionBytes => WeightBytes * (Training ? 3d : 1);
+
     /// <summary>Set only by producers that disallow generation for the entire lease.
     /// Older assignments and interactive training retain their evaluation budget.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -90,8 +96,8 @@ public sealed partial record Workload(int ContextTokens, int ChunkTokens, int Co
 
     internal void ValidateMode()
     {
-        if (SpoolAdapter && (!InferenceOnly || AdapterRank <= 0))
-            throw new InvalidDataException("A restore buffer requires an inference adapter.");
+        if (SpoolAdapter && AdapterRank <= 0)
+            throw new InvalidDataException("A restore buffer requires an adapter.");
         if (SliceWeightRows && !PhaseWeights)
             throw new InvalidDataException("A row interval requires replaceable weights.");
         if (PhaseWeights && (!StreamWeights || ResidentProjections != null))
@@ -168,11 +174,25 @@ public static partial class PipelinePlanner
         checked
         {
             long collective = 0, conversion = 0;
+            var adapterShape = m;
             long? hybridWeights = null;
             if (range.Slice is { } slice)
             {
                 slice.ValidateAssignment(m, job, range);
                 if (slice.Index == 0) collective = DecoderPipeline.TensorBufferBytes(m, job, slice.Count);
+                if (job.Training)
+                {
+                    // Private differentiable part inputs, outputs, and one residual derivative.
+                    collective += (long)job.ChunkTokens * m.Width * sizeof(float) *
+                        (4L * TensorTraining.Passes(m, slice) + 2);
+                    // Private gate and convolved features accompany the reduced state
+                    // parameters through two local graphs, including their derivatives.
+                    if (m.StateSpace is { } mixer)
+                        collective += (long)job.ChunkTokens * m.Layers * sizeof(float) *
+                            (4L * mixer.Projected + 8L * slice.Neurons);
+                    if (slice.Index > 0 && TensorTraining.Synchronizes(m, slice))
+                        collective += 4 * TensorTraining.TileBytes(m, job.AdapterRank);
+                }
                 if (slice.Index == 0 && m.Delta?.Streams is { } streams) collective += streams.TensorBytes(m, job);
                 // Accumulate the output projection in FP32 before a sparse router.
                 // This tile is needed during inference, not just weight loading.
@@ -226,7 +246,8 @@ public static partial class PipelinePlanner
             long head = !projection ? 0 : job.Training
                 ? VocabularyTiles.TrainingBytes(m, job)
                 : (long)vocabulary * sizeof(float);
-            long adapters = AdapterLayout.Elements(m, range, job.AdapterRank) * sizeof(float) * (job.Training ? 5 : 2);
+            long adapters = AdapterLayout.Elements(first && job.Training ? adapterShape : m, range, job.AdapterRank)
+                * sizeof(float) * (job.Training ? 5 : 2);
             long leader = first ? job.LeaderTokenizerBytes + job.MediaWorkspace(m) + (feedback?.Workspace(job.Frames) ?? 0L) : 0;
             if (m.Scaling is { Adaptive: true } scale)
             {
@@ -288,7 +309,8 @@ public static partial class PipelinePlanner
         if (regular != null) return regular;
         // Unlike Fit, Plan promises to keep the workload unchanged.
         if (routing.AllowTensorSlices && requestedStages != 1 && job is
-            { Training: false, PhaseWeights: false, MatrixWorkspaceBytes: 0, ResidentProjections: null } &&
+            { PhaseWeights: false, MatrixWorkspaceBytes: 0, ResidentProjections: null } &&
+            TensorTraining.Supports(model, job) &&
             TensorSlice.Supports(model) && FitTensors(model, job, offers, requestedStages, routing, false,
                 default, exact: true) is { Placement: { } parallel })
             return parallel;
@@ -443,7 +465,7 @@ public static partial class PipelinePlanner
         if (!job.SpoolAdapter || AdapterLayout.Empty(model, range)) return 0;
         checked
         {
-            var local = range.Slice?.Local(model) ?? model;
+            var local = job.Training && range.Slice is { Index: 0 } ? model : range.Slice?.Local(model) ?? model;
             // Four matrices per layer. Allow for escaped checkpoint names, the
             // shape and long offsets without building a JSON header at every probe.
             int root = Math.Max(model.LayerPrefix.Length, model.Hybrid?.Prefix.Length ?? 0);

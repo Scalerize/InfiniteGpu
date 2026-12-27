@@ -14,7 +14,14 @@ internal static partial class TorchCheckpoint
         internal bool Zip64 { get; init; }
         internal bool HasTensorRanges => Zip64 && Weights.All(w => w.SourceLayout == null);
     }
-    private readonly record struct Entry(string Name, long Offset, long Length, int NameBytes, bool HasDescriptor);
+    private readonly record struct Entry(string Name, long Offset, long Length, int NameBytes, bool HasDescriptor)
+    {
+        // torch.serialization._get_offset (PyTorch 2.10, 449b17684101): miniz writes
+        // wide sizes for a late local header even if this particular storage is tiny.
+        // The archive-wide ZIP64 trailer alone says nothing about an individual record.
+        internal int DescriptorBytes => !HasDescriptor || Length == 0 ? 0 :
+            Offset >= uint.MaxValue || Length >= uint.MaxValue ? 24 : 16;
+    }
     private readonly record struct Record(long Offset, long Length)
     {
         internal long PreviousPayloadEnd { get; init; } = -1;
@@ -171,8 +178,7 @@ internal static partial class TorchCheckpoint
             Entry item = entries[i];
             long next = i + 1 == entries.Count ? end : entries[i + 1].Offset;
             // Each uncompressed storage ends just before the descriptor for this record.
-            int descriptor = !item.HasDescriptor ? 0 : item.Length >= uint.MaxValue ? 24 : 16;
-            long payload = checked(next - descriptor - item.Length);
+            long payload = checked(next - item.DescriptorBytes - item.Length);
             long extra = checked(payload - item.Offset - 30 - item.NameBytes);
             if (extra < 0 || extra > ushort.MaxValue ||
                 !records.TryAdd(item.Name, new(payload, item.Length) { PreviousPayloadEnd = previous }))

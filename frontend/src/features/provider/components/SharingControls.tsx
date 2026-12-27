@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { Message } from "../../../shared/components/Message";
@@ -27,7 +28,15 @@ export function SharingControls({ sharing, dashboard = false }: Props) {
   const busy = change.isPending || !status.configured;
   const open = (mode: "edit" | "start") => { change.reset(); setDialog(mode); };
   const enabled = status.enabled;
-  const toggle = () => enabled ? change.mutate({ enabled: false, generation: status.generation }) : open("start");
+  const toggle = () => {
+    const { generation, ramGiB, cacheGiB, threads, direct, accelerators, minimumGrossHourly } = status;
+    if (enabled) return change.mutate({ enabled: false, generation });
+    if (status.firstSetup !== false) return open("start");
+    change.mutate({
+      enabled: true, generation,
+      preferences: { ramGiB, cacheGiB, threads, direct, accelerators, minimumGrossHourly },
+    });
+  };
   return <div className="flex flex-col gap-2">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" disabled={busy} onClick={toggle}
@@ -35,12 +44,12 @@ export function SharingControls({ sharing, dashboard = false }: Props) {
           ? "rounded-lg bg-white px-4 py-2 text-sm font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-70"
           : enabled ? secondaryButton : primaryButton}`}>
         {enabled ? <Pause size={15} /> : <Play size={15} />}
-        {!status.configured ? "Reconnecting…" : change.isPending ? "Please wait…" : enabled ? "Pause sharing" : "Share this PC"}
+        {!status.configured ? "Reconnecting…" : change.isPending ? "Please wait…" : enabled ? "Pause sharing" : "Share " + host.currentDeviceInline}
       </button>
       {!dashboard && <button type="button" disabled={busy} onClick={() => open("edit")}
         aria-label="Edit sharing limits" className={secondaryButton}>Edit limits</button>}
     </div>
-    {!dialog && change.isError && <Message variant="danger" compact>Could not change sharing. Check your Windows app.</Message>}
+    {!dialog && change.isError && <Message variant="danger" compact>Could not change sharing. Check your connection and try again.</Message>}
     {dialog && <SharingDialog status={status} edit={dialog === "edit"} saving={change.isPending} failed={change.isError}
       onDismiss={() => { setDialog(undefined); change.reset(); }}
       onApply={preferences => change.mutate({

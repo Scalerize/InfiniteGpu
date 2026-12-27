@@ -221,7 +221,7 @@ internal sealed class ActivationStream : IDisposable
 
     // The destination is contiguous CPU storage. Check it directly so that validation never
     // allocates another full-size tensor or keeps a mask alive for the lifetime of the frame.
-    private static bool Finite(ReadOnlySpan<float> values)
+    internal static bool Finite(ReadOnlySpan<float> values)
     {
         int i = 0;
         if (Vector.IsHardwareAccelerated)

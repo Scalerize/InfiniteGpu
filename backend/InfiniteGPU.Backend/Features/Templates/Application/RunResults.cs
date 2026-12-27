@@ -1,18 +1,20 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
+using InfiniteGPU.Backend.Features.Tasks.Domain;
 using InfiniteGPU.Compute.Cluster;
 using State = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
-internal sealed record StoredOutput(Guid Id, int Index, string? Value, Guid? LeaseId, bool Language);
+internal sealed record StoredOutput(Guid Id, int Index, string? Value, Guid? LeaseId, bool Language, bool Staged);
 internal sealed record StoredActivity(Guid TaskId, string? Name, Guid? TemplateId, int? TemplateVersion, Guid? KeyId,
         bool Synthetic, DateTime CreatedAt, State Status, decimal Maximum, decimal? Charged, int Count);
 internal interface IRunHistory
 {
     ValueTask<StoredActivity[]> ListAsync(string owner, Guid? templateId, Guid? keyId, int offset, CancellationToken ct);
-    ValueTask<StoredOutput[]> ReadAsync(string owner, Guid? key, Guid id, int offset, int take, CancellationToken ct);
+    ValueTask<StoredOutput[]> ReadAsync(string owner, Guid? key, RunTicket ticket, int offset, int take, CancellationToken ct);
+    ValueTask<string[]> AdapterUrlsAsync(string owner, Guid? key, Guid id, CancellationToken ct);
     Task<bool> CancelAsync(string owner, Guid id, CancellationToken ct);
     string Download(ArtifactAddress address, string owner, Guid lease);
 }
@@ -59,13 +61,34 @@ internal sealed class RunResults(IRunHistory history, ITemplateCatalog templates
         if (offset is < 0 or > 100000) throw new AdmissionException(400, "Invalid offset.");
         var ticket = await templates.TicketAsync(owner, id, ct);
         bool terminal = ticket.Status is State.Completed or State.Failed;
-        var rows = ticket.Status == State.Completed
-            ? await history.ReadAsync(owner, scope.KeyId, id, offset, PageSize + 1, ct) : [];
+        var rows = ticket.Status == State.Completed && !ticket.Adapter
+            ? await history.ReadAsync(owner, scope.KeyId, ticket, offset, PageSize + 1, ct) : [];
         var items = new List<RunItemDto>(rows.Length);
+        if (ticket.Status == State.Completed && ticket.Adapter && offset == 0)
+        {
+            // A LoRA adapter is one logical result irrespective of its number of files.
+            var urls = await history.AdapterUrlsAsync(owner, scope.KeyId, id, ct);
+            var parts = new Dictionary<string, JsonElement>(urls.Length, StringComparer.Ordinal);
+            for (int i = 0; i < urls.Length; i++)
+                parts.Add(i == 0 ? "adapter" : FormattableString.Invariant($"adapter_{i}"),
+                    JsonSerializer.SerializeToElement(new FileResultDto(urls[i], "safetensors"), JsonSerializerOptions.Web));
+            items.Add(new RunItemDto(0, parts));
+        }
         bool more = rows.Length > PageSize;
         GenerationUsage? usage = null;
         foreach (var row in rows.Take(PageSize))
         {
+            if (ticket.Training &&
+                FinalCheckpoint.Read(id, row.Id, row.Staged ? -1 : row.Index, row.Value) is { } source)
+            {
+                if (row.LeaseId is not Guid lease) throw new InvalidDataException("Missing checkpoint lease.");
+                var checkpoint = new FileResultDto(history.Download(source.Address, owner, lease), source.Address.FileExtension);
+                items.Add(new RunItemDto(0, new Dictionary<string, JsonElement>
+                {
+                    [FinalCheckpoint.Name] = JsonSerializer.SerializeToElement(checkpoint, JsonSerializerOptions.Web)
+                }));
+                continue;
+            }
             var outputs = JsonSerializer.Deserialize<ProviderResult>(row.Value ?? "{}", JsonSerializerOptions.Web)?.Outputs
                 ?? throw new InvalidDataException("Missing outputs.");
             var fields = new Dictionary<string, JsonElement>(outputs.Length, StringComparer.Ordinal);

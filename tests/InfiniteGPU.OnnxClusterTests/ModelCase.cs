@@ -12,10 +12,10 @@ using InfiniteGPU.Desktop.Services.Partitioning;
 
 namespace InfiniteGPU.OnnxClusterTests;
 
-internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, byte[]> Files,
+internal sealed partial record ModelCase(string Name, byte[] Model, Dictionary<string, byte[]> Files,
     IReadOnlyDictionary<string, ModelCase.Reference> Expected, int Batches)
 {
-    internal sealed record Reference(int[] Shape, float[] Values);
+    internal sealed record Reference(int[] Shape, Array Values);
     internal const int Stages = 3;
     internal long TargetBytes => Budget(Model);
     private static long Budget(byte[] model) => Math.Max(64L << 20, 2 * model.LongLength);
@@ -155,23 +155,38 @@ internal sealed record ModelCase(string Name, byte[] Model, Dictionary<string, b
     private static NamedOnnxValue Input<T>(string name, T[] data, params int[] shape) =>
         NamedOnnxValue.CreateFromTensor(name, new DenseTensor<T>(data, shape));
 
-    private static ModelCase Build(string name, byte[] model, NamedOnnxValue[] inputs, int batches)
+    internal static ModelCase Collective(CollectiveFixture fixture) =>
+        Build(fixture.Name, fixture.Model, fixture.Inputs, 1, checkStages: false);
+
+    internal static ModelCase Shared(int rows, int batches)
     {
-        if (name != "Projection" && Graphs.Compiler.CompileStages(model, inputs, Budget(model),
+        var fixture = SharedInputFixture.Create(rows);
+        return Build("shared-inputs", fixture.Model.ToByteArray(), fixture.Inputs, batches, checkStages: false);
+    }
+
+    private static ModelCase Build(string name, byte[] model, NamedOnnxValue[] inputs, int batches, bool checkStages = true)
+    {
+        if (checkStages && name != "Projection" && Graphs.Compiler.CompileStages(model, inputs, Budget(model),
                 Stages, microBatchCount: batches).Count() != Stages)
             throw new InvalidDataException("Unexpected ONNX stage count.");
-        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var input in inputs)
-        {
-            var value = InferenceTensors.Copy(input, 16 << 20);
-            files.Add(input.Name, NumpyTensor.Encode(value.Data!, value.Dimensions!, 16 << 20));
-        }
+        var files = InputFiles(inputs);
         using var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1 };
         using var session = new InferenceSession(model, options);
         using var result = session.Run(inputs);
         var outputs = result.ToDictionary(o => o.Name, o => new Reference(o.AsTensor<float>().Dimensions.ToArray(),
             o.AsTensor<float>().ToArray()), StringComparer.Ordinal);
         return new ModelCase(name, model, files, outputs, batches);
+    }
+
+    internal static Dictionary<string, byte[]> InputFiles(IEnumerable<NamedOnnxValue> inputs)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var input in inputs)
+        {
+            var value = InferenceTensors.Copy(input, 16 << 20);
+            files.Add(input.Name, NumpyTensor.Encode(value.Data!, value.Dimensions!, 16 << 20));
+        }
+        return files;
     }
 
     internal string Digest => Convert.ToHexStringLower(SHA256.HashData(Model));

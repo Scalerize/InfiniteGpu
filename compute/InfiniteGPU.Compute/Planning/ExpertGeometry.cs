@@ -49,8 +49,7 @@ public sealed record ExpertGeometry(int Count, int Selected, int Channels, int S
             !Enum.IsDefined(Packing) || Pattern == null || Pattern.Length != model.Layers ||
             !Pattern.Contains('e') || Pattern.Any(c => c is not ('d' or 'e')) ||
             Packing == ExpertPacking.Numbered && !WeightSuffix ||
-            Activation is not ("silu" or "swish" or "gelu" or "gelu_python" or "gelu_new" or "gelu_fast" or
-                "gelu_pytorch_tanh" or "relu" or "relu2" or "quick_gelu" or "mish" or "tanh" or "sigmoid" or "identity" or "linear") ||
+            !PointwiseActivation.Supports(Activation) ||
             model.Gated != null || model.Absolute != null || model.Hybrid != null ||
             model.FeedForwardBias || model.QueryKeyNorm != QueryKeyNorm || model.OutputBias != OutputBias)
             throw new InvalidDataException("Invalid sparse expert geometry or routing policy.");
@@ -84,8 +83,12 @@ public sealed record ExpertGeometry(int Count, int Selected, int Channels, int S
             if (CorrectionBias || Groups > 1) routing += 6L * tokens * Count * sizeof(float);
             if (FloatRouter) routing += (tokens + Count) * model.Width * sizeof(float);
             long slots = training ? assignments : tokens;
-            long fields = Activation is "gelu_new" or "gelu_fast" or "gelu_pytorch_tanh" ? 11 :
-                Activation is "quick_gelu" or "mish" ? 6 : 4;
+            long fields = PointwiseActivation.Parse(Activation) switch
+            {
+                PointwiseKind.TanhGelu => 11,
+                PointwiseKind.QuickGelu or PointwiseKind.Mish => 6,
+                _ => 4
+            };
             long routed = slots * (fields * Channels + 3L * model.Width);
             long shared = SharedChannels == 0 ? 0 : tokens * (fields * SharedChannels + 2L * model.Width);
             // Inference releases each expert before the next, including the shared branch.

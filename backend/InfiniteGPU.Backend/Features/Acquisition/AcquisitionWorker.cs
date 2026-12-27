@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using EarningStatus = InfiniteGPU.Backend.Data.Entities.EarningStatus;
 using SettlementStatus = InfiniteGPU.Backend.Data.Entities.SettlementStatus;
@@ -22,6 +23,13 @@ internal sealed class AcquisitionWorker(IServiceScopeFactory scopes, IHttpClient
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 await ReconcileAsync(db, DateTime.UtcNow, ct);
                 if (config.GetValue<bool>("Acquisition:Google:Enabled")) await DeliverAsync(db, ct);
+            }
+            // During shutdown SqlClient can surface an attention acknowledgement as error 0
+            // instead of OperationCanceledException. Never suppress a server or timeout error.
+            catch (SqlException error) when (ct.IsCancellationRequested && error.Errors.Count > 0 &&
+                error.Errors.Cast<SqlError>().All(e => e is { Number: 0, State: 0, Class: 11 }))
+            {
+                return;
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {

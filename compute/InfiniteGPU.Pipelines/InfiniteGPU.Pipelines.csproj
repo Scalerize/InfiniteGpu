@@ -21,4 +21,7 @@
     <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
     <InternalsVisibleTo Include="InfiniteGPU.Node" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../shared/Media/Mp4Frames.cs" Link="Media/Mp4Frames.cs" />
+  </ItemGroup>
 </Project>

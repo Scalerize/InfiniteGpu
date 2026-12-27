@@ -56,6 +56,7 @@ public sealed partial class BackgroundWorkService
 #endif
             var device = await _deviceIdentifierService.GetOrCreateIdentifierAsync(lifetime.Token).ConfigureAwait(false);
             _preferencesFile = new SharingPreferencesFile(root, _httpClient.BaseAddress!.AbsoluteUri, account.Account, device);
+            _modelCacheService.UseAccount(_httpClient.BaseAddress, account.Account);
             var saved = _preferencesFile.Read();
             _preferences = saved;
             BeginWork(saved);

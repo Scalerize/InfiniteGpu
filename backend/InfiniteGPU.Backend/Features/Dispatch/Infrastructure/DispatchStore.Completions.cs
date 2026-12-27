@@ -23,6 +23,7 @@ public sealed partial class DispatchStore
         }
         await LockParentsAsync([work.TaskId], Now, ct);
         var now = Now;
+        receipt = await CommitGuidanceAsync(work, receipt, now, ct);
         await ReleaseAsync(lease, now, ct);
         await WriteCompletionAsync(lease, work.TaskId, work.Version, work.Acquired, receipt, now, ct);
         if (legacy != null) await SettleAsync(lease, work, receipt, legacy, now, ct);

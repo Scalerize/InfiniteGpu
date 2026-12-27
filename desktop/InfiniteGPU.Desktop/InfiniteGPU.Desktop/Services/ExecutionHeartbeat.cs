@@ -94,6 +94,7 @@ internal sealed class ExecutionHeartbeat : IAsyncDisposable
 {
     private readonly CancellationTokenSource _stop;
     private readonly Task _loop;
+    private Task _renewal = Task.CompletedTask;
     private int _progress = 5;
 
     public ExecutionHeartbeat(ITaskHub hub, Guid subtask, Guid lease, CancellationTokenSource work, TimeSpan interval)
@@ -115,8 +116,10 @@ internal sealed class ExecutionHeartbeat : IAsyncDisposable
         try
         {
             while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false))
-                await hub.ReportLeaseProgress(subtask, lease, Volatile.Read(ref _progress))
-                    .WaitAsync(interval, _stop.Token).ConfigureAwait(false);
+            {
+                _renewal = hub.ReportLeaseProgress(subtask, lease, Volatile.Read(ref _progress));
+                await _renewal.WaitAsync(interval, _stop.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception)
@@ -126,10 +129,23 @@ internal sealed class ExecutionHeartbeat : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    // Cancellation stops the timer and abandons WaitAsync, but does not stop
+    // an RPC in progress. Drain it before renewing explicitly for a final proof.
+    internal async ValueTask StopRenewingAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        await StopTimerAsync().ConfigureAwait(false);
+        await _renewal.WaitAsync(timeout, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask StopTimerAsync()
     {
         await _stop.CancelAsync().ConfigureAwait(false);
         await _loop.ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopTimerAsync().ConfigureAwait(false);
         _stop.Dispose();
     }
 }

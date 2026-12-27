@@ -29,6 +29,21 @@ internal sealed class AppContainerWorker : IDisposable
     internal static bool PipelinesAvailable => File.Exists(Package) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory, "Language", "InfiniteGPU.Pipelines.dll"));
 
+    private static string CapturePackage => CaptureImage.Package(AppContext.BaseDirectory);
+    internal static string CaptureDigest => CaptureImage.Digest(CapturePackage);
+
+    internal static AppContainerWorker StartCapture(long memoryLimit, Action<string> prepare, CancellationToken ct,
+        LocalModuleApproval? approval = null, bool decodeText = false)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        ct.ThrowIfCancellationRequested();
+        if (memoryLimit < WindowsWorkerJob.MiB || !File.Exists(CapturePackage))
+            throw new InvalidOperationException("Install the latest desktop app to import this model.");
+        var info = ComputeWorker(CapturePackage, memoryLimit);
+        info.Environment["OMP_NUM_THREADS"] = info.Environment["MKL_NUM_THREADS"] = "1";
+        return new AppContainerWorker(info, memoryLimit, capture: prepare, ct: ct, approval: approval, decodeText: decodeText);
+    }
+
     internal static AppContainerWorker StartPipeline(long memoryLimit)
     {
         if (!PipelinesAvailable || memoryLimit <= 0)
@@ -78,19 +93,24 @@ internal sealed class AppContainerWorker : IDisposable
         return new AppContainerWorker(info, memoryLimit);
     }
 
-    private AppContainerWorker(ProcessStartInfo info, long memoryLimit, bool decoder = false)
+    private AppContainerWorker(ProcessStartInfo info, long memoryLimit, bool decoder = false,
+        Action<string>? capture = null, CancellationToken ct = default, LocalModuleApproval? approval = null,
+        bool decodeText = false)
     {
         _profile = new WorkerProfile();
         try
         {
-            _image = new WorkerImage(info.FileName, _profile.Identity);
+            _image = new WorkerImage(info.FileName, _profile.Identity, capture != null, ct);
+            capture?.Invoke(_profile.Temporary);
+            ct.ThrowIfCancellationRequested();
             var input = Channel(PipeDirection.Out);
             Input = input;
             var output = Channel(PipeDirection.In);
             Output = output;
             var error = Channel(PipeDirection.In);
             Error = error;
-            (Process, _job) = SandboxLaunch.Start(_profile, _image, info.Environment, memoryLimit, input, output, error, decoder);
+            (Process, _job) = SandboxLaunch.Start(_profile, _image, info.Environment, memoryLimit, input, output, error,
+                decoder, approval, decodeText);
         }
         catch
         {

@@ -20,6 +20,10 @@ internal sealed record ImageSettings
     [JsonIgnore] public bool DoCenterCrop { get => CenterCrop == true; init => CenterCrop = value; }
     public bool DoResize { get; init; } = true;
     public bool ResizeShortEdge { get; init; }
+    // Trusted pipelines may fix both output edges. Crop the resized pixels before
+    // allocating the float tensor, including for non-square reference frames.
+    [JsonIgnore] public bool ResizeToFill { get; init; }
+    [JsonIgnore] public bool RoundCenter { get; init; }
     public JsonElement Size { get; init; }
     public JsonElement CropSize { get; init; }
     public int Resample { get; init; } = 3;
@@ -101,7 +105,8 @@ internal sealed class ImageProcessor(StageContext stage, ImageSettings? settings
             int shortest = Settings.Dimension("shortest_edge", target);
             if (Settings.CropPct is > 0 and < 1 && Settings.DoCenterCrop)
                 shortest = checked((int)(shortest / Settings.CropPct.Value));
-            double scale = Settings.ResizeShortEdge
+            double scale = Settings.ResizeToFill ? Math.Max((double)width / image.Width, (double)height / image.Height)
+                : Settings.ResizeShortEdge
                 ? Math.Max((double)shortest / image.Width,
                     Math.Floor(height / (Settings.CropPct ?? 1)) / image.Height)
                 : (double)shortest / Math.Min(image.Height, image.Width);
@@ -145,8 +150,9 @@ internal sealed class ImageProcessor(StageContext stage, ImageSettings? settings
         var result = empty(1, 3, h, w, ScalarType.Float32);
         var data = MemoryMarshal.Cast<byte, float>(result.bytes);
         var pixels = resized.GetPixelSpan();
-        int top = Settings.ResizeShortEdge ? (int)Math.Round((height - h) / 2d) : (height - h) / 2;
-        int left = Settings.ResizeShortEdge ? (int)Math.Round((width - w) / 2d) : (width - w) / 2;
+        bool round = Settings.ResizeShortEdge || Settings.RoundCenter;
+        int top = round ? (int)Math.Round((height - h) / 2d) : (height - h) / 2;
+        int left = round ? (int)Math.Round((width - w) / 2d) : (width - w) / 2;
         for (int c = 0; c < 3; c++)
         {
             float factor = Settings.DoRescale ? Settings.RescaleFactor : 1;

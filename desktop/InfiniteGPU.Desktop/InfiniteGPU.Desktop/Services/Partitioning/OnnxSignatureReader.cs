@@ -7,21 +7,24 @@ using Onnx;
 
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
-/// <summary>Read only graph signatures and weight names. A multi-GB raw_data field costs a single seek.</summary>
+/// <summary>Read signatures, feature flags and weight names. A multi-GB raw_data field costs a single seek.</summary>
 internal sealed partial class OnnxSignatureReader(Stream source, CancellationToken token, bool selfContained = false)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly HashSet<string> _weights = new(StringComparer.Ordinal);
     private readonly List<OnnxPort> _inputs = [];
     private readonly List<OnnxPort> _outputs = [];
+    private List<string>? _parameters;
     private long LengthPosition { get; set; }
     private long FieldPosition { get; set; }
     private int _fieldsRemaining = 4_000_000;
     private int _nameBytesRemaining = 8 * 1024 * 1024;
 
-    internal OnnxSignature Read()
+    internal OnnxSignature Read(bool listParameters = false, bool training = false)
     {
         token.ThrowIfCancellationRequested();
+        if (listParameters) _parameters = [];
+        if (training) _axes = new(StringComparer.Ordinal);
         if (!source.CanSeek || !source.CanRead) throw new ArgumentException("Expected a readable seekable model.", nameof(source));
         bool found = false;
         long end = source.Length;
@@ -32,11 +35,16 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
                 ReadGraph(next);
                 found = true;
             }
+            else if (field == ModelProto.OpsetImportFieldNumber) ReadOpset(next, topLevel: true);
+            else if (field == ModelProto.FunctionsFieldNumber) ReadRequirements(Part.Function, next);
+            else if (field == ModelProto.MetadataPropsFieldNumber) ReadMetadataKey(next);
             Skip(next);
         }
         if (!found) throw new InvalidDataException("Missing ONNX graph.");
         _inputs.RemoveAll(port => _weights.Contains(port.Name));
-        return new OnnxSignature(_inputs, _outputs);
+        if (training) DescribeTrainingInputs();
+        else DescribeImages();
+        return new OnnxSignature(_inputs, _outputs) { Parameters = _parameters, KernelProfile = _requirements.Profile };
     }
 
     private void ReadGraph(long end)
@@ -45,9 +53,12 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
         {
             switch (field)
             {
+                case GraphProto.NodeFieldNumber:
+                    ReadRequirements(Part.Node, next);
+                    break;
                 case GraphProto.InputFieldNumber:
                 case GraphProto.OutputFieldNumber:
-                    var port = ReadPort(next);
+                    var port = ReadPort(next, field == GraphProto.InputFieldNumber);
                     if (port.Name.Length != 0)
                     {
                         var ports = field == GraphProto.InputFieldNumber ? _inputs : _outputs;
@@ -56,7 +67,7 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
                     }
                     break;
                 case GraphProto.InitializerFieldNumber:
-                    _weights.Add(WeightName(next));
+                    _weights.Add(WeightName(next, dense: true));
                     break;
                 case GraphProto.SparseInitializerFieldNumber:
                     while (NextMessage(next, out int inner, out long nested))
@@ -71,16 +82,25 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
         }
     }
 
-    private string WeightName(long end)
+    private string WeightName(long end, bool dense = false)
     {
         string name = "";
-        while (NextMessage(end, out int field, out long next))
+        int element = 0;
+        while (NextField(end, out int field, out long next, out ulong? value))
         {
-            if (field == TensorProto.NameFieldNumber) name = ReadName(next);
+            if (field == TensorProto.NameFieldNumber && !value.HasValue) name = ReadName(next);
+            if (field == TensorProto.DataTypeFieldNumber)
+            {
+                element = value is < 32 ? (int)value.Value : 0;
+                _requirements.Type(element);
+            }
             if (selfContained && field == TensorProto.ExternalDataFieldNumber)
                 throw new NotSupportedException("This ONNX graph requires external weights.");
             Skip(next);
         }
+        _requirements.Source(name, element);
+        if (dense && element == (int)TensorProto.Types.DataType.Float && name.Length > 0 &&
+            _parameters is { Count: < 4096 }) _parameters.Add(name);
         return name;
     }
 
@@ -95,11 +115,13 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
         return Utf8.GetString(bytes);
     }
 
-    private OnnxPort ReadPort(long end)
+    private OnnxPort ReadPort(long end, bool input)
     {
         string name = "";
+        bool dense = false;
         int element = 0;
         long[]? shape = null;
+        string?[]? axes = null;
         while (NextMessage(end, out int field, out long next))
         {
             if (field == ValueInfoProto.NameFieldNumber) name = ReadName(next);
@@ -110,35 +132,47 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
                     // Both tensor encodings use the same elem_type and shape fields.
                     // Do not recurse into containers or read unknown type payloads.
                     if (kind is TypeProto.TensorTypeFieldNumber or TypeProto.SparseTensorTypeFieldNumber)
-                        (element, shape) = ReadTensor(nested);
+                    {
+                        dense = kind == TypeProto.TensorTypeFieldNumber;
+                        (element, shape, axes) = ReadTensor(nested);
+                    }
                     else if (kind is TypeProto.MapTypeFieldNumber or TypeProto.SequenceTypeFieldNumber or
                         TypeProto.OptionalTypeFieldNumber)
-                        (element, shape) = (0, null);
+                        (element, shape, axes) = (0, null, null);
                     Skip(nested);
                 }
             }
             Skip(next);
         }
+        if (input && _axes != null) _axes[name] = axes;
+        if (input && dense && element == 2 && shape is [>= -1 and <= int.MaxValue])
+            (_byteVectors ??= new(StringComparer.Ordinal)).Add(name);
+        _requirements.Type(element, port: true);
+        if (input) _requirements.Source(name, element);
+        else if (dense) _requirements.Dense.Declare(name, element);
         return new OnnxPort(name, OnnxPort.ElementName(element), shape);
     }
 
-    private (int Element, long[]? Shape) ReadTensor(long end)
+    private (int Element, long[]? Shape, string?[]? Axes) ReadTensor(long end)
     {
         int element = 0;
         long[]? shape = null;
+        string?[]? axes = null;
         while (NextField(end, out int field, out long next, out ulong? value))
         {
             if (field == TypeProto.Types.Tensor.ElemTypeFieldNumber && value.HasValue)
                 element = value.Value <= int.MaxValue ? (int)value.Value : 0;
             if (field == TypeProto.Types.Tensor.ShapeFieldNumber && !value.HasValue)
-                shape = ReadShape(next);
+                shape = ReadShape(next, out axes);
             Skip(next);
         }
-        return (element, shape);
+        return (element, shape, axes);
     }
 
-    private long[]? ReadShape(long end)
+    private long[]? ReadShape(long end, out string?[]? axes)
     {
+        axes = null;
+        var symbols = _axes == null ? null : new string?[OnnxPort.MaxRank];
         Span<long> dimensions = stackalloc long[OnnxPort.MaxRank];
         int rank = 0;
         while (NextMessage(end, out int field, out long next))
@@ -147,19 +181,28 @@ internal sealed partial class OnnxSignatureReader(Stream source, CancellationTok
             {
                 if (rank == dimensions.Length) return null;
                 long axis = -1;
+                string? symbol = "";
                 while (NextField(next, out int inner, out long nested, out ulong? value))
                 {
                     if (inner == TensorShapeProto.Types.Dimension.DimValueFieldNumber && value.HasValue)
+                    {
                         axis = Math.Max(-1L, unchecked((long)value.Value));
+                        symbol = axis < 0 ? "" : null;
+                    }
                     if (inner == TensorShapeProto.Types.Dimension.DimParamFieldNumber && !value.HasValue)
+                    {
                         axis = -1;
+                        if (symbols != null) symbol = ReadName(nested);
+                    }
                     Skip(nested);
                 }
                 if (axis > OnnxPort.MaxSafeDimension) return null;
+                if (symbols != null) symbols[rank] = symbol;
                 dimensions[rank++] = axis;
             }
             Skip(next);
         }
+        axes = symbols?[..rank];
         return dimensions[..rank].ToArray();
     }
 

@@ -38,6 +38,8 @@ public sealed partial class DecoderStage
 
     private DecoderReply Train(DecoderRequest request, CancellationToken ct)
     {
+        if (Definition.Layers.Slice != null && request.Op >= DecoderOp.TensorTrainInput)
+            return TrainPart(request, ct);
         if (request.Op == DecoderOp.Forward)
         {
             if (_training.HasValue && _training != request.Session || request.Position != _forwarded ||
@@ -75,7 +77,7 @@ public sealed partial class DecoderStage
             }
             case DecoderOp.Prepare:
             {
-                if (_prepared || requested != _forwarded || _completed != _forwarded || _frames.Count != 0 ||
+                if (_prepared || requested != _forwarded || _completed != _forwarded || _frames.Count != 0 || !TensorGradientsReady() ||
                     Definition.Projects && (_projected != _completed || _supervised != _expectedTokens))
                     throw new InvalidOperationException("Training batch is incomplete.");
                 var norm = _adapters.CheckGradients();
@@ -192,12 +194,14 @@ public sealed partial class DecoderStage
         _weights.Gradient?.Check();
         Replay(frame, ct);
         float[]? result = null;
-        if (!Definition.First && frame.Input is not null)
+        if ((!Definition.First || _tensorPass != null) && frame.Input is not null)
         {
             using var gradient = frame.Input.grad ?? throw new InvalidOperationException("Missing input gradient.");
             result = Export(gradient);
         }
-        _frames.Remove(_completed++);
+        _frames.Remove(_completed);
+        if (_tensorPass != null) _tensorPass.Next = _tensorPass.Parts.Peek().Backward;
+        else _completed++;
         frame.Dispose();
         return result;
     }
@@ -207,6 +211,10 @@ public sealed partial class DecoderStage
         _weights.DiscardPending();
         foreach (var frame in _frames.Values) frame.Dispose();
         _frames.Clear();
+        _tensorPass?.Dispose();
+        _tensorPass = null;
+        _gradientTile = 0;
+        _readingGradient = false;
         _adapters.Clear();
         _training = null;
         _forwarded = _projected = _completed = _expectedTokens = _supervised = 0;

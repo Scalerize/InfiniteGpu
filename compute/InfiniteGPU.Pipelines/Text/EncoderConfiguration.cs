@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Planning;
 
@@ -20,12 +21,15 @@ internal sealed record EncoderConfiguration
     public string? Activation { get; init; }
     public int PadTokenId { get; init; }
     public int TypeVocabSize { get; init; } = 2;
+    public JsonElement? MaskToken { get; init; }
+    public JsonElement? MaskTokenId { get; init; }
     public double LayerNormEps { get; init; } = 1e-12;
     public string PositionEmbeddingType { get; init; } = "absolute";
     public string? ProblemType { get; init; }
     public string SentencePooling { get; init; } = "mean";
     public bool PairScore { get; init; }
     [JsonPropertyName("id2label")] public Dictionary<int, string>? Labels { get; init; }
+    [JsonPropertyName("label2id")] public Dictionary<string, int>? InverseLabels { get; init; }
     public int Width => Dim ?? HiddenSize;
     public int Expansion => IntermediateSize ?? HiddenDim ?? checked(Width * 4);
     public int Layers => DistilLayers ?? NumHiddenLayers;

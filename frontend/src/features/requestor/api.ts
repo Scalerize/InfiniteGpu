@@ -1,7 +1,9 @@
+import { requireCreation } from "../../shared/host";
 import { apiRequest } from "../../shared/utils/apiClient";
 import type { ModelRequest, Quote } from "../access/contracts";
 import { runBase, type RunTarget } from "./runTarget";
 import type { Source } from "./requestDraft";
+import type { graphResources } from "./requestDraft";
 import type {
   RequestorTaskDto,
   RequestorTaskStatus,
@@ -81,8 +83,9 @@ export interface CreateTaskRequestBody {
     }>;
   };
   partitioning?: Partitioning;
-  resources?: { requiresGpu: true } | { requiresNpu: true };
+  resources?: ReturnType<typeof graphResources>;
   training?: TrainingOptions & Partial<TrainingBudget> & {
+    capturedSgd?: import("../../shared/services/DesktopBridge").CapturedSgd;
     sampleCount?: number;
     inputs: Array<{
       tensorName: string;
@@ -106,20 +109,24 @@ interface TrainingQuoteRequest {
 export const quoteModel = (target: RunTarget, body: ModelRequest, signal: AbortSignal) =>
   apiRequest<Quote>(`${runBase[target]}/model-runs/quote`, { method: "POST", signal, body });
 
-export const executeModel = (target: RunTarget, body: ModelRequest, signal: AbortSignal) =>
-  apiRequest<{ taskId: string; status: string }>(`${runBase[target]}/model-runs`, {
+export const executeModel = (target: RunTarget, body: ModelRequest, signal: AbortSignal) => {
+  requireCreation();
+  return apiRequest<{ taskId: string; status: string }>(`${runBase[target]}/model-runs`, {
     method: "POST", signal, body, headers: { "Idempotency-Key": body.taskId },
   });
+};
 
 export const quoteTraining = (target: RunTarget, payload: TrainingQuoteRequest, signal: AbortSignal) =>
   apiRequest<Quote, TrainingQuoteRequest>(`${runBase[target]}/tasks/training/quote`, { method: "POST", body: payload, signal });
 
-export const createTask = (target: RunTarget, payload: CreateTaskRequestBody, signal: AbortSignal) =>
-  apiRequest<RequestorTaskDto, CreateTaskRequestBody>(`${runBase[target]}/tasks/create`, {
+export const createTask = (target: RunTarget, payload: CreateTaskRequestBody, signal: AbortSignal) => {
+  requireCreation();
+  return apiRequest<RequestorTaskDto, CreateTaskRequestBody>(`${runBase[target]}/tasks/create`, {
     method: "POST",
     body: payload,
     signal,
   });
+};
 
 export const planLanguage = (target: RunTarget, payload: LanguageTaskRequest, signal: AbortSignal) =>
   apiRequest<LanguagePlan, LanguageTaskRequest>(`${runBase[target]}/tasks/language/plan`, {
@@ -128,12 +135,14 @@ export const planLanguage = (target: RunTarget, payload: LanguageTaskRequest, si
     signal,
   });
 
-export const createLanguage = (target: RunTarget, payload: LanguageTaskRequest, signal: AbortSignal) =>
-  apiRequest<RequestorTaskDto, LanguageTaskRequest>(`${runBase[target]}/tasks/language`, {
+export const createLanguage = (target: RunTarget, payload: LanguageTaskRequest, signal: AbortSignal) => {
+  requireCreation();
+  return apiRequest<RequestorTaskDto, LanguageTaskRequest>(`${runBase[target]}/tasks/language`, {
     method: "POST",
     body: payload,
     signal,
   });
+};
 
 export const getMyTasks = async (status?: RequestorTaskStatus, signal?: AbortSignal, skip = 0) => {
   const params = `?skip=${skip}&take=${pageSize}` + (status ? `&status=${encodeURIComponent(status)}` : "");

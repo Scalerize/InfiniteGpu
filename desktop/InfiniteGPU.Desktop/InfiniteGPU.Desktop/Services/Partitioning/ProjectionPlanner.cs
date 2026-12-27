@@ -18,10 +18,19 @@ internal sealed partial class ProjectionPlanner(OnnxGraph graph, StageBudget bud
     {
         if (budget.WireCeiling == 0 || requested == 1 || budget.MaximumStages < 2 || requested > budget.MaximumStages)
             return null;
+        if (requested == 0 && TryAttention(inputs, microBatches) is { } attention) return attention;
+        var divisions = RequiredDivisions(forceBranches: false);
+        return divisions is { Count: > 0 } ? Expand(divisions, inputs, microBatches, forceBranches: false) : null;
+    }
+
+    // Measure indivisible windows before rewriting the graph. Every oversized product
+    // must fit after the same rewrite, including when a user requests an explicit width.
+    private Dictionary<int, Division>? RequiredDivisions(bool forceBranches)
+    {
         var divisions = new Dictionary<int, Division>();
-        var window = new StageWindow(graph);
+        var window = new StageWindow(graph, budget.Limits);
         int first = 0, tiles = 0;
-        int extra = requested - (graph.CanCut.Count(c => c) - 1);
+        int extra = forceBranches ? 0 : requested - (graph.CanCut.Count(c => c) - 1);
         for (int i = 0; i < graph.Nodes.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -33,40 +42,77 @@ internal sealed partial class ProjectionPlanner(OnnxGraph graph, StageBudget bud
             if (!oversized && extra <= 0) continue;
 
             var node = graph.Model.Graph.Node[op.SourceIndex];
-            var candidates = Candidates(node);
-            // A cut on the leading storage axis uses one contiguous HTTP range.
-            // Prefer it to a column read per row for immutable Hub checkpoints.
-            if (graph.Weights.Pinned)
-                candidates = candidates.OrderBy(p => p.Parts.Any(v => v.Tensor != null && v.Axis != 0));
-            foreach (var projection in candidates)
+            foreach (var projection in Preferred(node))
             {
-                var division = Allocate(projection, Math.Max(2, extra + 1));
-                if (division == null) continue;
+                var division = Allocate(projection, forceBranches ? requested : Math.Max(2, extra + 1));
+                if (division == null || forceBranches && division.Widths.Length != requested) continue;
                 tiles += division.Widths.Length;
                 // Every oversized operation consumes a share of the finite stage
                 // budget. Bound graph growth even with adversarial repeated uses.
                 if (tiles > 2 * StagePlanner.MaxStages) return null;
-                divisions.Add(op.SourceIndex, division);
+                divisions.Add(op.SourceIndex, forceBranches ? division with { Parallel = true } : division);
                 extra -= division.Widths.Length;
                 break;
             }
         }
-        if (divisions.Count == 0) return null;
+        return divisions;
+    }
+
+    private PartitionGraph? Expand(Dictionary<int, Division> divisions,
+        IReadOnlyDictionary<string, TensorLayout> inputs, int microBatches, bool forceBranches)
+    {
+        if (forceBranches && divisions.Count > 1)
+        {
+            var links = Connect(divisions);
+            if (links.Outgoing.Count > 0)
+            {
+                try
+                {
+                    var plan = Expand(links.Divisions, inputs, microBatches, true, links);
+                    if (plan != null && plan.Nodes.Sum(n => n.SerializedBytes) <= budget.MaximumTransferBytes)
+                        return plan;
+                }
+                catch (NotSupportedException)
+                {
+                    // A slice may violate a dynamic-axis proof. Keep the ordinary
+                    // assembly if it still meets the explicit placement contract.
+                }
+            }
+        }
+        return Expand(divisions, inputs, microBatches, forceBranches, null);
+    }
+
+    private PartitionGraph? Expand(Dictionary<int, Division> divisions,
+        IReadOnlyDictionary<string, TensorLayout> inputs, int microBatches, bool forceBranches, Connections? links)
+    {
+        _localOperations.Clear();
 
         var weights = OnnxWeights.ForRewrite(graph);
         var parallel = new List<string[]>();
-        var model = Rewrite(divisions, weights, parallel);
-        var expanded = new OnnxGraph(model, inputs, weights, token, originalModel: graph.Model);
+        var model = Rewrite(divisions, weights, parallel, links);
+        return Schedule(model, weights, inputs, microBatches, forceBranches, parallel);
+    }
+
+    private PartitionGraph? Schedule(ModelProto model, OnnxWeights weights,
+        IReadOnlyDictionary<string, TensorLayout> inputs, int microBatches, bool forceBranches,
+        List<string[]> parallel)
+    {
+        var expanded = new OnnxGraph(model, inputs, weights, token, originalModel: graph.OriginalModel,
+            schemas: graph.Schemas, shapes: graph.Shapes);
+        expanded = PortableAttention(expanded, inputs, budget, microBatches, token);
         // Keep generated slices, casts and masks with their admitted product.
         // Moving an intermediate to another provider would add an IGT round trip.
         foreach (var name in _localOperations) expanded.CanCut[expanded[name].Producer + 1] = false;
-        if (microBatches > 1) MicroBatches.Validate(expanded, inputs.First().Value.Dimensions[0]);
-        var planner = new StagePlanner(expanded, budget, requested, token);
+        if (microBatches > 1) MicroBatches.Inspect(expanded, inputs, canReplicate: true, budget.Gradients, token);
+        var planner = new StagePlanner(expanded, budget, forceBranches ? 0 : requested, token);
         var result = planner.TryPlan(0);
-        return result == null || parallel.Count == 0 ? result : planner.ExposeBranches(result, parallel);
+        if (result == null || parallel.Count == 0) return result;
+        var plan = planner.ExposeBranches(result, parallel);
+        if (forceBranches && parallel.Any(products => !Independent(plan, expanded, products))) return null;
+        return plan;
     }
 
-    private ModelProto Rewrite(Dictionary<int, Division> divisions, OnnxWeights weights, List<string[]> parallel)
+    private ModelProto Rewrite(Dictionary<int, Division> divisions, OnnxWeights weights, List<string[]> parallel, Connections? links)
     {
         var source = graph.Model.Graph;
         var model = graph.CreateHeader();
@@ -100,16 +146,21 @@ internal sealed partial class ProjectionPlanner(OnnxGraph graph, StageBudget bud
                 continue;
             }
             var results = new List<string>(division.Widths.Length);
+            var incoming = links?.Incoming.GetValueOrDefault(i);
+            var outgoing = links?.Outgoing.GetValueOrDefault(i);
+            var domain = division.Projection.AssemblyDomain;
             int offset = 0;
             foreach (int width in division.Widths)
             {
                 int begin = target.Node.Count;
-                results.Add(Emit(division.Projection, offset, width, target, weights));
+                string? local = incoming == null ? null : ReceiveParts(target, incoming, domain, results.Count);
+                string product = Emit(division.Projection, offset, width, target, weights, local);
+                results.Add(outgoing == null ? product : SendParts(target, outgoing, domain, results.Count, product));
                 for (int n = begin; n + 1 < target.Node.Count; n++) _localOperations.Add(target.Node[n].Output[0]);
                 offset += width;
             }
             if (division.Parallel) parallel.Add(results.ToArray());
-            Assemble(division.Projection, results, target);
+            if (outgoing == null) Assemble(division.Projection, results, target);
         }
         return model;
     }

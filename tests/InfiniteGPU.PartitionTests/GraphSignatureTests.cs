@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Google.Protobuf;
+using InfiniteGPU.Contracts.Models;
 using Onnx;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Partitioning;
@@ -58,6 +59,103 @@ public sealed class GraphSignatureTests
     }
 
     [Fact]
+    public void TransferablePortsKeepTheirLegacyNamesAndShapesInBothReaders()
+    {
+        var model = Model();
+        var labels = new Dictionary<int, string>
+        {
+            [1] = "float32", [2] = "uint8", [3] = "int8", [4] = "uint16",
+            [5] = "int16", [6] = "int32", [7] = "int64", [9] = "bool",
+            [10] = "float16", [11] = "float64", [12] = "uint32", [13] = "uint64", [16] = "bfloat16"
+        };
+        foreach (var type in labels.Keys)
+        {
+            Assert.True(KernelProfileDto.CanTransfer(type));
+            model.Graph.Input.Add(Tensor($"in{type}", type, "batch", 2));
+            model.Graph.Output.Add(Tensor($"out{type}", type));
+        }
+        var inspected = Parser.GetInputOutputNames(model);
+        Assert.Equal(labels.Values, inspected.Inputs.Select(p => p.DataType));
+        Assert.Equal(labels.Values, inspected.Outputs.Select(p => p.DataType));
+        Assert.All(inspected.Inputs, p => Assert.Equal([-1L, 2L], Assert.IsType<long[]>(p.Shape)));
+        Assert.All(inspected.Outputs, p => Assert.Empty(Assert.IsType<long[]>(p.Shape)));
+        using var stream = new MemoryStream(model.ToByteArray());
+        var json = JsonSerializer.Serialize(new OnnxSignatureReader(stream, default).Read());
+        Assert.Equal(json, JsonSerializer.Serialize(inspected));
+        Assert.Equal(json, JsonSerializer.Serialize(JsonSerializer.Deserialize<OnnxSignature>(json)));
+    }
+
+    [Theory]
+    [InlineData(8, "string")]
+    [InlineData(14, "complex64")]
+    [InlineData(15, "complex128")]
+    public void NeitherReaderExposesNonTransferableStringOrComplexPorts(int type, string label)
+    {
+        Assert.False(KernelProfileDto.CanTransfer(type));
+        foreach (bool input in new[] { true, false })
+        {
+            var model = Model();
+            model.Graph.Input.Add(Tensor("data", input ? type : 1, 4));
+            model.Graph.Output.Add(Tensor("result", input ? 1 : type, 4));
+            Reject(model, label);
+        }
+    }
+
+    [Theory]
+    [InlineData(17, "float8e4m3fn")]
+    [InlineData(18, "float8e4m3fnuz")]
+    [InlineData(19, "float8e5m2")]
+    [InlineData(20, "float8e5m2fnuz")]
+    [InlineData(21, "uint4")]
+    [InlineData(22, "int4")]
+    [InlineData(23, "float4e2m1")]
+    [InlineData(24, "float8e8m0")]
+    [InlineData(25, "uint2")]
+    [InlineData(26, "int2")]
+    public void BothReadersRejectCompactPortsOnlyAfterExcludingOverridableWeights(int type, string label)
+    {
+        Assert.False(KernelProfileDto.CanTransfer(type));
+        var model = Model();
+        var graph = model.Graph;
+        graph.Input.Add(Tensor("data", 1, 4));
+        graph.Input.Add(Tensor("weight", type, 4));
+        graph.Input.Add(Tensor("sparse", type, 4));
+        graph.Output.Add(Tensor("result", 1, 4));
+        graph.Node.Add(Op("Identity", ["data"], "result"));
+        var weight = new TensorProto
+        {
+            Name = "weight", DataType = type, Dims = { 4 },
+            RawData = ByteString.CopyFrom(new byte[TensorLayout.Bytes(type, 4)])
+        };
+        graph.Initializer.Add(weight);
+        graph.SparseInitializer.Add(new SparseTensorProto
+        {
+            Dims = { 4 },
+            Values = new TensorProto { Name = "sparse", DataType = type, Dims = { 1 }, Int32Data = { 1 } },
+            Indices = new TensorProto { DataType = 7, Dims = { 1 }, Int64Data = { 0 } }
+        });
+        using var stream = new MemoryStream(model.ToByteArray());
+        var signature = new OnnxSignatureReader(stream, default).Read();
+        Assert.Equal("data", Assert.Single(signature.Inputs).Name);
+        Assert.Equal("result", Assert.Single(signature.Outputs).Name);
+        Assert.Equal(JsonSerializer.Serialize(signature), JsonSerializer.Serialize(Parser.GetInputOutputNames(model)));
+        graph.Initializer.Clear();
+        Reject(model, label);
+        graph.Initializer.Add(weight);
+        graph.Output.Add(Tensor("weight", type, 4));
+        Reject(model, label); // Even an initializer must have a supported type when exported.
+    }
+
+    private static void Reject(ModelProto model, string label)
+    {
+        var error = Assert.Throws<UnsupportedOnnxPortException>(() => Parser.GetInputOutputNames(model));
+        Assert.Contains(label, error.Message);
+        using var stream = new MemoryStream(model.ToByteArray());
+        Assert.Equal(error.Message, Assert.Throws<UnsupportedOnnxPortException>(
+            () => new OnnxSignatureReader(stream, default).Read()).Message);
+    }
+
+    [Fact]
     public void BridgePreservesNamesAndDistinguishesScalarUnknownAndDynamicShapes()
     {
         var model = Model();
@@ -99,7 +197,8 @@ public sealed class GraphSignatureTests
               "outputs": [
                 {"name":"scalar","dataType":"bool","shape":[]},
                 {"name":"sparse","dataType":"bfloat16","shape":[-1,512]}
-              ]
+              ],
+              "kernelProfile":{"version":1,"operators":2,"types":68224}
             }
             """);
         Assert.True(JsonNode.DeepEquals(expected, JsonSerializer.SerializeToNode(signature)), json);

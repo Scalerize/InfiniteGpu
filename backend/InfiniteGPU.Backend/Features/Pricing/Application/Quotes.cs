@@ -7,7 +7,13 @@ namespace InfiniteGPU.Backend.Features.Pricing.Application;
 
 internal sealed record QuoteRequest(string? Profile, int Items = 1, int InputTokens = 0, int OutputTokens = 0);
 internal sealed record QuoteDto(string? QuoteId, DateTimeOffset? ExpiresAtUtc, string RateVersion, string Profile,
-    string Unit, int Units, int OutputUnits, string MaximumUsd, string Currency, bool TransfersBilled);
+    string Unit, int Units, int OutputUnits, string MaximumUsd, string Currency, bool TransfersBilled)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GuidanceQuote? Guidance { get; init; }
+}
+
+internal sealed record GuidanceQuote(int PairedStages, long PayloadBytes, long DuplicatedWeightBytes, string? Diagnostic = null);
 
 internal sealed class QuoteSettings
 {

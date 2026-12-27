@@ -76,7 +76,9 @@ public sealed partial class DecoderStage : IDecoderStage
         AttentionFusion = _weights.GroupPolicy(_shape.Width, _shape.ProjectedQueryWidth, _shape.KeyValueWidth, _shape.KeyValueWidth);
         FeedForwardFusion = _weights.GroupPolicy(_shape.Width, _shape.Expansion, _shape.Expansion);
         int rank = AdapterLayout.Empty(shape, definition.Layers) ? 0 : definition.Workload.AdapterRank;
-        _adapters = new AdapterSet(rank, _device, restoreOnly: definition.Layers.Slice != null);
+        _adapters = new AdapterSet(rank, _device,
+            restoreOnly: definition.Layers.Slice != null && !definition.Workload.Training,
+            training: definition.Layers.Slice != null && definition.Workload.Training ? definition : null);
         if (definition.Workload is { MatrixWorkspaceBytes: > 0, WeightBytes: 4 } work &&
             deviceExtension == null && _device.type == DeviceType.CPU)
             _matrix = new(work.MatrixWorkspaceBytes, work.MatrixRelativeTolerance);
@@ -148,7 +150,9 @@ public sealed partial class DecoderStage : IDecoderStage
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (version < 0 || _sequences.Count != 0 || _training.HasValue || Definition.Workload.AdapterRank == 0 ||
-                Definition.Layers.Slice != null && (!restore || version == 0 || _version != 0 || !Definition.Workload.InferenceOnly) ||
+                Definition.Layers.Slice != null && !Definition.Workload.Training &&
+                    (!restore || version == 0 || _version != 0 || !Definition.Workload.InferenceOnly) ||
+                !restore && Definition.Layers.Slice is { Index: > 0 } ||
                 !restore && (!Definition.Workload.Training || version != _version))
                 throw new InvalidOperationException("Checkpoint transfer requires an idle adapter stage.");
             _adapters.Transfer(Definition, pipe, restore, ct);
@@ -161,10 +165,13 @@ public sealed partial class DecoderStage : IDecoderStage
     {
         if (request.Session == Guid.Empty) throw new ArgumentException("Session id is required.");
         request.ValidatePacking();
-        if (Definition.Layers.Slice != null && (request.Version != _version ||
+        bool tensorTraining = Definition.Layers.Slice != null && Definition.Workload.Training;
+        if (!tensorTraining && Definition.Layers.Slice != null && (request.Version != _version ||
             Definition.Workload.AdapterRank > 0 && _version == 0))
             throw new InvalidOperationException("The assigned adapter version must be restored before inference.");
-        if (request.Op is not (DecoderOp.Release or DecoderOp.Source) &&
+        if (tensorTraining ? request.Op is not (DecoderOp.Loss or DecoderOp.Prepare or DecoderOp.Commit or
+                DecoderOp.Abort or DecoderOp.Snapshot or DecoderOp.Restore) && request.Op < DecoderOp.TensorTrainInput :
+            request.Op is not (DecoderOp.Release or DecoderOp.Source) &&
             (request.Op >= DecoderOp.TensorInput) != (Definition.Layers.Slice != null))
             throw new InvalidDataException("Unexpected operation for the assigned decoder.");
         if (request.LookupRows != null && request.Op is not (DecoderOp.TensorFeedForward or DecoderOp.TensorAttention) &&
@@ -198,7 +205,7 @@ public sealed partial class DecoderStage : IDecoderStage
         if (request.Version != _version) throw new InvalidOperationException("Model version mismatch.");
 
         using var scope = NewDisposeScope();
-        if (Definition.Layers.Slice != null)
+        if (Definition.Layers.Slice != null && !tensorTraining)
         {
             Definition.Workload.RequireEvaluation();
             using var disabled = inference_mode();
@@ -217,7 +224,7 @@ public sealed partial class DecoderStage : IDecoderStage
         }
         if (!Definition.Workload.Training || _sequences.Count > 0)
             throw new InvalidOperationException("Expected an idle trainable stage.");
-        if (request.Op == DecoderOp.Snapshot && !_training.HasValue)
+        if (request.Op == DecoderOp.Snapshot && !_training.HasValue && Definition.Layers.Slice is not { Index: > 0 })
             return new(_version, Checkpoint: _adapters.Snapshot(Definition));
 
         // Autograd state belongs to the calling thread, not to the stage. A packed
@@ -437,19 +444,11 @@ public sealed partial class DecoderStage : IDecoderStage
         if (lengths != null && (_stateBlocks != null || _shape.Delta is { Streams: not null } or { Index: not null } ||
             _shape.Delta is { } delta &&
                 delta.Pattern.AsSpan(Definition.Layers.Start, Definition.Layers.Count).Contains('r') ||
-            _shape.Scaling is { Adaptive: true } banded && lengths.Max() > banded.OriginalContext))
+            ExtendedRotation(count, lengths)))
         {
             // Recurrent state and the choice of frequency table belong to each sequence.
-            using var scope = NewDisposeScope();
-            var segments = input.split(Array.ConvertAll(lengths, n => (long)n), 0);
-            int offset = 0;
-            for (int i = 0; i < lengths.Length; i++)
-            {
-                segments[i] = Transform(segments[i], lengths[i], 0, null, ct, group: layers,
-                    lookups: lookups with { Start = offset });
-                offset += lengths[i];
-            }
-            return cat(segments, 0).MoveToOuterDisposeScope();
+            return TransformSegments(input, lengths, (segment, length, offset) =>
+                Transform(segment, length, 0, null, ct, group: layers, lookups: lookups with { Start = offset }));
         }
         if (_stateBlocks != null)
         {
@@ -471,8 +470,7 @@ public sealed partial class DecoderStage : IDecoderStage
                 : _gated!.Transform(input, layers, position, sequence?.Cache, ct, lengths);
             return layers.End == _shape.Layers && sequence == null ? FinalNorm(transformed, ct) : transformed;
         }
-        bool extended = sequence?.ExtendedContext ??
-            (_shape.Scaling is { Adaptive: true } scaling && count > scaling.OriginalContext);
+        bool extended = sequence?.ExtendedContext ?? ExtendedRotation(count, lengths);
         var frequencies = RotationFrequencies(extended);
         RotaryTable? full = null, sliding = null;
         var scale = _shape.Scaling?.AttentionScale ?? 1;
@@ -485,20 +483,8 @@ public sealed partial class DecoderStage : IDecoderStage
         }
         var hidden = input;
         if (layers.Start == 0 && _shape.Delta?.Streams is { } streams) hidden = input.repeat(1, streams.Count);
-        if (layers.Start == 0 && _shape.Absolute is { } layout)
-        {
-            if (lengths == null) hidden = _weights.AddPositions(input, layout.Positions, position, ct);
-            else
-            {
-                var ids = new int[count];
-                int index = 0;
-                foreach (int length in lengths)
-                    for (int j = 0; j < length; j++) ids[index++] = j;
-                var positions = _weights.Lookup(layout.Positions, ids, ct) ??
-                    _weights[layout.Positions].index_select(0, TokenTensor(ids));
-                hidden = input + positions;
-            }
-        }
+        if (layers.Start == 0 && _shape.Absolute != null)
+            hidden = AddAbsolutePositions(input, position, count, lengths, ct);
         for (var layer = layers.Start; layer < layers.End; layer++)
         {
             ct.ThrowIfCancellationRequested();
@@ -514,6 +500,34 @@ public sealed partial class DecoderStage : IDecoderStage
         }
         return layers.End == _shape.Layers && sequence == null
             ? FinalNorm(hidden, ct) : hidden;
+    }
+
+    private bool ExtendedRotation(int count, int[]? lengths) => _shape.Scaling is { Adaptive: true } scaling &&
+        (lengths?.Max() ?? count) > scaling.OriginalContext;
+
+    private static Tensor TransformSegments(Tensor input, int[] lengths, Func<Tensor, int, int, Tensor> transform)
+    {
+        using var scope = NewDisposeScope();
+        var segments = input.split(Array.ConvertAll(lengths, n => (long)n), 0);
+        int offset = 0;
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            segments[i] = transform(segments[i], lengths[i], offset);
+            offset += lengths[i];
+        }
+        return cat(segments, 0).MoveToOuterDisposeScope();
+    }
+
+    private Tensor AddAbsolutePositions(Tensor input, int position, int count, int[]? lengths, CancellationToken ct)
+    {
+        string table = _shape.Absolute!.Positions;
+        if (lengths == null) return _weights.AddPositions(input, table, position, ct);
+        var ids = new int[count];
+        int index = 0;
+        foreach (int length in lengths)
+            for (int j = 0; j < length; j++) ids[index++] = j;
+        var positions = _weights.Lookup(table, ids, ct) ?? _weights[table].index_select(0, TokenTensor(ids));
+        return input + positions;
     }
 
     private float[] RotationFrequencies(bool extended)

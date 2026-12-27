@@ -21,15 +21,14 @@ internal sealed partial class StageWindow
         var node = graph.Nodes[--_first];
         checked
         {
-            Work += node.Work;
-            _graphBytes += node.WireBytes;
-            _pinned += node.ExtraMemory;
+            Include(node);
             foreach (var output in node.Outputs)
             {
                 if (_seen[output.Id] == _epoch)
                 {
                     _pinned -= output.Bytes;
                     FeedBytes -= output.Bytes;
+                    _ports?.Feed(output.Id, -1);
                     TransferBytes -= output.Bytes;
                 }
                 else _graphBytes += output.SerializedBytes;

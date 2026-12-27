@@ -17,7 +17,16 @@ internal sealed partial class StagePlanner
             token.ThrowIfCancellationRequested();
             int first = graph[group[0]].Producer;
             while (first > 0 && !graph.CanCut[first]) first--;
-            if (graph.Nodes[first].Inputs.Any(edge => edge.Producer >= 0)) cuts.Add(first);
+            // A band can start by slicing a graph feed, then consume an activation
+            // prepared before all bands (e.g. a transposed batch of vectors). Inspect
+            // the entire group so the shared producer cannot end up on the first rank.
+            int last = group.Max(name => graph[name].Producer);
+            for (int i = first; first > 0 && i <= last; i++)
+            {
+                if (!graph.Nodes[i].Inputs.Any(edge => edge.Producer >= 0 && edge.Producer < first)) continue;
+                cuts.Add(first);
+                break;
+            }
             foreach (var name in group)
             {
                 int end = graph[name].Producer + 1;
@@ -33,6 +42,6 @@ internal sealed partial class StagePlanner
             if (!_window.HasOutput || budget.Eligible(_window) == 0) return plan;
             start = end;
         }
-        return Build(cuts.ToArray(), plan.TotalModelMemoryBytes, false);
+        return Build(cuts.ToArray(), plan.TotalModelMemoryBytes);
     }
 }

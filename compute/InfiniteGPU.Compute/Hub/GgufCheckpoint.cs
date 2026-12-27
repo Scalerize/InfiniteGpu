@@ -36,21 +36,42 @@ public sealed partial class HubClient
         return files;
     }
 
+    private async Task<GgufHeader> GgufDirectoryAsync(Uri uri, long bytes, HubReadPolicy policy, bool tokenizer,
+        CancellationToken ct)
+    {
+        var ranges = new PinnedRanges(this, uri, bytes);
+        return await GgufHeader.ReadAsync(bytes, Math.Min(policy.MaxHeaderBytes, policy.MaxMetadataBytes), tokenizer,
+            ranges.ReadAsync, ct);
+    }
+
+    private async Task<GgufVolume[]> ReadVolumesAsync(IReadOnlyList<PipelineFile> files, HubLocation location,
+        string revision, HubReadPolicy policy, CancellationToken ct)
+    {
+        var volumes = new GgufVolume[files.Count];
+        long total = 0;
+        async ValueTask ReadHeaderAsync(int index, CancellationToken cancel)
+        {
+            var file = files[index];
+            var uri = file.Component?.Address ?? location.Resolve(revision, file.Remote);
+            var metadata = await GgufDirectoryAsync(uri, file.Bytes, policy, index == 0, cancel);
+            if (Interlocked.Add(ref total, metadata.DataOffset) > policy.MaxMetadataBytes) throw GgufHeader.Invalid();
+            volumes[index] = new(file.Name, metadata);
+        }
+        if (files.Count == 1) await ReadHeaderAsync(0, ct);
+        else await Parallel.ForAsync(0, files.Count,
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = HeaderReaders }, ReadHeaderAsync);
+        return volumes;
+    }
+
     private async Task<PipelineBundle> InspectGgufAsync(string repository, HubLocation location,
         PublicRepository manifest, HubReadPolicy policy, CancellationToken ct)
     {
         var files = GgufFiles(manifest, location, policy);
-        var volumes = new GgufVolume[files.Length];
-        async ValueTask ReadHeaderAsync(int index, CancellationToken cancel)
-        {
-            var file = files[index];
-            var uri = location.Resolve(manifest.Revision, file.Remote);
-            var ranges = new PinnedRanges(this, uri, file.Bytes);
-            var metadata = await GgufHeader.ReadAsync(file.Bytes, policy.MaxHeaderBytes, index == 0, ranges.ReadAsync, cancel);
-            volumes[index] = new(file.Name, metadata);
-        }
-        if (files.Length == 1) await ReadHeaderAsync(0, ct);
-        else await Parallel.ForAsync(0, files.Length, ct, ReadHeaderAsync);
+        var volumes = await ReadVolumesAsync(files, location, manifest.Revision, policy, ct);
+        if (PackedVideoState.Matches(key => volumes.Any(v => v.Header.Tensors.Any(t => t.Name == key))))
+            return await InspectPackedVolumesAsync(repository, manifest, files, volumes, policy, ct);
+        if (volumes[0].Header.Architecture == DiffusionArchitecture.Wan)
+            return await InspectGgufDiffusionAsync(repository, manifest, [new(files, volumes)], policy, ct);
         if (volumes[0].Header.Architecture == "bert")
             return EncoderBundle(repository, manifest, files, volumes, policy, ct);
         var archive = new GgufArchive(volumes);

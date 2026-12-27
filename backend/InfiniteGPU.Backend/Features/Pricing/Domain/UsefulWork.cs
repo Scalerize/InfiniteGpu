@@ -97,7 +97,7 @@ internal static class UsefulWork
             // per-example memory allowance even when they generate different numbers of tokens.
             var memoryWeight = m.Phase switch
             {
-                "training" or "training-aggregate" => 1m,
+                "training" or "training-aggregate" or "training-stage" or "training-step" => 1m,
                 "pipeline" => 1m / participants.Count,
                 _ => w
             };

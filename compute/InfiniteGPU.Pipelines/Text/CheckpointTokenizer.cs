@@ -9,7 +9,11 @@ internal sealed class CheckpointTokenizer : IDisposable
 {
     private readonly Tokenizer _tokenizer;
 
-    public CheckpointTokenizer(string model, string directory) => _tokenizer = TokenizerSource.Open(model, directory);
+    public CheckpointTokenizer(string model, string directory, int index = 1, int count = 1) =>
+        _tokenizer = TokenizerSource.Open(model, directory, index, count);
+
+    internal CheckpointTokenizer(string model, string directory, string? maskToken) =>
+        _tokenizer = TokenizerSource.Open(model, directory, 1, 1, maskToken);
 
     public Encoding Encode(string text, bool special = false, string? pair = null, bool offsets = false) =>
         _tokenizer.Encode(text, special, pair, includeTypeIds: true, includeTokens: offsets,

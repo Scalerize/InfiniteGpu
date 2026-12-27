@@ -61,6 +61,9 @@ public record CreateTaskCommand(
 
         public DistributedTrainingOptionsDto? Distributed { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public CapturedSgdDto? CapturedSgd { get; init; }
+
         public IReadOnlyList<TrainingInputBinding> Inputs { get; init; } = Array.Empty<TrainingInputBinding>();
 
         public IReadOnlyList<TrainingOutputBinding> Outputs { get; init; } = Array.Empty<TrainingOutputBinding>();

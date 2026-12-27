@@ -8,6 +8,52 @@ namespace InfiniteGPU.Compute.Models;
 internal static class GgmlRows
 {
     private const string Prefix = "infinitegpu.ggml.";
+    internal const string ShapeKey = "comfy.gguf.orig_shape.";
+
+    // Exporters sometimes flatten a dense matrix or convolution to prevent
+    // quantization. Restore only an explicit shape with exactly the same bytes.
+    internal static WeightSlice[] Component(GgufHeader header, string volume) =>
+        Map(header, (item, shape) => Physical(item with { Volume = volume }, item.Name, shape));
+
+    internal static T[] Map<T>(GgufHeader header, Func<GgufTensor, long[], T> convert)
+    {
+        int shapes = header.Fields.Keys.Count(k => k.StartsWith(ShapeKey, StringComparison.Ordinal));
+        var result = new T[header.Tensors.Count];
+        for (int i = 0; i < result.Length; ++i)
+        {
+            var item = header.Tensors[i];
+            long[] dimensions = item.Dimensions;
+            if (header.Values<int>(ShapeKey + item.Name) is { } original)
+            {
+                if (original.Any(n => n <= 0) || GgmlBlock.IsQuantized(item.Type))
+                    throw GgufHeader.Invalid();
+                var shape = Array.ConvertAll(original, d => (long)d);
+                long count = shape.Aggregate(1L, (n, d) => checked(n * d));
+                if (!dimensions.AsSpan().SequenceEqual(shape) && (dimensions.Length != 1 || dimensions[0] != count))
+                    throw GgufHeader.Invalid();
+                dimensions = shape;
+                --shapes;
+            }
+            result[i] = convert(item, dimensions);
+        }
+        if (shapes != 0) throw GgufHeader.Invalid();
+        return result;
+    }
+
+    internal static WeightSlice Physical(GgufTensor item, string name, long[] dimensions)
+    {
+        string dtype = item.Type switch
+        {
+            GgmlType.F32 => "F32", GgmlType.F16 => "F16", GgmlType.Bf16 => "BF16",
+            _ when dimensions.Length == 2 && GgmlBlock.IsQuantized(item.Type) => "U8",
+            _ => throw new NotSupportedException(TensorProgram.Incomplete)
+        };
+        var slice = new WeightSlice(name, item.Volume ?? throw GgufHeader.Invalid(),
+            item.Offset, item.Length, dtype, dimensions);
+        if (dtype != "U8") return slice;
+        long stride = GgmlBlock.For(item.Type).RowBytes(dimensions[1]);
+        return slice with { Dimensions = [dimensions[0], stride], Ggml = item.Type };
+    }
 
     internal static WeightSlice Logical(WeightSlice tensor)
     {

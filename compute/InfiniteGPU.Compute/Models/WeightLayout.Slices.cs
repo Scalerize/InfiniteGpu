@@ -1,3 +1,4 @@
+using InfiniteGPU.Compute.Operators;
 using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Compute.Models;
@@ -239,13 +240,13 @@ public static partial class WeightLayout
                     (int)((long)slice.Neurons * width / model.Expansion))
             };
         }
-        bool columns = Inputs(component);
         if (model.Absolute != null && component == TensorComponent.QueryRows)
             return new(0, 0, first, count, ColumnPlanes: 3);
-        if (dimensions.Length == 2 && (format is { Channels: true } ||
-            model.Absolute != null && component != TensorComponent.VocabularyRows))
-            columns = !columns;
-        return columns && dimensions.Length >= 2 ? TensorWindow.Inputs(dimensions, width, first, count)
+        bool inputFirst = dimensions.Length == 2 && (format is { Channels: true } ||
+            model.Absolute != null && component != TensorComponent.VocabularyRows);
+        var axis = Inputs(component) ? ProjectionAxis.Contracted : ProjectionAxis.Columns;
+        var placement = ProjectionPartition.Linear(axis, transposeWeight: !inputFirst);
+        return placement.WeightAxis == 1 && dimensions.Length >= 2 ? TensorWindow.Inputs(dimensions, width, first, count)
             : TensorWindow.Outputs(dimensions, width, first, count, component == TensorComponent.FusedExpertRows ? 2 : 1);
     }
 }

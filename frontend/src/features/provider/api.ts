@@ -1,3 +1,4 @@
+import { host, platformOf } from "../../shared/host";
 import { apiRequest } from '../../shared/utils/apiClient';
 import { normalizeHardwareMetrics } from "../../shared/services/DesktopBridge";
 import type { ProviderDevice, ProviderFilter, ProviderSubtaskDto, ProviderSubtaskExecutionResult } from './types';
@@ -6,7 +7,9 @@ import { mapHubSubtaskToProviderSubtask } from './utils/subtaskMapper';
 export interface ProviderCursor { cursorUtc: string; cursorId: string }
 export const providerPageSize = 50;
 
-type DeviceResponse = Omit<ProviderDevice, "measurements"> & {
+type DeviceResponse = Omit<ProviderDevice, "measurements" | "operatingSystem" | "deviceKind"> & {
+  operatingSystem?: string;
+  deviceKind?: string;
   measurements?: Parameters<typeof normalizeHardwareMetrics>[0] | null;
 };
 
@@ -14,14 +17,19 @@ export async function fetchProviderDevices(identifier: string | null, signal: Ab
   const params = new URLSearchParams();
   if (identifier) params.set("identifier", identifier);
   const devices: ProviderDevice[] = [];
+  const cursors = new Set<string>();
   for (;;) {
     const page = await apiRequest<{ items: DeviceResponse[]; next?: string | null }>(
       `/api/subtasks/devices?${params}`, { signal });
     for (const { measurements, ...device } of page.items) {
-      devices.push({ ...device, measurements: measurements ? normalizeHardwareMetrics(measurements) : undefined });
+      const platform = platformOf(device.isCurrent ? host : device) ??
+        { deviceKind: "desktop", operatingSystem: "windows" } as const;
+      devices.push({ ...device, ...platform,
+        measurements: measurements ? normalizeHardwareMetrics(measurements, platform) : undefined });
     }
     if (!page.next) return devices;
-    if (page.next === params.get("after")) throw new Error("Repeated device cursor.");
+    if (cursors.has(page.next)) throw new Error("Repeated device cursor.");
+    cursors.add(page.next);
     params.set("after", page.next);
   }
 }

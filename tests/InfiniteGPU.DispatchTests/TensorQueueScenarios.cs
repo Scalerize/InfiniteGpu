@@ -80,6 +80,30 @@ internal sealed partial class DispatchScenarios
                 db.Tasks.Add(previous);
             }
             await SaveAsync(db);
+            async Task MeasureCandidatesAsync(Subtask? ordinary)
+            {
+                database.Sql.Reset();
+                database.Sql.CaptureNextSelect = true;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var pairs = await DispatchQueries.Candidates(db, fleet.Take(window).Select(pc => pc.Id).ToArray(),
+                    Guid.Empty, "", Now.AddSeconds(-_limits.SweepSeconds), window, window * _limits.BatchSize,
+                    _limits.BatchSize, null, false, null).ToArrayAsync(_ct);
+                timer.Stop();
+                Require(database.Sql.Statements.Length == 1);
+                if (ordinary == null) Require(pairs.Length == 0);
+                else
+                {
+                    Require(pairs.All(p => p.Id == ordinary.Id));
+                    Require(pairs.Select(p => p.DeviceId).ToHashSet().SetEquals(fleet.Skip(1).Take(window - 1).Select(pc => pc.Id)));
+                }
+                var label = ordinary == null ? "tensor candidate window" : "mixed candidate window";
+                Console.WriteLine($"PASS {label}, {pairs.Length} offers in {timer.ElapsedMilliseconds} ms, one SELECT.");
+                await database.Sql.InspectPlanAsync(label, db, _ct);
+            }
+
+            // Deferred ranks must not enter the ordinary device window before placement.
+            await MeasureCandidatesAsync(null);
+
             for (int page = 0; page < 2; ++page)
             {
                 database.Sql.Reset();
@@ -99,6 +123,8 @@ internal sealed partial class DispatchScenarios
             var actual = await PlacedRanks(db, saved.Id).ToArrayAsync(_ct);
             Require(actual.Length == 2 && actual.All(r => r.Live == 1 && r.Price == saved.PricingJson &&
                 JsonSerializer.Deserialize<LanguageSpec>(r.Spec, LanguageStore.Json)?.Job.TensorParallel == true));
+            // Adding ordinary work must still yield all eligible PCs beside the deferred ranks.
+            await MeasureCandidatesAsync(await OneAsync(db));
             Console.WriteLine($"PASS {fleet.Count} PCs, two v4 on opposite pages, {window + 1} older jobs, " +
                 "one waiting query and one offer query per pass, two leases.");
         }

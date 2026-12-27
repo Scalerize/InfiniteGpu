@@ -1,14 +1,19 @@
+import { host } from "../../../shared/host";
 import { Message } from "../../../shared/components/Message";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Check, Loader2, NotebookPen } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { inspectModel, saveTemplate } from "../../access/api";
-import { accessKey } from "../../access/queries";
+import { saveTemplate } from "../../access/api";
+import { accessKey, modelInspection } from "../../access/queries";
 import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
-import { importGraph, languageGraphAvailable } from "../importGraph";
+import { importGraph, LibraryIssue, LibrarySelection } from "../importGraph";
+import { inspectedAdapter, pipelineAdapter } from "../adapterLayout";
+import { editCapture, readAlternatives } from "../modelSelection";
+import { ImportChoices, type ModelProblem } from "./request/ModelAlternatives";
 import { DesktopBridge } from "../../../shared/services/DesktopBridge";
+import { UnsupportedOnnxPortError } from "../../../shared/onnxPorts";
 import { executeModel, planLanguage, quoteModel, quoteTraining, type CreateTaskRequestBody } from "../api";
 import { validMaximum } from "../runTarget";
 import { checkDataset } from "../checkDataset";
@@ -18,10 +23,12 @@ import { apiRequest, ApiRequestError } from "../../../shared/utils/apiClient";
 import { displayMessage } from "../../../shared/utils/displayMessage";
 import { dispatchRequest, putFile, submit } from "../dispatchRequest";
 import { isTemplate, maximumItems, prepareModel, templateDraft, universal, validateModelStep } from "../modelRequest";
+import { inspectedGuidance, validateGuidance } from "../pipelinePartition";
 import { invalidateMyTasksQueryKey } from "../queries/useMyTasksQuery";
 import { initialDraft, inferTensors, languageRequest, type Mode, type RequestDraft } from "../requestDraft";
 import { extension } from "../requestValidation";
 import { ExpiredTrainingQuote, trainingBudget, trainingSize, type TrainingReview } from "../trainingQuote";
+import { prepareTraining } from "../trainingImport";
 import { useTrainingSamples } from "../useTrainingSamples";
 import type { AdapterSource } from "../types";
 import { useAuthStore } from "../../auth/stores/authStore";
@@ -30,6 +37,7 @@ import { LanguagePreview } from "./request/LanguagePreview";
 import { DeliveryStep, ModelStep } from "./request/ModelStep";
 import { RunTargetStep } from "./request/RunTargetStep";
 import { ModelFields } from "./request/ModelFields";
+import { LibraryReview } from "./request/LibraryReview";
 import { ModelReview } from "./request/ModelReview";
 import { TrainingCharge } from "./request/MaximumCharge";
 import { ExecutionSettings } from "./request/ExecutionSettings";
@@ -48,12 +56,13 @@ interface NewTaskRequestDialogProps {
 
 export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogProps) {
   const account = useAuthStore(state => state.user?.id);
+  const allowed = host.canCreate || (props.template === true && !!props.editing?.template.id);
   const limits = useQuery({
     queryKey: ["taskLimits"],
     queryFn: ({ signal }) => apiRequest<TaskLimits>("/api/task-limits", { signal }),
-    enabled: open && !!account, retry: false, staleTime: 0,
+    enabled: allowed && open && !!account, retry: false, staleTime: 0,
   });
-  if (!open || !account) return null;
+  if (!allowed || !open || !account) return null;
   return <RequestWizard key={account} {...props} limits={limits.data ?? defaultTaskLimits} loading={limits.isFetching} />;
 }
 
@@ -70,10 +79,17 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   const [step, setStep] = useState<"delivery" | 0 | 1 | 2 | 3>(chooseDelivery ? "delivery" : 0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const graphAvailable = step === 1 && languageGraphAvailable(error);
+  const [problem, setProblem] = useState<ModelProblem>();
   const [expiredQuote, setExpiredQuote] = useState<TrainingReview>();
   function edit(next: RequestDraft) {
     setError("");
+    setProblem(undefined);
+    if (step === 1 || step === 2) {
+      review.reset();
+      preview.reset();
+      trainingReview.reset();
+      setExpiredQuote(undefined);
+    }
     if (next.onnx.sampleCount && next.onnx.inputs[0]?.file !== draft.onnx.inputs[0]?.file)
       next = { ...next, onnx: { ...next.onnx, sampleCount: "" } };
     setDraft(next);
@@ -119,6 +135,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       if (!prepared.request) return { prepared };
       setBusy(personal ? "Checking personal request…" : "Calculating maximum charge…");
       const quote = await quoteModel(draft.target, prepared.request, signal);
+      validateGuidance(prepared.definition.partitioning?.guidance, quote.guidance);
       if (!validMaximum(draft.target, quote.maximumUsd))
         throw new Error("The charge doesn’t match your destination. Review the request again.");
       return { prepared, quote };
@@ -192,12 +209,24 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   useEffect(() => { if (error) feedback.current?.focus(); }, [error]);
 
   const prepareTensors = async (signal: AbortSignal) => {
-    if (draft.onnx.inputs.length || !draft.onnx.model) return;
+    if (draft.onnx.inputs.length) return;
+    if (training && draft.onnx.trainingSource) {
+      setBusy("Preparing training on this PC…");
+      const prepared = await prepareTraining(draft, taskId, queries, signal);
+      signal.throwIfAborted();
+      setManualNames(false);
+      setDraft(prepared);
+      return;
+    }
+    if (!draft.onnx.model) return;
     let signature;
     if (DesktopBridge.isAvailable()) {
       setBusy("Reading model…");
-      try { signature = await DesktopBridge.parseOnnxModel(draft.onnx.model, signal); }
-      catch { /* The same form also supports manual graph names in a browser. */ }
+      try { signature = await DesktopBridge.parseOnnxModel(draft.onnx.model, signal, false, training); }
+      catch (reason) {
+        // Manual names can help when the reader is unavailable. They cannot change a tensor type.
+        if (reason instanceof UnsupportedOnnxPortError) throw reason;
+      }
     }
     signal.throwIfAborted();
     setManualNames(!signature?.inputs.length);
@@ -221,11 +250,12 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
     const controller = new AbortController();
     pending.current = controller;
     setError("");
+    setProblem(undefined);
     try {
       if (step === 1) {
         if (!language) await prepareTensors(controller.signal);
         if (language && shared && draft.inference.pipeline === "onnx" && DesktopBridge.isAvailable()) {
-          setBusy("Importing ONNX model…");
+          setBusy(draft.inference.capture ? "Converting the model on this PC…" : "Importing ONNX model…");
           const imported = await importGraph(draft, taskId, controller.signal);
           controller.signal.throwIfAborted();
           setManualNames(false);
@@ -234,12 +264,17 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
           setBusy("Inspecting model inputs and outputs…");
           const settings = draft.language;
           const previous = draft.inference.savedDefinition;
-          const signature = await inspectModel(settings.model.trim(), settings.revision.trim().toLowerCase() || undefined,
-            draft.inference.pipeline.trim() || undefined, controller.signal,
-            previous?.model === settings.model && previous.source !== "onnx" ? previous.source : undefined, studio);
+          const signature = await queries.fetchQuery(modelInspection(account ?? "", {
+            model: settings.model.trim(), revision: settings.revision.trim().toLowerCase() || undefined,
+            pipeline: draft.inference.pipeline.trim() || undefined,
+            componentPins: draft.inference.componentPins, adapter: pipelineAdapter(draft.inference.adapter),
+            source: previous?.model === settings.model && previous.source !== "onnx" ? previous.source : undefined, studio,
+          }, controller.signal));
           controller.signal.throwIfAborted();
           if (studio && signature.pipeline === "any-to-any") throw new Error("Choose a specific modality for Studio.");
-          setDraft({ ...draft, inference: { ...draft.inference, signature },
+          const adapter = inspectedAdapter(draft.inference.adapter, signature);
+          setDraft({ ...draft, inference: { ...draft.inference, signature, adapter, componentPins: signature.componentPins,
+              guidance: inspectedGuidance(draft.inference, signature) },
             language: { ...settings, maxNewTokens: signature.source === "pipeline" && !draft.inference.signature &&
               !editing && settings.maxNewTokens === "1" ? "128" : settings.maxNewTokens } });
         }
@@ -278,6 +313,15 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
+        if (step === 1 && reason instanceof LibraryIssue) {
+          setProblem({ code: "library_issue", diagnostic: reason.diagnostic });
+        } else if (step === 1 && reason instanceof LibrarySelection) {
+          setProblem({ code: "library_task", choices: reason.options });
+        } else if (step === 1 && language && shared && reason instanceof ApiRequestError &&
+          reason.status === 422 && reason.code) {
+          setProblem({ code: reason.code, alternatives: readAlternatives(reason.alternatives,
+            draft.language.model, draft.language.revision) });
+        }
         if (step === 3 && training && !renewing && (reason instanceof ExpiredTrainingQuote ||
             (reason instanceof ApiRequestError && reason.status === 409 && /quote/i.test(reason.message))))
           setExpiredQuote(trainingReview.data);
@@ -296,9 +340,8 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
     <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={create.isPending}
       closeLabel="Close new task request dialog"
       badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={studio ? "Studio" : template ? "Request template" : "New task request"}
-      title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : studio ? editing ? "Edit studio" : "New studio" : template ? editing ? "Edit request template" : "New request template" : language
-        ? (training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model")
-        : training ? "Train an ONNX model" : "Run an ONNX model"}
+      title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : studio ? editing ? "Edit studio" : "New studio"
+        : template ? editing ? "Edit request template" : "New request template" : modelTitle(draft, !!adapter)}
       containerClassName="!overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
       contentWrapperClassName="pb-0 max-sm:space-y-5 max-sm:px-4 max-sm:pt-4">
       <form noValidate onSubmit={advance} className="space-y-5" aria-busy={!!busy}>
@@ -321,13 +364,13 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
             edit({ ...draft, target });
           }} />}
           {step === 1 && <ModelStep studio={studio} draft={draft} editing={!!editing} onChange={edit} />}
-          {step === 2 && !language && <>
+          {step === 2 && !language && <LibraryReview inference={draft.inference} template={template}>
             {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
             <TensorStep limits={limits.onnx} step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
             <TensorStep limits={limits.onnx} step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
             {training && <ExecutionSettings limits={limits.onnx} mode={draft.mode} value={draft.onnx} samples={samples}
               onChange={onnx => edit({ ...draft, onnx })} />}
-          </>}
+          </LibraryReview>}
           {step === 2 && language && shared && <ModelFields draft={draft} onChange={edit} />}
           {step === 2 && language && !shared && <LanguageStep limits={limits.language} mode={draft.mode} value={draft.language}
             onChange={language => edit({ ...draft, language })} />}
@@ -348,13 +391,9 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
           ? "Only your PCs will run this request. It will wait if they’re busy."
           : draft.target === "mixed" ? "Your PCs run for free. You pay only for work done on the network, up to the full quoted amount."
           : "Other providers on the InfiniteGPU network will process your inputs."}</p>}
-        {error && <Message variant={graphAvailable ? "info" : "danger"} ref={feedback}>
+        {error && <Message variant={problem ? "info" : "danger"} ref={feedback}>
           {error}
-          {graphAvailable && <button type="button" className="ml-1 font-medium underline underline-offset-2"
-            onClick={() => edit({ ...draft, inference: { ...draft.inference, pipeline: "onnx",
-              graphFile: undefined, storedModel: undefined, signature: undefined, savedDefinition: undefined, values: {} } })}>
-            Use ONNX inputs
-          </button>}
+          {step === 1 && problem && <ImportChoices problem={problem} draft={draft} onChange={edit}/>}
         </Message>}
         <footer className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-2 border-t border-slate-100 bg-white py-4 dark:border-slate-700 dark:bg-slate-900 max-sm:gap-1 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
           {busy && <p role="status" className="flex basis-full items-center gap-2 text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-300">
@@ -364,7 +403,12 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
           <div className="flex flex-wrap gap-2 max-sm:gap-1">
             {(step !== "delivery" && (step !== 0 || chooseDelivery)) && (
               <button type="button" className={secondaryButton} disabled={!!busy}
-                onClick={() => { setError(""); setExpiredQuote(undefined); setStep(step === 3 ? 2 : step === 2 ? 1 : step === 1 ? 0 : "delivery"); }}>
+                onClick={() => {
+                  setError("");
+                  setExpiredQuote(undefined);
+                  if (step === 2 && (draft.inference.generation || draft.inference.processor || draft.inference.media)) edit(editCapture(draft));
+                  setStep(step === 3 ? 2 : step === 2 ? 1 : step === 1 ? 0 : "delivery");
+                }}>
                 Previous
               </button>
             )}
@@ -376,6 +420,16 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       </form>
     </DialogShell>
   );
+}
+
+function modelTitle(draft: RequestDraft, adapter: boolean) {
+  const training = draft.mode === "training";
+  if (draft.source === "language")
+    return training ? "Train a LoRA adapter" : adapter ? "Generate text" : "Run a Hugging Face model";
+  if (!training) return "Run an ONNX model";
+  const source = draft.onnx.trainingSource;
+  if (source?.hub) return source.frozen === "adapter" ? "Train a LoRA adapter" : "Train a Hugging Face model";
+  return source?.module ? "Train a Python model" : "Train an ONNX model";
 }
 
 function StepIndicator({ step, labels }: { step: number; labels: string[] }) {

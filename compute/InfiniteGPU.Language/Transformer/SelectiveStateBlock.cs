@@ -66,6 +66,21 @@ internal sealed class SelectiveStateBlock
         return (residual + update).MoveToOuterDisposeScope();
     }
 
+    // The local edge carries convolved features and the gate. Concatenating it with
+    // the shared edge lets autograd return a single derivative for both inputs.
+    internal Tensor TrainingPart(Tensor input, bool first, CancellationToken ct)
+    {
+        using var scope = NewDisposeScope();
+        if (first)
+        {
+            var parameters = Parameters(input, null, out var saved, ct);
+            return cat([parameters, saved.Features, saved.Gate], 1).MoveToOuterDisposeScope();
+        }
+        int width = _geometry.Projected;
+        var local = new Inputs(input.narrow(1, width, _width), input.narrow(1, width + _width, _width), null);
+        return Update(input.narrow(1, 0, width), local, ct).MoveToOuterDisposeScope();
+    }
+
     internal Tensor Parameters(Tensor residual, LayerCache? cache, out Inputs inputs, CancellationToken ct)
     {
         var norm = _weights[_normalization];

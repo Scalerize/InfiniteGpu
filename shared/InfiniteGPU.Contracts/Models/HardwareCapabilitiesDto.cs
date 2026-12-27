@@ -11,10 +11,26 @@ public record HardwareCapabilitiesDto
     // Decoder leases from this revision can require compact weight ranges and streamed gradients.
     public const int NativeDecoderProtocol = 3;
     public const int TensorProtocol = 4;
+    public const int TensorTrainingProtocol = 5;
+    public const int ComponentProtocol = 5;
+    public const int CaptureProtocol = 5;
+    public const int KernelProtocol = 5;
+    public const int ProfileProtocol = 6;
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WorkerEngineProfileDto? Engines { get; init; }
+
+    // Both fields are absent on older Windows clients.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ClientDeviceKind? DeviceKind { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DeviceOperatingSystem? OperatingSystem { get; init; }
 
     // Owner-facing hardware measurements are distinct from the limits offered to the scheduler.
     public DeviceMeasurementsDto? Measurements { get; init; }
     public int ProtocolVersion { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public KernelRuntimeDto? KernelRuntime { get; init; }
     public bool SupportsLanguage { get; init; }
     public long LanguageMemoryBytes { get; init; }
     public decimal MinimumGrossHourly { get; init; }

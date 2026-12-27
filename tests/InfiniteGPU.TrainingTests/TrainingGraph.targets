@@ -1,0 +1,12 @@
+<Project>
+  <!-- Compile the same ONNX row-independence proof in both training clients.
+       Neither test harness emits stages or chooses a placement. -->
+  <PropertyGroup>
+    <_TrainingPartitionDir>$(Desktop)/Services/Partitioning</_TrainingPartitionDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(_TrainingPartitionDir)/*.cs"
+             Exclude="$(_TrainingPartitionDir)/StagePlanner*.cs;$(_TrainingPartitionDir)/StageBudget.cs;$(_TrainingPartitionDir)/ProjectionPlanner*.cs;$(_TrainingPartitionDir)/OnnxSignatureReader*.cs;$(_TrainingPartitionDir)/CapturedSgdProgram.cs"
+             Link="Client/Partitioning/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

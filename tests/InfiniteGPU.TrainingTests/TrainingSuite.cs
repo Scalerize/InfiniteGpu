@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Google.Protobuf;
 using InfiniteGPU.Contracts.Models;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
@@ -68,6 +69,7 @@ internal sealed class TrainingSuite(string fixtures)
         var reference = await TrainAsync(_source, null, 0, 1, token, epochs: 3);
         Console.WriteLine($"Single worker, 3 epochs: {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms");
         Check(reference.Report.BatchCount == 3 && reference.Report.OptimizerSteps == 3, "single-device step count");
+        await VerifyLegacyAxisNamesAsync(reference, token);
         var fromReference = await TrainAsync(reference.Checkpoint, null, 0, 1, token, epochs: 1);
         var output = outputDirectory is null ? null : Directory.CreateDirectory(outputDirectory);
         if (output is not null)
@@ -89,6 +91,19 @@ internal sealed class TrainingSuite(string fixtures)
         await VerifyCacheLifetimeAsync(token);
         await VerifyReleaseAsync();
         Console.WriteLine("PASS Local-SGD runtime, gradients, first and last batches, stale seed, malformed metadata, corruption and cancellation");
+    }
+
+    private async Task VerifyLegacyAxisNamesAsync(TrainingCheckpoint reference, CancellationToken token)
+    {
+        var training = Onnx.ModelProto.Parser.ParseFrom(_model);
+        training.Graph.Input.Single(p => p.Name == "features").Type.TensorType.Shape.Dim[0].DimParam = "batch";
+        training.Graph.Input.Single(p => p.Name == "target").Type.TensorType.Shape.Dim[0].DimParam = "B";
+        var result = await TrainingWorkerClient.TrainAsync(training.ToByteArray(), _optimizer, _source, _eval,
+            [Tensor("features", _inputs)], [Tensor("target", _labels)], 3, 0, 1, 0, 1, .1m, null, null, token);
+        Near(reference.Report.MeanLoss, result.Report.MeanLoss, 1e-6, "Legacy axes loss");
+        Check(result.Report.TotalSampleCount == _inputs.Length &&
+            result.Report.OptimizerSteps == reference.Report.OptimizerSteps, "Legacy axes samples and steps");
+        Console.WriteLine("PASS legacy ONNX training with independently named batch axes and matching row counts");
     }
 
     private async Task VerifyAdmissionAsync(CancellationToken token)
@@ -365,7 +380,7 @@ internal sealed class TrainingSuite(string fixtures)
     private static NamedOnnxValue Tensor(string name, float[] values) =>
         NamedOnnxValue.CreateFromTensor(name, new DenseTensor<float>(values, [values.Length, 1]));
 
-    private static SubtaskDto.ExecutionSpecDto Aggregation(TrainingRoundDto round, TrainingCheckpoint[] workers,
+    internal static SubtaskDto.ExecutionSpecDto Aggregation(TrainingRoundDto round, TrainingCheckpoint[] workers,
         int? configured = null) =>
         new()
         {
@@ -411,12 +426,12 @@ internal sealed class TrainingSuite(string fixtures)
         throw new Exception($"Expected {typeof(T).Name}");
     }
 
-    private static void Check(bool success, string message)
+    internal static void Check(bool success, string message)
     {
         if (!success) throw new Exception(message);
     }
 
-    private static void Near(double expected, double actual, double epsilon, string description) =>
+    internal static void Near(double expected, double actual, double epsilon, string description) =>
         Check(double.IsFinite(actual) && Math.Abs(expected - actual) <= epsilon,
             $"{description}: expected {expected:G9}, observed {actual:G9}");
 }

@@ -19,8 +19,6 @@ namespace InfiniteGPU.Desktop.Services;
 public sealed class OutputParsingService(HttpClient http, ArtifactClient artifacts, TokenizerService tokenizer,
     ExecutionSettings settings, TransferMetrics? transfers = null)
 {
-    // Reserve room in the 256 KiB completion envelope for metrics, lease and SignalR framing.
-    private const int OutputBudget = 252 * 1024;
     private const int InlineLimit = 64 * 1024;
     private const int ConcurrentUploads = 3;
     private const int SmallTensorBytes = 64 * 1024;
@@ -38,8 +36,14 @@ public sealed class OutputParsingService(HttpClient http, ArtifactClient artifac
             requested.Any(o => !outputs.ContainsKey(o.TensorName)))
             throw new InvalidDataException("A requested result is missing or duplicated.");
 
+        // Graph activations always use IGT. A large tensor can interrupt an
+        // upload group, so check the entire result before issuing any PUT.
+        if (requested.All(o => string.Equals(o.FileFormat, "igt", StringComparison.OrdinalIgnoreCase)) &&
+            !TensorFileResult.FitsActivations(requested.Select(o => o.TensorName)))
+            throw new InvalidDataException("Intermediate tensor references exceed the result message limit.");
+
         var results = new List<object>(requested.Count);
-        int remaining = OutputBudget;
+        int remaining = TensorFileResult.OutputBudget;
         while (results.Count < requested.Count)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -55,7 +59,7 @@ public sealed class OutputParsingService(HttpClient http, ArtifactClient artifac
                     cancellationToken.ThrowIfCancellationRequested();
                     string name = requested[i].TensorName, format = requested[i].FileFormat!;
                     var reference = ArtifactReference.Create(taskId, subtaskId, TaskUploadFileType.Output, name, format);
-                    Reserve(FileResult(name, reference, DigestTemplate, nameof(InferencePayloadType.Binary), format));
+                    Reserve(TensorFileResult.Create(name, reference, DigestTemplate, nameof(InferencePayloadType.Binary), format));
                 }
 
                 // Parallel.ForAsync cancels siblings on failure and joins them before returning.
@@ -101,9 +105,6 @@ public sealed class OutputParsingService(HttpClient http, ArtifactClient artifac
         return true;
     }
 
-    private static object FileResult(string tensorName, string fileUrl, string sha256, string payloadType, string fileFormat) =>
-        new { tensorName, fileUrl, sha256, payloadType, format = fileFormat, fileFormat };
-
     private async Task<object> ProcessOneAsync(Guid taskId, Guid subtaskId, OutputSettingPayload target,
         OnnxInferenceOutput output, int allowance, string authToken, CancellationToken ct)
     {
@@ -144,7 +145,7 @@ public sealed class OutputParsingService(HttpClient http, ArtifactClient artifac
         async Task<object> SendAsync(HttpContent body, string fileFormat, string sha256)
         {
             var fileUrl = await UploadAsync(taskId, subtaskId, tensorName, fileFormat, body, authToken, ct).ConfigureAwait(false);
-            return FileResult(tensorName, fileUrl, sha256, payloadType, fileFormat);
+            return TensorFileResult.Create(tensorName, fileUrl, sha256, payloadType, fileFormat);
         }
     }
 
@@ -226,6 +227,7 @@ public sealed class OutputParsingService(HttpClient http, ArtifactClient artifac
             "txt" => EncodeText(data, maximum),
             "npy" => NumpyTensor.Encode(data, shape, maximum),
             "npz" => Zip(NumpyTensor.Encode(data, shape, maximum), maximum, ct),
+            "mp4" => MediaTensor.EncodeVideo(data, shape, maximum, ct),
             "png" or "jpg" or "jpeg" or "webp" or "bmp" or "tiff" or "tif" =>
                 MediaTensor.Encode(data, shape, format, maximum, ct),
             _ => throw new NotSupportedException("Unsupported output format.")

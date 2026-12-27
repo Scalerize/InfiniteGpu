@@ -7,6 +7,8 @@ npm ci
 npm run test:requests
 npm run test:browser
 npm run test:provider
+# Only the sender's local module flow, included in test:browser
+node tests/localModule.browser.mjs
 # Only the Windows update flows
 node tests/requests.browser.mjs --updates
 ```

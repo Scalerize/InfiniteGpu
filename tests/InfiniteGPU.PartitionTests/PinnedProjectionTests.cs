@@ -12,7 +12,7 @@ using static InfiniteGPU.PartitionTests.Graphs;
 
 namespace InfiniteGPU.PartitionTests;
 
-public sealed class PinnedProjectionTests
+public sealed partial class PinnedProjectionTests
 {
     [Theory]
     [InlineData(HubClient.GraphRanges.MaxRuns, true)]

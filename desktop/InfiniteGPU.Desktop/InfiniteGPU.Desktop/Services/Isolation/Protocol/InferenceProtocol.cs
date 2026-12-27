@@ -7,8 +7,11 @@ namespace InfiniteGPU.Desktop.Services.Isolation;
 
 internal enum WorkerStatus : byte
 {
-    Ready = 1, Result, InvalidModel, UnsupportedModel, Budget, UnavailableDevice, Execution, InvalidTensor, IsolationFailed, Isolated
+    Ready = 1, Result, InvalidModel, UnsupportedModel, Budget, UnavailableDevice, Execution, InvalidTensor, IsolationFailed, Isolated,
+    ChangeRuntime
 }
+
+internal sealed class RuntimeChangeException : InvalidOperationException { }
 
 internal enum DeviceKind : byte { Cpu, Gpu, Npu }
 
@@ -75,6 +78,7 @@ internal static class InferenceProtocol
         if (status == expected) return;
         throw status switch
         {
+            WorkerStatus.ChangeRuntime when expected == WorkerStatus.Ready => new RuntimeChangeException(),
             WorkerStatus.InvalidModel => new InvalidDataException("Malformed ONNX graph or inconsistent dimensions."),
             WorkerStatus.UnsupportedModel => new NotSupportedException(
                 "Unsupported ONNX operator, unresolved shape or external data. Export a self-contained inference model with fixed or inferable dimensions."),

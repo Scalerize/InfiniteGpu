@@ -23,10 +23,10 @@ internal sealed class MeasuredStage(IDecoderStage inner, int initialVersion = 0)
         if (request.Op is DecoderOp.Snapshot or DecoderOp.Restore || request.Checkpoint != null)
             throw new InvalidOperationException("Checkpoint access is reserved for the local participant.");
         var result = await inner.RunAsync(request, cancellationToken);
-        if (request.Op is DecoderOp.Forward or DecoderOp.Decode or DecoderOp.TensorInput ||
-            Definition.Layers.Slice is { Index: > 0 } && request.Op is DecoderOp.TensorAttention or
-                DecoderOp.TensorCrossAttention or DecoderOp.TensorFeedForward or
-                DecoderOp.TensorStateParameters or DecoderOp.TensorStateStep)
+        if (request.Op is DecoderOp.Forward or DecoderOp.Decode or DecoderOp.TensorInput or DecoderOp.TensorTrainInput ||
+            Definition.Layers.Slice is { Index: > 0 } && (request.Op is DecoderOp.TensorAttention or
+                DecoderOp.TensorCrossAttention or DecoderOp.TensorFeedForward or DecoderOp.TensorStateParameters or
+                DecoderOp.TensorStateStep || TensorTraining.Phases.For(Definition.Config).Forward(request.Op)))
             Rows = checked(Rows + (request.Tokens?.Length ??
                 request.Activations!.Length / DecoderPayload.InputWidth(Definition.Config, request.Op)));
         Calls++;

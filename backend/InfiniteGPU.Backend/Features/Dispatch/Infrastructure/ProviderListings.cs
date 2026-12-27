@@ -36,8 +36,8 @@ internal static class ProviderListings
                 .OrderBy(d => d.Id).Take(take)
                 .Select(d => new DeviceRow(d.Id, d.DisplayName, d.DeviceIdentifier == identifier,
                     d.IsConnected && d.LastConnectionId != null,
-                    d.Subtasks.Any(s => s.AssignedProviderId == owner &&
-                        (s.Status == SubtaskStatus.Assigned || s.Status == SubtaskStatus.Executing)),
+                    db.Subtasks.Where(DispatchQueries.OccupiesWorker)
+                        .Any(s => s.DeviceId == d.Id && s.AssignedProviderId == owner),
                     d.LastSeenAtUtc,
                     d.Subtasks.Count(s => s.AssignedProviderId == owner && s.Status == SubtaskStatus.Completed &&
                         s.CompletedAt >= day && s.CompletedAt <= now),

@@ -9,10 +9,11 @@ param(
 # Use only on a trusted local build. Loads the published probe directly, without
 # starting WinUI, signing in, contacting the API or registering a GPU provider.
 $ErrorActionPreference = 'Stop'
-$managed = @('Google.Protobuf.dll', 'System.Numerics.Tensors.dll', 'Microsoft.ML.OnnxRuntime.dll',
+$modelLibraries = @('InfiniteGPU.ModelContracts.dll', 'InfiniteGPU.Compute.dll')
+$managed = $modelLibraries + @('InfiniteGPU.Contracts.dll',
+    'Google.Protobuf.dll', 'System.Numerics.Tensors.dll', 'Microsoft.ML.OnnxRuntime.dll',
     'WinRT.Runtime.dll', 'SharpGen.Runtime.dll', 'SharpGen.Runtime.COM.dll',
     'Vortice.Mathematics.dll', 'Vortice.DirectX.dll', 'Vortice.DXGI.dll')
-if ($BertPath) { $managed += 'InfiniteGPU.Contracts.dll' }
 if ($PSCmdlet.ParameterSetName -eq 'Probe') {
     foreach ($name in @('DirectML.dll', 'onnxruntime_providers_shared.dll', 'onnxruntime.dll')) {
         $null = [System.Runtime.InteropServices.NativeLibrary]::Load((Join-Path $ProbeDirectory $name))
@@ -75,6 +76,15 @@ if (!(Test-Path -LiteralPath (Join-Path $inference 'InfiniteGPU.Inference.Worker
     $inference = Join-Path $pub 'Inference'
 }
 Assert-Amd64Image (Join-Path $inference 'InfiniteGPU.Inference.Worker.exe')
+foreach ($directory in @($inference, (Join-Path $pub 'Language'))) {
+    foreach ($library in $modelLibraries) {
+        $libraryPath = Join-Path $directory $library
+        $identity = [System.Reflection.AssemblyName]::GetAssemblyName($libraryPath)
+        if ($identity.Name -cne [System.IO.Path]::GetFileNameWithoutExtension($library)) {
+            throw "Unexpected managed worker dependency $libraryPath."
+        }
+    }
+}
 foreach ($extension in @('dll', 'deps.json', 'runtimeconfig.json')) {
     $component = Join-Path $inference "InfiniteGPU.Inference.Worker.$extension"
     if (!(Test-Path -LiteralPath $component -PathType Leaf) -or (Get-Item -LiteralPath $component).Length -lt 1) {

@@ -15,13 +15,16 @@ internal static partial class OnnxCompilerAdmission
     internal const string DeferredPrefix = "{\"deferredOnnx\":{";
 
     internal static string? DeferredSpec(Job job, PartitioningOptionsDto? options, long inputs, int examples,
-        InferenceOptions limits)
+        InferenceOptions limits, bool automaticBatches = false, KernelProfileDto? kernelProfile = null)
     {
         if (job.Type != TaskType.Inference || job.FillBindingsViaApi || job.OnnxModelBlobUri == null ||
             options != null || inputs < 0 || examples < 1 || examples > Math.Min(limits.MaxItems, limits.MaxStageRuns))
             return null;
         var spec = new InferenceSpec("inference", job.OnnxModelBlobUri, TaskType.Inference)
-            { DeferredOnnx = new(inputs, examples) };
+        {
+            KernelProfile = kernelProfile,
+            DeferredOnnx = new(inputs, examples) { AutomaticBatches = automaticBatches && examples == 1 }
+        };
         return JsonSerializer.Serialize(spec, InferenceRequest.Json);
     }
 
@@ -52,10 +55,13 @@ internal static partial class OnnxCompilerAdmission
         if (request is not { RunMode: "inference", TaskType: TaskType.Inference, Partitioning: null,
             Compilation: null, DeferredOnnx: { } pending }) return false;
         var job = await PendingOnnx(db, id, spec, ct);
-        if (job == null || spec != DeferredSpec(job, null, pending.InputBytes, pending.Examples, limits)) return false;
+        if (job == null || request.KernelProfile?.IsValid() == false ||
+            spec != DeferredSpec(job, null, pending.InputBytes, pending.Examples, limits,
+                pending.AutomaticBatches, request.KernelProfile))
+            return false;
         var target = job.Personal ? RunTarget.Personal : job.Mixed ? RunTarget.Mixed : RunTarget.Network;
         var compiler = await SelectAsync(db, job, target, job.ReferenceHourly, now, null,
-            pending.InputBytes, pending.Examples, dispatch, limits, ct, null);
+            pending.InputBytes, pending.Examples, dispatch, limits, ct, null, pending.AutomaticBatches, request.KernelProfile);
         if (compiler == null) return false;
 
         return await db.Database.CreateExecutionStrategy().ExecuteAsync(async token =>

@@ -21,8 +21,13 @@ internal static class SandboxLaunch
 
     internal static (Process Child, SafeFileHandle Job) Start(WorkerProfile profile, WorkerImage image,
         IDictionary<string, string?> variables, long limit, AnonymousPipeServerStream input,
-        AnonymousPipeServerStream output, AnonymousPipeServerStream error, bool decoder)
+        AnonymousPipeServerStream output, AnonymousPipeServerStream error, bool decoder,
+        LocalModuleApproval? approval = null, bool decodeText = false)
     {
+        if (decodeText && (!image.IsCapture || approval != null || decoder))
+            throw new InvalidOperationException("The tokenizer operation cannot run model code.");
+        if (approval != null && !image.IsCapture)
+            throw new InvalidOperationException("Only a local capture can receive an approved source.");
         // The allow-list is independent of arbitrary handles another library might mark inheritable.
         var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(),
             output.ClientSafePipeHandle.DangerousGetHandle(), error.ClientSafePipeHandle.DangerousGetHandle() };
@@ -63,10 +68,14 @@ internal static class SandboxLaunch
                 .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(x => x.Key + "=" + x.Value)) + '\0';
             env = Marshal.StringToHGlobalUni(block);
-            var command = new StringBuilder("\"" + image.Executable + "\"" +
-                (image.IsPipeline ? decoder ? " --decoder" : " --pipeline" : " --pipe"));
+            string arguments = image.IsCapture
+                ? " -I -B \"" + Path.Combine(image.DirectoryPath, "desktop.py") + "\"" +
+                    (decodeText ? " decode" : approval?.Arguments)
+                : image.IsPipeline ? decoder ? " --decoder" : " --pipeline" : " --pipe";
+            var command = new StringBuilder("\"" + image.Executable + "\"" + arguments);
             if (!CreateProcessW(image.Executable, command, IntPtr.Zero, IntPtr.Zero, true,
-                    StartSuspended | Unicode | Extended | NoWindow, env, image.IsPipeline ? profile.Temporary : image.DirectoryPath, ref startup, out instance))
+                    StartSuspended | Unicode | Extended | NoWindow, env,
+                    image.IsPipeline || image.IsCapture ? profile.Temporary : image.DirectoryPath, ref startup, out instance))
                 throw NativeError("Windows could not create the isolated worker.");
         }
         finally

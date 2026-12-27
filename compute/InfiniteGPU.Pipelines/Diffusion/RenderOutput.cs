@@ -1,5 +1,5 @@
 using InfiniteGPU.Pipelines.Runtime;
-using OpenCvSharp;
+using InfiniteGPU.Media;
 using SkiaSharp;
 using static TorchSharp.torch;
 
@@ -16,21 +16,13 @@ internal static class RenderOutput
         if (video)
         {
             string path = Path.Combine(stage.Directory, "render.mp4");
-            using (var encoder = new VideoWriter(path, FourCC.FromFourChars('m', 'p', '4', 'v'),
-                stage.Limits.DiffusionFramesPerSecond, new OpenCvSharp.Size(size.Width, size.Height)))
-            using (var frame = new Mat(size.Height, size.Width, MatType.CV_8UC3))
-            {
-                if (!encoder.IsOpened()) throw new NotSupportedException("MP4 encoder unavailable.");
-                for (int i = 0; i < size.Frames; i++)
+            Mp4Frames.Write(path, size.Width, size.Height, size.Frames, stage.Limits.DiffusionFramesPerSecond,
+                maximum, stage.Cancellation, (i, destination) =>
                 {
-                    stage.Cancellation.ThrowIfCancellationRequested();
                     using var scope = NewDisposeScope();
-                    var rgb = Frame(pixels, i).flip([2]).contiguous();
-                    rgb.bytes.CopyTo(frame.AsSpan<byte>());
-                    encoder.Write(frame);
-                    if (new FileInfo(path).Length > maximum) throw new InvalidDataException("Video exceeds MaxOutputMiB.");
-                }
-            }
+                    var bgr = Frame(pixels, i).flip([2]).contiguous();
+                    bgr.bytes.CopyTo(destination);
+                });
             File.Move(path, stage.OutputPath);
         }
         else

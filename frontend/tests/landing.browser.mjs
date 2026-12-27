@@ -1023,14 +1023,26 @@ async function run(suffix, width, height) {
     if (/\.(html|js)$/.test(file))
       assert.equal(/\/api\/inference\//i.test(resource.body.toString("utf8")), false, "Legacy route in " + file);
   }
-  for (const section of ["#submit-inference", "#files", "#batches"])
+  for (const section of ["#submit-inference", "#create-task", "#task-huggingface", "#task-onnx", "#files", "#batches"])
     assert.equal(await page.locator(section).count(), 1);
   for (const [name, selector] of Object.entries({
     "docs-chat": "#chat", "docs-completion": "#completions", "docs-onnx": "#submit-inference",
-    "docs-files": "#files", "docs-batches": "#batches",
+    "docs-tasks": "#create-task", "docs-files": "#files", "docs-batches": "#batches",
   })) await capture(name, selector);
+  const tasks = page.locator("#create-task");
+  assert.deepEqual(await tasks.locator(".request-route > code").allTextContents(),
+    ["/v1/tasks/create", "/v1/tasks/training/quote", "/v1/tasks/upload-url"]);
+  assert.equal(await tasks.getByText("POST /v1/tasks/plan", { exact: true }).count(), 1);
+  assert.equal(await tasks.locator("[data-copy]").count(), 4);
+  for (const group of await tasks.locator("details:has([data-copy])").all()) {
+    if (await group.getAttribute("open") === null) await group.locator("summary").click();
+    assert.equal(await group.locator("[data-copy]").isVisible(), true);
+  }
+  if (width <= 390) {
+    assert.ok(await tasks.locator("pre").evaluateAll(samples => samples.every(el => el.scrollWidth <= el.clientWidth + 1)));
+  }
   const copies = page.locator("[data-copy]");
-  assert.equal(await copies.count(), 6);
+  assert.equal(await copies.count(), 10);
   for (const copy of await copies.all()) {
     await copy.click();
     assert.equal(await copy.textContent(), "Copied");

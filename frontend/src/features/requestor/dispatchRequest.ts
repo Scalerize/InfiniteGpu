@@ -1,7 +1,9 @@
+import { requireCreation } from "../../shared/host";
 import { createLanguage, createTask, generateTaskUploadUrl } from "./api";
 import type { CreateTaskRequestBody, GenerateTaskUploadUrlRequest } from "./api";
 import { readArtifact, storageUrl } from "./artifacts";
 import { buildOnnxRequest } from "./onnxSubmission";
+import { uploadTraining } from "./trainingImport";
 import { languageRequest } from "./requestDraft";
 import type { RequestDraft } from "./requestDraft";
 import type { RunTarget } from "./runTarget";
@@ -59,6 +61,7 @@ export async function submit<T>(send: () => Promise<T>, signal: AbortSignal) {
 export async function dispatchRequest({
   taskId, draft, preview, digest, trainingReview, uploadedDatasets, preparedGraphs, signal, onProgress,
 }: DispatchOptions) {
+  requireCreation();
   const error = validateDraft(draft);
   if (error) throw new Error(error);
   const training = draft.mode === "training";
@@ -94,11 +97,15 @@ export async function dispatchRequest({
   // Only edits and incomplete uploads get a new directory because blob writes are create-only.
   let request = preparedGraphs.get(draft);
   if (!request) {
-    request = await buildOnnxRequest(draft, taskId, crypto.randomUUID(), async (file, address) => {
+    const subtaskId = crypto.randomUUID();
+    const importing = training && draft.onnx.trainingSource;
+    if (importing) onProgress("Uploading prepared training files…");
+    const generated = importing ? await uploadTraining(draft, taskId, subtaskId, signal) : undefined;
+    request = await buildOnnxRequest(draft, taskId, subtaskId, async (file, address) => {
       signal.throwIfAborted();
       onProgress(`Uploading ${file.name}…`);
       return putFile(draft.target, file, address, signal);
-    });
+    }, generated);
     preparedGraphs.set(draft, request);
   }
   if (training) {

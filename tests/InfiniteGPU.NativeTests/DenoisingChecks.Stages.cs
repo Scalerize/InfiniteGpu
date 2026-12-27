@@ -27,8 +27,8 @@ internal static partial class DenoisingChecks
         var layout = bundle.Layout!;
         var network = layout.Network;
         var path = network.Denoising ?? throw new InvalidDataException("Expected a layered diffusion transformer.");
-        if (!bundle.Supports(task) || network.TextConditionOnly == image || network.Blocks != path.TextLayers + 2 + path.Decoder!.Blocks ||
-            network.Blocks != layout.Blocks.Length || path.Denoise != network.Blocks - path.Decoder.Blocks - 1)
+        if (!bundle.Supports(task) || network.TextConditionOnly == image || network.Blocks != path.Blocks ||
+            network.Blocks != layout.Blocks.Length || path.LastDenoise != network.Blocks - path.Decoder!.Blocks - 1)
             throw new InvalidDataException("Incompatible video architecture or task.");
         var limits = new PipelineRuntimeLimits
         {
@@ -36,7 +36,7 @@ internal static partial class DenoisingChecks
             DiffusionVideoWidth = 96, DiffusionVideoHeight = 64, DiffusionVideoFrames = 9,
             PrefillChunkTokens = stream ? 3 : 256
         };
-        var job = new PipelineJob(bundle.Repository, bundle.Revision, task, bundle.Bytes, [], [], 32, PipelineBundle.Runtime, limits);
+        var job = new PipelineJob(bundle.Repository, bundle.Revision, task, bundle.Bytes, [], [], 32, bundle.RequiredRuntime, limits);
         var prompt = JsonSerializer.SerializeToElement("A quiet forest in winter.");
         var inputs = new Dictionary<string, JsonElement> { ["prompt"] = prompt };
         var size = new RenderExtent(limits.DiffusionVideoWidth, limits.DiffusionVideoHeight,
@@ -113,7 +113,7 @@ internal static partial class DenoisingChecks
             string directory = Folder($"weights-stage-{i}");
             await hub.MaterializeAsync(bundle, range, policy, directory, ct);
             if (!File.Exists(Path.Combine(directory, "text_encoder.config.json")) ||
-                File.Exists(Path.Combine(directory, "scheduler_config.json")) != (i == path.Denoise) ||
+                File.Exists(Path.Combine(directory, "scheduler_config.json")) != (i >= path.Denoise && i <= path.LastDenoise) ||
                 File.Exists(Path.Combine(directory, "tokenizer.json")) != (i == 0))
                 throw new InvalidDataException("A stage received unassigned conditioning metadata.");
             var part = new SafeTensorArchive(directory);

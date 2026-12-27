@@ -7,21 +7,23 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
     bool? DirectLanguage = null)
 {
     internal decimal MinimumHourly { get; init; }
+    internal bool SupportsTensorTraining { get; init; }
 
-    // Keep an ordinary offer window intact. During an upgrade a second, bounded window
-    // prevents older clients from hiding an entire tensor-capable cohort behind them.
+    // Reserve a bounded window per capability. During an upgrade a large older
+    // fleet must not hide a complete tensor inference or training cohort.
     internal static WorkerProfile[] Window(IEnumerable<WorkerProfile> ordered, int limit)
     {
         var result = new List<WorkerProfile>();
-        int modern = 0;
+        int modern = 0, training = 0;
         foreach (var profile in ordered)
         {
             if (result.Count >= limit)
             {
-                if (modern >= limit) break;
-                if (!profile.SupportsTensorSlices) continue;
+                if (training >= limit) break;
+                if (!profile.SupportsTensorSlices || modern >= limit && !profile.SupportsTensorTraining) continue;
             }
             if (profile.SupportsTensorSlices) modern++;
+            if (profile.SupportsTensorTraining) training++;
             result.Add(profile);
         }
         return result.ToArray();
@@ -65,6 +67,9 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
             Math.Clamp(Link ?? 20, 0.01, 100000) * 125000,
             Math.Clamp(Latency ?? 50, 0, 10000) / 1000, false, cached,
             Math.Min(CacheLimit, (long)(Disk * 0.8m)))
-            { SupportsTensorSlices = SupportsTensorSlices, CachedTensor = tensor, DirectLanguage = DirectLanguage };
+            {
+                SupportsTensorSlices = SupportsTensorSlices, SupportsTensorTraining = SupportsTensorTraining,
+                CachedTensor = tensor, DirectLanguage = DirectLanguage
+            };
     }
 }

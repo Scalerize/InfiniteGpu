@@ -1,5 +1,6 @@
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
+using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Compute.Hub;
@@ -22,14 +23,17 @@ internal sealed partial class DispatchScenarios
 
     private async Task WaitingOnnxAsync(AppDbContext db, WorkerConnection worker, InferenceOptions limits)
     {
+        var profile = new KernelProfileDto(KernelProfileDto.Revision, KernelProfileDto.DenseSequences, 1 << 7);
         foreach (bool enabled in new[] { false, true })
         {
-            var legacy = TemplateStore.ConvertLegacy(Jobs(), null, partitioning: new() { Enabled = enabled });
+            var legacy = TemplateStore.ConvertLegacy(Jobs(), null, partitioning: new() { Enabled = enabled },
+                kernelProfile: profile);
             var saved = TemplateStore.ReadDefinition(legacy.Versions.Single().DefinitionJson, 1, true);
             Require(saved.Partitioning?.Enabled == enabled && saved.MaxItems == (enabled ? 1 : 1024));
+            Require(saved.Resources?.KernelProfile == profile);
         }
 
-        Entity.Task Queued(int count, RunTarget target)
+        Entity.Task Queued(int count, RunTarget target, KernelProfileDto? required = null)
         {
             var task = Jobs(count, ram: 12 * GiB);
             task.RequiredDiskBytes = 2 * GiB;
@@ -38,7 +42,8 @@ internal sealed partial class DispatchScenarios
             var price = new RateCard().Compute(count, task.RequiredRamBytes * count, 0, false, false);
             task.PricingJson = price.Freeze();
             task.ReferenceHourly = task.Personal ? 0 : price.ConservativeHourly;
-            string spec = Present(OnnxCompilerAdmission.DeferredSpec(task, null, 1024, count, limits));
+            string spec = Present(OnnxCompilerAdmission.DeferredSpec(task, null, 1024, count, limits,
+                kernelProfile: required));
             Require(OnnxCompilerAdmission.DeferredSpec(task, new() { Enabled = false }, 0, count, limits) == null);
             Require(OnnxCompilerAdmission.DeferredSpec(task, new() { Enabled = true }, 0, count, limits) == null);
             foreach (var item in task.Subtasks) item.ExecutionSpecJson = spec;
@@ -93,6 +98,23 @@ internal sealed partial class DispatchScenarios
             Require(!await Replan(task));
             Console.WriteLine($"PASS queued ONNX {mode}, {examples} item(s), 2 reads, 1 grant lock and 1 guarded update, stable price.");
         }
-        Console.WriteLine("PASS ONNX direct placement preserved until disconnect, old leases and previous attempts fence the entire batch.");
+        var specialized = Queued(2, RunTarget.Mixed, profile);
+        await SaveAsync(db);
+        // Old PCs have capacity but cannot compile this graph. The original, priced
+        // request can be promoted as soon as a compatible PC joins.
+        Require(!await Replan(specialized));
+        var compatible = await ConnectAsync(db, "profile-compiler", Provider,
+            Hardware(available: 2 * GiB, protocol: HardwareCapabilitiesDto.KernelProtocol));
+        LiveWorkers.Register(compatible);
+        try
+        {
+            Require(await Replan(specialized));
+            var converted = await WaitingItems(db, specialized.Id).ToArrayAsync(_ct);
+            Require(converted.Length == 2 && converted.All(item =>
+                item.Spec.StartsWith(OnnxCompilerAdmission.SpecPrefix, StringComparison.Ordinal) &&
+                item.Price == specialized.PricingJson && PlanGraph.Metadata(item.Spec).KernelProfile == profile));
+        }
+        finally { LiveWorkers.Remove(compatible); }
+        Console.WriteLine("PASS ONNX direct placement preserved until disconnect, old leases, required kernels and prior attempts fence the entire batch.");
     }
 }

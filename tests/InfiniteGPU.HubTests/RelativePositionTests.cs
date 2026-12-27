@@ -93,16 +93,23 @@ public sealed class RelativePositionTests
     private static List<WeightSlice> Weights()
     {
         var weights = new List<WeightSlice> { Matrix(Root + "embeddings.word_embeddings.weight", 1024, 64) };
+        weights.Add(Vector(Root + "embeddings.LayerNorm.weight"));
         for (int i = 0; i < 2; i++)
         {
             string layer = Root + $"encoder.layer.{i}.";
             foreach (string key in new[] { "query", "key", "value" })
                 weights.Add(Matrix(layer + $"attention.self.{key}.weight", 64, 64));
             weights.Add(Matrix(layer + "intermediate.dense.weight", 256, 64));
+            weights.Add(Matrix(layer + "attention.output.dense.weight", 64, 64));
+            weights.Add(Vector(layer + "attention.output.LayerNorm.weight"));
+            weights.Add(Matrix(layer + "output.dense.weight", 64, 256));
+            weights.Add(Vector(layer + "output.LayerNorm.weight"));
             weights.Add(Matrix(layer + Table, 2 * Capacity - 1, 16));
         }
         return weights;
     }
+
+    private static WeightSlice Vector(string name) => new(name, "m", 0, 128, "F16", [64]);
 
     private static WeightSlice Matrix(string name, int rows, int columns) =>
         new(name, "m", 0, (long)rows * columns * 2, "F16", [rows, columns]);

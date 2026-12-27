@@ -27,10 +27,13 @@ internal sealed class TrainingWorkerPool(TimeSpan idleTime, long modelByteLimit,
     private long _generation;
     private bool _disposed;
     private int _starts, _reuses, _expirations;
+    private int _trainers, _reducers, _steps;
 
     internal int ProcessStarts => Volatile.Read(ref _starts);
     internal int SessionReuses => Volatile.Read(ref _reuses);
     internal int Expirations => Volatile.Read(ref _expirations);
+    internal (int Trainers, int Reducers, int Steps) Completed =>
+        (Volatile.Read(ref _trainers), Volatile.Read(ref _reducers), Volatile.Read(ref _steps));
 
     internal static async Task<TrainingCheckpoint> RunAsync(TrainingWorkerPool? pool, TrainingInputs payload,
         TrainingJob job, long modelBytes, Func<int, CancellationToken, Task>? progress, CancellationToken token)
@@ -49,7 +52,7 @@ internal sealed class TrainingWorkerPool(TimeSpan idleTime, long modelByteLimit,
         var task = job.Round.TaskId.GetValueOrDefault();
         var scope = (task, job.GraphSha256, job.WorkloadSha256);
         bool cacheable = task != Guid.Empty && _idleTime > TimeSpan.Zero && modelBytes <= _modelByteLimit;
-        bool keepAlive = cacheable && !(job.ShardIndex == -1 && job.Round.IsFinal);
+        bool keepAlive = cacheable && !((job.ShardIndex == -1 || job.Step != null) && job.Round.IsFinal);
         TrainingProcess? child, stale = null;
         CancellationTokenSource session, lifetime;
         long generation;
@@ -87,6 +90,9 @@ internal sealed class TrainingWorkerPool(TimeSpan idleTime, long modelByteLimit,
             var request = payload.Request(job, keepAlive, child.CachedBaseSha256);
             var result = await child.ExecuteAsync(request, payload, progress, token).ConfigureAwait(false);
             if (child.SessionReused) Interlocked.Increment(ref _reuses);
+            if (job.Step != null) Interlocked.Increment(ref _steps);
+            else if (job.ShardIndex == -1) Interlocked.Increment(ref _reducers);
+            else Interlocked.Increment(ref _trainers);
             lock (_gate)
             {
                 if (_disposed || _session != session || token.IsCancellationRequested)

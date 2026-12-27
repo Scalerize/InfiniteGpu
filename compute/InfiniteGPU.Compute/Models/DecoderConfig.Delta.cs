@@ -6,7 +6,8 @@ namespace InfiniteGPU.Compute.Models;
 public sealed partial record DecoderConfig
 {
     /// <summary>Bind raw convolution, log-decay and grouped value heads, with or without a surrounding media tower.</summary>
-    internal static DecoderConfig? TryFromDelta(JsonElement root, IReadOnlyCollection<WeightSlice> tensors)
+    internal static DecoderConfig? TryFromDelta(JsonElement root, IReadOnlyCollection<WeightSlice> tensors,
+        bool encoderOnly = false)
     {
         if (root.ValueKind != JsonValueKind.Object) return null;
         var text = root.TryGetProperty("text_config", out var nested) ? nested : root;
@@ -67,7 +68,14 @@ public sealed partial record DecoderConfig
             Axes = RotaryAxes.Read(rope, geometry.RotaryChannels),
             EosTokenId = text.TryGetProperty("eos_token_id", out var eos) && eos.ValueKind != JsonValueKind.Null ? eos.Clone() : null
         };
-        return routed ? BindExpertLayers(config, text, map) : config.BindWeights(map);
+        if (!encoderOnly) return routed ? BindExpertLayers(config, text, map) : config.BindWeights(map);
+
+        // A feature extractor has no independent output matrix. The embedding-only
+        // layout validates every tower weight and retains its exact storage type.
+        // The block runner stops before any output projection can be evaluated.
+        if (routed || geometry.Streams != null || geometry.Index != null)
+            throw new NotSupportedException(TensorProgram.Unknown);
+        return (config with { TieWordEmbeddings = true }).BindWeights(map);
     }
 
     private static string DeltaPattern(JsonElement text, int layers, string prefix, Dictionary<string, WeightSlice> map)

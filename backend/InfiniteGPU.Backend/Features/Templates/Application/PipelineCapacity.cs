@@ -14,13 +14,32 @@ internal sealed class PipelineCapacity(IEnumerable<PipelineOffer> offers, int li
     private readonly PipelineOffer[] _ordered = offers.OrderByDescending(x => x.Device.MemoryBytes)
         .ThenByDescending(x => x.Device.DiskBytes).ThenBy(x => x.Device.Id).ToArray();
 
-    internal PipelineDevice[] Devices(decimal hourly, long ceiling = 0, bool modern = false) =>
+    private IEnumerable<PipelineDevice> Eligible(decimal hourly, bool modern) =>
         _ordered.Where(o => o.MinimumHourly <= hourly && (!modern || o.Device.SupportsTensorSections))
-            .Take(limit).Select(o => ceiling > 0 && o.Device.MemoryBytes > ceiling
-                ? o.Device with { MemoryBytes = ceiling } : o.Device).ToArray();
+            .Select(o => o.Device);
+
+    private static PipelineDevice Cap(PipelineDevice device, long ceiling) =>
+        ceiling > 0 && device.MemoryBytes > ceiling ? device with { MemoryBytes = ceiling } : device;
+
+    internal PipelineDevice[] Devices(decimal hourly, long ceiling = 0, bool modern = false) =>
+        Eligible(hourly, modern).Take(limit).Select(d => Cap(d, ceiling)).ToArray();
+
+    // The highest-memory offers need not authorize direct traffic. Preserve
+    // the same price, snapshot and page limit, prioritising just two capable
+    // devices and retaining the largest of the other offers for nearby stages.
+    internal PipelineDevice[] GuidanceWindow(PipelineDevice[] devices, decimal hourly, long ceiling)
+    {
+        static bool Direct(PipelineDevice d) => d.Id != Guid.Empty && d.SupportsGuidance &&
+            d.NetworkMbps > 0 && double.IsFinite(d.NetworkMbps);
+        if (limit < 2 || devices.Length < limit || devices.Count(Direct) >= 2) return devices;
+        var pair = Eligible(hourly, false).Where(Direct).DistinctBy(d => d.Id)
+            .Take(2).Select(d => Cap(d, ceiling)).ToArray();
+        return pair.Length == 2 ? pair.Concat(devices).DistinctBy(d => d.Id).Take(limit).ToArray() : devices;
+    }
 
     internal async Task<PipelineSchedule> PlanAsync(PipelineRates rates,
-        Func<PipelineDevice[], decimal, long, Task<PipelineSchedule>> plan)
+        Func<PipelineDevice[], decimal, long, Task<PipelineSchedule>> plan,
+        GuidancePreference guidance = GuidancePreference.Serial)
     {
         var first = await Place(rates.Standard);
         if (first.PeakBytes <= RateCard.StandardMemoryPerItem) return first;
@@ -57,6 +76,20 @@ internal sealed class PipelineCapacity(IEnumerable<PipelineOffer> offers, int li
         async Task<PipelineSchedule> Place(decimal hourly, long ceiling = 0)
         {
             var devices = Devices(hourly, ceiling);
+            if (guidance != GuidancePreference.Serial)
+            {
+                var direct = GuidanceWindow(devices, hourly, ceiling);
+                if (!ReferenceEquals(direct, devices))
+                {
+                    try { return await plan(direct, hourly, ceiling); }
+                    catch (AdmissionException error) when (guidance == GuidancePreference.PreferPair &&
+                        error.Status is 422 or 503)
+                    {
+                        // A neighbouring stage may need a larger non-direct PC.
+                        // Retry on the original page before declining this item.
+                    }
+                }
+            }
             try { return await plan(devices, hourly, ceiling); }
             catch (AdmissionException error) when (error.Status is 422 or 503 && devices.Length == limit)
             {

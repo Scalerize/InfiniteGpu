@@ -1,12 +1,22 @@
 import { defaultTaskLimits, type TaskLimits } from "./taskLimits.ts";
 import type { RunTarget } from "./runTarget.ts";
-import type { AdapterSource, DistributedTraining, LanguageTaskRequest, RequestorInferencePayloadType } from "./types.ts";
+import type { AdapterSource, DistributedTraining, LanguageTaskRequest, Partitioning, RequestorInferencePayloadType } from "./types.ts";
+import type { MediaDraft } from "./mediaProcessor.ts";
+import type { TextDraft } from "./textProcessor.ts";
+import type { GenerationDraft } from "./generation.ts";
 import { RequestorTaskType } from "./types.ts";
 import type { ModelField, ModelSignature as InspectedModel, TemplateDefinition } from "../access/contracts.ts";
+import type { TrainingObjective } from "../../shared/services/DesktopBridge.ts";
+import type { KernelProfile } from "../../shared/kernelProfile.ts";
+import { inspectedImage } from "../../shared/encodedImage.ts";
+import { checkOnnxPorts } from "../../shared/onnxPorts.ts";
+import type { AdapterDraft } from "./adapterLayout.ts";
 
 export type Mode = "training" | "inference";
 export type Source = "onnx" | "language";
 export type TensorSource = {
+  shared?: boolean;
+  encodedImage?: true;
   id: string;
   tensorName: string;
   payloadType: RequestorInferencePayloadType;
@@ -22,6 +32,7 @@ export type TensorOutput = {
   tensorName: string;
   payloadType: RequestorInferencePayloadType;
   fileFormat: string;
+  video?: boolean;
   dataType?: string;
   shape?: number[];
 };
@@ -45,6 +56,22 @@ export interface LanguageDraft {
 
 export interface OnnxDraft {
   model: File | null;
+  kernelProfile?: KernelProfile;
+  trainingSource?: {
+    kind: TrainingObjective["kind"];
+    hub?: boolean;
+    frozen?: "automatic" | "adapter" | "explicit";
+    baseModel?: string;
+    adapterScale?: string;
+    module?: boolean;
+    checkpoint?: string;
+    split?: "inputs" | "layers" | "tensor";
+    output?: string;
+    target?: string;
+    call?: string;
+    parameters?: string;
+    prepared?: { objective: TrainingObjective; sourceSha256: string; frozenBytes?: number };
+  };
   optimizer: File | null;
   checkpoint: File | null;
   evalModel: File | null;
@@ -55,6 +82,7 @@ export interface OnnxDraft {
   requiresGpu: boolean;
   requiresNpu: boolean;
   partition: boolean;
+  tensorParallel?: boolean;
   stageCount: string;
   stageMiB: string;
   microBatches: string;
@@ -79,9 +107,20 @@ export interface RequestDraft {
   inference: {
     pipeline: string;
     signature?: InspectedModel;
+    guidance?: Partitioning["guidance"];
     values: Record<string, FieldValue>;
     storedModel?: string;
     graphFile?: string;
+    capture?: boolean;
+    call?: string;
+    generation?: GenerationDraft;
+    processor?: TextDraft;
+    media?: MediaDraft;
+    operation?: "encode" | "decode";
+    programFile?: string;
+    adapter?: AdapterDraft;
+    library?: { task: string; className: string };
+    componentPins?: Record<string, string>;
     savedDefinition?: TemplateDefinition;
     maxItems: string;
     ceiling: string;
@@ -90,6 +129,26 @@ export interface RequestDraft {
 }
 
 export interface FieldValue { text: string; file?: File | null; fixed?: boolean }
+
+/** Delivery choices survive a different model. Its executable and private inputs do not. */
+export function newModelSelection({ maxItems, ceiling, keyId }: RequestDraft["inference"],
+  pipeline = ""): RequestDraft["inference"] {
+  return { maxItems, ceiling, keyId, pipeline, capture: false, values: {} };
+}
+
+/** A graph identity includes the imported package, its port bindings and its negotiated kernels. */
+export function clearBindings(onnx: OnnxDraft): OnnxDraft {
+  const { trainingSource } = onnx;
+  return { ...onnx, kernelProfile: undefined, inputs: [], targets: [], outputs: [], sampleCount: "",
+    trainingSource: trainingSource && { ...trainingSource, prepared: undefined } };
+}
+
+export function changeModelSource(draft: RequestDraft, source: Source,
+  trainingSource?: OnnxDraft["trainingSource"]): RequestDraft {
+  return { ...draft, source, inference: newModelSelection(draft.inference),
+    onnx: { ...clearBindings(draft.onnx), model: null, optimizer: null, checkpoint: null, evalModel: null,
+      trainingSource } };
+}
 
 export const newTensor = (name = "", binary = false): TensorSource => ({
   id: crypto.randomUUID(),
@@ -102,6 +161,13 @@ export const newTensor = (name = "", binary = false): TensorSource => ({
 export const newOutput = (name = ""): TensorOutput => ({
   id: crypto.randomUUID(), tensorName: name, payloadType: "Json", fileFormat: "npy",
 });
+
+export function renameTensor(row: TensorSource | TensorOutput, tensorName: string) {
+  const changed = "file" in row && row.encodedImage && row.tensorName !== tensorName;
+  return { tensorName, shared: undefined, ...(changed && {
+    encodedImage: undefined, dataType: undefined, shape: undefined, file: null, payload: "", fixed: false,
+  }) };
+}
 
 export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"): RequestDraft {
   return {
@@ -148,28 +214,50 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
   };
 }
 
-type TensorInfo = Pick<ModelField, "name" | "dataType" | "shape">;
-interface ModelSignature { inputs: TensorInfo[]; outputs: TensorInfo[] }
+type TensorInfo = Pick<ModelField, "name" | "dataType" | "shape" | "encodedImage"> & { shared?: boolean };
+interface ModelSignature { inputs: TensorInfo[]; outputs: TensorInfo[]; kernelProfile?: KernelProfile }
 
 /** Training labels are inputs to TrainStep. Its first output is the loss. */
-export function inferTensors(mode: Mode, graph?: ModelSignature) {
+export function inferTensors(mode: Mode, graph?: ModelSignature, objective?: TrainingObjective) {
+  if (graph) {
+    checkOnnxPorts(graph.inputs);
+    checkOnnxPorts(graph.outputs);
+  }
   const inputs = graph?.inputs.map(input => input.name) ?? [];
   if (mode === "inference") {
     return {
-      inputs: (inputs.length ? inputs : [""]).map((name, i) => ({ ...newTensor(name),
-        dataType: graph?.inputs[i]?.dataType, shape: graph?.inputs[i]?.shape })),
+      kernelProfile: graph?.kernelProfile,
+      inputs: (inputs.length ? inputs : [""]).map((name, i) => {
+        const port = graph?.inputs[i];
+        const encoded = inspectedImage(port, graph?.kernelProfile);
+        return { ...newTensor(name, encoded), dataType: port?.dataType, shape: port?.shape,
+          ...(encoded && { encodedImage: true as const }) };
+      }),
       targets: [],
       outputs: graph?.outputs.length ? graph.outputs.map(output => ({ ...newOutput(output.name),
         dataType: output.dataType, shape: output.shape })) : [newOutput()],
     };
   }
-  const labels = inputs.filter(name => /(^|[/._-])(labels?|targets?|y_true|ground_truth|y)$/i.test(name));
-  const targets = labels.length && labels.length < inputs.length
+  if (objective && graph) {
+    const training = graph.inputs.map(({ name, dataType, shape, shared }) =>
+      ({ ...newTensor(name, true), dataType, shape, shared }));
+    return {
+      inputs: training.filter(port => port.tensorName !== objective.target),
+      targets: training.filter(port => port.tensorName === objective.target),
+      outputs: [],
+    };
+  }
+  const rows = graph?.inputs.filter(input => !input.shared).map(input => input.name) ?? inputs;
+  const labels = rows.filter(name => /(^|[/._-])(labels?|targets?|y_true|ground_truth|y)$/i.test(name));
+  const targets = labels.length && labels.length < rows.length
     ? labels
-    : inputs.length > 1 ? inputs.slice(-1) : [""];
+    : rows.length > 1 ? rows.slice(-1) : rows.length === 1 && graph?.outputs.length ? [] : [""];
   const features = inputs.filter(name => !targets.includes(name));
   return {
-    inputs: (features.length ? features : [""]).map(name => newTensor(name, true)),
+    inputs: (features.length ? features : [""]).map(name => {
+      const port = graph?.inputs.find(item => item.name === name);
+      return { ...newTensor(name, true), ...(port?.shared && { shared: true, shape: port.shape, dataType: port.dataType }) };
+    }),
     targets: targets.map(name => newTensor(name, true)),
     outputs: [],
   };
@@ -202,7 +290,7 @@ export function languageRequest(draft: RequestDraft, taskId: string, previewRevi
 }
 
 export function distributed(onnx: OnnxDraft): DistributedTraining | undefined {
-  if (Number(onnx.workerCount) <= 1) return;
+  if (Number(onnx.workerCount) <= 1 || trainingPartition(onnx)) return;
   return {
     enabled: true,
     workerCount: Number(onnx.workerCount),
@@ -211,10 +299,29 @@ export function distributed(onnx: OnnxDraft): DistributedTraining | undefined {
   };
 }
 
+export function trainingPartition(onnx: OnnxDraft) {
+  const split = onnx.trainingSource?.split;
+  const replicas = split === "inputs" && !!onnx.trainingSource?.frozen;
+  if (!replicas && split !== "layers" && split !== "tensor") return;
+  return {
+    enabled: true as const, targetStageMemoryBytes: Number(onnx.stageMiB) * 1024 * 1024,
+    requestedStageCount: replicas ? 1 : Number(onnx.stageCount), microBatchCount: Number(onnx.microBatches),
+  };
+}
+
+export function graphResources({ kernelProfile, requiresGpu, requiresNpu }: OnnxDraft) {
+  if (!kernelProfile && !requiresGpu && !requiresNpu) return;
+  return {
+    ...(requiresGpu ? { requiresGpu: true as const } : requiresNpu ? { requiresNpu: true as const } : {}),
+    ...(kernelProfile && { kernelProfile }),
+  };
+}
+
 export function partitioning(onnx: OnnxDraft) {
   if (!onnx.partition) return;
   return {
     enabled: true as const,
+    ...(onnx.tensorParallel && { tensorParallel: true }),
     targetStageMemoryBytes: Number(onnx.stageMiB) * 1024 * 1024,
     requestedStageCount: Number(onnx.stageCount),
     microBatchCount: Number(onnx.microBatches),

@@ -1,8 +1,10 @@
 import type { KeyInfo, ModelField } from "./contracts";
 import { formatBytes } from "../../shared/utils/formatBytes";
+import { encodedImage } from "../../shared/encodedImage";
 
 export function fieldDescription(field: ModelField) {
-  return [field.kind, field.dataType, field.shape?.length && field.shape.map(n => n > 0 ? n : "?").join(" × "),
+  return [field.kind, encodedImage(field) && "encoded image", field.dataType,
+    field.shape?.length && field.shape.map(n => n > 0 ? n : "?").join(" × "),
     field.format, field.maxBytes && `up to ${formatBytes(field.maxBytes)}`].filter(Boolean).join(" · ");
 }
 

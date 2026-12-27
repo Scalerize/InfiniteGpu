@@ -1,4 +1,5 @@
 using InfiniteGPU.Compute.Execution;
+using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
 
@@ -17,7 +18,8 @@ public static class DecoderPayload
 
     public static int TensorWidth(TransformerShape model) => Math.Max(model.Width, model.StateSpace?.Projected ?? 0);
 
-    public static int InputWidth(DecoderConfig config, DecoderOp op) => op == DecoderOp.TensorStateStep
+    public static int InputWidth(DecoderConfig config, DecoderOp op) => op is DecoderOp.TensorStateStep or
+        DecoderOp.TensorTrainStateStep or DecoderOp.TensorBackwardStateParameters
         ? config.StateSpace?.Projected ?? throw new InvalidDataException("A state update requires a selective decoder.")
         : op >= DecoderOp.TensorInput ? config.HiddenSize : config.StateWidth;
 
@@ -69,6 +71,7 @@ public static class DecoderPayload
     public static int ValidateFollower(StageDefinition stage, DecoderRequest request)
     {
         bool tensor = stage.Layers.Slice is { Index: > 0 };
+        if (tensor && stage.Workload.Training) return ValidateTensorTraining(stage, request);
         if (tensor && request.Op is not (DecoderOp.TensorAttention or DecoderOp.TensorFeedForward or DecoderOp.Source or
                 DecoderOp.TensorCrossAttention or DecoderOp.TensorProject or DecoderOp.Release or
                 DecoderOp.TensorStateParameters or DecoderOp.TensorStateStep) ||
@@ -161,5 +164,39 @@ public static class DecoderPayload
         if (request.SequenceLengths is { } lengths && lengths.Sum() != count)
             throw new InvalidDataException("Unexpected packed row count.");
         return count;
+    }
+
+    private static int ValidateTensorTraining(StageDefinition stage, DecoderRequest request)
+    {
+        request.ValidatePacking();
+        var slice = stage.Layers.Slice!;
+        if (!stage.Workload.TrainingOnly || request.Session == Guid.Empty || request.Position < 0 ||
+            request.Version < 0 || request.Tokens != null || request.Checkpoint != null || request.LookupRows != null ||
+            request.RotaryPositions != null || request.SkipProjection || request.ExtendedContext ||
+            (request.Op == DecoderOp.Commit ? !double.IsFinite(request.StepSize) || request.StepSize is <= 0 or > 1
+                : request.StepSize != 0))
+            throw new InvalidDataException("Invalid tensor update envelope.");
+        switch (request.Op)
+        {
+            case DecoderOp.Prepare or DecoderOp.Commit or DecoderOp.Abort:
+                if (request.Activations != null) throw new InvalidDataException("Unexpected tensor control payload.");
+                return 0;
+            case DecoderOp.TensorReadGradient or DecoderOp.TensorWriteGradient:
+                var tile = TensorTraining.Tile.At(stage.Config.Shape, stage.Workload.AdapterRank, slice, request.Position);
+                if (request.Op == DecoderOp.TensorReadGradient ? request.Activations != null :
+                    request.Activations?.Length != tile.Elements)
+                    throw new InvalidDataException("Unexpected gradient tile payload.");
+                return 0;
+        }
+        var phases = TensorTraining.Phases.For(stage.Config);
+        if (!phases.Forward(request.Op) && !phases.Backward(request.Op) ||
+            (request.Op == phases.First || request.Op == phases.BackwardFirst) && !phases.IncludesFirst(slice))
+            throw new InvalidDataException("Operation outside the tensor training assignment.");
+        int width = InputWidth(stage.Config, request.Op);
+        if (request.Activations is not { Length: > 0 } data || data.Length % width != 0 ||
+            data.Length / width > stage.Workload.ChunkTokens ||
+            request.SequenceLengths is { } lengths && lengths.Sum() != data.Length / width)
+            throw new InvalidDataException("Unexpected tensor training dimensions.");
+        return phases.Forward(request.Op) ? data.Length / width : 0;
     }
 }

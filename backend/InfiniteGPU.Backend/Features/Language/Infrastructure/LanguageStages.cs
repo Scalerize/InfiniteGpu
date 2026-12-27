@@ -17,8 +17,15 @@ internal static class LanguageStages
         var reservations = WorkerProfile.StorageReservations(shape, work, parts, offers);
         return parts.Select((p, index) => new LanguageStageDto(model.Repository, model.Commit, index,
             parts.Count, p.Layers.Start, p.Layers.Count, shape.Layers, p.PeakBytes,
-            reservations?[index] ?? PipelinePlanner.DiskBytes(shape, work, p.Layers), work.AdapterRank)).ToArray();
+            reservations?[index] ?? PipelinePlanner.DiskBytes(shape, work, p.Layers), work.AdapterRank)
+            { Tensor = DescribeSlice(model, work, p.Layers.Slice) }).ToArray();
     }
+
+    private static LanguageTensorDto? DescribeSlice(HubRevision model, Workload work, TensorSlice? slice) => slice == null ? null :
+        new(slice.FirstHead, slice.Heads, slice.FirstKeyValueHead, slice.KeyValueHeads, slice.FirstNeuron,
+            slice.Neurons, slice.FirstToken, slice.TokenCount,
+            DecoderPlacement.MinimumProtocol(model.Config.Shape, work, true, model.RequiresZip64Reader),
+            GradientReduction: work.Training ? "sum" : null);
 
     internal static Subtask[] Projected(MediaDecoder schedule, Guid terminal, ProjectedInput[] inputs,
         long bytes, DateTime now)
@@ -47,7 +54,8 @@ internal static class LanguageStages
             var range = job.Layers[i];
             var stage = new LanguageStageDto(job.Model.Repository, job.Model.Commit, i, members.Length,
                 range.Start, range.Count, shape.Layers, PipelinePlanner.EstimateBytes(shape, work, range),
-                schedule.DiskReservations?[i] ?? PipelinePlanner.DiskBytes(shape, work, range), work.AdapterRank);
+                schedule.DiskReservations?[i] ?? PipelinePlanner.DiskBytes(shape, work, range), work.AdapterRank)
+                { Tensor = DescribeSlice(job.Model, work, range.Slice) };
             var member = Create(job, stage, schedule.Preferred[i], now, source: i == 0 ? source : null);
             member.ExecutionStageId = stageId;
             members[i] = member;
@@ -60,13 +68,14 @@ internal static class LanguageStages
     {
         int index = stage.Index;
         var slice = job.Layers[index].Slice;
-        bool training = job.Workload.Training;
+        if (slice != null && stage.Tensor == null) stage = stage with { Tensor = DescribeSlice(job.Model, job.Workload, slice) };
+        bool adapter = TensorTraining.OwnsCheckpoint(job.Workload, job.Layers[index]);
         bool codes = job.Model.Config.Hybrid?.Feedback != null;
         var partition = new SubtaskDto.PartitionDto
         {
             PartitionKey = $"{job.TaskId:N}:{index}", TopologyLevel = index,
-            IsTerminal = training || index == 0 && !codes,
-            OutputNames = training ? ["adapter"] : index != 0 ? [] : codes
+            IsTerminal = adapter || index == 0 && !codes,
+            OutputNames = adapter ? ["adapter"] : index != 0 ? [] : codes
                 ? Enumerable.Range(0, job.SequenceCount).Select(n => PipelinePartition.OutputName(n, job.SequenceCount)).ToArray()
                 : [job.JsonLines ? "texts" : "text"]
         };

@@ -9,6 +9,21 @@ if (args is ["--localized-upgrade", var publication])
     LocalizedUpgradeChecks.Run(publication);
     return;
 }
+if (args is ["--capture-layout", var image, var native, var priorMsi])
+{
+    CaptureChecks.CheckInstallation(image, native, priorMsi);
+    return;
+}
+if (args is ["--release-sessions", var source, var candidate, var former])
+{
+    string currentPath = Path.GetFullPath(candidate);
+    string formerPath = Path.GetFullPath(former);
+    var verifier = new InstallerService(new PackageSource(), new WindowsPackage());
+    Console.WriteLine(verifier.Verify(Path.GetFullPath(source), currentPath, formerPath));
+    RestrictedSessionChecks.Run(currentPath);
+    RestrictedSessionChecks.Run(currentPath, formerPath);
+    return;
+}
 if (args.Length > 1) throw new ArgumentException("Expected an optional path to the previous MSI.");
 string? previous = args.Length == 0 ? null : Path.GetFullPath(args[0]);
 using var temporary = new Workspace();
@@ -97,6 +112,12 @@ using (var database = new MsiDatabase(msi))
     if (upgrade["INFINITE_OLDER"][1] != "1.1.0" || upgrade["INFINITE_OLDER"][2] != "1" ||
         upgrade["INFINITE_NEWER"][0] != "1.1.0" || upgrade["INFINITE_NEWER"][2] != "258")
         throw new InvalidDataException("Invalid upgrade and downgrade boundaries.");
+    var startup = database.Rows("Registry", "Root", "Key", "Name", "Value", "Component_")
+        .Single(r => r[1] == @"Software\Microsoft\Windows\CurrentVersion\Run");
+    if (startup[0] != "2" || startup[2] != Product.Name || startup[3] != "\"[#MainExe]\"" ||
+        startup[4] != "MainExeComponent" || actions["RemoveRegistryValues"] >= actions["RemoveFiles"] ||
+        actions["WriteRegistryValues"] <= actions["InstallFiles"])
+        throw new InvalidDataException("Invalid machine-wide launch at Windows logon.");
     var entry = database.Rows("Registry", "Key", "Value").Single(r => r[0] == @"infinitegpu\shell\open\command");
     if (entry[1] != "\"[#MainExe]\" \"%1\"" ||
         database.Rows("Shortcut", "Component_", "Target").Count(r =>
@@ -105,6 +126,7 @@ using (var database = new MsiDatabase(msi))
 }
 RestrictedSessionChecks.Run(msi);
 var plan = reader.Read(publish);
+CaptureChecks.CheckInventory(plan.Files[0]);
 var split = plan with { Cabinets = PackageSource.Split(plan.Files, limit: 8192) };
 if (split.Cabinets.Count < 2) throw new InvalidDataException("The split cabinet fixture is ineffective.");
 string multiple = Path.Combine(temporary.Root, "multi.msi");
@@ -123,8 +145,18 @@ string largeMsi = Path.Combine(temporary.Root, "many.msi");
 var largePlan = reader.Read(publish);
 if (largePlan.Files.Count != 2087 || largePlan.Cabinets.Count != 2)
     throw new InvalidDataException("A publication or cabinet omitted files.");
+var tables = PackageTables.Create(largePlan);
+var features = tables.Single(t => t.Name == "Feature").Rows;
+var memberships = tables.Single(t => t.Name == "FeatureComponents").Rows;
+if (features.Count != 2 ||
+    features.Skip(1).Any(f => !Equals(f[1], Product.Feature) || !Equals(f[4], 0) || !Equals(f[7], 18)) ||
+    memberships.GroupBy(f => f[0]).Any(group => group.Count() > 1600) ||
+    memberships.Select(f => f[1]).Distinct().Count() != largePlan.Files.Count + 1 ||
+    memberships.Any(f => f[1] is "MainExeComponent" or "ProtocolHandler" && !Equals(f[0], Product.Feature)))
+    throw new InvalidDataException("Invalid feature membership for a large MSI.");
 windows.Build(largePlan, largeMsi);
 windows.Verify(largePlan, largeMsi, previous);
+RestrictedSessionChecks.Run(largeMsi);
 Directory.Move(many, Path.Combine(temporary.Root, "saved-files"));
 Console.WriteLine("Verified 2087 files in two embedded cabinets.");
 

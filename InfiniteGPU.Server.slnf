@@ -5,6 +5,7 @@
       "backend\\InfiniteGPU.Backend\\InfiniteGPU.Backend.csproj",
       "compute\\InfiniteGPU.Compute\\InfiniteGPU.Compute.csproj",
       "shared\\InfiniteGPU.Contracts\\InfiniteGPU.Contracts.csproj",
+      "shared\\InfiniteGPU.ModelContracts\\InfiniteGPU.ModelContracts.csproj",
       "tests\\InfiniteGPU.DispatchTests\\InfiniteGPU.DispatchTests.csproj",
       "tests\\InfiniteGPU.ExecutionTests\\InfiniteGPU.ExecutionTests.csproj",
       "tests\\InfiniteGPU.HubTests\\InfiniteGPU.HubTests.csproj",

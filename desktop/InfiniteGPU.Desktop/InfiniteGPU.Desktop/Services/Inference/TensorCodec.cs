@@ -19,6 +19,8 @@ internal static class TensorCodec
 {
     private static ReadOnlySpan<byte> Magic => "IGT1"u8;
 
+    internal static int HeaderBytes(int rank) => checked(8 + sizeof(int) * rank);
+
     public static void Verify(ReadOnlySpan<byte> bytes, string? digest)
     {
         if (digest is not { Length: 64 } || !string.Equals(
@@ -30,7 +32,7 @@ internal static class TensorCodec
     {
         var raw = Raw(data, out int type);
         Validate(type, shape, raw.Length);
-        int start = 8 + 4 * shape.Length;
+        int start = HeaderBytes(shape.Length);
         if (start > maximumBytes || raw.Length > maximumBytes - start) throw Oversize();
         var result = GC.AllocateUninitializedArray<byte>(start + raw.Length);
         WriteHeader(result, type, shape);
@@ -60,10 +62,10 @@ internal static class TensorCodec
             throw new InvalidDataException("Unsupported or incomplete IGT header.");
         int type = body[4];
         int rank = BinaryPrimitives.ReadUInt16LittleEndian(body[6..]);
-        if (rank > TensorLayout.MaxRank || body.Length < 8 + rank * 4) throw Oversize();
+        if (rank > TensorLayout.MaxRank || body.Length < HeaderBytes(rank)) throw Oversize();
         var shape = new int[rank];
         for (int i = 0; i < rank; i++) shape[i] = BinaryPrimitives.ReadInt32LittleEndian(body[(8 + i * 4)..]);
-        return FromRaw(name, type, shape, body[(8 + rank * 4)..], owner);
+        return FromRaw(name, type, shape, body[HeaderBytes(rank)..], owner);
     }
 
     public static NamedOnnxValue FromRaw(string name, int type, int[] shape, ReadOnlySpan<byte> raw, byte[]? owner = null)

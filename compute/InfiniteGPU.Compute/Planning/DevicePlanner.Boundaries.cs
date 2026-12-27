@@ -32,10 +32,11 @@ public sealed partial class DevicePlanner
         }
         if (transferBytes != null) transferBytes = index => bytes[index];
         if (forbidden == 0) return this;
+        var cuts = layout.Schedule(bytes, default).CanCut;
         int next = 0;
         var allowed = new int[layout.Blocks.Length - forbidden];
         for (int i = 0; i < bytes.Length; ++i)
-            if (bytes[i].HasValue) allowed[next++] = i + 1;
+            if (cuts[i + 1]) allowed[next++] = i + 1;
         allowed[next] = layout.Blocks.Length;
         return new DevicePlanner(layout with { AllowedEnds = allowed }, runtime, workspace, devices, scratchDisk, inputDisk);
     }

@@ -1,5 +1,5 @@
 import type { Quote } from "../access/contracts.ts";
-import { distributed, type OnnxDraft, type RequestDraft } from "./requestDraft.ts";
+import { distributed, trainingPartition, type OnnxDraft, type RequestDraft } from "./requestDraft.ts";
 import type { TrainingBudget } from "./types.ts";
 import { validMaximum } from "./runTarget.ts";
 
@@ -13,11 +13,11 @@ export interface TrainingReview {
 export class ExpiredTrainingQuote extends Error {}
 
 export function firstTrainingArray(onnx: OnnxDraft) {
-  const isNpy = (row: OnnxDraft["inputs"][number]) => row.file?.name.toLowerCase().endsWith(".npy");
+  const isNpy = (row: OnnxDraft["inputs"][number]) => !row.shared && row.file?.name.toLowerCase().endsWith(".npy");
   return onnx.inputs.find(isNpy)?.file ?? onnx.targets.find(isNpy)?.file;
 }
 
-/** Read the leading dimension only. The worker verifies every tensor against this count. */
+/** Read the leading dimension of a sample input. The worker verifies the roles and sizes. */
 export async function readSampleCount(file: File): Promise<number | undefined> {
   try {
     const bytes = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
@@ -53,11 +53,14 @@ export function trainingSize(draft: RequestDraft, detected?: number, sequences?:
 
   const { onnx } = draft;
   const batchSize = Number(onnx.batchSize);
-  const sampleCount = detected ?? (batchSize ? Number(onnx.sampleCount) : undefined);
+  const sampleCount = detected ?? (batchSize || trainingPartition(onnx) ? Number(onnx.sampleCount) : undefined);
   if (sampleCount !== undefined && (!Number.isInteger(sampleCount) || sampleCount < 1 || sampleCount > 2147483647))
     throw new Error("Enter the number of examples in your training data.");
   if (sampleCount !== undefined && sampleCount < Number(onnx.workerCount))
     throw new Error("Choose no more CPU devices than there are examples in the dataset.");
+  const staged = trainingPartition(onnx);
+  if (staged && sampleCount !== undefined && staged.microBatchCount > sampleCount)
+    throw new Error("Choose no more microbatches than there are examples in the dataset.");
   // Price the entire dataset once, regardless of how its rows are split across PCs.
   const accumulation = distributed(onnx)?.aggregationStrategy === "synchronous-sgd" ? 1 : Number(onnx.accumulation);
   const batches = batchSize && sampleCount ? Math.ceil(sampleCount / batchSize) : 1;

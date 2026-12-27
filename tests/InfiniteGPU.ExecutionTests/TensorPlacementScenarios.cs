@@ -72,6 +72,7 @@ internal static partial class TensorPlacementScenarios
         CheckLatentProtocol();
         CheckVocabularies();
         CheckReceipts();
+        CheckTensorTraining();
         CheckRoutedAttention();
         CheckConditionalReceipts();
         CheckSelectiveReceipts();
@@ -113,6 +114,20 @@ internal static partial class TensorPlacementScenarios
         var profile = new WorkerProfile(Guid.NewGuid(), GB, GB, GB, GB, null, null, null, key, true);
         var cached = profile.ToOffer(LanguageStageDto.CacheRoot(revision.Repository, revision.Commit), 2);
         Require(cached.CachedRange == new LayerRange(0, 2) && cached.CachedTensor == null);
+        var current = cached with { SupportsTensorTraining = true };
+        WorkerOffer[] fleet = [legacy, cached, current];
+        Require(DecoderPlacement.MinimumProtocol(config.Shape, work, false) == 4 &&
+            DecoderPlacement.Online(config.Shape, work, fleet, false) == 2);
+        var adapter = work with { AdapterRank = 2, TrainingOnly = true };
+        Require(DecoderPlacement.MinimumProtocol(config.Shape, adapter, false) == 5 &&
+            DecoderPlacement.Online(config.Shape, adapter, fleet, false) == 1);
+        // A protocol match never supplies a missing derivative.
+        try
+        {
+            adapter.Validate(config.Shape);
+            throw new InvalidOperationException("Latent attention incorrectly accepted adapter training.");
+        }
+        catch (NotSupportedException) { }
         Console.WriteLine("PASS latent YaRN requires a modern worker even for a whole-layer cache hit.");
     }
 
@@ -133,6 +148,8 @@ internal static partial class TensorPlacementScenarios
         var d = c with { Id = "pc4" };
         var old = new[] { a with { SupportsTensorSlices = false }, b with { SupportsTensorSlices = false } };
         var limited = new LanguageOptions { FrameMiB = 1, MaxRelayMiB = 2, MaxHourlyRelayMiB = 2, OfferLimit = 2 };
+        Require(DecoderPlacement.Fit(revision, work, [a, b], 2, routing, false, policy,
+            (_, _) => true, default).Placement == null);
         var upgrade = DecoderPlacement.Fit(revision, work, [.. old, c, d], 2, routing, false, limited, null, default);
         Require(upgrade.Placement is { Stages.Count: 2 } &&
             upgrade.Placement.Stages.All(s => s.Layers.Slice != null && s.Worker is "pc3" or "pc4"));

@@ -3,6 +3,7 @@ using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Templates.Application;
+using InfiniteGPU.Backend.Features.Templates.Domain;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Planning;
@@ -60,8 +61,8 @@ internal sealed partial class DispatchScenarios
             { TextEncoder = new TextEncoderGeometry(0, false, TextPositionBias.None) };
         var block = new BlockFootprint(10 * GiB / model.Blocks, 10 * GiB / model.Blocks);
         var layout = new PipelineLayout(model, Enumerable.Repeat(block, model.Blocks).ToArray(), default, 1024);
-        var bundle = new PipelineBundle("local/fixture", new string('d', 40), task, "", "", [])
-            { Network = model, Layout = layout };
+        var bundle = new PipelineBundle("local/fixture", new string('d', 40), task, "bert", "", [])
+            { Network = model, Layout = layout, Program = new("bert", [task]) };
         var catalog = new DeferredCatalog(bundle);
         var definition = new TemplateDefinition("huggingface", bundle.Repository,
             [new("text", "text")], [new("features", "json")], bundle.Revision, task);
@@ -132,6 +133,37 @@ internal sealed partial class DispatchScenarios
         var redistributed = await WaitingItems(db, batch).ToArrayAsync(_ct);
         Require(redistributed.Length == 1024 && redistributed.All(r => r.Batch != null && r.Batch == redistributed[0].Batch));
         Console.WriteLine("PASS 1024 queued inputs, full-size provider lost before the first lease, smaller stages fitted.");
+
+        // A legacy template may already have many ordinary shards totalling
+        // 10 GiB, as above. Only a pinned, individually wide .bin changes its runtime.
+        var archiveId = await Enqueue(2);
+        var original = await PipelineRows(db, archiveId).ToArrayAsync(_ct);
+        var archived = bundle with
+        {
+            Files = [new PipelineFile("pytorch_model.bin", "pytorch_model.bin", 10 * GiB, null)]
+        };
+        var archives = new WaitingInference(db, database.Clock, new DeferredCatalog(archived),
+            new PipelineCapacityReader(db, database.Clock, database.Options), database.Options, Options.Create(new InferenceOptions()));
+        Require(await archives.RefitAsync(Guid.Empty, _ct) == (original[0].Id, true));
+        var promoted = await PipelineRows(db, archiveId).ToArrayAsync(_ct);
+        Require(promoted.Length == 2 && promoted.All(r => r.Id == original[r.Position].Id && r.Stage == null &&
+            r.Spec.Contains(PipelineSpec.ComponentMarker, StringComparison.Ordinal) && r.Price == original[r.Position].Price &&
+            r.Parameters == original[r.Position].Parameters.Replace(PipelineBundle.Runtime, PipelineBundle.ComponentRuntime,
+                StringComparison.Ordinal)));
+        Require(await archives.RefitAsync(Guid.Empty, _ct) == (original[0].Id, false));
+        var capable = await ConnectAsync(db, "archive-encoder", hardware: ActivationHardware() with
+            { ProtocolVersion = 5, KernelRuntime = KernelRuntimeDto.Current, AvailableRamBytes = 4 * GiB });
+        LiveWorkers.Register(capable);
+        try
+        {
+            Require(await archives.RefitAsync(Guid.Empty, _ct) == (original[0].Id, true));
+            var placed = await PipelineRows(db, archiveId).ToArrayAsync(_ct);
+            Require(placed.Length == 2 && placed.All(r => r.Stage != null && r.Price == original[r.Position].Price &&
+                r.Spec.Contains(PipelineSpec.ComponentMarker, StringComparison.Ordinal)));
+            Require(await database.Service(db).AcceptSubtaskAsync(placed[0].Id, pc.ProviderId, pc.Id, _ct) == null);
+        }
+        finally { LiveWorkers.Remove(capable); }
+        Console.WriteLine("PASS pinned ZIP64 queue promotion, V5 refit only, preserved inputs, identities and price.");
 
         var guarded = await Enqueue(2);
         var initial = await PipelineRows(db, guarded).ToArrayAsync(_ct);

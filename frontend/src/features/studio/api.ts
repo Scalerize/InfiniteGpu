@@ -34,7 +34,7 @@ export type Draft = {
 };
 export const fresh = (): Draft => ({ values: {}, files: {}, refs: {}, previews: [], requestId: crypto.randomUUID() });
 export const keepsSource = (pipeline?: string) =>
-  /^(image-text-to-text|visual-question-answering|document-question-answering|video-text-to-text|audio-text-to-text)$/.test(
+  /^(image-to-text|image-text-to-text|visual-question-answering|document-question-answering|video-text-to-text|audio-text-to-text)$/.test(
     pipeline ?? "",
   );
 

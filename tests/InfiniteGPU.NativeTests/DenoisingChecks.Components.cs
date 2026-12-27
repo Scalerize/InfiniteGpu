@@ -16,6 +16,10 @@ internal static partial class DenoisingChecks
 
     private static async Task ComponentsAsync(CancellationToken ct)
     {
+        await HeadersAsync(ct);
+        await DependenciesAsync(null, ct);
+        await ProjectionRowsAsync(ct);
+        await AdapterRowsAsync(ct);
         long count = Tensor.TotalCount;
         var root = Directory.CreateTempSubdirectory("InfiniteGPU-VideoModel-");
         try
@@ -112,11 +116,16 @@ internal static partial class DenoisingChecks
             ("model_index.json", "{}"), ("model_index.json", Components.Replace("T5EncoderModel", "CustomPythonModel")),
             ("model_index.json", Components.Replace("{", """{"transformer_2":["diffusers","WanTransformer3DModel"],""")),
             ("model_index.json", Components.Replace("{", """{"other":["custom","UnknownComponent"],""")),
+            ("model_index.json", Components.Replace("{", """{"_class_name":"WanPipeline",""")
+                .Replace("T5EncoderModel", "CustomPythonModel")),
+            ("model_index.json", Components.Replace("{", """{"_class_name":"WanPipeline","other":["custom","UnknownComponent"],""")),
+            ("model_index.json", Components.Replace("{", """{"_class_name":"StableDiffusionPipeline",""")),
             ("model_index.json", Components.Replace("{", """{"expand_timesteps":"wrong-type",""")),
             ("model_index.json", Components.Replace("{", """{"_class_name":"WanImageToVideoPipeline",""")),
             ("transformer/config.json", null), ("text_encoder/config.json", """{"d_model":13}"""),
             ("tokenizer/tokenizer.json", null),
             ("vae/config.json", """{"z_dim":3,"scale_factor_spatial":0}"""),
+            ("scheduler/scheduler_config.json", """{"_class_name":"UniPCMultistepScheduler"}"""),
             ("scheduler/scheduler_config.json", """{"_class_name":"FlowMatchEulerDiscreteScheduler","num_train_timesteps":null}"""),
             ("scheduler/scheduler_config.json", """{"_class_name":"FlowMatchEulerDiscreteScheduler","invert_sigmas":true}"""),
             ("scheduler/scheduler_config.json", """{"_class_name":"UnknownScheduler"}""")

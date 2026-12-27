@@ -265,7 +265,9 @@ export interface Partitioning {
   enabled: true;
   targetStageMemoryBytes: number;
   requestedStageCount: number;
+  tensorParallel?: boolean;
   microBatchCount: number;
+  guidance?: 1 | 2;
   warmReplicaCount?: number;
 }
 

@@ -33,7 +33,10 @@ public enum DecoderOp : byte
 {
     Decode = 1, Project, Release, Forward, Loss, Backward, Prepare, Commit, Abort, Snapshot, Restore, Source, Revisit,
     TensorInput, TensorAttention, TensorFeedForward, TensorResidual, TensorOutput, TensorRoute, TensorProject,
-    TensorCrossAttention, TensorStateParameters, TensorStateStep
+    TensorCrossAttention, TensorStateParameters, TensorStateStep,
+    TensorTrainInput, TensorTrainAttention, TensorTrainFeedForward, TensorTrainResidual, TensorTrainOutput,
+    TensorBackwardAttention, TensorBackwardFeedForward, TensorBackwardResidual, TensorReadGradient, TensorWriteGradient,
+    TensorTrainStateParameters, TensorTrainStateStep, TensorBackwardStateStep, TensorBackwardStateParameters
 }
 
 /// <summary>
@@ -86,7 +89,9 @@ public sealed record DecoderRequest(DecoderOp Op, Guid Session, int Position = 0
             ValidatePositions(RotaryPositions, Activations, Checkpoint);
         }
         if (SequenceLengths is not { } lengths) return;
-        if (Op != DecoderOp.Forward || Checkpoint != null || lengths.Length is < 2 or > MaxPackedSequences ||
+        if (Op is not (DecoderOp.Forward or DecoderOp.TensorTrainInput or DecoderOp.TensorTrainAttention or
+                DecoderOp.TensorTrainStateParameters) ||
+            Checkpoint != null || lengths.Length is < 2 or > MaxPackedSequences ||
             (Tokens is null) == (Activations is null))
             throw new InvalidDataException("Invalid causal segment list.");
         long count = 0;

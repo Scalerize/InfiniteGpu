@@ -122,12 +122,13 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
         return y.MoveToOuterDisposeScope();
     }
 
-    internal Tensor OperatorPart(Tensor input, int layer, int position, HybridState state, CancellationToken ct)
+    internal Tensor OperatorPart(Tensor input, int layer, int position, HybridState? state, CancellationToken ct,
+        int[]? lengths = null)
     {
         using var scope = NewDisposeScope();
-        var table = model.Operators[layer] == 'c' ? null : Rotation(input, layer, position, state, null);
+        var table = model.Operators[layer] == 'c' ? null : Rotation(input, layer, position, state, lengths);
         return ProjectOperator(input, prefix + $"layers.{layer}.", layer, position, state, true,
-            0, 0, table, null, int.MaxValue, null, ct).MoveToOuterDisposeScope();
+            0, 0, table, null, int.MaxValue, lengths, ct).MoveToOuterDisposeScope();
     }
 
     private Tensor ProjectOperator(Tensor input, string root, int layer, int position, HybridState? state,
@@ -209,6 +210,7 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
     private Tensor ConvolveSegments(Tensor input, Tensor filter, Tensor? bias, int[] lengths, CancellationToken ct)
     {
         var results = new List<Tensor>();
+        int channels = checked((int)input.size(-1));
         int offset = 0;
         for (int i = 0; i < lengths.Length;)
         {
@@ -216,9 +218,9 @@ internal sealed class HybridStack(IGatedWeights weights, string prefix, HybridGe
             int length = lengths[i], start = i++;
             while (i < lengths.Length && lengths[i] == length) i++;
             int rows = checked((i - start) * length);
-            var sequences = input.narrow(0, offset, rows).view(i - start, length, model.Width).transpose(1, 2);
-            var values = F.conv1d(sequences, filter, bias, padding: model.Kernel - 1, groups: model.Width);
-            results.Add(values.narrow(2, 0, length).transpose(1, 2).reshape(rows, model.Width));
+            var sequences = input.narrow(0, offset, rows).view(i - start, length, channels).transpose(1, 2);
+            var values = F.conv1d(sequences, filter, bias, padding: model.Kernel - 1, groups: channels);
+            results.Add(values.narrow(2, 0, length).transpose(1, 2).reshape(rows, channels));
             offset += rows;
         }
         return results.Count == 1 ? results[0] : cat(results.ToArray(), 0);

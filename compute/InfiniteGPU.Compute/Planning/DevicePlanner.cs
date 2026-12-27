@@ -112,6 +112,21 @@ public sealed partial class DevicePlanner(PipelineLayout layout, long runtime, l
         return false;
     }
 
+    /// <summary>Retain an existing stream policy while isolating a smaller contiguous
+    /// operation. Both the original reservation and the resident subset are upper bounds.</summary>
+    public DeviceStage Restrict(DeviceStage original, int start, int end)
+    {
+        var parent = original.Stage;
+        if (parent.Range.Section != null || start < parent.Range.Start || start >= end || end > parent.Range.End)
+            throw new InvalidDataException("A stage may only be cut inside its own complete blocks.");
+        if (start == parent.Range.Start && end == parent.Range.End) return original;
+        var local = Measure(start, end);
+        return original with
+        {
+            Stage = local with { MemoryBytes = Math.Min(parent.MemoryBytes, local.MemoryBytes) }
+        };
+    }
+
     private BlockStage Measure(int start, int end)
     {
         BlockFootprint weights = default;

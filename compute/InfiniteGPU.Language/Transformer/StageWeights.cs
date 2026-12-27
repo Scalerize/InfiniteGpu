@@ -25,7 +25,7 @@ internal sealed partial class StageWeights : IDisposable
     internal bool AdjacentRotary { get; }
 
     public StageWeights(IWeights source, StageDefinition definition, Device device, CancellationToken ct,
-        bool deviceExtension = false)
+        bool deviceExtension = false, bool blocksOnly = false)
     {
         _device = device;
         if (definition.Workload.Training && definition.Config.Shape.Delta is { } delta)
@@ -55,7 +55,18 @@ internal sealed partial class StageWeights : IDisposable
             }
             string block = shape.LayerPrefix;
             string head = shape.Tied ? _tokens : shape.HeadName;
-            var shapes = WeightLayout.ForStage(shape, definition.Layers, definition.Workload.ReturnToEmbedding).ToArray();
+            var selection = WeightLayout.ForStage(shape, definition.Layers, definition.Workload.ReturnToEmbedding);
+            if (blocksOnly)
+            {
+                // In a feature tower the token lookup and the first decoder block
+                // can be assigned to different workers. Never reopen the lookup.
+                bool recurrent = shape.Delta != null && definition.Layers.End < shape.Layers;
+                bool normalized = shape.Residuals != null && shape.Tied;
+                if (!recurrent && !normalized || definition.Workload.Training || definition.Layers.Slice != null)
+                    throw new InvalidDataException("Unsupported feature extraction stage.");
+                selection = selection.Where(t => t.Name != _tokens);
+            }
+            var shapes = selection.ToArray();
             var phases = source as PhasedWeights;
             if (definition.Workload.PhaseWeights != (phases != null))
                 throw new InvalidDataException("The decoder storage mode does not match the assigned stage.");

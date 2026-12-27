@@ -6,6 +6,8 @@ public readonly record struct PipelineDevice(Guid Id, long MemoryBytes, long Dis
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsTensorSections { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsGuidance { get; init; }
     internal bool Fits(long memory, long disk) => memory <= MemoryBytes && disk <= DiskBytes;
 
     internal double ServiceTime(BlockStage stage) =>

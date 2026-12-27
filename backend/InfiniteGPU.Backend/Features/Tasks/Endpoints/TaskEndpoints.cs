@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FluentValidation;
+using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Web;
@@ -11,6 +12,7 @@ using InfiniteGPU.Contracts.Models;
 using TaskStatusEnum = InfiniteGPU.Contracts.Models.TaskStatus;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using InfiniteGPU.Backend.Shared.Services;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Endpoints;
@@ -19,6 +21,7 @@ public static class TaskEndpoints
 {
     public static IServiceCollection AddTaskHandlers(this IServiceCollection services)
     {
+        services.TryAddScoped<RunContext>();
         services.AddMemoryCache();
         services.AddScoped<ITaskHistory, TaskReadStore>();
         services.AddScoped<ITaskResultStore, TaskResultStore>();
@@ -97,18 +100,36 @@ public static class TaskEndpoints
         return totals == null ? TypedResults.Unauthorized() : TypedResults.Ok(totals);
     }
 
-    private static async Task<IResult> CreateTaskAsync(
+    internal sealed record TaskError(string Error);
+
+    internal static Created<TaskDto> CreatedTask(TaskDto task, RunContext run)
+    {
+        if (run.KeyId is null) return TypedResults.Created($"/api/tasks/{task.Id}", task);
+        task.ViaApi = true;
+        task.Synthetic = run.Synthetic;
+        return TypedResults.Created($"/v1/runs/{task.Id}", task);
+    }
+
+    internal static async Task<Results<Created<TaskDto>, UnauthorizedHttpResult, ValidationProblem,
+        BadRequest<TaskError>, StatusCodeHttpResult, JsonHttpResult<TaskError>>> CreateTaskAsync(
         ClaimsPrincipal principal,
-        CreateTaskCommandHandler handler,
-        IValidator<CreateTaskCommand> validator,
+        RunContext run,
+        [FromServices] CreateTaskCommandHandler handler,
+        [FromServices] IValidator<CreateTaskCommand> validator,
         [FromBody] CreateTaskRequest request,
         CancellationToken cancellationToken)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(userId))
         {
-            return Results.Unauthorized();
+            return TypedResults.Unauthorized();
         }
+
+        // Deferred bindings create a template outside run admission. Only the app manages templates.
+        if (run.KeyId.HasValue && request.FillBindingsViaApi)
+            return TypedResults.Json(new TaskError("Create request templates in the app."), statusCode: 403);
+        if (run.KeyId.HasValue && request.Type == TaskType.Train && request.Training?.MaxTrainingSteps == null)
+            return TypedResults.BadRequest(new TaskError("Request a training quote and supply maxTrainingSteps."));
 
         var command = new CreateTaskCommand(
             userId,
@@ -131,60 +152,65 @@ public static class TaskEndpoints
         {
             var errors = validationResult.Errors
                 .Select(e => new ValidationError(e.PropertyName, e.ErrorMessage));
-            return Results.ValidationProblem(errors.ToDictionary());
+            return TypedResults.ValidationProblem(errors.ToDictionary());
         }
 
         try
         {
             var task = await handler.Handle(command, cancellationToken);
-            return Results.Created($"/api/tasks/{task.Id}", task);
+            return CreatedTask(task, run);
         }
         catch (UnauthorizedAccessException)
         {
-            return Results.Unauthorized();
+            return TypedResults.Unauthorized();
         }
-        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
-        catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
-        catch (AdmissionException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
-        catch (SubmissionConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+        catch (ArgumentException ex) { return TypedResults.BadRequest(new TaskError(ex.Message)); }
+        catch (Azure.RequestFailedException) { return TypedResults.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+        catch (AdmissionException ex) { return TypedResults.Json(new TaskError(ex.Message), statusCode: ex.Status); }
+        catch (SubmissionConflictException ex) { return TypedResults.Json(new TaskError(ex.Message), statusCode: 409); }
         catch (InsufficientFundsException ex)
         {
-            return Results.Json(new { error = ex.Message }, statusCode: 402);
+            return TypedResults.Json(new TaskError(ex.Message), statusCode: 402);
         }
     }
 
-    private static async Task<IResult> GenerateTaskUploadUrlAsync(
+    internal static async Task<Results<Ok<TaskUploadUrlResponse>, UnauthorizedHttpResult, ForbidHttpResult,
+        BadRequest<string>, BadRequest<TaskError>, StatusCodeHttpResult>> GenerateTaskUploadUrlAsync(
         ClaimsPrincipal principal,
-        GenerateTaskUploadUrlCommandHandler handler,
+        RunContext run,
+        [FromServices] GenerateTaskUploadUrlCommandHandler handler,
         [FromBody] GenerateTaskUploadUrlRequest request,
         CancellationToken cancellationToken)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(userId))
         {
-            return Results.Unauthorized();
+            return TypedResults.Unauthorized();
         }
+
+        if (run.KeyId.HasValue && !TaskArtifactStorage.IsSource(request.FileType))
+            return TypedResults.StatusCode(StatusCodes.Status403Forbidden);
 
         if (request.TaskId == Guid.Empty)
         {
-            return Results.BadRequest("TaskId is required.");
+            return TypedResults.BadRequest("TaskId is required.");
         }
 
         if (request.SubtaskId == Guid.Empty)
         {
-            return Results.BadRequest("SubtaskId is required.");
+            return TypedResults.BadRequest("SubtaskId is required.");
         }
 
         if (request.FileType != TaskUploadFileType.Model)
         {
             if (string.IsNullOrWhiteSpace(request.InputName))
             {
-                return Results.BadRequest("InputName is required for non-model uploads.");
+                return TypedResults.BadRequest("InputName is required for non-model uploads.");
             }
 
             if (string.IsNullOrWhiteSpace(request.FileExtension))
             {
-                return Results.BadRequest("FileExtension is required for non-model uploads.");
+                return TypedResults.BadRequest("FileExtension is required for non-model uploads.");
             }
         }
 
@@ -198,11 +224,11 @@ public static class TaskEndpoints
 
         TaskUploadUrlResult uploadResult;
         try { uploadResult = await handler.Handle(command, cancellationToken); }
-        catch (UnauthorizedAccessException) { return Results.Forbid(); }
-        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
-        catch (Azure.RequestFailedException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+        catch (UnauthorizedAccessException) { return TypedResults.Forbid(); }
+        catch (ArgumentException ex) { return TypedResults.BadRequest(new TaskError(ex.Message)); }
+        catch (Azure.RequestFailedException) { return TypedResults.StatusCode(StatusCodes.Status503ServiceUnavailable); }
 
-        return Results.Ok(new TaskUploadUrlResponse(
+        return TypedResults.Ok(new TaskUploadUrlResponse(
             uploadResult.BlobUri,
             uploadResult.UploadUri,
             uploadResult.ExpiresAtUtc));
@@ -361,19 +387,19 @@ public static class TaskEndpoints
         return Results.Ok(new { cancelled = true });
     }
 
-    private readonly record struct TaskUploadUrlResponse(
+    internal readonly record struct TaskUploadUrlResponse(
         string BlobUri,
         string UploadUri,
         DateTimeOffset ExpiresAtUtc);
 
-    private readonly record struct GenerateTaskUploadUrlRequest(
+    internal readonly record struct GenerateTaskUploadUrlRequest(
         Guid TaskId,
         Guid SubtaskId,
         string InputName,
         string FileExtension,
         TaskUploadFileType FileType = TaskUploadFileType.Model);
 
-    private readonly record struct CreateTaskRequest(
+    internal readonly record struct CreateTaskRequest(
         Guid TaskId,
         string? Name,
         TaskType Type,

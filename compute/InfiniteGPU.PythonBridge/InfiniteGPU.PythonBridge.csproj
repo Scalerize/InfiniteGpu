@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/Sandbox/AppContainerToken.cs" Link="Isolation/AppContainerToken.cs" />
+    <InternalsVisibleTo Include="InfiniteGPU.PythonBridgeTests" />
+  </ItemGroup>
+</Project>

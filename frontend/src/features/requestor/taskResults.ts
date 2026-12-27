@@ -2,6 +2,7 @@ import type { BatchPart } from "./npyOutputs";
 
 export interface TaskResultFile {
   name: string;
+  textDecoder?: import("./textResults").PinnedDecoder | null;
   format: string;
   fileUrl?: string | null;
   payload?: string | null;

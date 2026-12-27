@@ -18,16 +18,25 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
     IOptions<DispatchOptions> dispatch, IOptions<InferenceOptions> limits)
 {
     internal async Task CreateAsync(string owner, string name, TemplateDefinition definition,
-        Submission request, long binaryBytes, FrozenPrice price, CancellationToken ct, Guid id)
+        Submission request, OnnxWorkingSet memory, FrozenPrice price, CancellationToken ct, Guid id)
     {
         var count = request.Jobs.Length;
         var resources = definition.Resources ?? new TaskResourceRequirementsDto();
+        var kernelProfile = resources.InferenceProfile(scope.DefaultGraphProfile);
+        if (!resources.CanPlaceInference(kernelProfile))
+            throw new AdmissionException(422, "Unsupported graph runtime requirements.");
+        // Published definitions omit the server's model working set. ModelRuns
+        // has already measured it for the quote, independently of explicit minima.
+        long binaryBytes = memory.InputBytes;
+        long floor = memory.PeakBytes;
         var job = new Job
         {
             Id = id, CreatedAt = time.GetUtcNow().UtcDateTime, Name = name, Type = TaskType.Inference,
-            UserId = owner, OnnxModelBlobUri = definition.Model, RequiredRamBytes = checked(Math.Max(1, resources.RamBytes) + binaryBytes),
+            UserId = owner, OnnxModelBlobUri = definition.Model,
+            RequiredRamBytes = Math.Max(floor, checked(Math.Max(1, resources.RamBytes) + binaryBytes)),
             RequiredDiskBytes = checked(Math.Max(1, resources.DiskBytes) + binaryBytes),
-            RequiredVideoMemoryBytes = resources.VideoMemoryBytes, RequiredComputeTops = resources.MinimumComputeTops,
+            RequiredVideoMemoryBytes = resources.RequiresGpu ? Math.Max(floor, resources.VideoMemoryBytes) : resources.VideoMemoryBytes,
+            RequiredComputeTops = resources.MinimumComputeTops,
             RequiredNetworkMbps = resources.MinimumNetworkMbps, RequiresGpu = resources.RequiresGpu,
             RequiresNpu = resources.RequiresNpu, ResourceSafetyFactor = resources.SafetyFactor,
             OutputBindings = definition.Outputs.Select(o => new Data.Entities.TaskOutputBinding
@@ -38,8 +47,9 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
         if (definition.Partitioning?.Enabled == true && count != 1)
             throw new AdmissionException(422, "Send one tensor batch to a partitioned graph.");
         var compiler = await OnnxCompilerAdmission.SelectAsync(db, job, scope, price, definition.Partitioning,
-            binaryBytes, count, dispatch.Value, limits.Value, ct, resources.OnnxPackage);
+            binaryBytes, count, dispatch.Value, limits.Value, ct, resources.OnnxPackage, kernelProfile: kernelProfile);
         bool compile = compiler != null || definition.Partitioning?.Enabled == true;
+        string? spec;
         if (compile)
         {
             if (count == 1)
@@ -51,16 +61,21 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
                     TensorName = i.TensorName, PayloadType = i.PayloadType, FileUrl = i.FileUrl, Payload = i.Payload
                 }).ToList();
             }
-            string spec = compiler?.Spec ?? JsonSerializer.Serialize(new InferenceSpec("compile", definition.Model,
-                TaskType.Inference, definition.Partitioning), InferenceRequest.Json);
-            // Each independent API example owns its plan. Preserve the public input
-            // position even if examples have different shapes and completion order.
-            request = new Submission(null, request.Jobs.Select(item => item with { Spec = spec }).ToArray());
+            spec = compiler?.Spec ?? JsonSerializer.Serialize(new InferenceSpec("compile", definition.Model,
+                TaskType.Inference, definition.Partitioning) { KernelProfile = kernelProfile }, InferenceRequest.Json);
+            request = request with { Batch = null };
         }
-        else if (OnnxCompilerAdmission.DeferredSpec(job, definition.Partitioning, binaryBytes, count, limits.Value) is { } pending)
+        else
         {
-            request = request with { Jobs = request.Jobs.Select(item => item with { Spec = pending }).ToArray() };
+            spec = OnnxCompilerAdmission.DeferredSpec(job, definition.Partitioning, binaryBytes, count, limits.Value,
+                kernelProfile: kernelProfile);
+            if (spec == null && kernelProfile != null)
+                spec = JsonSerializer.Serialize(new InferenceSpec("inference", definition.Model, TaskType.Inference)
+                    { KernelProfile = kernelProfile }, InferenceRequest.Json);
         }
+        // Each independent API example owns its plan. Preserve the public input
+        // position even if examples have different shapes and completion order.
+        if (spec != null) request = request with { Jobs = request.Jobs.Select(item => item with { Spec = spec }).ToArray() };
         await RunAdmission.SaveAsync(db, job, price, scope, ct,
             token => InsertItemsAsync(job, request, compile, compiler?.RamBytes ?? job.RequiredRamBytes, token), count);
     }

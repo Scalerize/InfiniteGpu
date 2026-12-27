@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Contracts.Models;
@@ -17,6 +18,34 @@ public sealed record TrainingCheckpoint(byte[] Checkpoint, TrainingCheckpointRep
 
 internal static class TrainingWorkerClient
 {
+    internal static Task<TrainingCheckpoint> ApplyStepAsync(byte[] training, byte[] optimizer, byte[] checkpoint,
+        byte[] basis, TrainingRoundDto round, decimal rate, string parameterSha256, double loss,
+        IReadOnlyList<(string Name, long[] Dimensions, float[] Values)> gradients,
+        Func<int, CancellationToken, Task>? progress, CancellationToken token, TrainingWorkerPool? pool = null)
+    {
+        token.ThrowIfCancellationRequested();
+        TrainingShardPlanner.ValidateRound(round);
+        if (round is not { IsSynchronous: true, ExpectedSamples: > 0, ExpectedSourceSha256: not null,
+            ExpectedWorkloadSha256: not null, BaseCheckpoint: not null, Workers.Count: 0 } ||
+            rate <= 0 || !double.IsFinite(loss) || !TrainingShardPlanner.IsDigest(parameterSha256) ||
+            gradients.Count is < 1 or > 4096)
+            throw new InvalidDataException("Invalid partitioned SGD assignment.");
+
+        var payload = new TrainingInputs(training, optimizer, pool);
+        string source = payload.SetSource(checkpoint, round.ExpectedSourceSha256, [], round,
+            (_, _) => Task.FromResult(basis));
+        int elements = gradients.Sum(g => g.Values.Length);
+        payload.AddGradients(gradients.Select(g => (ReadOnlyMemory<float>)g.Values).ToArray(), elements);
+        var parameters = gradients.Select(g => new TrainingTensor(g.Name, 1, g.Dimensions)).ToArray();
+        var job = new TrainingJob(round, 0, 1, round.ExpectedSamples.Value, round.GlobalBatchSize!.Value, 1, rate,
+            source, payload.GraphSha256, round.ExpectedWorkloadSha256, [new TrainingTensor("gradients", 1, [elements])])
+        {
+            Step = new TrainingGradientStep(loss, parameterSha256, parameters)
+        };
+        return TrainingWorkerPool.RunAsync(pool, payload, job,
+            checked(training.LongLength + optimizer.LongLength + basis.LongLength), progress, token);
+    }
+
     internal static async Task<TrainingCheckpoint> TrainAsync(
         byte[] trainingModel, byte[] optimizerModel, byte[] checkpoint, byte[] evalModel,
         IReadOnlyList<NamedOnnxValue> inputs, IReadOnlyList<NamedOnnxValue> targets,
@@ -39,10 +68,16 @@ internal static class TrainingWorkerClient
         var graph = payload.GraphSha256;
         var source = payload.SetSource(checkpoint, round.ExpectedSourceSha256, evalModel, round, download);
 
-        var data = await Task.Run(() => TrainingTensorWriter.Write(payload, graph, inputs, targets,
-            round, shardIndex, shardCount, token), token).ConfigureAwait(false);
-        var job = new TrainingJob(round, shardIndex, shardCount, data.TotalSamples,
-            batchSize, accumulation, learningRate, source, graph, data.WorkloadSha256, data.Tensors);
+        var job = await Task.Run(() =>
+        {
+            var shared = TrainingFeedPlan.SharedNames(trainingModel, inputs, targets, token);
+            var data = TrainingTensorWriter.Write(payload, graph, inputs, targets,
+                round, shardIndex, shardCount, token, shared);
+            var assignment = new TrainingJob(round, shardIndex, shardCount, data.TotalSamples,
+                batchSize, accumulation, learningRate, source, graph, data.WorkloadSha256, data.Tensors);
+            TrainingFeedPlan.Verify(trainingModel, inputs, targets, assignment, token);
+            return assignment;
+        }, token).ConfigureAwait(false);
         var modelBytes = trainingModel.LongLength + optimizerModel.LongLength + evalModel.LongLength +
             (round.BaseCheckpoint?.Bytes ?? checkpoint.LongLength);
         return await TrainingWorkerPool.RunAsync(pool, payload, job, modelBytes, reportProgress, token).ConfigureAwait(false);

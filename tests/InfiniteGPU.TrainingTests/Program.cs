@@ -2,6 +2,10 @@ using InfiniteGPU.TrainingTests;
 
 if (args is ["--protocol-checks"])
     await TrainingPipeChecks.RunAsync();
+else if (args is ["--sgd", var fixtures])
+    await SgdArtifactTests.VerifyAsync(fixtures);
+else if (args is ["--sgd-plan", var plans])
+    await SgdPlanTests.VerifyAsync(plans);
 else if (args is ["--sandbox-smoke"])
     await new TrainingSuite(Path.Combine(AppContext.BaseDirectory, "fixtures", "linear")).VerifySandboxAsync();
 else if (args is ["--sandbox-lifetime"])

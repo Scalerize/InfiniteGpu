@@ -3,6 +3,7 @@ using System.Text.Json;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Speech;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Compute.Hub;
 
@@ -43,38 +44,12 @@ public sealed partial class HubClient
         }
         var canonical = candidates.SingleOrDefault(f => f.Remote == "model.safetensors");
         if (canonical != null) return [canonical];
-        var indexes = manifest.Files.Where(f => IsRepositoryPath(f.Remote) && !f.Remote.Contains('/') &&
-            f.Remote.EndsWith(".safetensors.index.json", StringComparison.Ordinal)).ToArray();
-        var index = indexes.SingleOrDefault(f => f.Remote == "model.safetensors.index.json")
-            ?? (indexes.Length == 1 ? indexes[0] : null);
-        if (index != null)
-        {
-            if (index.Bytes > policy.MaxMetadataBytes) throw new InvalidDataException("Model index exceeds metadata policy.");
-            var uri = HubLocation.Parse(repository).Resolve(manifest.Revision, index.Remote);
-            using var json = JsonDocument.Parse(await ReadFileAsync(uri, policy.MaxMetadataBytes, ct));
-            if (!json.RootElement.TryGetProperty("weight_map", out var map) || map.ValueKind != JsonValueKind.Object)
-                throw new NotSupportedException(TensorProgram.Incomplete);
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var entry in map.EnumerateObject())
-            {
-                if (entry.Value.ValueKind != JsonValueKind.String) throw new NotSupportedException(TensorProgram.Incomplete);
-                names.Add(entry.Value.GetString()!);
-            }
-            if (names.Count < 1 || names.Count > policy.MaxFiles)
-                throw new InvalidDataException("Invalid checkpoint file count.");
-            var shards = candidates.Where(f => names.Contains(f.Remote)).OrderBy(f => f.Remote, StringComparer.Ordinal).ToArray();
-            if (shards.Length != names.Count) throw new NotSupportedException(TensorProgram.Incomplete);
-            return shards.Select((file, i) => file with
-            {
-                Name = shards.Length == 1 ? "model.safetensors" :
-                    FormattableString.Invariant($"model-{i + 1:00000}-of-{shards.Length:00000}.safetensors")
-            }).ToArray();
-        }
-
-        var whole = candidates.Where(f => !f.Remote.Contains('/') && !f.Remote.Contains("-of-", StringComparison.Ordinal))
+        var index = SnapshotIndex(manifest);
+        if (index != null) return await IndexedWeightsAsync(repository, manifest, candidates, index, policy, ct);
+        var whole = candidates.Where(f => !f.Remote.Contains('/') && !HubReference.IsNumberedWeight(f.Remote))
             .ToArray();
         if (whole.Length == 1) return [whole[0] with { Name = "model.safetensors" }];
-        if (whole.Length == 0 && candidates.Length == 1 && !candidates[0].Remote.Contains("-of-", StringComparison.Ordinal))
+        if (whole.Length == 0 && candidates.Length == 1 && !HubReference.IsNumberedWeight(candidates[0].Remote))
             return [candidates[0] with { Name = "model.safetensors" }];
         var numbered = selected.Where(f => f.Name.EndsWith(".safetensors", StringComparison.Ordinal)).ToArray();
         if (numbered.Length != 0) return SelectCheckpoint(numbered).ToArray();
@@ -98,6 +73,7 @@ public sealed partial class HubClient
         var tensors = index == null ? await ReadHeadersAsync(bundle, policy, ct, config, catalog: files)
             : JoinedProjections.Expand(index, description: config);
         var spec = TensorSchema.Bind(config, tensors, audioCodec);
+        spec = spec with { Program = spec.Program.WithDeclaredTask(bundle.Tag) };
         var network = spec.Network;
         if (network.Waveform is { Vocabulary: > 0 } waveform &&
             !await SelectCtcSourceAsync(bundle, files, config, waveform.Vocabulary, policy, ct))
@@ -142,10 +118,12 @@ public sealed partial class HubClient
             bundle = await BindSentencePieceAsync(bundle, files, policy, ct);
         if (network.DualAttention != null && !files.Any(f => f.Name == "preprocessor_config.json"))
             throw new NotSupportedException(DualAttentionGeometry.MissingProcessor);
-        if (!files.Any(f => f.Name is "tokenizer.json" or "vocab.txt") &&
-            !(files.Any(f => f.Name == "vocab.json") && files.Any(f => f.Name == "merges.txt")))
+        bool vocabulary = HasVocabulary(files);
+        if (!vocabulary)
         {
-            if (network.DualAttention != null) throw new NotSupportedException(TensorProgram.MissingTokenizer);
+            if (network.DualAttention != null || network.Family is PipelineFamily.Encoder or PipelineFamily.Sequence or
+                PipelineFamily.Blip || spec.Program.Implementation == "vilt")
+                throw new NotSupportedException(TensorProgram.MissingTokenizer);
             if (network.Contrastive is { } visual)
             {
                 spec = spec with { Program = spec.Program with { Tasks = [visual.FeatureTask] } };
@@ -169,8 +147,30 @@ public sealed partial class HubClient
                 ? (shape with { Resize = shape.Resize.WithProcessor(image.RootElement) }).Network()
                 : network.WithResolution(image.RootElement);
         }
-        if (network.Zipformer is { Vocabulary: > 0 } && !files.Any(f => f.Name == "tokens.json"))
+        if (network.Family == PipelineFamily.Vits && !files.Any(f => f.Name == "vocab.json" && f.Bytes > 0))
             throw new NotSupportedException(TensorProgram.MissingTokenizer);
+        if (spec.Program.MaskRows > 0)
+        {
+            var program = await BindMaskAsync(bundle, spec.Program, config, files, policy, ct);
+            spec = spec with { Program = program };
+            if (bundle.Tag == "fill-mask" && !program.Supports(bundle.Tag))
+                bundle = bundle with { Tag = program.Tasks[0] };
+        }
+        bool missingSpeechVocabulary = network switch
+        {
+            { SpeechEncoder.Decoder: true } => !vocabulary,
+            { Acoustic.Decoder: true } => !files.Any(f => f.Name == "tokenizer.json" && f.Bytes > 0),
+            { Zipformer.Vocabulary: > 0 } => !files.Any(f => f.Name == "tokens.json" && f.Bytes > 0),
+            _ => false
+        };
+        if (missingSpeechVocabulary && spec.Program.Supports("automatic-speech-recognition"))
+        {
+            // The acoustic encoder and any supervised head do not need the decoder's vocabulary.
+            var remaining = spec.Program.Tasks.Where(t => t != "automatic-speech-recognition").ToArray();
+            if (remaining.Length == 0) throw new NotSupportedException(TensorProgram.MissingTokenizer);
+            spec = spec with { Program = spec.Program with { Tasks = remaining } };
+            bundle = bundle with { Tag = remaining.Contains(bundle.Tag) ? bundle.Tag : remaining[0] };
+        }
         if (spec.Network.PackedRows != null) network = network with { PackedRows = spec.Network.PackedRows };
         var (decoder, sampling) = network.Hybrid != null || network.Gated != null ||
             bound != null || DecoderConfig.Supports(spec.Program.Implementation)
@@ -188,6 +188,9 @@ public sealed partial class HubClient
                 decoder = null;
         }
         long metadata = files.Where(f => !IsWeight(f)).Sum(f => f.Bytes);
+        // Tensor prompts use the component worker's two-branch activation contract.
+        if (!bundle.ComponentProgram && network.Denoising is { TextSections: true } tower)
+            network = network with { Denoising = tower with { TextSections = false } };
         tensors = network.StageIndex(tensors);
         var layout = network.Measure(tensors, metadata, decoder?.Config);
         var verified = bundle with
@@ -200,6 +203,15 @@ public sealed partial class HubClient
         if (network.Hybrid != null)
             verified = verified with { CodebookDecoder = verified.BindCodebookDecoder(tensors, sampling) };
         return verified.MeasurePaths(tensors, metadata);
+    }
+
+    // Called after normalizing SentencePiece. Mirror LocalVocabulary.Build's
+    // precedence so a stray merges file cannot select a missing vocabulary.
+    private static bool HasVocabulary(IReadOnlyCollection<PipelineFile> files)
+    {
+        if (files.FirstOrDefault(f => f.Name == "tokenizer.json") is { } tokenizer) return tokenizer.Bytes > 0;
+        string vocabulary = files.Any(f => f.Name == "merges.txt") ? "vocab.json" : "vocab.txt";
+        return files.Any(f => f.Name == vocabulary && f.Bytes > 0);
     }
 
     private async Task<PipelineNetwork> BindAudioProcessorAsync(PipelineBundle bundle, PipelineNetwork network,
@@ -262,8 +274,6 @@ public sealed partial class HubClient
                 using var sound = JsonDocument.Parse(await ReadFileAsync(Address(bundle, file), policy.MaxMetadataBytes, ct));
                 network = acoustic.WithProcessor(network, sound.RootElement);
             }
-            if (program.Supports("automatic-speech-recognition") && !files.Any(f => f.Name == "tokenizer.json"))
-                throw new NotSupportedException(TensorProgram.MissingTokenizer);
             return network;
         }
         if (network.Gated is { VisionConfig: { } vision } gated)

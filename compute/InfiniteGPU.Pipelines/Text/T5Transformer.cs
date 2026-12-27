@@ -26,6 +26,7 @@ internal sealed record T5Configuration
     public string FeedForwardProj { get; init; } = "relu";
     public bool TieWordEmbeddings { get; init; } = true;
     public int EosTokenId { get; init; } = 1;
+    public int? PadTokenId { get; init; }
     public int DecoderStartTokenId { get; init; }
     public SequenceClassifierGeometry? SequenceClassifier { get; init; }
     public SequencePositions? SequencePositions { get; init; }
@@ -118,19 +119,31 @@ internal sealed class T5Transformer(StageContext stage, T5Configuration config) 
 
     public PipelineReply RunSection()
     {
+        var (contribution, merge) = Projections();
+        int positions = Math.Min(Positions, stage.Limits.MaxEmbeddingTokens);
+        int expansion = config.Expansion ?? checked(Width * 4);
+        if (config.SequenceClassifier != null)
+            return SequenceClassification.Section(stage, Layers, config.NumDecoderLayers ?? Layers, Width, positions,
+                config.NumHeads, expansion, contribution, merge);
+        return TensorSectionRunner.Run(stage, Layers, Width, positions, config.NumHeads, expansion,
+            x => contribution(x, null), merge);
+    }
+
+    internal Tensor ApplySection(TensorSection part, Tensor hidden, Tensor? sum)
+    {
+        var (contribution, merge) = Projections();
+        return TensorSectionRunner.Apply(stage, part, hidden, sum, x => contribution(x, null), merge);
+    }
+
+    private (Func<Tensor, Tensor?, Tensor>, Func<Tensor, Tensor, Tensor>) Projections()
+    {
         bool decoder = config.SequenceClassifier != null && stage.Start > Layers;
         var section = stage.Section!;
         var part = section.Operator(decoder);
         bool cross = section.Second(decoder);
         int layer = stage.Start - 1 - (decoder ? Layers : 0);
         string prefix = $"{_root}{(decoder ? "decoder" : "encoder")}.block.{layer}.layer.";
-        int positions = Math.Min(Positions, stage.Limits.MaxEmbeddingTokens);
-        int expansion = config.Expansion ?? checked(Width * 4);
-        if (config.SequenceClassifier != null)
-            return SequenceClassification.Section(stage, Layers, config.NumDecoderLayers ?? Layers, Width, positions,
-                config.NumHeads, expansion, Contribution, Merge);
-        return TensorSectionRunner.Run(stage, Layers, Width, positions, config.NumHeads, expansion,
-            x => Contribution(x, null), Merge);
+        return (Contribution, Merge);
 
         Tensor Contribution(Tensor x, Tensor? encoded)
         {

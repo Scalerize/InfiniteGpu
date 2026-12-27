@@ -5,6 +5,22 @@ public static class TrainingBarrier
 {
     public const int MaximumWorkers = 256;
 
+    /// <summary>A partitioned forward/backward program has a single commit point after all its gradients arrive.</summary>
+    public static void ValidateStep(TrainingRoundDto round, TrainingCheckpointReportDto report)
+    {
+        TrainingShardPlanner.ValidateRound(round);
+        ValidateReport(round, report);
+        if (round.BaseCheckpoint == null || !round.IsSynchronous || round.Workers.Count != 0 ||
+            report.TrainableSha256 != null && !TrainingShardPlanner.IsDigest(report.TrainableSha256) ||
+            report.ShardIndex != -1 || report.OptimizerSteps != 1 || report.BatchCount != 1 ||
+            report.SampleCount != TrainingShardPlanner.ComputeWindow(round, report.TotalSampleCount).Count ||
+            report.Encoding != (round.WritesCompact ? TrainingCheckpointEncoding.GlobalParameters :
+                TrainingCheckpointEncoding.Complete) ||
+            round.WritesCompact && (report.CheckpointBytes <= TrainingCheckpointEncoding.HeaderBytes ||
+                (report.CheckpointBytes - TrainingCheckpointEncoding.HeaderBytes) % sizeof(float) != 0))
+            throw new InvalidOperationException("The update does not match the distributed gradient program.");
+    }
+
     public static void ValidateWorker(TrainingRoundDto round, int index, int count,
         int batchSize, int accumulation, TrainingCheckpointReportDto report)
     {

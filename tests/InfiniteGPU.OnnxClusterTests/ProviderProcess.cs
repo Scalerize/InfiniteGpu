@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.PartitionTests;
 using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
@@ -11,32 +13,37 @@ using Microsoft.Extensions.Configuration;
 namespace InfiniteGPU.OnnxClusterTests;
 
 /// <summary>One desktop worker per child process. Credentials never enter the command line.</summary>
-internal sealed class ProviderProcess : IAsyncDisposable
+internal sealed partial class ProviderProcess : IAsyncDisposable
 {
     internal static readonly Func<AppDbContext, bool, CancellationToken, Task<int>> Connected =
         EF.CompileAsyncQuery((AppDbContext db, bool personal, CancellationToken ct) =>
             db.Devices.AsNoTracking().Count(d => d.IsConnected &&
-                d.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol &&
+                d.ProtocolVersion >= HardwareCapabilitiesDto.KernelProtocol &&
                 d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal));
 
-    private sealed record Boot(Uri Api, int StoragePort, string User, string Token, bool Personal, bool Constrained);
+    private sealed record Boot(Uri Api, int StoragePort, string Device, string Token, bool Personal,
+        bool Constrained, bool Profile, string? Frozen);
     internal sealed record Summary(int Id, int Executions, long Received, long Sent,
-        int Starts, int Replacements, int Reuses, long IsolatedBytes);
+        int Starts, int Replacements, int Reuses, long IsolatedBytes,
+        int Trainers, int Reducers, int Steps);
     private readonly Process _child;
     private readonly Task<string> _errors;
     private bool _disposed;
 
-    private ProviderProcess(Process child)
+    private ProviderProcess(Process child, string user)
     {
         _child = child;
+        Device = $"{user}-pc";
         _errors = child.StandardError.ReadToEndAsync();
     }
 
     internal int Id => _child.Id;
+    internal string Device { get; }
     internal long WorkingSet { get { _child.Refresh(); return _child.HasExited ? 0 : _child.WorkingSet64; } }
 
     public static async Task<ProviderProcess> StartAsync(Uri host, int storagePort, string user,
-        string token, bool personal, bool constrained, CancellationToken ct)
+        string token, bool personal, bool constrained, bool profile, CancellationToken ct, string? frozen = null,
+        bool computeOnly = false)
     {
         var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable.");
         var info = new ProcessStartInfo(exe)
@@ -46,14 +53,17 @@ internal sealed class ProviderProcess : IAsyncDisposable
         };
         if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        if (computeOnly) info.ArgumentList.Add("--compute-only");
         info.ArgumentList.Add("--provider");
+        ConfigureNativeProcess(info);
         info.Environment["DOTNET_PROCESSOR_COUNT"] = "2";
         info.Environment["DOTNET_GCConserveMemory"] = "9";
         var child = Process.Start(info) ?? throw new InvalidOperationException("Cannot start the provider.");
-        var provider = new ProviderProcess(child);
+        var provider = new ProviderProcess(child, user);
         try
         {
-            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, user, token, personal, constrained)));
+            await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, provider.Device, token,
+                personal, constrained, profile, frozen)));
             var ready = await child.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
             if (ready != "READY") throw new InvalidOperationException("Could not start the desktop worker.");
             return provider;
@@ -117,7 +127,7 @@ internal sealed class ProviderProcess : IAsyncDisposable
         var cacheFolder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"worker-{Guid.NewGuid():N}"));
         try
         {
-            using var transport = new LocalHttp(boot.Api.Port, boot.StoragePort);
+            using var transport = new LocalHttp(boot.Api.Port, boot.StoragePort, provider: true);
             using var http = new HttpClient(transport, disposeHandler: false) { BaseAddress = boot.Api };
             using var runtime = new OnnxRuntimeService(settings);
             var transfers = new TransferMetrics();
@@ -125,12 +135,17 @@ internal sealed class ProviderProcess : IAsyncDisposable
             var tokenizer = new TokenizerService();
             var parser = new OnnxParsingService();
             var partitioner = new OnnxPartitionerService(parser, new OnnxSizeService());
-            await using var worker = new BackgroundWorkService(new DeviceIdentifierService($"{boot.User}-pc"),
+            await using var worker = new BackgroundWorkService(new DeviceIdentifierService(boot.Device),
                 settings, runtime, artifacts, new LanguageNodeClient(http, settings, transfers), http,
                 new InputParsingService(artifacts, tokenizer, settings),
                 new OutputParsingService(http, artifacts, tokenizer, settings, transfers),
                 parser, partitioner, new OnnxModelCompilerService(parser, partitioner), new HardwareMetricsService(boot.Constrained),
-                transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService());
+                transfers, new ModelCacheService(settings, cacheFolder.FullName), new TelemetryService())
+            {
+                CreateGraphClient = boot.Frozen is { } root
+                    ? () => FrozenFixture.CreateHub(root, static handler => new RangeMeter(handler))
+                    : static () => new HubClient()
+            };
             await worker.UpdateAuthTokenAsync(boot.Token);
             if (boot.Personal)
             {
@@ -139,11 +154,13 @@ internal sealed class ProviderProcess : IAsyncDisposable
             else await worker.ApplySharingAsync(worker.SharingStatus.Generation, new SharingPreferences(Enabled: true));
             while (!worker.IsConnected) await Task.Delay(50, ct);
             Console.WriteLine("READY");
-            await Console.In.ReadLineAsync(ct);
+            if (boot.Profile) await MonitorAsync(runtime, transport, cacheFolder, ct);
+            else await Console.In.ReadLineAsync(ct);
             var isolation = runtime.InferenceStatistics;
+            var training = runtime.TrainingStatistics;
             // The requester can see the final output before SubmitResult returns to the
             // desktop. Only that acknowledgement advances the completed job counter.
-            int dispatched = isolation.Starts + isolation.Replacements + isolation.Reuses;
+            int dispatched = isolation.Starts + isolation.Replacements + isolation.Reuses + training.Trainers;
             long started = Stopwatch.GetTimestamp();
             while (worker.SharingStatus.LastHour < dispatched)
             {
@@ -152,7 +169,8 @@ internal sealed class ProviderProcess : IAsyncDisposable
                 await Task.Delay(20, ct);
             }
             var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
-                isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes);
+                isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes,
+                training.Trainers, training.Reducers, training.Steps);
             await worker.UpdateAuthTokenAsync(null);
             Console.WriteLine(JsonSerializer.Serialize(summary));
             return 0;

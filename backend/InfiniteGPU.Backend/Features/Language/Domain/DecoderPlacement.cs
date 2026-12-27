@@ -1,6 +1,7 @@
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Transport;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Language.Domain;
 
@@ -12,13 +13,34 @@ internal sealed record DecoderPreference(int Stages, long MemoryBytes);
 /// relay. A missing route sample never invalidates an otherwise feasible placement.</summary>
 internal static class DecoderPlacement
 {
+    // Both sliced stages and whole-layer tensor keys are subject to the same
+    // version check at grant time, even when reusing an existing layer cache.
+    internal const int Zip64Protocol = HardwareCapabilitiesDto.KernelProtocol;
+    internal static int MinimumProtocol(TransformerShape shape, Workload job, bool tensor, bool zip64 = false) =>
+        zip64 ? Zip64Protocol : !tensor && !shape.RequiresTensorProtocol ? HardwareCapabilitiesDto.NativeDecoderProtocol :
+        job.Training ? HardwareCapabilitiesDto.TensorTrainingProtocol : HardwareCapabilitiesDto.TensorProtocol;
+
+    // The existing offer flags represent the negotiated V4 and V5 levels.
+    // A wide torch.save archive needs the V5 reader even on a single CPU.
+    private static bool Supports(WorkerOffer pc, int minimum) =>
+        minimum <= HardwareCapabilitiesDto.NativeDecoderProtocol ||
+        pc.SupportsTensorSlices && (minimum <= HardwareCapabilitiesDto.TensorProtocol || pc.SupportsTensorTraining);
+
+    internal static int Online(TransformerShape shape, Workload job, WorkerOffer[] offers, bool tensor, bool zip64 = false)
+    {
+        int minimum = MinimumProtocol(shape, job, tensor, zip64);
+        return minimum == HardwareCapabilitiesDto.NativeDecoderProtocol
+            ? offers.Length : offers.Count(o => Supports(o, minimum));
+    }
+
     internal static PlacementAttempt Fit(HubRevision revision, Workload job, WorkerOffer[] offers, int requested,
         PlacementOptions routing, bool allowBfloat16, LanguageOptions policy, Func<string, string, bool>? direct,
         CancellationToken ct, DecoderPreference? preference = null)
     {
         var shape = revision.Config.Shape;
-        if (shape.RequiresTensorProtocol)
-            offers = Array.FindAll(offers, o => o.SupportsTensorSlices);
+        int minimum = MinimumProtocol(shape, job, requested > shape.Layers, revision.RequiresZip64Reader);
+        if (minimum > HardwareCapabilitiesDto.NativeDecoderProtocol)
+            offers = Array.FindAll(offers, o => Supports(o, minimum));
         if (preference != null)
         {
             if (preference.MemoryBytes > 0)
@@ -43,10 +65,10 @@ internal static class DecoderPlacement
         {
             var standard = Fit(revision, job, offers[..policy.OfferLimit], requested, routing,
                 allowBfloat16, policy, direct, ct);
-            if (!revision.HasTensorRanges || job.Training || requested == 1 ||
+            if (!revision.HasTensorRanges || requested == 1 ||
                 standard.Placement != null && !standard.Workload.StreamWeights && standard.Workload.AttentionPageTokens == 0)
                 return standard;
-            var current = offers.Where(o => o.SupportsTensorSlices).Take(policy.OfferLimit).ToArray();
+            var current = offers.Where(o => o.SupportsTensorWork(job)).Take(policy.OfferLimit).ToArray();
             if (current.Length < Math.Max(2, requested)) return standard;
             var other = Fit(revision, job, current, requested, routing, allowBfloat16, policy, direct, ct);
             return other.Placement != null && (standard.Placement == null ||
@@ -90,7 +112,7 @@ internal static class DecoderPlacement
         // The estimate cannot authorize peer traffic or override either provider's choice.
         if (initial.Placement.Stages[0].Layers.Slice != null)
         {
-            var peers = Array.FindAll(offers, o => o.DirectLanguage == true && o.SupportsTensorSlices);
+            var peers = Array.FindAll(offers, o => o.DirectLanguage == true && o.SupportsTensorWork(job));
             if (peers.Length >= Math.Max(2, requested))
             {
                 if (peers.Length == offers.Length) return initial;
@@ -101,12 +123,30 @@ internal static class DecoderPlacement
 
         // Do not change the requested cohort, precision or context to enforce an estimate.
         // Direct connections can still succeed even if no fully relayed route fits.
-        if (requested > 0) return initial;
+        if (requested > 0) return CanAttemptInitial();
         var traffic = Traffic(initial);
         int limit = traffic.MaximumStages(budget, routing.MaximumStages);
         var fallback = PipelinePlanner.Fit(shape, job, offers, 0, routing with { MaximumStages = limit },
             allowBfloat16, ct);
-        return Fits(fallback) ? fallback : initial;
+        return Fits(fallback) ? fallback : CanAttemptInitial();
+
+        PlacementAttempt CanAttemptInitial()
+        {
+            // Missing route history does not rule out a fresh direct connection.
+            // A provider's explicit opt-out is different. If even the first update
+            // cannot use the authorized relay, keep the job waiting for a viable PC.
+            var stages = initial.Placement.Stages;
+            if (excluded.Count == 0 || stages[0].Layers.Slice == null) return initial;
+            Span<bool> possible = stackalloc bool[stages.Count - 1];
+            bool leader = !excluded.Contains(stages[0].Worker);
+            for (int i = 1; i < stages.Count; ++i)
+                possible[i - 1] = leader && !excluded.Contains(stages[i].Worker);
+            if (!possible.Contains(false)) return initial;
+            if (budget <= 0 || job.Training && !RelayTraffic.FirstTensorUpdate(initial.Workload, shape,
+                    stages.Select(s => s.Layers).ToArray()).Fits(possible, budget))
+                return new(job, null);
+            return initial;
+        }
 
         bool Fits(PlacementAttempt attempt)
         {

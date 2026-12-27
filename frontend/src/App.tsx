@@ -10,6 +10,7 @@ import { UpdatePrompt } from './shared/components/UpdatePrompt';
 import { LoadingText } from './shared/components/LoadingText';
 import { RouteContent } from './shared/layout/RouteContent';
 import { DashboardPage } from './pages/DashboardPage';
+import { host } from './shared/host';
 import { DesktopBridge } from './shared/services/DesktopBridge';
 
 const LoginPage = lazy(() => import('./features/auth/components/LoginPage').then(m => ({ default: m.LoginPage })));
@@ -58,7 +59,7 @@ function App() {
             <Route path="*" element={desktop ? <Navigate to="/" replace /> : <WebsiteRedirect />} />
           </Routes>
         </div>
-        {desktop && <UpdatePrompt />}
+        {desktop && host.desktopUpdates && <UpdatePrompt />}
       </div>
     </Router>
   );

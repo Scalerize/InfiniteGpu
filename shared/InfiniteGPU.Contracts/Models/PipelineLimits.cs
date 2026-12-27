@@ -6,6 +6,8 @@ namespace InfiniteGPU.Contracts.Models;
 public record PipelineRuntimeLimits
 {
     public Dictionary<string, string> PinnedComponents { get; set; } = new(StringComparer.Ordinal);
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PipelineAdapter? Adapter { get; init; }
 
     [Range(1, int.MaxValue)] public int MaxParallelWindows { get; set; } = 8;
     [Range(0, int.MaxValue)] public int MatrixWorkspaceMiB { get; set; } = 128;
@@ -35,7 +37,8 @@ public record PipelineRuntimeLimits
     [Range(1, int.MaxValue)] public int DiffusionVideoWidth { get; set; } = 256;
     [Range(1, int.MaxValue)] public int DiffusionVideoHeight { get; set; } = 256;
     [Range(1, int.MaxValue)] public int DiffusionVideoFrames { get; set; } = 17;
-    [Range(1, int.MaxValue)] public int DiffusionFramesPerSecond { get; set; } = 8;
+    public const int DefaultFramesPerSecond = 8;
+    [Range(1, int.MaxValue)] public int DiffusionFramesPerSecond { get; set; } = DefaultFramesPerSecond;
     [Range(1, int.MaxValue)] public int DiffusionTextLength { get; set; } = 512;
     [Range(0, 1)] public double DetectionScoreThreshold { get; set; } = 0.5;
     [Range(1, int.MaxValue)] public int PrefillChunkTokens { get; set; } = 256;

@@ -5,7 +5,7 @@ namespace InfiniteGPU.Compute.Planning;
 
 public sealed record AcousticGeometry(int Stride, int Downsample, int Filters, int Channels, int Fourier = 512)
 {
-    internal bool Decoder { get; init; } = true;
+    public bool Decoder { get; init; } = true;
     internal int CtcVocabulary { get; init; }
 
     internal static PipelineNetwork Conformer(JsonElement config)

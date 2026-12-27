@@ -5,15 +5,38 @@ using System.Linq;
 using System.Text.Json.Serialization;
 using System.Threading;
 using Google.Protobuf;
+using InfiniteGPU.Compute.Operators;
+using InfiniteGPU.Contracts.Models;
 using Onnx;
 using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Partitioning;
 
 namespace InfiniteGPU.Desktop.Services;
 
-public sealed record OnnxSignature(
-    [property: JsonPropertyName("inputs")] IReadOnlyList<OnnxPort> Inputs,
-    [property: JsonPropertyName("outputs")] IReadOnlyList<OnnxPort> Outputs);
+public sealed class UnsupportedOnnxPortException(string dataType) : NotSupportedException(
+    $"This model uses {dataType} on an ONNX input or output. " + TensorPorts.Guidance);
+
+public sealed record OnnxSignature(IReadOnlyList<OnnxPort> Inputs, IReadOnlyList<OnnxPort> Outputs)
+{
+    [JsonPropertyName("inputs")]
+    public IReadOnlyList<OnnxPort> Inputs { get; init; } = PublicPorts(Inputs);
+    [JsonPropertyName("outputs")]
+    public IReadOnlyList<OnnxPort> Outputs { get; init; } = PublicPorts(Outputs);
+    [JsonPropertyName("parameters"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Parameters { get; init; }
+    [JsonPropertyName("kernelProfile"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public KernelProfileDto? KernelProfile { get; init; }
+
+    // Both readers have removed dense and sparse initializers from the list of inputs.
+    // Preserve legacy signatures with unknown metadata, including untyped ports.
+    private static IReadOnlyList<OnnxPort> PublicPorts(IReadOnlyList<OnnxPort> ports)
+    {
+        foreach (var port in ports)
+            if (!TensorPorts.CanDescribe(port.DataType))
+                throw new UnsupportedOnnxPortException(port.DataType!);
+        return ports;
+    }
+}
 
 public sealed record OnnxPort(
     [property: JsonPropertyName("name")] string Name,
@@ -22,6 +45,14 @@ public sealed record OnnxPort(
 {
     // Keep metadata representable both by the browser and the model-inspection API.
     internal const int MaxRank = 16;
+    [JsonPropertyName("shared"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
+    [JsonPropertyName("encodedImage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EncodedImage { get; init; }
+
+    internal OnnxPort DescribeImage(IReadOnlySet<string>? streams) =>
+        streams?.Contains(Name) == true && OnnxImageInput.IsVector(DataType, Shape)
+            ? this with { EncodedImage = true } : this;
     internal const long MaxSafeDimension = 9_007_199_254_740_991L;
 
     internal static string? ElementName(int type) => (TensorProto.Types.DataType)type switch
@@ -29,7 +60,9 @@ public sealed record OnnxPort(
         TensorProto.Types.DataType.Undefined => null,
         TensorProto.Types.DataType.Float => "float32",
         TensorProto.Types.DataType.Double => "float64",
-        var element => Enum.GetName(element)?.ToLowerInvariant()
+        // The generated protobuf enum ends at E8M0. ScalarType also follows
+        // TensorProto.DataType ordinals, including UINT2 and INT2.
+        var element => (Enum.GetName(element) ?? Enum.GetName((ScalarType)type))?.ToLowerInvariant()
     };
 
     internal static OnnxPort From(ValueInfoProto value)
@@ -71,7 +104,16 @@ public class OnnxParsingService
     // The compiler owns the source bytes for the duration of enumeration. No mutable
     // protobuf object bearing a borrowed weight escapes this path.
     internal ModelProto ReadForCompilation(byte[] data, bool packageProvided, CancellationToken token) =>
-        new OnnxEnvelope(true, packageProvided, token).Read(data);
+        ReadForCompilation(data, packageProvided, token, out _);
+
+    internal ModelProto ReadForCompilation(byte[] data, bool packageProvided, CancellationToken token,
+        out bool normalized)
+    {
+        var reader = new OnnxEnvelope(true, packageProvided, token);
+        var model = reader.Read(data);
+        normalized = reader.Normalized;
+        return model;
+    }
 
     public byte[] Serialize(ModelProto model)
     {
@@ -127,14 +169,18 @@ public class OnnxParsingService
         var weights = new HashSet<string>(graph.Initializer.Select(t => t.Name), StringComparer.Ordinal);
         foreach (var sparse in graph.SparseInitializer)
             if (sparse.Values != null) weights.Add(sparse.Values.Name);
+        var streams = graph.Node.Any(ImageDecoderPlan.Matches) ? ImageDecoderPlan.Inspect(model, default) : null;
         return new OnnxSignature(
-            graph.Input.Where(v => v.Name.Length > 0 && !weights.Contains(v.Name)).Select(OnnxPort.From).ToArray(),
-            graph.Output.Where(v => v.Name.Length > 0).Select(OnnxPort.From).ToArray());
+            graph.Input.Where(v => v.Name.Length > 0 && !weights.Contains(v.Name))
+                .Select(v => OnnxPort.From(v).DescribeImage(streams)).ToArray(),
+            graph.Output.Where(v => v.Name.Length > 0).Select(OnnxPort.From).ToArray())
+            { KernelProfile = GraphRequirements.Inspect(model) };
     }
 
-    public OnnxSignature GetInputOutputNames(string path, CancellationToken token = default, bool selfContained = false)
+    public OnnxSignature GetInputOutputNames(string path, CancellationToken token = default,
+        bool selfContained = false, bool listParameters = false, bool training = false)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32768, FileOptions.RandomAccess);
-        return new OnnxSignatureReader(stream, token, selfContained).Read();
+        return new OnnxSignatureReader(stream, token, selfContained).Read(listParameters, training);
     }
 }

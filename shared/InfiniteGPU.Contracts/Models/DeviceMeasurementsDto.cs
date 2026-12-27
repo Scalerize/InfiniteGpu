@@ -16,6 +16,9 @@ public sealed record DeviceMeasurementsDto
     public double? VideoMemoryBudgetGb { get; init; }
     public string? NpuName { get; init; }
     public string? NpuProvider { get; init; }
+    // The dashboard obtains this flag from the registered execution profile, never a periodic sample.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NpuVerified { get; init; }
     public double? NpuGflops { get; init; }
     public double? MemoryTotalGb { get; init; }
     public double? MemoryAvailableGb { get; init; }

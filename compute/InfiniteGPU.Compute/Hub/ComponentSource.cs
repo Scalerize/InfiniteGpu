@@ -4,7 +4,37 @@ namespace InfiniteGPU.Compute.Hub;
 /// metadata are deliberately inert. No credential, redirect target or local path is accepted here.</summary>
 public sealed record ComponentSource(string Repository, string Revision, string File)
 {
-    public static bool Valid(string? source) => TryParse(source, out _, false) || TryParse(source, out _, true);
+    internal static ComponentSource? Weight(string? reference) =>
+        TryParse(reference, out var value, false) ? value : null;
+
+    public static bool Valid(string? source) => TryParse(source, out _, false) || TryParse(source, out _, true) ||
+        TryRepository(source, out _, out _);
+
+    internal static string? BaseRevision(HubReadPolicy policy, string repository, string? selector = null)
+    {
+        if (policy.PinnedComponents != null && policy.PinnedComponents.TryGetValue(selector ?? repository, out var reference))
+        {
+            // Only the catalog may resolve a named candidate. A lease always needs the resulting immutable pin.
+            if (reference == "" && policy.IncludeAlternatives && policy.AutoResolveComponents &&
+                policy.CheckpointHeaders == null) return null;
+            if (!TryRepository(reference, out var id, out var revision) || id != repository)
+                throw new InvalidDataException("A dependency pin does not match the declared base repository.");
+            return revision;
+        }
+        if (policy.CheckpointHeaders != null)
+            throw new InvalidDataException("The assigned provider must receive the immutable base revision.");
+        return null;
+    }
+
+    private static bool TryRepository(string? value, out string? repository, out string? revision)
+    {
+        repository = revision = null;
+        if (value?.Split('@') is not [var id, var commit] || !HubRevision.ValidName(id) ||
+            !HubRevision.ValidCommit(commit)) return false;
+        repository = id;
+        revision = commit.ToLowerInvariant();
+        return true;
+    }
 
     internal static ComponentSource For(HubReadPolicy policy, string key) =>
         policy.PinnedComponents != null && policy.PinnedComponents.TryGetValue(key, out string? reference) &&

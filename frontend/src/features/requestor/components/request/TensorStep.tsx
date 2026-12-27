@@ -2,8 +2,9 @@ import type { TaskLimits } from "../../taskLimits";
 import { useId } from "react";
 import { CirclePlus, Trash2 } from "lucide-react";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
-import { newOutput, newTensor, type Mode, type OnnxDraft, type TensorOutput, type TensorSource } from "../../requestDraft";
-import { formats, inferenceFormats } from "../../requestValidation";
+import { newOutput, newTensor, renameTensor, type Mode, type OnnxDraft, type TensorOutput, type TensorSource } from "../../requestDraft";
+import { formats, inputFormats } from "../../requestValidation";
+import { encodedImage } from "../../../../shared/encodedImage";
 import { Field, FileField } from "./Fields";
 import { hintStyle, inputStyle, labelStyle, textButton } from "./formStyles";
 import { ExecutionSettings } from "./ExecutionSettings";
@@ -25,6 +26,7 @@ export function TensorStep({ limits, step, mode, value, onChange }: TensorStepPr
   const viaApi = !training && value.fillBindingsViaApi;
   const key = inputs ? "inputs" : training ? "targets" : "outputs";
   const rows = value[key];
+  const prepared = training && !!value.trainingSource?.prepared;
   const title = inputs ? "Input" : training ? "Target" : "Output";
   const max = training && !inputs ? 124 : 128;
   const add = () => {
@@ -39,19 +41,27 @@ export function TensorStep({ limits, step, mode, value, onChange }: TensorStepPr
         <p className={hintStyle}>Choose File and NPY to download all microbatches in one NumPy file per output.</p>}
       {training && <p className={hintStyle}>
         {inputs
-          ? "Attach an NPY, NPZ or JSON file for each input. All tensors need the same number of examples along their first axis."
+          ? "Attach an NPY, NPZ or JSON file for each input. Use the same number of examples for each batch input."
+          : !rows.length ? "This model calculates its loss directly from your inputs. No separate targets are needed."
           : "Use the graph’s label input names. The training graph returns the loss separately."}
       </p>}
       {rows.map((row, i) => (
         <TensorRow key={row.id} index={i} title={title} row={row}
-          training={training} viaApi={viaApi}
-          remove={rows.length > 1 ? () => onChange({ ...value, [key]: rows.filter(item => item !== row) }) : undefined}
+          training={training} viaApi={viaApi} prepared={prepared}
+          remove={!prepared && rows.length > 1 ? () => onChange({ ...value, [key]: rows.filter(item => item !== row) }) : undefined}
           update={patch => onChange({ ...value, [key]: rows.map(item => item === row ? { ...item, ...patch } : item) })}
         />
       ))}
-      {rows.length < max && (
+      {!prepared && rows.length < max && (
         <button type="button" className={textButton} onClick={add}>
           <CirclePlus className="h-4 w-4" /> Add {title.toLowerCase()}
+        </button>
+      )}
+      {!prepared && training && !inputs && value.targets.length > 0 &&
+        value.inputs.length + value.targets.length <= 128 && value.targets.every(row => row.tensorName.trim()) && (
+        <button type="button" className={textButton}
+          onClick={() => onChange({ ...value, inputs: [...value.inputs, ...value.targets], targets: [] })}>
+          Use all tensors as inputs
         </button>
       )}
       {inputs && !training && <ExecutionSettings limits={limits} mode={mode} value={value} onChange={onChange} />}
@@ -65,21 +75,25 @@ interface RowProps {
   row: TensorSource | TensorOutput;
   training: boolean;
   viaApi: boolean;
+  prepared: boolean;
   remove?: () => void;
   update: (patch: Partial<TensorSource & TensorOutput>) => void;
 }
 
-function TensorRow({ index, title, row, training, viaApi, remove, update }: RowProps) {
+function TensorRow({ index, title, row, training, viaApi, prepared, remove, update }: RowProps) {
   const kindId = useId();
   const fieldId = useId();
   const label = `${title} ${index + 1}`;
+  const image = !training && "file" in row && encodedImage(row);
+  const allowed = !training && "file" in row ? inputFormats(row) : undefined;
   return (
     <fieldset className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
       <legend className="sr-only">{label}</legend>
       <div className="flex items-start gap-3">
         <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
-          <Field label={label + " name"} type="text" value={row.tensorName} maxLength={256}
-            placeholder="Tensor name" onChange={tensorName => update({ tensorName })} />
+          <Field label={label + " name"} type="text" value={row.tensorName} maxLength={256} disabled={prepared}
+            hint={training && "file" in row && row.shared ? "Shared by every example. Attach one value for the whole dataset." : undefined}
+            placeholder="Tensor name" onChange={tensorName => update(renameTensor(row, tensorName))} />
           {training && "file" in row ? (
             <FileField label={label + " file"} file={row.file} accept={accept(formats.training)} onChange={file => update({ file })} />
           ) : (
@@ -89,7 +103,7 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
                 onValueChange={payloadType => update({ payloadType, fixed: false })}
                 options={[
                   { value: "Json", label: "JSON" },
-                  { value: "Text", label: "Text" },
+                  ...(!allowed || allowed.includes("txt") ? [{ value: "Text" as const, label: "Text" }] : []),
                   { value: "Binary", label: "File" },
                 ]} />
             </div>
@@ -103,8 +117,11 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
         )}
       </div>
       {(row.dataType || row.shape) && <p className={hintStyle}>
-        {row.dataType} {row.shape && `[${row.shape.map(n => n < 0 ? "?" : n).join(" × ")}]`}
+        {row.dataType} {row.shape?.length === 0 ? "scalar" : row.shape && `[${row.shape.map(n => n < 0 ? "?" : n).join(" × ")}]`}
       </p>}
+      {image && <p className={hintStyle}>{row.payloadType === "Binary"
+        ? "Send an image file or a byte tensor. The model decodes it on the CPU."
+        : "Enter the encoded image as a one-dimensional array of bytes."}</p>}
       {"file" in row && viaApi && row.payloadType !== "Binary" && <label className={labelStyle}>
         <input type="checkbox" className="mr-2 accent-indigo-600" checked={!!row.fixed}
           onChange={event => update({ fixed: event.target.checked })} />
@@ -121,13 +138,14 @@ function TensorRow({ index, title, row, training, viaApi, remove, update }: RowP
           <label htmlFor={fieldId} className={labelStyle}>File format</label>
           <SelectDropdown id={fieldId} value={row.fileFormat}
             onValueChange={fileFormat => update({ fileFormat })}
-            options={outputFormats.map(format => ({ value: format, label: format.toUpperCase() }))} />
+            options={(row.video || row.fileFormat === "mp4"
+              ? [...outputFormats, "mp4"] : outputFormats).map(format => ({ value: format, label: format.toUpperCase() }))} />
         </div>
       )}
       {"file" in row && !training && (!viaApi || row.fixed) && (
         row.payloadType === "Binary" ? (
           <FileField label={label + " file"} file={row.file}
-            accept={accept(inferenceFormats)} onChange={file => update({ file })} />
+            accept={allowed && accept(allowed)} onChange={file => update({ file })} />
         ) : (
           <div className="space-y-1.5">
             <label htmlFor={fieldId} className={labelStyle}>{row.payloadType === "Json" ? "JSON values" : "Text"}</label>

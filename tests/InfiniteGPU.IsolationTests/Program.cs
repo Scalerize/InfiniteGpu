@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Google.Protobuf;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Inference;
@@ -11,7 +13,7 @@ using Onnx;
 
 namespace InfiniteGPU.IsolationTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static ExecutionSettings Settings() => new()
     {
@@ -37,9 +39,25 @@ internal static class Program
     private static async Task Main(string[] args)
     {
         RequireCleanStart();
+        VerifyContractDeployment();
         VerifyFileHandles();
         if (args.Contains("--launch-only")) return;
         OrtEnv.Instance().DisableTelemetryEvents();
+        if (args is ["--image-decoder", var directory, ..] && args.Length <= 3)
+        {
+            await VerifyImageDecoders(directory, args.ElementAtOrDefault(2));
+            return;
+        }
+        if (args is ["--float4", _] or ["--float4", _, "--gpu"])
+        {
+            await VerifyFloat4(args[1], args.Length == 3);
+            return;
+        }
+        if (args.Contains("--runtime-switch"))
+        {
+            await VerifyRuntimeSwitch();
+            return;
+        }
         if (args.Contains("--sandbox-smoke"))
         {
             await VerifyAccelerator(false);
@@ -49,10 +67,37 @@ internal static class Program
         await VerifyLifecycle();
         await VerifyTermination();
         await VerifyAdmission();
+        await VerifyRuntimeSwitch();
         await VerifyAccelerator(false);
         if (args.Contains("--gpu")) await VerifyAccelerator(true);
         if (args.Contains("--bert")) await VerifyBert(args.Contains("--gpu"));
         Console.WriteLine("PASS bounded Windows ONNX host.");
+    }
+
+    private static void VerifyContractDeployment()
+    {
+        const string name = "InfiniteGPU.ModelContracts";
+        var host = typeof(InfiniteGPU.Contracts.Models.PipelineAdapter).Assembly.GetName();
+        var worker = InferenceProcess.StartInfo();
+        var hostPath = Path.Combine(AppContext.BaseDirectory, name + ".dll");
+        var workerPath = Path.Combine(worker.WorkingDirectory, name + ".dll");
+        var reference = AssemblyName.GetAssemblyName(workerPath);
+        Check(host.Name == name && host.FullName == reference.FullName, "Host and worker contracts disagree.");
+        // The build can change without incrementing AssemblyVersion during local development.
+        // Reject stale copied payloads even when the CLR would accept the old identity.
+        Check(File.ReadAllBytes(hostPath).AsSpan().SequenceEqual(File.ReadAllBytes(workerPath)),
+            "The isolated inference worker was built from different model contracts.");
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.ChangeExtension(worker.FileName, "deps.json")));
+        var root = manifest.RootElement;
+        var target = root.GetProperty("targets").GetProperty(root.GetProperty("runtimeTarget").GetProperty("name").GetString()!);
+        foreach (var owner in new[] { "InfiniteGPU.Compute", "InfiniteGPU.Contracts" })
+        {
+            var library = target.EnumerateObject().Single(p => p.Name.StartsWith(owner + "/", StringComparison.Ordinal));
+            var version = library.Value.GetProperty("dependencies").GetProperty(name).GetString();
+            Check(target.GetProperty(name + "/" + version).GetProperty("runtime").TryGetProperty(name + ".dll", out _),
+                $"Missing shared contract in the dependency graph of {owner}.");
+        }
+        Console.WriteLine("PASS isolated inference runtime resolves the shared model contracts from its own payload.");
     }
 
     private static void RequireCleanStart()
@@ -288,22 +333,33 @@ internal static class Program
             long first = Stopwatch.GetTimestamp();
             var result = await Run();
             double cold = Stopwatch.GetElapsedTime(first).TotalMilliseconds;
+            var firstOutput = (float[])result.Outputs.Single().Data!;
+            Check(firstOutput.Length == 192 && firstOutput.All(float.IsFinite), "Non-finite or incomplete BERT output.");
             await Run();
-            double[] times = new double[9];
+            // 100 calls give distinct observed nearest ranks for p95 and p99. Include IPC, exclude validation.
+            double[] times = new double[100];
+            long allocated = GC.GetTotalAllocatedBytes(precise: true);
             for (int pass = 0; pass < times.Length; pass++)
             {
                 var start = Stopwatch.GetTimestamp();
                 result = await Run();
                 times[pass] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var current = (float[])result.Outputs.Single().Data!;
+                Check(current.Length == firstOutput.Length, "BERT output length changed on session reuse.");
+                for (int i = 0; i < current.Length; i++)
+                    Check(Math.Abs(current[i] - firstOutput[i]) < 1e-4, "BERT output diverged on session reuse.");
             }
+            allocated = GC.GetTotalAllocatedBytes(precise: true) - allocated;
             Array.Sort(times);
             var stats = runtime.InferenceStatistics;
-            Check(stats.Reuses == reuse + 10, "A warm call recreated the isolated session.");
+            Check(stats.Reuses == reuse + 1 + times.Length, "A warm call recreated the isolated session.");
             long last = Stopwatch.GetTimestamp();
             runtime.ReleaseCachedSession();
             double cleanup = Stopwatch.GetElapsedTime(last).TotalMilliseconds;
             Check(runtime.InferenceStatistics.ResidentBytes == 0, "Isolated worker survived explicit release.");
-            Console.WriteLine($"PASS BERT AppContainer {result.Device}: cold {cold:F1} ms, warm p50 {times[4]:F3} ms including IPC, " +
+            Console.WriteLine($"PASS BERT AppContainer {result.Device}: cold {cold:F1} ms, warm p50 {times[49]:F3} ms, " +
+                $"p95 {times[94]:F3} ms, p99 {times[98]:F3} ms including IPC ({times.Length} calls), " +
+                $"test host managed allocations {allocated} bytes, " +
                 $"worker RSS {stats.ResidentBytes / 1048576d:F1} MiB, release {cleanup:F1} ms.");
             return result;
         }

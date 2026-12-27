@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
@@ -14,12 +14,26 @@ using Microsoft.Extensions.Options;
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
 internal sealed record ManualModelRun(TemplateDefinition Definition, ModelRun Run, string? Name = null, Guid? TaskId = null,
-    Guid? UploadGroup = null);
+    Guid? UploadGroup = null)
+{
+    // Account routes select the destination, never the request body. Reject a conflicting
+    // destination during binding, even when followed by a second property. Do not change replay hashes.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public RunTarget Target
+    {
+        get => RunTarget.Network;
+        init
+        {
+            if (value != RunTarget.Network)
+                throw new JsonException("Use the desktop route to select personal or mixed execution.");
+        }
+    }
+}
 
 internal interface IModelRunWriter
 {
     Definition Describe(Guid id, TemplateDefinition definition);
-    Task OnnxAsync(string owner, Guid id, string name, TemplateDefinition definition, Submission request, long binaryBytes,
+    Task OnnxAsync(string owner, Guid id, string name, TemplateDefinition definition, Submission request, OnnxWorkingSet memory,
         FrozenPrice price, CancellationToken ct);
     Task LanguageAsync(string owner, DecoderSubmission decoder, CancellationToken ct);
     Task PipelineAsync(string owner, Guid id, string name, TemplateDefinition definition, BoundInputs data,
@@ -55,14 +69,8 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
 
     private static async Task<QuoteDto> QuoteAsync(Task<RunDecision> action) => (await action).Price;
 
-    // Decimal JSON preserves trailing zeros. Spending ceilings are amounts, so 0.01 and 0.010
-    // must share an identity. Keep arbitrary tensor values unchanged.
-    private static decimal? NormalizeMaximum(decimal? amount) => amount is decimal value
-        ? decimal.Parse(value.ToString("G29", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture)
-        : null;
-
     private static ModelRun ReplayBody(ModelRun run) =>
-        run with { QuoteId = null, MaxCostUsd = NormalizeMaximum(run.MaxCostUsd) };
+        run with { QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(run.MaxCostUsd) };
 
     private async Task<StartedRun> StartAsync(string owner, Task<RunDecision> action, CancellationToken ct)
     {
@@ -119,7 +127,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         var normalized = request with
         {
             Run = ReplayBody(request.Run),
-            Definition = request.Definition with { MaxCostUsd = NormalizeMaximum(request.Definition.MaxCostUsd) }
+            Definition = request.Definition with { MaxCostUsd = MaximumCostIdentity.Normalize(request.Definition.MaxCostUsd) }
         };
         if (request.Definition.Target != RunTarget.Network)
             throw new AdmissionException(422, "Only saved templates can specify a destination in the definition.");
@@ -131,7 +139,8 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         };
         scope.ReplayKey = RequestIdentity.Key(owner, scope.KeyId, "direct", Guid.Empty, replayKey ?? request.TaskId?.ToString("N"));
         if (!quote && await templates.ReplayAsync(owner, ct) is { } ticket) return new RunDecision(new StartedRun(ticket.TaskId, ticket, true));
-        var source = request.Definition;
+        // The quote and the replay key must bind the same numeric budget.
+        var source = normalized.Definition;
         if (scope.KeyId.HasValue)
         {
             scope.UploadGroup = request.UploadGroup;
@@ -177,7 +186,8 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                     var price = card.Compute(count, checked((modelBytes + data.MaxBinaryBytes) * count),
                         gpu ? checked(modelBytes * count) : 0, gpu, definition.Resources?.RequiresNpu == true);
                     if (quote) return new RunDecision(quotes.Issue(price, binding));
-                    await writer.OnnxAsync(owner, id, name, definition, request, data.MaxBinaryBytes, price, ct);
+                    await writer.OnnxAsync(owner, id, name, definition, request,
+                        new OnnxWorkingSet(modelBytes, data.MaxBinaryBytes), price, ct);
                     break;
                 }
                 case "language":
@@ -214,7 +224,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                     // context also contains output slots, already reserved separately.
                     // Switching between local and cooperative execution keeps the quote.
                     var budget = Budget(schedule.PeakBytes, Inputs(schedule.ExecutionLimits));
-                    if (quote) return new RunDecision(quotes.Issue(budget, binding));
+                    if (quote) return new RunDecision(quotes.Issue(budget, binding) with { Guidance = schedule.Guidance });
                     await writer.PipelineAsync(owner, id, name, definition, data, signature, schedule, budget, ct);
                     break;
                 }
@@ -228,7 +238,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
     }
 
     internal static bool UsesTokenPricing(string? pipeline) =>
-        pipeline is "text-generation" or "image-text-to-text" or "video-text-to-text" or "text2text-generation";
+        pipeline is "text-generation" or "text2text-generation" || MediaPlanning.GeneratesFromVisualInput(pipeline);
 
     internal static int TextPromptLimit(int bytes) => checked(bytes + 64);
 

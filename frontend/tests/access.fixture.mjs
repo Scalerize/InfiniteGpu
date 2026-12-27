@@ -10,9 +10,88 @@ export function accessResponse(state, url, req, defaultModel, revision) {
   const body = method !== "GET" && req.postData() ? req.postDataJSON() : undefined;
   const now = new Date().toISOString();
   if (path === "/api/models/inspect") {
-    if (state.graphOnly) return { status: 422, json: { error: "This model includes an ONNX graph. Import the graph to use its tensor inputs." } };
+    if (body.model === "lab/movie") return { status: 422, json: {
+      code: "capture_available", error: "Choose how to prepare this model.",
+      alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: [],
+        canCapture: false, libraryTasks: ["text-to-video", "image-to-video"] },
+    } };
+    if (body.model === "lab/undeclared") return { status: 422, json: {
+      code: "program_required", error: "This checkpoint needs a model definition.",
+      alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: [],
+        canCapture: false, programFiles: ["model.safetensors"] },
+    } };
+    if (body.model === "lab/weights") return { status: 422, json: {
+      code: "program_required", error: "This checkpoint needs a model definition.",
+      alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: [],
+        canCapture: false, programFiles: ["ckpt/net.safetensors.index.json", "other.safetensors", "maybe.safetensors"],
+        canCombine: true, adapterFiles: ["other.safetensors", "maybe.safetensors"],
+        libraryComponents: [{ name: "unseen", library: "diffusers", className: "ExampleNet" }] },
+    } };
+    if (body.model === "lab/factors" && body.adapter) {
+      assert.equal(body.revision, revision);
+      const base = "lab/base@" + "d".repeat(40);
+      assert.ok(body.adapter.basis === "lab/base" || body.adapter.basis === base);
+      assert.equal(body.adapter.scale, 0.25);
+      assert.equal(body.adapter.scaling, "baked");
+      assert.equal(body.adapter.file, "alt/second.safetensors");
+      return { json: { model: body.model, revision, pipeline: "text-to-video", source: "pipeline",
+        adapter: { ...body.adapter, basis: base }, componentPins: { "lab/base": base },
+        inputs: [{ name: "prompt", kind: "text" }], outputs: [{ name: "video", kind: "binary", format: "mp4" }] } };
+    }
+    if (["lab/custom-peft", "lab/factors"].includes(body.model)) return { status: 422, json: {
+      code: "needs_base", error: "This adapter needs a base.",
+      alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: ["lab/base"],
+        canCapture: false, canCombine: true,
+        ...(body.model === "lab/factors" && { adapterFiles: ["first.safetensors", "alt/second.safetensors"] }) },
+    } };
+    if (body.model === "lab/combined") {
+      if (!body.componentPins) return { status: 422, json: {
+        code: "needs_base", error: "Select model components.",
+        alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: [], canCapture: false,
+          components: [{ role: "encoder", library: "transformers", allowCompatibleSource: true,
+            candidates: ["lab/first", "lab/second/encoder"] }] },
+      } };
+      assert.equal(body.revision, revision);
+      assert.deepEqual(body.componentPins, { "lab/second/encoder": "" });
+      return { json: { model: body.model, revision, pipeline: "text-to-video", source: "pipeline",
+        componentPins: { "lab/second/encoder": "lab/second@" + "c".repeat(40) }, inputs: [{ name: "prompt", kind: "text" }],
+        outputs: [{ name: "video", kind: "binary", format: "mp4" }] } };
+    }
+    if (body.model === "lab/media") return { status: 422, json: {
+      code: "capture_available", error: "This model needs its original architecture.",
+      alternatives: { repository: "lab/media", revision, graphs: [], variants: [], baseModels: [],
+        canCapture: true, canProcessMedia: true, canTokenize: true },
+    } };
+    if (body.model === "lab/text/folder") return { status: 422, json: {
+      code: "capture_available", error: "This model needs its original architecture.",
+      alternatives: { repository: "lab/text", revision, graphs: [], variants: [], baseModels: [],
+        canCapture: true, canTokenize: true },
+    } };
+    if (body.model === "lab/signature") return { status: 422, json: {
+      code: "capture_available", error: "This model needs its original architecture.",
+      alternatives: { repository: body.model, revision, graphs: [], variants: [], baseModels: [], canCapture: true },
+    } };
+    if (body.model === "lab/unseen/folder") return { status: 422, json: {
+      code: "capture_available", error: "This model needs its original architecture.",
+      alternatives: { repository: "lab/unseen", revision, graphs: [], variants: [], baseModels: [], canCapture: true },
+    } };
+    if (state.graphOnly) return { status: 422, json: {
+      code: "graph_available", error: "An ONNX export is available.", alternatives: state.graphChoices,
+    } };
     if (state.rejectModel) return { status: 422, json: { error: "This repository contains weights without a model description. Choose a model with a configuration or an ONNX graph." } };
     const native = body.model === defaultModel;
+    if (body.model === "lab/new-architecture") {
+      state.operationLookups = (state.operationLookups ?? 0) + 1;
+      const inputs = [{ name: "prompt", kind: "text" }];
+      const common = { source: "pipeline", runtime: "dotnet-pipelines-v2", distributed: true,
+        outputs: [{ name: "video", kind: "binary", format: "mp4" }] };
+      const operations = [
+        { ...common, pipeline: "text-to-video", inputs },
+        { ...common, pipeline: "image-to-video", supportsGuidancePair: true, inputs: [{ name: "image", kind: "image", format: "png" },
+          { ...inputs[0], optional: true }] },
+      ];
+      return { json: { model: body.model, revision, ...operations[0], operations } };
+    }
     if (body.model === "Qwen/Qwen4-35B-A3B") return { json: {
       source: "pipeline", model: body.model, revision, pipeline: "image-text-to-text", architecture: "qwen4_moe",
       inputs: [{ name: "image", kind: "image", format: "png,jpg", optional: true },
@@ -50,6 +129,7 @@ export function accessResponse(state, url, req, defaultModel, revision) {
     state.quotes.push(body);
     return { json: { quoteId: personal ? "personal-quote" : "test-quote", expiresAtUtc: new Date(Date.now() + 600000).toISOString(),
       maximumUsd: personal ? state.personalMaximum ?? "0" : "0.00072",
+      ...(body.definition.partitioning?.guidance && { guidance: { pairedStages: 3, payloadBytes: 65536, duplicatedWeightBytes: 1048576 } }),
       profile: "cpu", transfersBilled: false, units: 1, outputUnits: 0, unit: "item" } };
   }
   if (path === "/api/api-activity") return { json: { items: state.activity.filter(run =>

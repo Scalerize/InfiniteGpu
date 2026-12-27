@@ -39,7 +39,7 @@ export const AuthLayout = ({
           <section className="space-y-6 text-indigo-50">
             <div className="space-y-3">
               <h1 className="text-4xl font-semibold leading-tight">
-                Run larger models across multiple computers.
+                Run larger models across multiple devices.
               </h1>
               <p className="text-indigo-200">
                 Split a model across devices, follow training as it runs and
@@ -52,7 +52,7 @@ export const AuthLayout = ({
                 <Power className="mt-0.5 h-5 w-5 shrink-0 text-emerald-300" />
                 <div>
                   <p className="font-semibold text-indigo-50">
-                    Share your computer
+                    Share your device
                   </p>
                   <p className="text-indigo-200/90">
                     Choose when to share and track your earnings from completed work.

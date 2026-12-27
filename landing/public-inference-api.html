@@ -7,20 +7,20 @@
   <title>InfiniteGPU API | Hugging Face, ONNX and request templates</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="stylesheet" href="/site-1.2.6.css">
-  <meta name="description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <meta name="description" content="Run inference, train ONNX models and fine-tune LoRA adapters with the InfiniteGPU API. Try cURL, Python and .NET examples, get a quote and track each task.">
   <link rel="canonical" href="https://www.infinite-gpu.scalerize.fr/public-inference-api.html">
   <meta property="og:url" content="https://www.infinite-gpu.scalerize.fr/public-inference-api.html">
   <meta property="og:site_name" content="InfiniteGPU">
   <meta property="og:type" content="article">
   <meta property="og:title" content="InfiniteGPU API | Hugging Face, ONNX and request templates">
-  <meta property="og:description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <meta property="og:description" content="Run inference, train ONNX models and fine-tune LoRA adapters with the InfiniteGPU API. Try cURL, Python and .NET examples, get a quote and track each task.">
   <meta property="og:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="InfiniteGPU API | Hugging Face, ONNX and request templates">
-  <meta name="twitter:description" content="Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.">
+  <meta name="twitter:description" content="Run inference, train ONNX models and fine-tune LoRA adapters with the InfiniteGPU API. Try cURL, Python and .NET examples, get a quote and track each task.">
   <meta name="twitter:image" content="https://www.infinite-gpu.scalerize.fr/infinitegpu.png">
   <meta name="twitter:image:alt" content="InfiniteGPU distributes the layers of one AI model across three PCs.">
   <script type="application/ld+json">
@@ -60,7 +60,7 @@
           "url": "https://www.infinite-gpu.scalerize.fr/public-inference-api.html",
           "name": "InfiniteGPU API | Hugging Face, ONNX and request templates",
           "inLanguage": "en",
-          "description": "Try cURL, Python and .NET for chat, text generation and ONNX or Hugging Face inference. Upload files, get a quote, call a request template and follow each run.",
+          "description": "Run inference, train ONNX models and fine-tune LoRA adapters with the InfiniteGPU API. Try cURL, Python and .NET examples, get a quote and track each task.",
           "isPartOf": {
             "@id": "https://www.infinite-gpu.scalerize.fr/#website"
           },
@@ -120,7 +120,7 @@
       </nav>
       <h1 itemprop="headline" class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">InfiniteGPU API guide</h1>
       <p itemprop="description" class="mt-4 max-w-3xl text-lg leading-8 text-slate-300">
-        Send one request per task. Run a model directly or call a published template with new inputs.
+        Run a model, call a published template or <a class="text-brand-200 underline" href="#create-task">train an ONNX model or LoRA adapter</a> from your code.
         You can try the examples locally or <a class="text-brand-200 underline" href="#authentication">create an API key</a> for a real request.
       </p>
     </div>
@@ -146,6 +146,7 @@
         <a class="hover:text-brand-200" href="#authentication">API keys</a>
         <a class="hover:text-brand-200" href="#templates">Request templates</a>
         <a class="hover:text-brand-200" href="#submit-inference">Direct inference</a>
+        <a class="hover:text-brand-200" href="#create-task">Tasks and training</a>
         <a class="hover:text-brand-200" href="#batches">Batches</a>
         <a class="hover:text-brand-200" href="#files">File inputs</a>
         <a class="hover:text-brand-200" href="#poll-result">Results and billing</a>
@@ -161,7 +162,7 @@
           <h2>Create a key for each integration</h2>
           <ol>
             <li>Sign in to the <a href="/#download">Windows app</a> and open <strong>API access</strong>. Create an API key and save its secret when shown.</li>
-            <li>Link a request template to its key. A template-only key can call linked templates. For direct inference, model inspection and OpenAI-compatible endpoints use a general key.</li>
+            <li>Link a request template to its key. A template-only key can call linked templates. Choose <strong>Templates and direct inference</strong> to create tasks, train models, inspect models or use the OpenAI-compatible endpoints.</li>
             <li>Set <code>INFINITEGPU_API_KEY</code> in your server environment. All <code>/v1</code> requests use <code>Authorization: Bearer …</code>. Verify the key with <code>GET /v1/key</code>.</li>
           </ol>
           <p>Use <code>https://api.infinite-gpu.scalerize.fr/v1</code> as the base URL. A positive balance is needed for paid work. The cURL tab can send the equivalent HTTPS request. The key stays out of the displayed and copied code. Clear it when you finish.</p>
@@ -214,6 +215,137 @@ with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
           <p>Send <code>definition</code> and <code>run</code> together to both endpoints. Put <code>inputs</code>, <code>max_cost_usd</code> and the optional <code>quoteId</code> inside <code>run</code>. Use the model signature for <code>definition</code>. A quote is free. The run can spend up to the accepted maximum.</p>
           <p>Ask a visual question with <code>image</code> and <code>question</code>. For document questions, include OCR words and their positions in reading order, for example <code>"word_boxes":[["Total",[30,90,120,110]]]</code>. Use up to 512 words and scale each coordinate to 0–1000. LayoutLM can work from these words alone. LayoutLMv3 also needs the page image. For CLAP, send a WAV file in <code>audio</code> and a list of candidate <code>labels</code>.</p>
           <p><a href="#api" data-example="hub">Hugging Face example</a> · <a href="#api" data-example="onnx">ONNX example</a> · <a href="#api" data-example="inspect">Inspect a model</a></p>
+        </section>
+        <section id="create-task">
+          <h2>Create an inference or training task</h2>
+          <p class="request-route"><span>POST</span><code>/v1/tasks/create</code></p>
+          <p>Start a task from your script and follow it in the Windows app. Choose your model with <code>source</code> and set <code>type</code> to <code>Inference</code> or <code>Train</code>.</p>
+          <ul>
+            <li><a href="#task-onnx">ONNX</a> · Use <code>"source": "onnx"</code> to run or train an uploaded graph.</li>
+            <li><a href="#task-huggingface">Hugging Face</a> · Use <code>"source": "huggingface"</code> to run a repository model or train a LoRA adapter.</li>
+          </ul>
+          <p>Use a key with <strong>direct inference</strong> enabled. Check that <code>GET /v1/key</code> returns <code>"templatesOnly": false</code>. Template-only keys receive <code>403</code>.</p>
+          <p>Direct requests run on the InfiniteGPU network. Check the maximum cost before you submit. Omit <code>target</code> or use <code>Network</code>. To run on your own PCs or combine them with network workers, use <strong>My PCs</strong> or <strong>Mixed</strong> in the Windows app.</p>
+          <p>A successful submission returns <code>201 Created</code> with the task’s <code>id</code>. Follow the <code>Location</code> header to <a href="#poll-result">check its status</a> with the same key. In the examples below, generate a fresh UUID for each <code>taskId</code> and reuse it with the same body for retries.</p>
+
+          <h3 id="task-huggingface">Hugging Face inference</h3>
+          <p>To generate text, replace the example UUID and send this body to the creation endpoint.</p>
+          <div class="sample" id="sample-huggingface-task">
+            <header><span>JSON · Generate text</span><button type="button" aria-label="Copy JSON · Generate text" data-copy>Copy</button></header>
+            <pre tabindex="0" aria-label="JSON · Generate text"><code>{
+  "source": "huggingface",
+  "taskId": "c1ff9887-074a-4586-978e-8daf5cd590ba",
+  "type": "Inference",
+  "model": "HuggingFaceTB/SmolLM2-135M",
+  "prompt": "The capital of Spain is",
+  "maxNewTokens": 8
+}</code></pre>
+          </div>
+          <p>For a text model, you can preview memory and workers first with <code>POST /v1/tasks/plan</code> and the same body. To use a finished LoRA adapter, set <code>resumeFromTaskId</code> to its training ID and use the same key, model and revision.</p>
+          <details>
+            <summary><strong>Run a model with named inputs, including images and audio</strong></summary>
+            <p>Use the <a href="#submit-inference">model signature</a> to build <code>definition</code> and <code>run</code>. Send them to the same creation endpoint with <code>"source": "huggingface"</code> and <code>"type": "Inference"</code> at the top level. Omit <code>definition.source</code>. For files, include the <a href="#files">upload group</a>.</p>
+            <p>With this format the service generates the task ID. Omit <code>taskId</code> and reuse an <code>Idempotency-Key</code> header for retries.</p>
+          </details>
+
+          <h3>Set a training budget</h3>
+          <p class="request-route"><span>POST</span><code>/v1/tasks/training/quote</code></p>
+          <p>Send <code>taskId</code>, <code>maxTrainingSteps</code> and the same <code>source</code> you’ll use for creation. Check <code>maximumUsd</code> before submitting. Include <code>quoteId</code>, <code>maxCostUsd</code> and the same step count at the top level for Hugging Face LoRA or inside <code>training</code> for ONNX.</p>
+          <details>
+            <summary><strong>Train a LoRA adapter for up to $0.01</strong></summary>
+            <p>Install <code>httpx</code> and <a href="#authentication">set your API key</a>. This example trains on one short sentence. Adjust <code>adapterRank</code>, <code>learningRate</code>, <code>epochs</code> and <code>sequencesPerStep</code> for your dataset.</p>
+            <div class="sample" id="sample-lora">
+              <header><span>Python · Quote and train</span><button type="button" aria-label="Copy Python · Quote and train" data-copy>Copy</button></header>
+              <pre tabindex="0" aria-label="Python · Quote and train"><code>import os
+from decimal import Decimal
+from uuid import uuid4
+import httpx
+
+base = "https://api.infinite-gpu.scalerize.fr/v1/"
+headers = {"Authorization": "Bearer " + os.environ["INFINITEGPU_API_KEY"]}
+task_id = str(uuid4())
+steps = 4
+with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
+    quote = api.post("tasks/training/quote", json={
+        "taskId": task_id, "source": "huggingface", "maxTrainingSteps": steps
+    }).raise_for_status().json()
+    if Decimal(quote["maximumUsd"]) &gt; Decimal("0.01"):
+        raise ValueError("Over budget")
+    task = api.post("tasks/create", json={
+        "source": "huggingface", "taskId": task_id, "type": "Train",
+        "model": "HuggingFaceTB/SmolLM2-135M",
+        "prompt": "Our shop accepts returns within thirty days.",
+        "adapterRank": 4, "epochs": 1, "maxTrainingSteps": steps,
+        "quoteId": quote["quoteId"], "maxCostUsd": 0.01
+    }).raise_for_status().json()
+    print(task["id"], task["status"])</code></pre>
+            </div>
+            <p>For a larger dataset, upload an <code>Input</code> named <code>dataset</code> as described below. Send an empty <code>prompt</code>, the returned <code>blobUri</code> as <code>datasetUrl</code>, the byte count as <code>datasetBytes</code> and the SHA-256 hex digest as <code>datasetSha256</code>. Use <code>txt</code> for plain text or <code>jsonl</code> with <code>jsonLines: true</code>.</p>
+          </details>
+
+          <h3 id="task-onnx">Run or train an ONNX model</h3>
+          <p class="request-route"><span>POST</span><code>/v1/tasks/upload-url</code></p>
+          <p>Request one upload URL per file using the same <code>taskId</code> and <code>subtaskId</code>. Send the bytes to <code>uploadUri</code> with <code>PUT</code> and <code>x-ms-blob-type: BlockBlob</code>. Keep your API key off storage requests.</p>
+          <p>Use <code>blobUri</code> in the task and pass <code>subtaskId</code> as <code>initialSubtaskId</code>. You can also set <code>resources</code> and <code>partitioning</code> as in the app.</p>
+          <details>
+            <summary><strong>Upload a graph and run inference</strong></summary>
+            <p>This example uses <code>httpx</code> and a local <code>model.onnx</code> with input <code>x</code> and output <code>y</code>. Match the names and tensor shape to your graph.</p>
+            <div class="sample" id="sample-onnx-task">
+              <header><span>Python · ONNX inference</span><button type="button" aria-label="Copy Python · ONNX inference" data-copy>Copy</button></header>
+              <pre tabindex="0" aria-label="Python · ONNX inference"><code>import os
+from uuid import uuid4
+import httpx
+
+base = "https://api.infinite-gpu.scalerize.fr/v1/"
+headers = {"Authorization": "Bearer " + os.environ["INFINITEGPU_API_KEY"]}
+task_id, subtask_id = str(uuid4()), str(uuid4())
+with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
+    slot = api.post("tasks/upload-url", json={
+        "taskId": task_id, "subtaskId": subtask_id,
+        "fileType": "Model", "inputName": "model", "fileExtension": "onnx"
+    }).raise_for_status().json()
+    with open("model.onnx", "rb") as graph:
+        httpx.put(slot["uploadUri"], content=graph, timeout=120,
+                  headers={"x-ms-blob-type": "BlockBlob"}).raise_for_status()
+    task = api.post("tasks/create", json={
+        "taskId": task_id, "initialSubtaskId": subtask_id,
+        "source": "onnx", "type": "Inference", "modelUrl": slot["blobUri"],
+        "inference": {
+            "bindings": [{"tensorName": "x", "payloadType": "Json",
+                          "payload": "[[1.0, 2.0]]"}],
+            "outputs": [{"tensorName": "y", "payloadType": "Json"}]
+        }
+    }).raise_for_status().json()
+    print(task["id"], task["status"])</code></pre>
+            </div>
+          </details>
+          <details>
+            <summary><strong>Train an ONNX model in batches</strong></summary>
+            <p>Upload the training graph, optimizer and checkpoint as <code>Model</code> files named <code>model</code>, <code>optimizer</code> and <code>checkpoint</code>. You can add an <code>eval</code> graph in <code>evalModelUrl</code>. For the tensors below, upload two <code>Input</code> files with <code>inputName</code> set to <code>x</code> and <code>target_y</code>.</p>
+            <p>For 32 examples in batches of 8 over 2 epochs, quote 8 steps with <code>source</code> set to <code>onnx</code>. Replace the IDs and file references below. Use <code>training.distributed</code> to share the work across multiple CPU workers.</p>
+            <div class="sample" id="sample-onnx-training">
+              <header><span>JSON · ONNX training</span><button type="button" aria-label="Copy JSON · ONNX training" data-copy>Copy</button></header>
+              <pre tabindex="0" aria-label="JSON · ONNX training"><code>{
+  "source": "onnx",
+  "taskId": "YOUR_TASK_UUID",
+  "initialSubtaskId": "YOUR_SUBTASK_UUID",
+  "type": "Train",
+  "modelUrl": "MODEL_BLOB_URI",
+  "optimizerModelUrl": "OPTIMIZER_BLOB_URI",
+  "checkpointUrl": "CHECKPOINT_BLOB_URI",
+  "training": {
+    "sampleCount": 32, "batchSize": 8, "epochs": 2,
+    "maxTrainingSteps": 8, "quoteId": "YOUR_QUOTE_ID", "maxCostUsd": 0.01,
+    "inputs": [
+      {"tensorName": "x", "payloadType": "Binary", "fileUrl": "X_BLOB_URI"}
+    ],
+    "outputs": [
+      {"tensorName": "y", "payloadType": "Binary", "fileUrl": "TARGET_Y_BLOB_URI"}
+    ]
+  }
+}</code></pre>
+            </div>
+          </details>
         </section>
         <section id="batches">
           <h2>Run a batch in one task</h2>
@@ -286,7 +418,8 @@ with httpx.Client(base_url=base, headers=headers, timeout=60) as api:
           <h2>Read results, progress and charges</h2>
           <p class="request-route"><span class="read">GET</span><code>/v1/runs/{taskId}</code></p>
           <p>The response contains <code>status</code>, <code>terminal</code> and ordered <code>items</code>. Respect <code>Retry-After</code> while execution continues. Use <code>?offset=</code> with the returned <code>next</code> value to read more results. A binary output contains a short-lived URL.</p>
-          <p>Continue either Python example above using its <code>task_id</code>, <code>base</code> and <code>headers</code>. The API returns up to 32 results per page. Fetch the page again to refresh an expired download link.</p>
+          <p>Retrieve training files with the same API key you used to submit the task. After completion, open <code>items[0].outputs</code>. ONNX training returns the final checkpoint as <code>updated_weights</code>. LoRA training returns <code>adapter</code>. If layers ran on separate workers, download all parts in order, starting with <code>adapter</code>, then <code>adapter_1</code>, <code>adapter_2</code> and so on.</p>
+          <p>Continue a Python example above using its <code>task_id</code>, <code>base</code> and <code>headers</code>. The API returns up to 32 results per page. Fetch the page again to refresh an expired download link.</p>
           <div class="sample" id="sample-run">
             <header><span>Python · Read a run</span><button type="button" aria-label="Copy Python · Read a run" data-copy>Copy</button></header>
             <pre tabindex="0" aria-label="Python · Read a run"><code>from time import sleep

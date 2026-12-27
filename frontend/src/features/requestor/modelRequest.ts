@@ -1,17 +1,20 @@
 import type { ModelField, ModelRequest, ModelSignature, RunInputs, TemplateDefinition, TemplateDetails } from "../access/contracts.ts";
 import { acceptsImageOrPrompt } from "../access/inputExamples.ts";
-import { initialDraft, newOutput, newTensor, partitioning, type FieldValue, type RequestDraft, type TensorOutput,
+import { graphResources, initialDraft, newOutput, newTensor, partitioning, type FieldValue, type RequestDraft, type TensorOutput,
   type TensorSource } from "./requestDraft.ts";
 import { generationLimit, type TaskLimits } from "./taskLimits.ts";
 import { jsonLineText } from "./dataset.ts";
+import { adapterDraft } from "./adapterLayout.ts";
 import { extension, validateStep } from "./requestValidation.ts";
+import { pipelinePartition } from "./pipelinePartition.ts";
+import { inspectedImage } from "../../shared/encodedImage.ts";
 
 export function isTemplate(draft: RequestDraft) {
   return draft.mode === "inference" && !draft.language.adapter && draft.onnx.fillBindingsViaApi;
 }
 export function universal(draft: RequestDraft) { return draft.mode === "inference" && !draft.language.adapter; }
 export function generative(signature: ModelSignature) {
-  return ["text-generation", "image-text-to-text", "video-text-to-text", "text2text-generation", "translation", "summarization", "automatic-speech-recognition"].includes(signature.pipeline ?? "");
+  return ["text-generation", "image-to-text", "image-text-to-text", "video-text-to-text", "text2text-generation", "translation", "summarization", "automatic-speech-recognition"].includes(signature.pipeline ?? "");
 }
 
 // PipelineBundle.RequiredRam and ModelRunWriter include model files, working space and
@@ -45,19 +48,23 @@ export function templateDraft(editing?: TemplateDetails) {
   draft.inference = {
     keyId: template.keyId ?? "", maxItems: String(model.maxItems), ceiling: String(model.maxCostUsd ?? ""),
     pipeline: model.pipeline ?? "", storedModel: model.source === "onnx" ? model.model : undefined,
-    savedDefinition: model,
+    savedDefinition: model, componentPins: model.componentPins, adapter: model.adapter && adapterDraft(model.adapter),
+    guidance: model.source === "pipeline" ? model.partitioning?.guidance : undefined,
     values: Object.fromEntries(model.inputs.map(f => [f.name, fieldValue(f)])),
   };
   if (model.source !== "onnx") {
     draft.language = { ...draft.language, model: model.model, revision: model.revision ?? "",
       maxNewTokens: String(model.maxNewTokens ?? 128), contextTokens: String(model.contextTokens || ""),
-      workerCount: String(model.workerCount || "") };
+      workerCount: String(model.partitioning?.requestedStageCount || model.workerCount || "") };
   } else {
     const plan = model.partitioning;
     draft.onnx = { ...draft.onnx, requiresGpu: !!model.resources?.requiresGpu, requiresNpu: !!model.resources?.requiresNpu,
+      kernelProfile: model.resources?.kernelProfile,
       partition: !!plan?.enabled, microBatches: String(plan?.microBatchCount ?? 1), stageCount: String(plan?.requestedStageCount || ""),
+      tensorParallel: plan?.tensorParallel,
       stageMiB: plan?.targetStageMemoryBytes ? String(plan.targetStageMemoryBytes / 1048576) : "",
       inputs: model.inputs.map(f => ({ ...newTensor(f.name), fixed: f.fixed != null, payloadType: kind(f),
+        ...(inspectedImage(f, model.resources?.kernelProfile) && { encodedImage: true as const }),
         dataType: f.dataType, shape: f.shape, payload: fieldValue(f).text })),
       outputs: model.outputs.map(f => ({ ...newOutput(f.name), payloadType: kind(f),
         dataType: f.dataType, shape: f.shape, fileFormat: f.format ?? "npy" })),
@@ -196,17 +203,20 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
     const saved = inference.savedDefinition?.model === model ? inference.savedDefinition : undefined;
     const fields = (rows: (TensorSource | TensorOutput)[], original?: ModelField[]) => rows.map(row => {
       const field = tensorField(row);
+      if ("file" in row && inspectedImage(row, onnx.kernelProfile)) field.encodedImage = true;
       const old = original?.find(f => f.name === field.name &&
         (f.kind === field.kind || (field.kind === "binary" && (f.kind === "audio" || f.kind === "image"))));
-      return old ? { ...old, ...field, kind: old.kind, fixed: undefined } : field;
+      if (!old) return field;
+      const restored = { ...old, ...field, kind: old.kind, fixed: undefined };
+      if (!field.encodedImage) delete restored.encodedImage;
+      return restored;
     });
     const plan = partitioning(onnx);
     const sameDevice = !!saved?.resources?.requiresGpu === onnx.requiresGpu &&
       !!saved?.resources?.requiresNpu === onnx.requiresNpu;
     definition = { source: "onnx", model, inputs: fields(onnx.inputs, saved?.inputs), outputs: fields(onnx.outputs, saved?.outputs),
       partitioning: plan && { ...plan, warmReplicaCount: saved?.partitioning?.warmReplicaCount }, maxItems: 1,
-      resources: sameDevice ? saved?.resources :
-        onnx.requiresGpu ? { requiresGpu: true } : onnx.requiresNpu ? { requiresNpu: true } : undefined };
+      resources: saved && sameDevice ? saved.resources : graphResources(onnx) };
     for (const [i, row] of onnx.inputs.entries()) {
       if (template && !row.fixed) continue;
       const value = row.payloadType === "Binary" ? await upload(row.file!, row.tensorName, false) :
@@ -217,7 +227,11 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
   } else {
     const signature = inference.signature!;
     const { source, model, revision, pipeline, outputs, distributed } = signature;
+    const partition = pipelinePartition(draft, signature);
     definition = { source, model, revision, pipeline, outputs, maxItems: 1,
+      ...(partition && { partitioning: partition }),
+      ...(signature.componentPins && { componentPins: signature.componentPins }),
+      ...(signature.adapter && { adapter: signature.adapter }),
       precision: model === inference.savedDefinition?.model ? inference.savedDefinition.precision : undefined,
       inputs: signature.inputs.map(f => ({ ...f, fixed: undefined })),
       maxNewTokens: generative(signature) ? +language.maxNewTokens : Math.min(128, draft.limits.pipelines.maxNewTokens),

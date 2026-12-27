@@ -39,6 +39,16 @@ public static partial class PipelinePlanner
                 if (!job.CheckpointActivations || layers.Count == 1)
                     return new(workspace, retained, scores, layers.Count);
 
+                if (layers.Slice != null)
+                {
+                    // Private part inputs are already reserved in the collective buffers.
+                    // The last layer stays live and is consumed before replaying earlier graphs.
+                    int keep = Cluster.TensorTraining.RetainedLayers(model, job);
+                    long graphs = peak * keep + scores * Math.Min(keep, attention) +
+                        AdapterLayout.RetainedBytes(model, layers, job.AdapterRank, tokens, keep);
+                    return new(workspace, graphs, scores, keep);
+                }
+
                 long boundary = tokens * model.StateWidth * (model.StateSpace?.FloatResidual == true ? sizeof(float) : job.WeightBytes);
                 if (job.CheckpointPattern is { } pattern)
                 {

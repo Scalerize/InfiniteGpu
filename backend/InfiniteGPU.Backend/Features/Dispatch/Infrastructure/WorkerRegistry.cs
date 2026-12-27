@@ -1,6 +1,7 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -36,6 +37,9 @@ public sealed class WorkerRegistry(
     {
         if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(identifier) || identifier.Length > 128 ||
             string.IsNullOrWhiteSpace(connectionId) || connectionId.Length > 128 ||
+            (capabilities.DeviceKind, capabilities.OperatingSystem) is not ((null, null) or
+                (ClientDeviceKind.Desktop, DeviceOperatingSystem.Windows) or
+                (ClientDeviceKind.Phone, DeviceOperatingSystem.Android or DeviceOperatingSystem.Ios)) ||
             capabilities.MinimumGrossHourly is < 0 or > 10000 ||
             capabilities.PipelineRuntime?.Length > 48 ||
             capabilities.SupportsPipelines && string.IsNullOrWhiteSpace(capabilities.PipelineRuntime) ||
@@ -53,12 +57,23 @@ public sealed class WorkerRegistry(
             capabilities.NetworkLatencyMs > 10000 ||
             capabilities.GpuName?.Length > 256 || capabilities.GpuVendor?.Length > 128 ||
             capabilities.NpuName?.Length > 256 || !ValidMeasurements(capabilities.Measurements) ||
-            capabilities.MaxConcurrentTasks < 1) return null;
+            capabilities.MaxConcurrentTasks < 1 || !WorkerEngines.Valid(capabilities)) return null;
 
         // Older desktops can keep serving their other workloads during a rolling update.
         // They would otherwise ignore streamed placements and allocate the full checkpoint.
         if (capabilities.SupportsLanguage && capabilities.ProtocolVersion < HardwareCapabilitiesDto.NativeDecoderProtocol)
             capabilities = capabilities with { SupportsLanguage = false };
+
+        // Protocol 5 is a fixed baseline. Reject a partial claim while keeping earlier workloads
+        // available. The normalized version is the indexed discriminator for all subsequent offers.
+        if (capabilities.ProtocolVersion < HardwareCapabilitiesDto.KernelProtocol ||
+            capabilities.ProtocolVersion == HardwareCapabilitiesDto.KernelProtocol &&
+            capabilities.KernelRuntime != KernelRuntimeDto.Current)
+            capabilities = capabilities with
+            {
+                ProtocolVersion = Math.Min(capabilities.ProtocolVersion, HardwareCapabilitiesDto.TensorProtocol),
+                KernelRuntime = null
+            };
 
         var now = store.Now;
         var worker = Describe(providerId, identifier, connectionId, capabilities, now);
@@ -159,7 +174,10 @@ public sealed class WorkerRegistry(
                     .SetProperty(d => d.HasNpu, worker.HasNpu)
                     .SetProperty(d => d.ExecutionProvider, worker.ExecutionProvider)
                     .SetProperty(d => d.MaxConcurrentTasks, worker.MaxConcurrentTasks)
-                    .SetProperty(d => d.CapabilitiesMeasuredAtUtc, worker.CapabilitiesMeasuredAtUtc)
+                    // A change of profile can reuse a live SignalR connection within the same
+                    // clock tick. Invalidate any previous selection before it acquires a lease.
+                    .SetProperty(d => d.CapabilitiesMeasuredAtUtc, d => d.CapabilitiesMeasuredAtUtc >= worker.CapabilitiesMeasuredAtUtc
+                        ? d.CapabilitiesMeasuredAtUtc.Value.AddMilliseconds(1) : worker.CapabilitiesMeasuredAtUtc)
                     .SetProperty(d => d.HardwareCapabilitiesJson, worker.HardwareCapabilitiesJson), token);
             return changed == 1
                 ? new WorkerConnection(id, worker.ProviderUserId, worker.LastConnectionId!, worker.LastConnectedAtUtc!.Value)
@@ -194,9 +212,11 @@ public sealed class WorkerRegistry(
             AvailableVideoMemoryBytes = Math.Clamp(input.AvailableVideoMemoryBytes, 0, video),
             AvailableDiskBytes = disk, ComputeTops = tops,
             NetworkMbps = bandwidth > 0 ? bandwidth : null, NetworkLatencyMs = input.NetworkLatencyMs >= 0 ? input.NetworkLatencyMs : null,
-            HasGpu = video > 0 || input.GpuEstimatedTops > 0 || !string.IsNullOrWhiteSpace(input.GpuName),
+            HasGpu = input.Engines?.GpuVerified ??
+                (video > 0 || input.GpuEstimatedTops > 0 || !string.IsNullOrWhiteSpace(input.GpuName)),
             HasNpu = input.NpuVerified && !string.IsNullOrWhiteSpace(input.NpuName) ||
-                input.ExecutionProvider.Equals("npu", StringComparison.OrdinalIgnoreCase) && input.NpuEstimatedTops > 0,
+                input.Engines == null && input.ExecutionProvider.Equals("npu", StringComparison.OrdinalIgnoreCase) &&
+                input.NpuEstimatedTops > 0,
             ExecutionProvider = input.ExecutionProvider!.ToLowerInvariant(),
             MaxConcurrentTasks = Math.Min(input.MaxConcurrentTasks, _limits.MaxParallelPerDevice),
             HardwareCapabilitiesJson = JsonSerializer.Serialize(input, JsonSerializerOptions.Web)

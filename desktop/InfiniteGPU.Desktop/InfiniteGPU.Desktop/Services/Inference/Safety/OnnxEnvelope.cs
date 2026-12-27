@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using Google.Protobuf;
+using InfiniteGPU.Desktop.Services.Partitioning;
 using InfiniteGPU.Contracts.Models;
 using Onnx;
 
@@ -11,29 +13,46 @@ namespace InfiniteGPU.Desktop.Services.Inference;
 /// Parse only the supported inference envelope. Bound metadata and collections before allocating
 /// protobuf objects and borrow raw initializer bytes only when the caller owns immutable storage.
 /// </summary>
-internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, CancellationToken token)
+internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, CancellationToken token,
+    bool optimizer = false, int privateInputs = 0)
 {
     internal const int MaxEndpoints = 4096;
     internal const int MaxNameBytes = 4096;
     internal const int MaxDeclarationBytes = 32 * 1024;
     internal const int MaxInputMetadataBytes = 4 * 1024 * 1024;
     private const int MaxGraphDepth = 8;
-    private const int MaxNodes = 65536;
+    internal const int MaxNodes = 65536;
     private const int MaxMetadataBytes = 32 * 1024 * 1024;
     private const int MaxTypedBytes = 64 * 1024 * 1024;
     internal const int MaxCompilationHeaderBytes = OnnxPackageDto.MaxGraphBytes;
     private int _metadata, _typed, _nodes, _messages, _fields, _dimensions, _connections;
+    internal bool Normalized { get; private set; }
+    // The bundled NodeProto predates the IR 10 overload field (8). It still preserves unknown fields.
+    private readonly Dictionary<NodeProto, string> _overloads = new(ReferenceEqualityComparer.Instance);
 
     internal ModelProto Read(byte[] bytes)
     {
         token.ThrowIfCancellationRequested();
         if (bytes is not { Length: > 0 }) throw OnnxFields.Malformed();
         var model = Read<ModelProto>(bytes);
-        if (model.Graph is null || model.IrVersion < 4 || model.OpsetImport.Count == 0)
+        if (model.Graph is null || model.IrVersion < 3 || model.OpsetImport.Count == 0)
             throw new NotSupportedException("Export a self-contained ONNX inference graph with explicit operator versions.");
+        if (model.IrVersion == 3)
+        {
+            LegacyInitializers.Normalize(model, token);
+            Normalized = true;
+        }
         foreach (var item in model.MetadataProps)
             if (item.Key.Equals("ort_config", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException("Execution settings cannot be supplied by a model.");
+        if (model.Functions.Count > 0)
+        {
+            LocalFunctions.Expand(model, _overloads, token);
+            Normalized = true;
+        }
+        else if (_overloads.Count > 0) throw OnnxFields.Malformed();
+        if (StaticBranches.Lower(model, token)) Normalized = true;
+        if (DenseSequences.Lower(model, token)) Normalized = true;
         return model;
     }
 
@@ -63,9 +82,47 @@ internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, Can
                         model.Graph = Read<GraphProto>(Embedded(cursor));
                         continue;
                     }
-                    if (number is ModelProto.TrainingInfoFieldNumber or ModelProto.FunctionsFieldNumber or 26)
-                        throw new NotSupportedException("Inline ONNX functions and remove training or device configuration.");
+                    if (number == ModelProto.FunctionsFieldNumber)
+                    {
+                        if (model.Functions.Count >= 1024) throw Limits();
+                        model.Functions.Add(Read<FunctionProto>(Embedded(cursor), depth));
+                        continue;
+                    }
+                    if (number is ModelProto.TrainingInfoFieldNumber or 26)
+                        throw new NotSupportedException("Remove training and device configuration from the inference graph.");
                     if (number == ModelProto.OpsetImportFieldNumber && model.OpsetImport.Count >= 128) throw Limits();
+                    break;
+                case FunctionProto function:
+                    switch (number)
+                    {
+                        case FunctionProto.NodeFieldNumber:
+                            if (++_nodes > MaxNodes) throw Limits();
+                            function.Node.Add(Read<NodeProto>(Embedded(cursor), depth));
+                            continue;
+                        case FunctionProto.AttributeFieldNumber:
+                            // Field 6 is a string in the ONNX IR. The older generated client
+                            // represents it as an AttributeProto. Keep its name only until inlining.
+                            if (function.Attribute.Count >= 256 || body.Length > MaxNameBytes) throw Limits();
+                            function.Attribute.Add(new AttributeProto
+                            {
+                                Name = new System.Text.UTF8Encoding(false, true).GetString(Embedded(cursor).Span)
+                            });
+                            continue;
+                        case FunctionProto.AttributeProtoFieldNumber:
+                            if (function.AttributeProto.Count >= 256) throw Limits();
+                            function.AttributeProto.Add(Read<AttributeProto>(Embedded(cursor), depth));
+                            continue;
+                        case FunctionProto.ValueInfoFieldNumber:
+                            if (body.Length > MaxDeclarationBytes || function.ValueInfo.Count >= MaxNodes) throw Limits();
+                            _dimensions += CheckDeclaration(Embedded(cursor), optimizer);
+                            if (_dimensions > 1000000) throw Limits();
+                            break;
+                        default:
+                            if (body.Length > MaxNameBytes || function.Input.Count > MaxEndpoints ||
+                                function.Output.Count > MaxEndpoints || function.Attribute.Count > 256 ||
+                                function.OpsetImport.Count > 128) throw Limits();
+                            break;
+                    }
                     break;
                 case GraphProto graph:
                     switch (number)
@@ -83,16 +140,25 @@ internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, Can
                             graph.SparseInitializer.Add(Read<SparseTensorProto>(Embedded(cursor), depth));
                             continue;
                         case GraphProto.InputFieldNumber or GraphProto.OutputFieldNumber or GraphProto.ValueInfoFieldNumber:
-                            if (body.Length > MaxDeclarationBytes || graph.Input.Count >= MaxEndpoints && number == GraphProto.InputFieldNumber ||
+                            int maxInputs = depth == 0 ? Math.Min(FrozenWeightPorts.MaxInputs,
+                                MaxEndpoints + Math.Clamp(privateInputs, 0, FrozenWeightPorts.MaxInputs)) : MaxEndpoints;
+                            if (body.Length > MaxDeclarationBytes || graph.Input.Count >= maxInputs && number == GraphProto.InputFieldNumber ||
                                 graph.Output.Count >= MaxEndpoints && number == GraphProto.OutputFieldNumber ||
                                 graph.ValueInfo.Count >= 131072 && number == GraphProto.ValueInfoFieldNumber)
                                 throw Limits();
-                            _dimensions += CheckDeclaration(Embedded(cursor));
+                            _dimensions += CheckDeclaration(Embedded(cursor), optimizer);
                             if (_dimensions > 1000000) throw Limits();
                             break;
                     }
                     break;
                 case NodeProto node:
+                    if (number == 8)
+                    {
+                        if (body.Length > MaxNameBytes) throw Limits();
+                        string name = new System.Text.UTF8Encoding(false, true).GetString(Embedded(cursor).Span);
+                        if (name.Length > 0) _overloads.Add(node, name);
+                        continue;
+                    }
                     if (number == NodeProto.AttributeFieldNumber)
                     {
                         if (node.Attribute.Count >= 256) throw Limits();
@@ -169,10 +235,12 @@ internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, Can
         }
         if (message is TensorProto t && !packageWeight && t.DataLocation != TensorProto.Types.DataLocation.Default)
             throw new NotSupportedException("External tensor data cannot be used on a provider.");
+        if (message is SparseTensorProto dataTensor)
+            Normalized |= SparseTensorData.ValidateAndNormalize(dataTensor, token);
         return message;
     }
 
-    internal static int CheckDeclaration(ReadOnlyMemory<byte> bytes)
+    internal static int CheckDeclaration(ReadOnlyMemory<byte> bytes, bool optimizer = false)
     {
         var info = new OnnxFields(bytes);
         int rank = 0;
@@ -186,18 +254,39 @@ internal sealed class OnnxEnvelope(bool borrowRawData, bool packageProvided, Can
             var type = new OnnxFields(Embedded(info));
             while (type.Next())
             {
+                if (optimizer && type.Number == TypeProto.SequenceTypeFieldNumber)
+                {
+                    // ORT's SGD optimizer accepts two lists of dense FP32 tensors. No nested containers.
+                    var sequence = new OnnxFields(Embedded(type));
+                    if (!sequence.Next() || sequence.Number != TypeProto.Types.Sequence.ElemTypeFieldNumber)
+                        throw OnnxFields.Malformed();
+                    var element = new OnnxFields(Embedded(sequence));
+                    if (!element.Next() || element.Number != TypeProto.TensorTypeFieldNumber || sequence.Next())
+                        throw OnnxFields.Malformed();
+                    rank += TensorRank(Embedded(element));
+                    if (rank > 256 || element.Next()) throw OnnxFields.Malformed();
+                    continue;
+                }
                 if (type.Number is 4 or 5 or 8 or 9)
                     throw new NotSupportedException("Only dense tensor declarations can be shared.");
                 if (type.Number != TypeProto.TensorTypeFieldNumber) continue;
-                var tensor = new OnnxFields(Embedded(type));
-                while (tensor.Next())
-                {
-                    if (tensor.Number != TypeProto.Types.Tensor.ShapeFieldNumber) continue;
-                    var shape = new OnnxFields(Embedded(tensor));
-                    while (shape.Next())
-                        if (shape.Number == TensorShapeProto.DimFieldNumber && ++rank > 256) throw Limits();
-                }
+                rank += TensorRank(Embedded(type));
+                if (rank > 256) throw Limits();
             }
+        }
+        return rank;
+    }
+
+    private static int TensorRank(ReadOnlyMemory<byte> data)
+    {
+        int rank = 0;
+        var tensor = new OnnxFields(data);
+        while (tensor.Next())
+        {
+            if (tensor.Number != TypeProto.Types.Tensor.ShapeFieldNumber) continue;
+            var shape = new OnnxFields(Embedded(tensor));
+            while (shape.Next())
+                if (shape.Number == TensorShapeProto.DimFieldNumber && ++rank > 256) throw Limits();
         }
         return rank;
     }

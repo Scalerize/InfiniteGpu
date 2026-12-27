@@ -42,9 +42,17 @@ public sealed partial class BackgroundWorkService
         var limits = spec.Limits ?? new PipelineRuntimeLimits();
         Validator.ValidateObject(limits, new ValidationContext(limits), validateAllProperties: true);
         long ram = subtask.ResourceRequirements?.RamBytes ?? 0;
-        if (spec.Runtime != PipelineBundle.Runtime || ram <= 0 || ram > _language.MemoryBytes || spec.Outputs.Length != 1)
+        if (spec.Adapter != null && (spec.Runtime != PipelineBundle.ComponentRuntime ||
+                !ComponentSelection.Pinned(spec.Adapter, spec.ComponentPins, limits.PinnedComponents)) ||
+            spec.Runtime is not (PipelineBundle.Runtime or PipelineBundle.ComponentRuntime) ||
+            ram <= 0 || ram > _language.MemoryBytes || spec.Outputs.Length != 1)
             throw new InvalidDataException("The selected model does not match the lease or local limits.");
         ct.ThrowIfCancellationRequested();
+        // Route the second prediction before opening a worker or fetching its weights.
+        var route = await GuidanceSession.OpenAsync(direct, taskHub, requestDto, job,
+            () => DirectActivationsEnabled, TimeSpan.FromSeconds(_settings.Language.MaxSeconds), ct);
+        await using var guidance = route.Session;
+        job = route.Job;
         using var worker = AppContainerWorker.StartPipeline(ram);
         using var kill = ct.Register(worker.Stop);
         // Keep private data out of logs even if a dependency emits a stack trace.
@@ -68,6 +76,7 @@ public sealed partial class BackgroundWorkService
 
             async Task StageInputsAsync()
             {
+                if (job.GuidanceSeat is { Negative: true }) return;
                 long limit = (long)limits.MaxActivationMiB << 20;
                 if (job.Partition is not { } partition || partition.Join == null && partition.Input == null)
                 {
@@ -89,14 +98,9 @@ public sealed partial class BackgroundWorkService
             }
         }
         await heartbeat.ReportAsync(50, ct);
-        if (spec.CheckpointHeaders != null) job = job with { Pipeline = spec with { CheckpointHeaders = null } };
-        var request = JsonSerializer.SerializeToUtf8Bytes(new { threads = _language.Threads, parameters = job }, SerializerOptions);
-        if (request.LongLength > (long)limits.MaxRequestMiB << 20) throw new InvalidDataException("Request exceeds server policy.");
         var start = Stopwatch.GetTimestamp();
-        await worker.Input.WriteAsync(request, ct);
-        await worker.Input.WriteAsync("\n"u8.ToArray(), ct);
-        await worker.Input.FlushAsync(ct);
-        using var response = await ReadPipelineResponseAsync(worker.Output, limits.MaxOutputMiB << 20, ct);
+        using var response = await PipelineWorkerChannel.RunAsync(worker.Input, worker.Output, job, _language.Threads,
+            SerializerOptions, guidance, ct);
         await worker.Process.WaitForExitAsync(ct);
         await discard;
         var elapsed = Stopwatch.GetElapsedTime(start).TotalSeconds;
@@ -106,6 +110,7 @@ public sealed partial class BackgroundWorkService
             string? code = result.TryGetProperty("error", out var error) ? error.GetString() : null;
             throw new InvalidDataException(code switch
             {
+                "guidance_transport_unavailable" => "Paired guidance requires a direct prediction channel.",
                 "unsupported_model" => "Unsupported model configuration in the offline C# runtime.",
                 "memory_budget" => "Insufficient memory for this model stage.",
                 "invalid_pipeline_input" => "Invalid model input, weights or configured pipeline limits.",
@@ -117,6 +122,21 @@ public sealed partial class BackgroundWorkService
             throw new InvalidDataException("Invalid inference duration.");
         long working = worker.PeakBytes;
         await heartbeat.ReportAsync(90, ct);
+        var metrics = new ExecutionMetricsDto
+        {
+            Device = "cpu", ComputeSeconds = active, DurationSeconds = active, WorkingBytes = working,
+            MemoryGBytes = working / 1073741824d,
+            InputUnits = result.TryGetProperty("inputUnits", out var input) ? input.GetInt32() : 0,
+            OutputUnits = result.TryGetProperty("outputUnits", out var generated) ? generated.GetInt32() : 0
+        };
+        if (job.GuidanceSeat is { Negative: true })
+        {
+            if (guidance == null || result.GetProperty("format").GetString() != "guidance")
+                throw new InvalidDataException("A guidance partner cannot produce a model artifact.");
+            await guidance.ConfirmAsync(taskHub, leaseId, metrics, ct, heartbeat.StopRenewingAsync,
+                TimeSpan.FromSeconds(_settings.HeartbeatSeconds));
+            return null;
+        }
         bool boundary = job.Partition is { } p && p.Index + 1 < p.Stages.Length;
         int count = result.TryGetProperty("windows", out var windows) ? windows.GetInt32() : 1;
         int maximum = job.Partition is { Index: 0, Stages.Length: >= 3 } split ? split.MaxWindows : 1;
@@ -151,14 +171,9 @@ public sealed partial class BackgroundWorkService
         var report = new SubmitResultDto
         {
             SubtaskId = subtask.Id, LeaseId = leaseId, CompletedAtUtc = DateTimeOffset.UtcNow, Outputs = outputs,
-            Metrics = new ExecutionMetricsDto
-            {
-                Device = "cpu", ComputeSeconds = active, DurationSeconds = active, WorkingBytes = working,
-                MemoryGBytes = working / 1073741824d,
-                InputUnits = result.TryGetProperty("inputUnits", out var input) ? input.GetInt32() : 0,
-                OutputUnits = result.TryGetProperty("outputUnits", out var generated) ? generated.GetInt32() : 0
-            }
+            Metrics = metrics
         };
+        if (guidance != null) await guidance.SealAsync(ct);
         if (files != null && await direct.SendAsync(report, files, async (i, token) =>
         {
             await using var file = ActivationClient.Open(files[i].Path);
@@ -172,14 +187,19 @@ public sealed partial class BackgroundWorkService
         CancellationToken ct)
     {
         var spec = job.Pipeline;
-        var policy = new HubReadPolicy(limits.MaxHeaderMiB << 20, limits.MaxMetadataMiB << 20, limits.MaxHubFiles,
-            limits.PinnedComponents).ForWorker(spec.CheckpointHeaders);
+        var read = new HubReadPolicy(limits.MaxHeaderMiB << 20, limits.MaxMetadataMiB << 20, limits.MaxHubFiles,
+            limits.PinnedComponents);
+        var policy = spec.Runtime == PipelineBundle.ComponentRuntime
+            ? ComponentSelection.Replay(read, spec.ComponentPins, spec.Adapter, spec.CheckpointHeaders)
+            : read.ForWorker(spec.CheckpointHeaders);
         int? plannedBlocks = job.Partition?.ValidateStages();
         using var hub = new HubClient();
         var bundle = (await hub.InspectAsync(spec.Model, spec.Revision, ct, policy))
-            .ForAssignment(spec.Pipeline, spec.MaxNewTokens, plannedBlocks);
-        if (!bundle.Supports(spec.Pipeline) || bundle.Revision != spec.Revision ||
-            bundle.Bytes != spec.ModelBytes || bundle.Network == null)
+            .ForAssignment(spec.Pipeline, spec.MaxNewTokens, plannedBlocks, spec.Runtime);
+        ComponentSelection.Check(spec.ComponentPins, bundle.ComponentPins, spec.Adapter, bundle.Adapter);
+        if (!bundle.SupportsAssignment(spec.Pipeline, spec.Runtime) || bundle.Revision != spec.Revision ||
+            bundle.Bytes != spec.ModelBytes || bundle.Network == null ||
+            spec.Runtime == PipelineBundle.ComponentRuntime && bundle.ComponentPins.Count != (spec.ComponentPins?.Count ?? 0))
             throw new InvalidDataException("Model no longer matches pinned revision.");
         var network = bundle.Network;
         var range = new LayerRange(0, network.Blocks);
@@ -192,9 +212,11 @@ public sealed partial class BackgroundWorkService
                     window.Count > partition.MaxWindows || partition.Index == 0 || partition.Index == partition.Stages.Length - 1) ||
                 partition.Join is { } join && (partition.Input != null || partition.Window != null ||
                     partition.Index != partition.Stages.Length - 1 || join.Length < 2 || join.Length > partition.MaxWindows) ||
-                (partition.Index == 0) != (partition.Input == null && partition.Join == null))
+                (partition.Index == 0 || job.GuidanceSeat is { Negative: true }) !=
+                    (partition.Input == null && partition.Join == null))
                 throw new InvalidDataException("Invalid partition index or activation.");
             var stage = partition.Stages[partition.Index];
+            GuidanceSession.VerifyStage(bundle, stage, spec.Pipeline, limits);
             if (plannedBlocks != network.Blocks || stage.MemoryBytes != ram)
                 throw new InvalidDataException("Stage and memory reservation differ.");
             range = new LayerRange(stage.First, stage.Count)
@@ -241,21 +263,6 @@ public sealed partial class BackgroundWorkService
         }
     }
 
-    private static async Task<JsonDocument> ReadPipelineResponseAsync(Stream stream, int maxOutputBytes, CancellationToken ct)
-    {
-        using var output = new MemoryStream();
-        var block = new byte[65536];
-        while (true)
-        {
-            int length = await stream.ReadAsync(block, ct);
-            if (length == 0) break;
-            if (output.Length + length > (long)maxOutputBytes + 4096)
-                throw new InvalidDataException("Pipeline response exceeds output limit.");
-            output.Write(block, 0, length);
-        }
-        if (output.Length == 0) throw new InvalidDataException("The model worker exited without a result.");
-        return JsonDocument.Parse(output.GetBuffer().AsMemory(0, checked((int)output.Length)));
-    }
 
     private sealed record PipelineOutput(string TensorName, string PayloadType,
         string? Payload = null, string? FileUrl = null, string? Format = null, string? Sha256 = null, long? Bytes = null);

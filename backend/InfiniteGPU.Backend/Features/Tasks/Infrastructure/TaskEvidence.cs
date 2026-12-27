@@ -10,12 +10,13 @@ using State = InfiniteGPU.Contracts.Models.TaskStatus;
 namespace InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 
 /// <summary>Project only dependency metadata and financial counters. No device IDs or prompts leave this query.</summary>
-internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
+internal sealed partial class TaskEvidence(AppDbContext db, RunContext scope)
 {
     private sealed record Header(State Status, Guid? TemplateId, int? Version, bool Synthetic, string? Price,
         decimal Maximum, decimal? Charged, int Items);
     private sealed record Node(Guid Id, Guid? Device, Guid? Next, SubtaskStatus Status, int Progress, string? Event,
-        int Shard, int Shards, int Attempt, int? Stage, int? Level, string? Parents, string Spec, double? Duration, decimal Debit);
+        Guid? Group, int Shard, int Shards, int Attempt, int? Stage, int? Level, string? Parents,
+        string Spec, double? Duration, decimal Debit);
     private sealed record Amount(Guid SubtaskId, string? Receipt, string? Metrics, decimal Debit, decimal Credit, bool OwnDevice);
     private readonly record struct Position(string Phase, int Level, int? First, int? Last, int? Round, DecoderNodeDto? Decoder = null);
 
@@ -52,7 +53,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
                             e.EventType == "interrupted" || e.EventType == "cancellation")
                         .OrderByDescending(e => e.CreatedAtUtc).ThenByDescending(e => e.Id)
                         .Select(e => e.EventType).FirstOrDefault() : null,
-                    s.ShardIndex, s.ShardCount, s.PriorAttempts, (int?)s.ExecutionStage!.Index,
+                    s.BatchGroupId, s.ShardIndex, s.ShardCount, s.PriorAttempts, (int?)s.ExecutionStage!.Index,
                     (int?)s.ExecutionStage.TopologyLevel, s.ExecutionStage.PredecessorIndicesJson,
                     s.ExecutionSpecJson, s.DurationSeconds,
                     s.Withdrawals.Where(w => w.Status == Data.Entities.WithdrawalStatus.Settled).Sum(w => w.Amount))));
@@ -167,6 +168,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
             .Select((device, index) => (device, index)).ToDictionary(x => x.device, x => $"PC {x.index + 1:00}");
         var positions = rows.ToDictionary(r => r.Id, Locate);
         PlaceDecoders(rows, positions);
+        var training = PlaceCaptured(rows, positions);
         var ordered = rows.OrderBy(r => positions[r.Id].Level).ThenBy(r => r.Stage).ThenBy(r => r.Shard)
             .ThenBy(r => r.Attempt).ThenBy(r => r.Id).ToArray();
         // A lost direct input can restart both its producer and downstream branches
@@ -193,6 +195,7 @@ internal sealed class TaskEvidence(AppDbContext db, RunContext scope)
         {
             var retry = (row.Id, row.Stage, row.Shard);
             if (attempts.Contains(retry)) return attempts[retry].Select(r => r.Id);
+            if (training.TryGetValue(row.Id, out var gradientInputs)) return gradientInputs;
             if (pos.Level <= 0) return [];
             var prior = (row.Stage, pos.Level - 1);
             if (pos.First.HasValue && decoders.Contains(prior)) return decoders[prior].Select(r => r.Id);

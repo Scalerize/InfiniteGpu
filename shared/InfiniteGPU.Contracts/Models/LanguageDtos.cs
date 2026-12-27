@@ -35,9 +35,15 @@ public sealed record LanguageTaskRequest
 public sealed record LanguagePlanDto(string Model, string Revision, bool Queued, int WorkersOnline, int ContextTokens,
     long TotalModelBytes, IReadOnlyList<LanguageStageDto> Stages, int SequencesPerStep = 1, int ConcurrentSequences = 1,
     int ChunkTokens = 0, long ScratchBytes = 0, int SequenceCount = 1, string Precision = "float32");
+public sealed record LanguageTensorDto(int FirstHead, int Heads, int FirstKeyValueHead, int KeyValueHeads,
+    int FirstNeuron, int Neurons, int FirstToken, int TokenCount, int MinimumProtocol,
+    string ProjectionReduction = "sum", string? GradientReduction = null);
 public sealed record LanguageStageDto(string Model, string Revision, int Index, int Count, int FirstLayer,
     int LayerCount, int TotalLayers, long PeakBytes, long DiskBytes, int AdapterRank)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LanguageTensorDto? Tensor { get; init; }
+
     public static string CacheRoot(string model, string revision) =>
         $"https://huggingface.co/{model}/tree/{revision}#";
     public static string CachePrefix(string model, string revision) => CacheRoot(model, revision) + "layers-";

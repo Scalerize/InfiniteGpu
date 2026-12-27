@@ -47,7 +47,8 @@ internal sealed partial class TrainingWorker(
                 using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connected.Token);
                 lifetime.CancelAfter(TimeSpan.FromMinutes(options.MaxJobMinutes));
                 var token = lifetime.Token;
-                using (var workspace = new TrainingWorkspace(request, options.MaxTensors, engine.CachedBaseSha256))
+                using (var workspace = new TrainingWorkspace(request, options.MaxTensors,
+                    options.MaxBatchBytes, engine.CachedBaseSha256))
                 {
                     Send(new TrainingEvent(Progress: 0));
                     await workspace.ReceiveAsync(input, token).ConfigureAwait(false);

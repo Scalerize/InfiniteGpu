@@ -15,6 +15,7 @@ public sealed partial class HubClient
         var archives = roots.Where(f => f.Remote.EndsWith(".ckpt", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (archives.Length == 0)
         {
+            if (await InspectEmbeddedStateAsync(repository, location, manifest, policy, ct) is { } model) return model;
             if (location.Checkpoint != null) throw new NotSupportedException("The selected checkpoint was not found.");
             var folder = manifest.Files.FirstOrDefault(f => IsRepositoryPath(f.Remote) &&
                 f.Remote.EndsWith("/config.json", StringComparison.Ordinal));

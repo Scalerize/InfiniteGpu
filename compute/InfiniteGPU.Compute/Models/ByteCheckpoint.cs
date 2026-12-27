@@ -7,15 +7,15 @@ namespace InfiniteGPU.Compute.Models;
 internal sealed partial class ByteCheckpoint
 {
     private readonly JsonElement _settings;
-    private readonly bool _fine;
+    private readonly JsonElement _description;
     private readonly IReadOnlyDictionary<string, WeightSlice> _source;
 
-    private ByteCheckpoint(JsonElement settings, bool fine, IReadOnlyDictionary<string, WeightSlice> source)
+    private ByteCheckpoint(JsonElement description, IReadOnlyDictionary<string, WeightSlice> source)
     {
-        _settings = settings;
-        _fine = fine;
+        _description = description;
+        _settings = description.GetProperty("quantization_config");
         _source = source;
-        if (!Empty(settings, "kv_cache_scheme") || !Empty(settings, "kv_cache_quant_method"))
+        if (!Empty(_settings, "kv_cache_scheme") || !Empty(_settings, "kv_cache_quant_method"))
             throw new NotSupportedException("The checkpoint requires a quantized key/value cache.");
     }
 
@@ -29,13 +29,13 @@ internal sealed partial class ByteCheckpoint
     internal static bool Described(JsonElement description) =>
         description.TryGetProperty("quantization_config", out var config) && config.ValueKind == JsonValueKind.Object &&
         config.TryGetProperty("quant_method", out var method) && method.ValueKind == JsonValueKind.String &&
-        method.GetString() is "compressed-tensors" or "fp8";
+        (method.GetString() is "compressed-tensors" or "fp8" ||
+            method.GetString() == "modelopt" && Text(config, "quant_algo") == "FP8");
 
     internal static ByteCheckpoint? Open(JsonElement description, IReadOnlyDictionary<string, WeightSlice> source)
     {
         if (!Described(description) || !source.Values.Any(IsWeight)) return null;
-        var settings = description.GetProperty("quantization_config");
-        return new(settings, Text(settings, "quant_method") == "fp8", source);
+        return new(description, source);
     }
 
     internal (TensorShape Logical, GroupedPacking Format) Bind(WeightSlice item)
@@ -46,7 +46,13 @@ internal sealed partial class ByteCheckpoint
         string name = GroupedPacking.Prefix(item.Name);
         foreach (var suffix in new[] { "weight_zero_point", "input_zero_point", "weight_g_idx", "weight_global_scale", "input_global_scale" })
             if (_source.ContainsKey(name + suffix)) throw new NotSupportedException("Unexpected byte calibration parameter.");
-        var format = _fine ? Fine(item, name) : Compressed(item, name);
+        var format = Text(_settings, "quant_method") switch
+        {
+            "fp8" => Fine(item, name),
+            "modelopt" => ModelOpt(item, name),
+            "compressed-tensors" => Compressed(item, name),
+            _ => throw new NotSupportedException(TensorProgram.Incomplete)
+        };
         if (item.DType != (format.Order == PackingOrder.Int8 ? "I8" : "F8_E4M3"))
             throw new InvalidDataException("Quantization metadata does not match the stored weights.");
         return (new TensorShape(item.Name, item.Dimensions) { StorageType = format.LogicalType }, format);
@@ -56,7 +62,7 @@ internal sealed partial class ByteCheckpoint
     {
         if (Text(_settings, "fmt") is not (null or "e4m3") ||
             Text(_settings, "scale_fmt") is not (null or "float" or "fp32") ||
-            Matches(_settings, "ignored_layers", prefix[..^1]))
+            Matches(_settings, "ignored_layers", Module(item, prefix)))
             throw new NotSupportedException("Unsupported FP8 format or quantized ignored layer.");
         bool blocks = !Empty(_settings, "weight_block_size");
         bool inverse = _source.ContainsKey(prefix + "weight_scale_inv");
@@ -72,6 +78,18 @@ internal sealed partial class ByteCheckpoint
         };
         return new(8, group, scale.DType, inverse ? PackingOrder.FineGrainedFp8 : PackingOrder.Fp8)
             { Scales = new(rows, layout, input) };
+    }
+
+    // A component-local declaration names its modules relative to the declared root.
+    // Keep absolute tensor names for the storage and the scale lookups.
+    private string Module(WeightSlice item, string prefix)
+    {
+        var module = item.PackingModule ?? prefix[..^1];
+        int dot = module.IndexOf('.');
+        return dot > 0 && _description.TryGetProperty(module.AsSpan(0, dot), out var role) &&
+            role.ValueKind == JsonValueKind.Array && role.GetArrayLength() == 2 &&
+            role[0].ValueKind == JsonValueKind.String && role[0].GetString() == "diffusers"
+            ? module[(dot + 1)..] : module;
     }
 
     private ActivationLayout Static(string key, ActivationPrecision precision)

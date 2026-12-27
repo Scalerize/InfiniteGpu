@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Language.Domain;
+using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Backend.Features.Pricing.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
@@ -32,6 +34,8 @@ public sealed partial class DispatchStore
             if (row.Status == SubtaskStatus.Completed && row.Released.HasValue &&
                 string.Equals(row.PreviousResult, participant.Json, StringComparison.Ordinal)) continue;
 
+            if (row.ProtocolVersion < DecoderPlacement.Zip64Protocol && !LanguageStore.LegacyReaderAccepts(row.Spec))
+                return null;
             var receipt = CompletionPolicy.Validate(row, lease.SubtaskId, participant.Result.Metrics, participant.Json, Now);
             if (receipt is null) return null;
             fresh.Add((lease, receipt));

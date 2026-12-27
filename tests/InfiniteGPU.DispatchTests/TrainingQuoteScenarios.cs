@@ -133,8 +133,14 @@ internal sealed partial class DispatchScenarios
         var prior = Present(await evidence.ReceiptAsync(Requester, legacy.TaskId, _ct));
         Require(prior.MaxTrainingSteps == null && prior.BilledTrainingSteps == null);
         Require(await service.CancelTaskAsync(legacy.TaskId, Requester, _ct));
-        var left = await ConnectAsync(db, "quote-left");
-        var right = await ConnectAsync(db, "quote-right", Other);
+        var priorWorker = await ConnectAsync(db, "quote-legacy", hardware: Hardware(protocol: HardwareCapabilitiesDto.TensorProtocol));
+        var beforeLegacyAttempt = await FinancialStateAsync(db);
+        Require(await service.AcceptSubtaskAsync(single.InitialSubtaskId, priorWorker.ProviderId, priorWorker.Id, _ct) == null);
+        Require(await FinancialStateAsync(db) == beforeLegacyAttempt);
+
+        var current = Hardware(protocol: HardwareCapabilitiesDto.CaptureProtocol);
+        var left = await ConnectAsync(db, "quote-left", hardware: current);
+        var right = await ConnectAsync(db, "quote-right", Other, current);
         var before = await FinancialStateAsync(db);
         var singleDebit = await FinishSingleAsync(single);
         var accumulatedDebit = await FinishSingleAsync(accumulated);
@@ -146,8 +152,8 @@ internal sealed partial class DispatchScenarios
         Console.WriteLine(FormattableString.Invariant(
             $"PASS identical ONNX charge on one or two PCs ({singleDebit} USD), no remaining hold."));
 
-        var ownLeft = await ConnectAsync(db, "own-left", Requester, Hardware() with { PersonalOnly = true });
-        var ownRight = await ConnectAsync(db, "own-right", Requester);
+        var ownLeft = await ConnectAsync(db, "own-left", Requester, current with { PersonalOnly = true });
+        var ownRight = await ConnectAsync(db, "own-right", Requester, current);
         await FinishPartialBatchAsync(db, ownLeft, ownRight, personal);
         var zero = await SettlementForRun(db, Requester, personal.TaskId, _ct);
         Require(zero is { Charge: 0, Maximum: 0, Debited: 0, Paid: 0, Debits: 0, Credits: 0 });
@@ -240,7 +246,8 @@ internal sealed partial class DispatchScenarios
             });
     }
 
-    private async Task FinishPartialBatchAsync(AppDbContext db, WorkerConnection left, WorkerConnection right, TrainingPost input)
+    private async Task FinishPartialBatchAsync(AppDbContext db, WorkerConnection left, WorkerConnection right, TrainingPost input,
+        Func<Assignment, Task<SubmitResultDto>>? finalCheckpoint = null)
     {
         var service = database.Service(db);
         WorkerConnection[] workers = [left, right];
@@ -261,7 +268,9 @@ internal sealed partial class DispatchScenarios
             var merge = Present(await service.ClaimNextSubtaskAsync(workers[0].ProviderId, workers[0].Id, _ct));
             Require(merge.Subtask.TaskId == input.TaskId && merge.Subtask.ShardIndex == -1);
             Advance(10);
-            var result = Present(await service.CompleteSubtaskAsync(Lease(merge), CheckpointResult(merge, 5), _ct));
+            var report = round == 1 && finalCheckpoint != null
+                ? await finalCheckpoint(merge) : CheckpointResult(merge, 5);
+            var result = Present(await service.CompleteSubtaskAsync(Lease(merge), report, _ct));
             Require(result.TaskCompleted == (round == 1));
         }
     }

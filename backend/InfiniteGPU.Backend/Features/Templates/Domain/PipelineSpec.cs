@@ -12,6 +12,13 @@ internal record PipelineSpec(string RunMode, PipelineJob Pipeline, Guid?[]? Pref
     // Every consumer checks the entire chain, even at an ordinary endpoint.
     internal const string TensorPrefix = "{\"tensorSections\":true,";
     internal const string WaitingPrefix = "{\"awaitingCapacity\":true,";
+    // The pinned runtime is present in plain, deferred and partitioned specs.
+    internal const string ComponentMarker = "\"runtime\":\"" + Compute.Hub.PipelineBundle.ComponentRuntime + "\"";
+    // Only the active, strict prediction interval requires a direct host.
+    // The pinned component runtime already implies the tensor protocol.
+    internal const string GuidancePrefix = "{\"guidanceRequired\":true,";
+    [JsonPropertyOrder(-2), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GuidanceRequired { get; init; }
     [JsonPropertyOrder(-3), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AwaitingCapacity { get; init; }
     [JsonPropertyOrder(-1), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

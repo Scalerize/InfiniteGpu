@@ -6,7 +6,7 @@ using Azure.Storage.Blobs.Models;
 using Azure.Storage.Sas;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Contracts.Models;
-using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Backend.Features.Inference.Application;
 using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
@@ -75,10 +75,7 @@ public sealed partial class TaskArtifactStorage : IDisposable
                 !key.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) || metadata.Length > 4096)
                 throw new ArgumentException("Expected ONNX source metadata.");
             var package = JsonSerializer.Deserialize<OnnxPackageDto>(Convert.FromBase64String(metadata), JsonSerializerOptions.Web);
-            if (package == null || !HubRevision.ValidName(package.Repository) || !HubRevision.ValidCommit(package.Revision) ||
-                package.File is not { Length: > 0 and <= 1024 } || !HubClient.IsGraphPath(package.File) ||
-                package.GraphBytes != bytes || bytes > OnnxPackageDto.MaxGraphBytes || package.WeightBytes <= 0 ||
-                package.Digest != null && (package.Digest.Length != 64 || !package.Digest.All(char.IsAsciiHexDigit)))
+            if (!PinnedProgram.Valid(package, bytes))
                 throw new ArgumentException("Invalid pinned ONNX export.");
             return new(bytes, package);
         }

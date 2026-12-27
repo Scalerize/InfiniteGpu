@@ -13,13 +13,14 @@ internal sealed partial class Requester
         string Currency, bool? TransfersBilled, string? QuoteId);
     private sealed record Receipt(Guid TaskId, State Status, string RateVersion, string Profile, string Unit,
         int ItemCount, string MaximumUsd, string ReservedUsd, string ChargedUsd, string ProviderUsd, string FeeUsd,
-        bool? TransfersBilled, Line[] Lines, bool Synthetic, Guid? TemplateId, int? Version);
+        bool? TransfersBilled, Line[] Lines, bool Synthetic, Guid? TemplateId, int? Version,
+        int? MaxTrainingSteps = null, int? BilledTrainingSteps = null);
     private sealed record Line(Guid SubtaskId, string Engine, string Phase, long RamBytes, long VideoBytes,
         decimal ActiveSeconds, decimal NormalizedSeconds, decimal Speed, decimal MemoryFactor, decimal Weight,
         string ChargedUsd, string ProviderUsd);
     private sealed record Topology(Guid TaskId, State Status, int Devices, Node[] Nodes, bool Synthetic);
     private sealed record Node(Guid SubtaskId, string Pc, SubtaskStatus Status, string Phase, int Level,
-        Guid[] Predecessors, decimal DurationSeconds, string ChargedUsd);
+        Guid[] Predecessors, decimal DurationSeconds, string ChargedUsd, int? Round = null);
 
     private const decimal Precision = 0.000000000001m;
     private static decimal Floor(decimal value) => decimal.Floor(value / Precision) * Precision;
@@ -46,6 +47,25 @@ internal sealed partial class Requester
 
     private Task<FinanceSummaryDto> SummaryAsync(CancellationToken ct, string? token = null) =>
         ApiAsync<FinanceSummaryDto>("/api/finance/summary", null, ct, token);
+
+    private async Task VerifyRepeatedStageAsync(Guid job, SubtaskDto[] stages, Guid first, CancellationToken ct,
+        int? trainingSteps = null, bool commit = false)
+    {
+        var receipt = await ReceiptAsync(job, ct);
+        var wallet = await SummaryAsync(ct);
+        var fees = receipt.Lines.Select(line => Usd(line.ChargedUsd)).Where(amount => amount > 0).Order().ToArray();
+        var debits = wallet.LedgerEntries.Where(e => e.TaskId == job && e.Kind == FinanceLedgerEntryKind.Debit)
+            .Select(e => e.Amount).Order();
+        Check(stages.Single(stage => stage.Id == first).ExecutionSpec?.Partition?.IsTerminal == commit &&
+            receipt.MaxTrainingSteps == trainingSteps && receipt.BilledTrainingSteps == trainingSteps &&
+            receipt is { Status: State.Completed, ItemCount: 1, TransfersBilled: false } &&
+            receipt.Lines.Length == stages.Length && stages.Select(stage => stage.Id).ToHashSet()
+                .SetEquals(receipt.Lines.Select(line => line.SubtaskId)) &&
+            Usd(receipt.ReservedUsd) == 0 && Usd(receipt.ChargedUsd) == fees.Sum() &&
+            fees.Sum() <= Usd(receipt.MaximumUsd) && (fees.Length == 0) == Personal &&
+            debits.SequenceEqual(fees), "A repeated stage receipt changed the billed work.");
+        Console.WriteLine($"Verified replayed {(commit ? "commit" : "stage")}, one receipt per lease and no transfer charge.");
+    }
 
     private async Task VerifyHoldAsync(TaskDto created, Quote quote, FirstDownload download, CancellationToken ct)
     {

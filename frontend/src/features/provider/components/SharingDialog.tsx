@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useState } from "react";
 import { Check, CircuitBoard, Cpu, HardDrive, MemoryStick, SlidersHorizontal, Wallet } from "lucide-react";
 import { DialogShell } from "../../../shared/components/DialogShell";
@@ -49,7 +50,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
   const [selected, setSelected] = useState<Profile>();
   const [manual, setManual] = useState<Limits>();
   const [options, setOptions] = useState(() => ({
-    accelerators: status.accelerators, direct: status.firstSetup === true || status.direct,
+    accelerators: status.accelerators, direct: (!host.mobile && status.firstSetup === true) || status.direct,
     minimumGrossHourly: status.minimumGrossHourly,
   }));
   const saved = fit(status);
@@ -69,14 +70,14 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
     && values.minimumGrossHourly >= 0 && values.minimumGrossHourly <= 1000;
   return <DialogShell open managedFocus onDismiss={onDismiss} dismissDisabled={saving}
     badgeIcon={<CircuitBoard size={15} />} badgeLabel="Resource sharing" closeLabel="Close sharing settings"
-    title={edit ? "Sharing limits" : "Earn by sharing this PC"}
-    helperText={edit ? "Choose limits for this PC. Changes are saved for your account."
-      : paymentMode === "test" ? "Earn test credits for each job your PC completes. Choose how much to share and pause at any time."
-      : "Earn money when this PC completes jobs. Choose how much to share and pause at any time."}
+    title={edit ? "Sharing limits" : "Earn by sharing " + host.currentDeviceInline}
+    helperText={edit ? `Choose limits for ${host.currentDeviceInline}. Changes are saved for your account.`
+      : paymentMode === "test" ? "Earn test credits for each job your device completes. Choose how much to share and pause at any time."
+      : "Earn money when this device completes jobs. Choose how much to share and pause at any time."}
     containerClassName="sm:!max-w-[35rem]" contentWrapperClassName="!space-y-5 !p-5 sm:!p-7">
-    {!capacity.ready && <Message variant="info">Waiting for available memory and disk space. This PC will check again automatically.</Message>}
+    {!capacity.ready && <Message variant="info">Waiting for available memory and disk space. The app will check again automatically.</Message>}
     <fieldset disabled={saving || !capacity.ready} className="min-w-0 space-y-5">
-      <legend className="sr-only">Resources to share on this PC</legend>
+      <legend className="sr-only">Resources to share on {host.currentDeviceInline}</legend>
       <div role="group" aria-label="Sharing profiles" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {profiles.map(p => <button key={p.title} type="button" aria-pressed={p === active}
           onClick={() => select(p)}
@@ -128,7 +129,9 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
         <p>{paymentMode === "test" ? "Test credits have no cash value." : "Earnings depend on the work available."}
           {" "}The disk cache grows as needed. Jobs use electricity and network data.</p>
       </div>
-      <p className={hintStyle}>Sharing continues in the tray and resumes when you reopen InfiniteGPU. Pause in Settings to keep it off.</p>
+      <p className={hintStyle}>{host.mobile
+        ? "Keep the app open while sharing. Your phone may pause jobs to protect the battery or cool down."
+        : "Sharing continues in the tray and resumes when you reopen InfiniteGPU. Pause in Settings to keep it off."}</p>
     </fieldset>
     {failed && <Message variant="danger">Could not save your limits. Check available resources or pause the current job before trying again.</Message>}
     <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">

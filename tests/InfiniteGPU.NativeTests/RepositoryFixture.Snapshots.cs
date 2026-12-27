@@ -1,14 +1,26 @@
+using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Hub;
 
 internal sealed partial class RepositoryFixture
 {
-    internal sealed record Snapshot(string Repository, string Revision, string Directory, Func<string, bool>? Include = null);
+    internal sealed record Snapshot(string Repository, string Revision, string Directory, Func<string, bool>? Include = null)
+    {
+        internal string? Tag { get; init; }
+        internal string[]? Tags { get; init; }
+    }
 
     private sealed record Sibling(string Rfilename, long Size);
-    private sealed record Manifest(string Sha, Sibling[] Siblings);
+    private sealed record Manifest(string Sha, Sibling[] Siblings)
+    {
+        [JsonPropertyName("pipeline_tag"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Tag { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? Tags { get; init; }
+    }
 
     private readonly Dictionary<string, Manifest> _manifests = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FileInfo> _blobs = new(StringComparer.Ordinal);
+    internal int Requests => _requests;
 
     internal string LocalPath(string resource) =>
         _blobs.TryGetValue('/' + resource, out var file) ? file.FullName : throw new FileNotFoundException(resource);
@@ -28,7 +40,7 @@ internal sealed partial class RepositoryFixture
         foreach (var (name, file) in files) _blobs.Add(prefix + name, file);
         var entries = files.Select(f => new Sibling(f.Key, f.Value.Length)).ToArray();
         _manifests.Add($"/api/models/{source.Repository}/revision/{source.Revision}",
-            new(source.Revision, entries));
+            new(source.Revision, entries) { Tag = source.Tag, Tags = source.Tags });
         return files;
     }
 

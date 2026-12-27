@@ -59,8 +59,9 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .InclusiveBetween(1, limits.MaxGradientAccumulationSteps);
             RuleFor(command => command.Training!.Inputs)
                 .NotEmpty().WithMessage("At least one training input is required.");
-            RuleFor(command => command.Training!.Outputs)
-                .NotEmpty().WithMessage("At least one training target is required.");
+            RuleFor(c => c).Must(c => ValidCapture(c, limits))
+                .WithMessage("Use a verified SGD program with a full batch, a learning rate and a matching stage plan.")
+                .When(c => c.Training?.CapturedSgd != null);
             RuleFor(command => command.Training!.Distributed!.WorkerCount)
                 .InclusiveBetween(2, limits.MaxTrainingWorkers)
                 .When(command => command.Training?.Distributed?.Enabled == true);
@@ -77,8 +78,9 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                 .When(c => c.Training?.Distributed is { Enabled: true, AggregationStrategy: "synchronous-sgd" })
                 .WithMessage("Synchronous SGD needs one local step, a learning rate and a global batch covering the workers.");
             RuleFor(c => c.Training!)
-                .Must(t => t.Inputs is { Count: > 0 and <= 128 } && t.Outputs is { Count: > 0 and <= 124 } &&
-                    Unique(t.Inputs.Select(x => x?.TensorName)) && Unique(t.Outputs.Select(x => x?.TensorName)))
+                // A model that computes its own scalar loss can train without separate targets.
+                .Must(t => t.Inputs is { Count: > 0 and <= 128 } && t.Outputs is { Count: <= 124 } &&
+                    Unique(t.Inputs.Select(x => x?.TensorName).Concat(t.Outputs.Select(x => x?.TensorName))))
                 .WithMessage("Use distinct tensor names for the training inputs and targets.");
             RuleFor(c => c.Training!)
                 .Must((c, t) => t.Inputs != null && t.Outputs != null &&
@@ -95,6 +97,10 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
             .Must((c, uri) => string.IsNullOrEmpty(uri) || ValidAddress(c, uri, TaskUploadFileType.Model, "eval"))
             .WithMessage("Invalid evaluation model.");
         RuleFor(c => c.Training).Null().When(c => c.Type != TaskType.Train);
+        RuleFor(c => c.Inference).Null().When(c => c.Type != TaskType.Inference);
+        RuleFor(c => c.Partitioning)
+            .Must(plan => plan == null || plan.Guidance == GuidancePreference.Serial)
+            .WithMessage("Prompt guidance is only supported by compatible diffusion pipelines.");
         RuleFor(c => c).Must(c => c.Type == TaskType.Train ||
             (string.IsNullOrEmpty(c.OptimizerModelUrl) && string.IsNullOrEmpty(c.CheckpointUrl) && string.IsNullOrEmpty(c.EvalModelUrl)))
             .WithMessage("Only training jobs can specify training artifacts.");
@@ -115,27 +121,37 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
             RuleFor(command => command.Resources!.MinimumComputeTops).Must(v => double.IsFinite(v) && v >= 0);
             RuleFor(command => command.Resources!.MinimumNetworkMbps).Must(v => double.IsFinite(v) && v >= 0);
             RuleFor(command => command.Resources!.SafetyFactor).InclusiveBetween(0.50m, 0.80m);
+            RuleFor(command => command.Resources!.KernelProfile)
+                .Must((command, profile) => profile == null || command.Type == TaskType.Inference &&
+                    command.Resources!.CanPlaceInference(profile))
+                .WithMessage("Unsupported graph runtime requirements.");
             RuleFor(command => command.Resources)
                 .Must(resources => resources is null || !(resources.RequiresGpu && resources.RequiresNpu))
                 .WithMessage("A task cannot require both GPU and NPU simultaneously.");
             RuleFor(command => command.Resources)
                 .Must((command, resources) => resources == null ||
                     (!resources.RequiresNpu || resources.VideoMemoryBytes == 0) &&
-                    (command.Type != TaskType.Train || !resources.RequiresGpu && !resources.RequiresNpu &&
-                        resources.VideoMemoryBytes == 0))
+                    (command.Type != TaskType.Train || !resources.ReservesAccelerator()))
                 .WithMessage("ONNX training runs on CPU. NPU inference cannot reserve GPU memory.");
         });
 
+        RuleFor(command => command).Must(c => c.Partitioning is not { TensorParallel: true } p ||
+                c.Type == TaskType.Inference && p.CanSplitTensor(limits.MaxStages, limits.MaxStageRuns))
+            .WithMessage("A tensor partition requires two to four parallel branches and a reduction stage.");
         When(command => command.Partitioning?.Enabled == true, () =>
         {
-            RuleFor(command => command.Type)
-                .Equal(TaskType.Inference)
-                .WithMessage("Model-pipeline partitioning currently supports inference tasks only.");
+            RuleFor(c => c).Must(c => c.Type == TaskType.Inference || c.Training?.CapturedSgd != null)
+                .WithMessage("Partitioned training requires a captured gradient program.");
             RuleFor(command => command.Partitioning!.TargetStageMemoryBytes)
                 .GreaterThanOrEqualTo(0)
                 .WithMessage("Use zero for automatic placement or a positive memory limit.");
             RuleFor(command => command.Partitioning!.MicroBatchCount)
                 .InclusiveBetween(1, limits.MaxMicroBatches);
+            RuleFor(c => c).Must(c => c.Training?.CapturedSgd == null ||
+                    c.Training.SampleCount >= c.Partitioning!.MicroBatchCount &&
+                    (long)(c.Partitioning.RequestedStageCount == 0 ? 2 : c.Partitioning.RequestedStageCount) *
+                    c.Partitioning.MicroBatchCount <= limits.MaxStageRuns)
+                .WithMessage("A training microbatch must contain at least one example and fit the stage run limit.");
             RuleFor(command => command.Partitioning!.RequestedStageCount)
                 .InclusiveBetween(0, limits.MaxStages);
             RuleFor(command => command.Partitioning!)
@@ -165,6 +181,28 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
             RuleForEach(command => command.Inference!.Bindings)
                 .SetValidator(new InferenceBindingPayloadValidator());
         });
+    }
+
+    private static bool ValidCapture(CreateTaskCommand request, InferenceOptions limits)
+    {
+        static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+        if (request is not
+            {
+                Type: TaskType.Train, InitialSubtaskId: { } source, EvalModelUrl: null,
+                Training: { CapturedSgd: { } program, BatchSize: 0, GradientAccumulationSteps: 1,
+                    LearningRate: > 0, SampleCount: > 0, Distributed: null },
+                Partitioning: { Enabled: true, MicroBatchCount: >= 1, WarmReplicaCount: 0 } options
+            } || options.RequestedStageCount == 1 && (options.MicroBatchCount < 2 || program.TensorParallel) ||
+                program.TensorParallel &&
+                !options.CanSplitTensor(limits.MaxStages, limits.MaxStageRuns))
+            return false;
+        return ArtifactReference.IsFor(program.ManifestUrl, request.TaskId, source, TaskUploadFileType.Model, "manifest", "json") &&
+            ArtifactReference.IsFor(program.ProgramUrl, request.TaskId, source, TaskUploadFileType.Model, "program", "onnx") &&
+            program.TrainingUrl == request.ModelUrl && Digest(program.ProgramSha256) && Digest(program.ManifestSha256) &&
+            Digest(program.GraphSha256) && Digest(program.CheckpointSha256) &&
+            PinnedProgram.ValidForTraining(program, limits.MaxExternalModelGiB) &&
+            program.CheckpointBytes is > 0 and <= OnnxPackageDto.MaxGraphBytes &&
+            program.Gradients is { Length: >= 1 and <= 1023 } && Unique(program.Gradients.Prepend(program.Loss));
     }
 
     private static bool ValidAddress(CreateTaskCommand task, string? uri, TaskUploadFileType type, string name) =>

@@ -14,13 +14,12 @@
 		     suppress only the second native DirectML binary and its debug symbols. -->
 		<Microsoft_AI_DirectML_SkipLibraryCopy Condition="'$(WindowsAppSDKSelfContained)' == 'true'">true</Microsoft_AI_DirectML_SkipLibraryCopy>
 		<Microsoft_AI_DirectML_SkipDebugLayerCopy Condition="'$(Configuration)' == 'Release'">true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
-		<ProtobufGenerateBeforeCompile>true</ProtobufGenerateBeforeCompile>
 		<UseWinUI>true</UseWinUI>
 		<DefineConstants Condition="'$(InfiniteGpuLocalPreview)' == 'true'">$(DefineConstants);INFINITEGPU_LOCAL_PREVIEW</DefineConstants>
 		<Nullable>enable</Nullable>
-		<Version>1.2.11.0</Version>
-		<AssemblyVersion>1.2.11.0</AssemblyVersion>
-		<FileVersion>1.2.11.0</FileVersion>
+		<Version>1.2.12.0</Version>
+		<AssemblyVersion>1.2.12.0</AssemblyVersion>
+		<FileVersion>1.2.12.0</FileVersion>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -32,10 +31,6 @@
 	<ItemGroup>
 		<PackageReference Include="Microsoft.ApplicationInsights" Version="2.22.0" />
 		<PackageReference Include="Google.Protobuf" Version="3.33.2" />
-		<PackageReference Include="Grpc.Tools" Version="2.76.0">
-			<PrivateAssets>all</PrivateAssets>
-			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-		</PackageReference>
 		<PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
 		<PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
@@ -57,7 +52,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Protobuf Include="Proto\onnx.proto3" GrpcServices="None" OutputDir="Proto\Generated" CompileOutputs="false" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -87,4 +82,7 @@
 	<Import Project="..\InfiniteGPU.Inference.Worker\InferenceWorker.targets" />
 	<Import Project="..\InfiniteGPU.Training.Worker\TrainingWorker.targets" />
 	<Import Project="..\..\..\compute\InfiniteGPU.Node\LanguageWorker.targets" />
+  <ItemGroup>
+    <Compile Include="../../../shared/Media/Mp4Frames.cs" Link="Media/Mp4Frames.cs" />
+  </ItemGroup>
 </Project>

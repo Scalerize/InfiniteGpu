@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
@@ -22,6 +23,13 @@ public sealed partial class DispatchStore
             .ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ExpiresAtUtc, due), ct));
         var job = await DispatchQueries.Heartbeat(db, lease.SubtaskId, lease.ProviderId, lease.DeviceId, ct);
         if (job is null) return null;
+        // The narrow projection returns metadata only for an unmarked old
+        // archive. Refusal rolls the lease update back with this transaction.
+        if (job.ExecutionSpecJson.Length != 0)
+        {
+            if (!LanguageStore.LegacyReaderAccepts(job.ExecutionSpecJson)) return null;
+            job.ExecutionSpecJson = "";
+        }
 
         var percentage = Math.Max(job.Progress, Math.Min(99, progress ?? 0));
         var changed = job.Status == SubtaskStatus.Assigned || percentage != job.Progress || environment is not null;

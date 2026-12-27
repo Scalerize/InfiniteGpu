@@ -43,7 +43,11 @@ internal static class CatalogTests
             tensors.Add(Weight("qa_outputs.weight", 2, width));
             Require(TensorSchema.Bind(config, tensors).Program.Supports("question-answering"));
             tensors.Add(Weight("cls.predictions.transform.dense.weight", width, width));
-            var masked = TensorSchema.Bind(config, tensors).Network;
+            Rejected(() => TensorSchema.Bind(config, tensors), TensorProgram.Incomplete);
+            tensors.Add(Weight("cls.predictions.transform.LayerNorm.weight", width));
+            var withMask = TensorSchema.Bind(config, tensors);
+            Require(withMask.Program.Supports("fill-mask"));
+            var masked = withMask.Network;
             var vocabulary = tensors[0];
             Require(masked.Includes(vocabulary.Name, new(0, 1)) &&
                 !masked.Includes(vocabulary.Name, new(1, depth)) &&
@@ -59,7 +63,7 @@ internal static class CatalogTests
             Require(!TensorSchema.Bind(config, tensors).Network.Includes(vocabulary.Name, new(depth + 1, 1)));
             tensors.RemoveAll(t => t.Name == root + $"encoder.layer.{depth - 1}.attention.self.key.weight");
             Rejected(() => TensorSchema.Bind(config, tensors), TensorProgram.Incomplete);
-            cases += 11;
+            cases += 13;
         }
         foreach (int groups in new[] { 1, 3, 5, 9 })
         {

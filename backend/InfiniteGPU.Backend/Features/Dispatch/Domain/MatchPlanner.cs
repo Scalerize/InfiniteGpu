@@ -5,7 +5,8 @@ internal sealed record Candidate(
     int Active, int Slots, double Tops, double Mbps, double Latency,
     Guid Id, Guid TaskId, Guid? BatchGroupId, DateTime CreatedAt, bool Retry, int CachePreference,
     long Ram, long Video, long Disk, decimal Safety, bool Cooperative, int ShardIndex, int ShardCount,
-    DateTime MeasuredAt = default, int ProtocolVersion = 0);
+    DateTime MeasuredAt = default, int ProtocolVersion = 0, bool LegacyArchive = false,
+    bool UnifiedMemory = false, double RequiredMbps = 0);
 
 /// <summary>One row per eligible device and job. Never materializes model data or tensor payloads.</summary>
 internal static class MatchPlanner
@@ -146,6 +147,7 @@ internal static class MatchPlanner
         public long Ram { get; private set; }
         private long Video { get; set; }
         private long Disk { get; set; }
+        private double Network { get; set; }
         private readonly Dictionary<Guid, int> _batches = [];
 
         private static Guid? Batch(Candidate job) => job.BatchGroupId ?? (job.ShardCount > 1 ? job.TaskId : null);
@@ -154,8 +156,9 @@ internal static class MatchPlanner
 
         public bool Fits(Candidate job) =>
             Count < job.Slots && !(job.Cooperative && _languageBusy) &&
-            job.Ram <= (job.AvailableRam - Ram) * job.Safety &&
+            (decimal)job.Ram + (job.UnifiedMemory ? job.Video : 0) <= (job.AvailableRam - Ram) * job.Safety &&
             job.Video <= (job.AvailableVideo - Video) * job.Safety &&
+            (job.RequiredMbps <= 0 || job.RequiredMbps <= job.Mbps - Network) &&
             job.Disk <= (job.AvailableDisk - Disk) * job.Safety;
 
         public void Reserve(Candidate job)
@@ -163,7 +166,10 @@ internal static class MatchPlanner
             Count++;
             _languageBusy |= job.Cooperative;
             Ram += (long)decimal.Ceiling(job.Ram / job.Safety);
-            Video += (long)decimal.Ceiling(job.Video / job.Safety);
+            long video = (long)decimal.Ceiling(job.Video / job.Safety);
+            Video += video;
+            if (job.UnifiedMemory) Ram += video;
+            Network += job.RequiredMbps;
             Disk += (long)decimal.Ceiling(job.Disk / job.Safety);
             if (Batch(job) is { } batch) _batches[batch] = _batches.GetValueOrDefault(batch) + 1;
         }

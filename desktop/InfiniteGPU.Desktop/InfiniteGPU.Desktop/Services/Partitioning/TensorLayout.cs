@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Desktop.Services.Inference;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using Onnx;
@@ -8,10 +10,31 @@ using Dimension = Onnx.TensorShapeProto.Types.Dimension;
 
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
-/// <summary>Concrete shape for admission. Symbolic declarations are kept separately for exported ONNX graphs.</summary>
+/// <summary>Concrete dimensions or inclusive upper limits for admission. Output declarations stay symbolic.</summary>
 internal readonly record struct TensorLayout(int ElementType, long[] Dimensions, long[]? Integers = null, double[]? Reals = null)
 {
     internal const int MaxRank = 256;
+    internal const int MaxMetadataVectorBytes = MaxRank * sizeof(long);
+
+    internal IterationIndex? Counter { get; init; }
+    internal bool UniformByteVector { get; init; }
+    internal RegionBounds? Regions { get; init; }
+    internal RasterExtent? EncodedImage { get; init; }
+    internal long[]? Minimum { get; private init; }
+    internal long[] LowerDimensions => Minimum ?? Dimensions;
+    internal bool HasVariableSize => Minimum != null;
+    internal bool IsVariable(int axis) => Minimum != null && Minimum[axis] != Dimensions[axis];
+
+    internal TensorLayout WithMinimum(long[] lower)
+    {
+        if (lower.AsSpan().SequenceEqual(Dimensions)) return this with { Minimum = null };
+        if (lower.Length != Dimensions.Length || lower.Length > MaxRank)
+            throw new InvalidOperationException("The graph cannot change the rank of a bounded tensor.");
+        for (int i = 0; i < lower.Length; i++)
+            if (lower[i] < 0 || lower[i] > Dimensions[i])
+                throw new InvalidOperationException("Invalid interval for an ONNX axis.");
+        return this with { Minimum = lower, Integers = null, Reals = null, Counter = null, UniformByteVector = false, Regions = null };
+    }
 
     public long ByteCount => Bytes(ElementType, Elements(Dimensions));
 
@@ -38,12 +61,13 @@ internal readonly record struct TensorLayout(int ElementType, long[] Dimensions,
         7 or 11 or 13 or 14 => checked(elements * 8),
         15 => checked(elements * 16),
         21 or 22 or 23 => elements / 2 + elements % 2, // Packed four-bit weights.
+        25 or 26 => elements / 4 + (elements % 4 == 0 ? 0 : 1), // Four low-to-high two-bit lanes per byte.
         8 => throw new NotSupportedException("Variable-length strings require an explicit byte bound."),
         _ => throw new NotSupportedException($"Unsupported ONNX element type {type}.")
     };
 
     // Compatible with the binary transport. Unsupported intermediate types stay local.
-    public bool CanTransfer => ElementType is >= 1 and <= 7 or >= 9 and <= 13 or 16;
+    public bool CanTransfer => KernelProfileDto.CanTransfer(ElementType);
 
     public static Dictionary<string, TensorLayout> ReadInputs(IReadOnlyList<NamedOnnxValue> inputs)
     {
@@ -79,11 +103,16 @@ internal readonly record struct TensorLayout(int ElementType, long[] Dimensions,
             var dimensions = new long[shape.Length];
             for (int i = 0; i < shape.Length; i++) dimensions[i] = shape[i];
             long[]? integers = null;
-            if (shape.Length <= 1 && type is 6 or 7 && tensor.Length <= MaxRank)
+            if (shape.Length <= 1 && type is 6 or 7 or 9 && tensor.Length <= MaxRank)
             {
                 integers = new long[(int)tensor.Length];
                 for (int i = 0; i < integers.Length; i++)
-                    integers[i] = tensor is Tensor<int> ints ? ints.GetValue(i) : ((Tensor<long>)(object)tensor).GetValue(i);
+                    integers[i] = tensor switch
+                    {
+                        Tensor<int> ints => ints.GetValue(i),
+                        Tensor<bool> flags => flags.GetValue(i) ? 1 : 0,
+                        _ => ((Tensor<long>)(object)tensor).GetValue(i)
+                    };
             }
             double[]? reals = null;
             if (shape.Length <= 1 && type is 1 or 11 && tensor.Length <= MaxRank)
@@ -92,29 +121,66 @@ internal readonly record struct TensorLayout(int ElementType, long[] Dimensions,
                 for (int i = 0; i < reals.Length; i++)
                     reals[i] = tensor is Tensor<float> values ? values.GetValue(i) : ((Tensor<double>)(object)tensor).GetValue(i);
             }
-            return new(type, dimensions, integers, reals);
+            // Only a short vector can prove a common quantization zero point.
+            // Keep the predicate separate from shape/axis constants.
+            bool uniform = shape.Length == 1 && tensor.Length is > 1 and <= MaxMetadataVectorBytes &&
+                (tensor switch
+                {
+                    Tensor<byte> bytes => Uniform(bytes),
+                    Tensor<sbyte> signed => Uniform(signed),
+                    _ => false
+                });
+            return new(type, dimensions, integers, reals)
+                { UniformByteVector = uniform, Regions = RegionBounds.Inspect(tensor) };
+        }
+
+        static bool Uniform<T>(Tensor<T> vector) where T : IEquatable<T>
+        {
+            T first = vector.GetValue(0);
+            for (int i = 1; i < vector.Length; ++i)
+                if (!first.Equals(vector.GetValue(i))) return false;
+            return true;
         }
     }
 
-    public static void Bind(ValueInfoProto value, TensorLayout actual, Dictionary<string, long> symbols)
+    // A terminal selection may promise a particular cardinality. The promise must
+    // be checked against the actual result, never used to reduce its memory budget.
+    public static bool Bind(ValueInfoProto value, TensorLayout actual, Dictionary<string, long> symbols,
+        bool allowResultCheck = false)
     {
         var tensor = value.Type?.TensorType;
         if (tensor is null || tensor.ElemType <= 0 ||
             (actual.ElementType != 0 && tensor.ElemType != actual.ElementType))
             throw new ArgumentException("An input tensor type does not match the model.");
-        if (tensor.Shape == null) return;
+        if (tensor.Shape == null) return false;
+        bool checkResult = false;
         var dims = tensor.Shape.Dim;
         if (actual.Dimensions.Length != dims.Count) throw new ArgumentException("Input rank does not match the model.");
         for (int i = 0; i < dims.Count; i++)
         {
             var dim = dims[i];
             long size = actual.Dimensions[i];
+            if (actual.IsVariable(i))
+            {
+                if (dim.ValueCase == Dimension.ValueOneofCase.DimValue)
+                {
+                    if (!allowResultCheck || dim.DimValue < actual.LowerDimensions[i] || dim.DimValue > size)
+                        throw new ArgumentException("A data-dependent axis needs a dynamic ONNX declaration.");
+                    checkResult = true;
+                }
+                // Never bind a symbolic length to the upper bound. An empty axis is a valid result.
+                if (!string.IsNullOrEmpty(dim.DimParam) && !symbols.TryAdd(dim.DimParam, -1) &&
+                    symbols[dim.DimParam] >= 0)
+                    throw new ArgumentException("A variable output reuses a fixed input dimension.");
+                continue;
+            }
             if (size < 0 || (dim.ValueCase == Dimension.ValueOneofCase.DimValue && size != dim.DimValue))
                 throw new ArgumentException($"Input dimension {i} does not match the model.");
             if (!string.IsNullOrEmpty(dim.DimParam) && !symbols.TryAdd(dim.DimParam, size)
                 && symbols[dim.DimParam] != size)
                 throw new ArgumentException("The same symbolic dimension was bound to inconsistent lengths.");
         }
+        return checkResult;
     }
 
     public static TensorLayout? Resolve(ValueInfoProto? declaration, IReadOnlyDictionary<string, long> symbols)
@@ -127,7 +193,7 @@ internal readonly record struct TensorLayout(int ElementType, long[] Dimensions,
         for (int i = 0; i < sizes.Length; i++)
         {
             if (dims[i].ValueCase == Dimension.ValueOneofCase.DimValue) sizes[i] = dims[i].DimValue;
-            else if (!symbols.TryGetValue(dims[i].DimParam, out sizes[i])) return null;
+            else if (!symbols.TryGetValue(dims[i].DimParam, out sizes[i]) || sizes[i] < 0) return null;
         }
         return new(tensor.ElemType, sizes);
     }

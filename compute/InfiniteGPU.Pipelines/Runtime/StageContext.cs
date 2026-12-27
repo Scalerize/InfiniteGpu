@@ -14,6 +14,7 @@ public sealed record PipelineReply(bool Ok = true, string? Text = null, JsonElem
 internal sealed record StageContext(string Directory, string Model, ModelWeights Weights, PipelineParameters Parameters,
     PipelineRuntimeLimits Limits, CancellationToken Cancellation)
 {
+    internal GuidanceExchange? Guidance { get; init; }
     internal List<long>? FrameEnds { get; } =
         Parameters.Partition is { Index: 0, MaxWindows: > 1, Stages.Length: >= 3 } ? [] : null;
     public string Task => Parameters.Pipeline.Pipeline;

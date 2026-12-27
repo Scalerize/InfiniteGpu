@@ -53,7 +53,7 @@ internal sealed partial class DispatchScenarios
         Console.WriteLine("OK base configuration, override, invalid option and missing section.");
     }
 
-    private static ExecutionPlanSubmissionDto Plan(Subtask job, WorkerLease lease)
+    private static ExecutionPlanSubmissionDto Plan(Subtask job, WorkerLease lease, KernelProfileDto? observed = null)
     {
         var stages = new List<ExecutionStageSubmissionDto>();
         for (int i = 0; i < 2; ++i)
@@ -69,7 +69,7 @@ internal sealed partial class DispatchScenarios
         return new ExecutionPlanSubmissionDto
         {
             TaskId = job.TaskId, CompilerSubtaskId = job.Id, LeaseId = lease.LeaseId,
-            SourceModelSha256 = new string('c', 64), Stages = stages
+            SourceModelSha256 = new string('c', 64), SourceKernelProfile = observed, Stages = stages
         };
     }
 

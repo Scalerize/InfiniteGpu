@@ -15,12 +15,34 @@ message Marker {}
 message Graph {
   repeated Node node = 1;
   repeated Tensor initializer = 5;
+  repeated ValueInfo input = 11;
   repeated ValueInfo output = 12;
   repeated SparseTensor sparse_initializer = 15;
 }
 
 message ValueInfo {
   string name = 1;
+  ValueType type = 2;
+}
+
+message ValueType {
+  TensorType tensor_type = 1;
+}
+
+message TensorType {
+  int32 elem_type = 1;
+  TensorShape shape = 2;
+}
+
+message TensorShape {
+  repeated Dimension dim = 1;
+}
+
+message Dimension {
+  oneof value {
+    int64 dim_value = 1;
+    string dim_param = 2;
+  }
 }
 
 message Node {
@@ -33,6 +55,7 @@ message Node {
 
 message NodeAttribute {
   string name = 1;
+  int64 int_value = 3;
   bytes string_value = 4;
   Tensor tensor = 5;
   Graph graph = 6;

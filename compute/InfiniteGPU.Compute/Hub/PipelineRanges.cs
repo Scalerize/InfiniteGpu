@@ -20,7 +20,8 @@ public sealed partial class HubClient
 
     internal static bool StageMetadata(string name, PipelineNetwork network, LayerRange layers) => name switch
     {
-        "tokenizer.json" or "tokenizer_config.json" or "special_tokens_map.json" or "added_tokens.json" or
+        _ when LocalVocabulary.Additional(name) => network.UsesTokenizer(layers),
+        "tokenizer.json" or "tokenizer_config.json" or LocalVocabulary.ByteConfiguration or "special_tokens_map.json" or "added_tokens.json" or
         "vocab.txt" or "vocab.json" or "merges.txt" or "tokenizer.model" or "spiece.model" or "sentencepiece.bpe.model" or
         "chat_template.json" or "chat_template.jinja" or "normalizer.json" or "sentencepiece.model" or "tokenizer.model.v3" or
         "bpe.codes" or "vocab.bpe" or PairedSentencePiece.Source => network.UsesTokenizer(layers),
@@ -47,18 +48,29 @@ public sealed partial class HubClient
             gated.VisionConfig != null && layers.Start == 0,
         "generation_config.json" or "tokens.json" => layers.End == network.Blocks,
         // The text layer count disambiguates variable-length decoder ranges from a legacy three-block plan.
-        "text_encoder.config.json" when network.Denoising is { } path => path.Decoder != null || layers.Start < path.Denoise,
+        "text_encoder.config.json" when network.Denoising is { } path =>
+            path.Decoder != null || path.Joint != null || path.DualStream != null || path.AudioVideo != null ||
+                path.Ltx != null || path.Packed != null ||
+                layers.Start < path.Denoise,
         "text_encoder.config.json" when network.Family == PipelineFamily.Diffusion => layers.Start <= 1,
         "text_encoder.config.json" or "image_encoder.config.json" => layers.Start == 0,
         "scheduler_config.json" when network.Denoising is { } path =>
-            layers.Start <= path.Denoise && layers.End > path.Denoise,
+            layers.Start <= path.LastDenoise && layers.End > path.Denoise,
         "scheduler_config.json" => layers.Start <= 1 && layers.End > 1,
         _ => true
     };
 
-    private static IEnumerable<PipelineFile> MetadataFor(PipelineBundle bundle, PipelineNetwork network, LayerRange layers) =>
-        bundle.Files.Where(f => !IsWeight(f) && !IsIndex(f) && StageMetadata(f.Name, network, layers) &&
+    private static IEnumerable<PipelineFile> MetadataFor(PipelineBundle bundle, PipelineNetwork network, LayerRange layers)
+    {
+        if (bundle.Files.Any(f => string.Equals(f.Name, DenoisingPlan.Name, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("A model cannot supply its worker assignment descriptor.");
+        var metadata = bundle.Files.Where(f => !IsWeight(f) && !IsIndex(f) && StageMetadata(f.Name, network, layers) &&
             (bundle.SentencePiece?.Mapping == null || f.Name != "tokenizer.json" || layers.End == network.Blocks));
+        if (network.Denoising is not { } path ||
+            path.ExpertPartitionVersion == null && layers.Section == null) return metadata;
+        if (!bundle.RequiresComponentRuntime) throw new InvalidDataException("Denoising phases require a component worker.");
+        return metadata.Append(DenoisingPlan.For(path, layers, bundle.Layout));
+    }
 
     internal static PipelineFile[] StageFiles(PipelineBundle bundle, LayerRange layers)
     {
@@ -85,6 +97,12 @@ public sealed partial class HubClient
         return bundle.Bytes;
     }
 
+    private sealed record ComponentDirectories(IReadOnlyDictionary<string, GgufHeader>? Gguf,
+        IReadOnlyDictionary<string, byte[]>? Preloaded)
+    {
+        internal long HeaderBytes { get; set; }
+    }
+
     /// <summary>Read immutable headers only. Keep block totals in the API cache, never tensor data or end-user input.</summary>
     public async Task<PipelineBundle> MeasureAsync(PipelineBundle bundle, HubReadPolicy policy, CancellationToken ct)
     {
@@ -97,7 +115,8 @@ public sealed partial class HubClient
     }
 
     private async Task<WeightSlice[]> ReadHeadersAsync(PipelineBundle bundle, HubReadPolicy policy, CancellationToken ct,
-        JsonElement? description = null, int? queryWidth = null, List<PipelineFile>? catalog = null)
+        JsonElement? description = null, int? queryWidth = null, List<PipelineFile>? catalog = null,
+        ComponentDirectories? components = null)
     {
         if (!HubLocation.Valid(bundle.Repository) || !HubRevision.ValidCommit(bundle.Revision) ||
             bundle.Files.Count > policy.MaxFiles) throw new InvalidDataException("Invalid checkpoint.");
@@ -109,15 +128,28 @@ public sealed partial class HubClient
         int budget = torchFiles == 0 ? 0 : CheckpointHeaders.Remaining(policy.CheckpointHeaders,
             shards.Select(f => f.Remote).ToHashSet(StringComparer.Ordinal)) / torchFiles;
         long totalHeader = 0;
+        // A composed bundle can span independent repositories. Limit concurrent
+        // requests to a single origin during metadata-only inspection and replay.
+        int parallel = shards.Select(f => f.Component?.Repository ?? bundle.Repository)
+            .Distinct(StringComparer.Ordinal).Skip(1).Any() ? 1 : HeaderReaders;
         await Parallel.ForEachAsync(Enumerable.Range(0, shards.Length),
-            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = HeaderReaders }, async (i, token) =>
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = parallel }, async (i, token) =>
             {
                 var file = shards[i];
                 if (!IsAllowed(file) || file.Bytes < 10) throw new InvalidDataException("Invalid weight shard.");
                 var uri = Address(bundle, file);
-                string prefix = file.TensorPrefix ?? (bundle.Files.Any(f => f.Name == "model_index.json") &&
+                string prefix = file.TensorPrefix ?? (file.Checkpoint == null && bundle.Files.Any(f => f.Name == "model_index.json") &&
                     file.Remote.IndexOf('/') is int slash && slash > 0 ? file.Remote[..slash] + "." : "");
                 WeightSlice Annotate(WeightSlice t) => prefix.Length == 0 ? t : t with { Name = prefix + t.Name };
+                if (file.Checkpoint != null && ComponentCheckpoint.Gguf(file.Name))
+                {
+                    var directory = components?.Gguf?.GetValueOrDefault(file.Name) ??
+                        await GgufDirectoryAsync(uri, file.Bytes, policy, false, token);
+                    if (Interlocked.Add(ref totalHeader, directory.DataOffset) > policy.MaxMetadataBytes)
+                        throw new InvalidDataException("Checkpoint headers exceed server metadata policy.");
+                    entries[i] = GgmlRows.Component(directory, file.Name);
+                    return;
+                }
                 if (IsConverted(file.Name))
                 {
                     var (weights, headerSize) = await ReadConvertedAsync(uri, file, policy, token);
@@ -139,18 +171,28 @@ public sealed partial class HubClient
                     return;
                 }
                 // Read the framing first. Even a small checkpoint must not disclose another stage's weights.
-                var leading = new byte[sizeof(long)];
-                await ReadRangeAsync(uri, 0, leading, file.Bytes, token);
-                long count = BinaryPrimitives.ReadInt64LittleEndian(leading);
+                var header = components?.Preloaded?.GetValueOrDefault(file.Name);
+                long count;
+                if (header != null) count = header.LongLength;
+                else
+                {
+                    var leading = new byte[sizeof(long)];
+                    await ReadRangeAsync(uri, 0, leading, file.Bytes, token);
+                    count = BinaryPrimitives.ReadInt64LittleEndian(leading);
+                }
                 if (count < 2 || count > policy.MaxHeaderBytes || count > file.Bytes - 8 ||
-                    Interlocked.Add(ref totalHeader, count) > policy.MaxMetadataBytes)
+                    Interlocked.Add(ref totalHeader, count + sizeof(long)) > policy.MaxMetadataBytes)
                     throw new InvalidDataException("SafeTensors header exceeds server metadata policy.");
-                var header = GC.AllocateUninitializedArray<byte>((int)count);
-                await ReadRangeAsync(uri, sizeof(long), header, file.Bytes, token);
+                if (header == null)
+                {
+                    header = GC.AllocateUninitializedArray<byte>((int)count);
+                    await ReadRangeAsync(uri, sizeof(long), header, file.Bytes, token);
+                }
                 var map = new Dictionary<string, WeightSlice>(StringComparer.Ordinal);
                 SafeTensorArchive.ParseHeader(map, file.Name, header, file.Bytes);
                 entries[i] = map.Values.Select(Annotate).OrderBy(x => x.Offset).ToArray();
             });
+        if (components != null) components.HeaderBytes = totalHeader;
         if (retained != null && catalog != null)
         {
             // The shard array preserves catalog order, also for mixed component bundles.
@@ -160,14 +202,20 @@ public sealed partial class HubClient
                 if (retained[shard++] is { } file) catalog[i] = file;
             }
         }
+        // A catalog entry drops the index. Apply the same semantic state binding
+        // whenever an assignment reconstructs its physical tensor directory.
+        for (int i = 0; i < shards.Length; ++i)
+            if (shards[i].Checkpoint is { } component) entries[i] = component.Bind(entries[i]);
         var result = entries.SelectMany(e => e).ToArray();
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (result.Any(slice => !names.Add(slice.Name))) throw new InvalidDataException("Duplicate model tensor.");
         return JoinedProjections.Expand(result, queryWidth ?? bundle.Decoder?.Config.Shape.QueryWidth, description);
     }
 
-    private static Uri Address(PipelineBundle bundle, PipelineFile file) =>
-        file.Component?.Address ?? HubLocation.Parse(bundle.Repository).Resolve(bundle.Revision, file.Remote);
+    private static Uri Address(PipelineBundle bundle, PipelineFile file) => Address(bundle.Repository, bundle.Revision, file);
+
+    private static Uri Address(string repository, string revision, PipelineFile file) =>
+        file.Component?.Address ?? HubLocation.Parse(repository).Resolve(revision, file.Remote);
 
     /// <summary>Materialize just the assigned block interval, using a local index with contiguous offsets.</summary>
     public async Task<long> DownloadStageAsync(PipelineBundle bundle, LayerRange layers, HubReadPolicy policy,
@@ -185,12 +233,18 @@ public sealed partial class HubClient
             if (weights.Sum(t => t.Length) != expected.Transfer)
                 throw new InvalidDataException("Encoder section does not match the pinned checkpoint.");
         }
-        // A terminal mean/CLS pooling stage has no learned parameters. Its
-        // tokenizer and configuration are still required by the worker.
-        bool pooling = network.Family == PipelineFamily.Encoder && network.TextEncoder?.PairScore != true &&
-            layers.Count == 1 && layers.End == network.Blocks && layers.Section == null &&
-            (bundle.Supports("feature-extraction") || bundle.Supports("sentence-similarity") ||
-                bundle.Tag is "feature-extraction" or "sentence-similarity");
+        // The last speech encoder block already applied the output normalization.
+        // Like text pooling, the final feature reduction only needs activations.
+        bool pooling = layers.Count == 1 && layers.End == network.Blocks && layers.Section == null &&
+            (network.Family switch
+            {
+                PipelineFamily.Encoder when network.TextEncoder?.PairScore != true =>
+                    bundle.Supports("feature-extraction") || bundle.Supports("sentence-similarity") ||
+                    bundle.Tag is "feature-extraction" or "sentence-similarity",
+                PipelineFamily.SpeechEncoder when network.SpeechEncoder?.Task == "audio-feature-extraction" =>
+                    bundle.Supports("audio-feature-extraction"),
+                _ => false
+            });
         if (weights.Length == 0 && !pooling) throw new InvalidDataException("Missing stage weights.");
 
         var metadata = MetadataFor(bundle, network, layers).ToArray();

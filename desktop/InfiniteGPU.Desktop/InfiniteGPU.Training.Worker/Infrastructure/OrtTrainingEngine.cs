@@ -29,6 +29,7 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
         OrtEnv.Instance().DisableTelemetryEvents();
         progress(5);
         var training = TrainingModelGuard.Verify(files.Model, requireMeanLoss: job.Round.IsSynchronous);
+        if (job.Step == null) TrainingModelGuard.VerifyBatches(training, job);
         var optimizer = TrainingModelGuard.Verify(files.Optimizer, requireSgd: job.Round.IsSynchronous);
         if (files.Evaluation is not null) TrainingModelGuard.Verify(files.Evaluation);
 
@@ -49,9 +50,13 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
 
         var active = _active!;
         active.RestoreGlobal(files, job, token);
-        var report = job.ShardIndex == -1
-            ? Aggregate(files, active, job, progress, token)
-            : Train(files, active, job, progress, token);
+        var weighted = job.GradientAccumulationSteps > 1 && reusable && TrainingModelGuard.HasMeanLoss(training);
+        var report = job switch
+        {
+            { Step: not null } => GradientUpdate.Apply(files, active, job, progress, token),
+            { ShardIndex: -1 } => Aggregate(files, active, job, progress, token),
+            _ => Train(files, active, job, weighted, progress, token)
+        };
         active.MarkUpdated(report);
         progress(90);
         return report;
@@ -76,18 +81,18 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
             (job.Round.ExpectedSourceSha256 is { } seed && !SameDigest(job.SourceSha256, seed)))
             throw new InvalidOperationException("Inconsistent training command.");
 
+        if (!TrainingBatches.ValidInputCount(job, _options.MaxTensors))
+            throw new InvalidOperationException("Invalid training tensor or checkpoint count.");
+        if (job.Step != null) GradientUpdate.Validate(job);
         if (job.ShardIndex == -1)
         {
-            if (job.Tensors.Length != 0 || job.ShardCount < 2 && !job.Round.IsSynchronous ||
-                job.Round.Workers.Count != job.ShardCount)
+            if (job.ShardCount < 2 && !job.Round.IsSynchronous)
                 throw new InvalidOperationException("An aggregation needs a complete list of checkpoints.");
             var first = job.Round.Workers[0];
             if (job.TotalSamples != first.TotalSampleCount || !SameDigest(job.GraphSha256, first.GraphSha256) ||
                 !SameDigest(job.WorkloadSha256, first.WorkloadSha256) || !SameDigest(job.SourceSha256, first.SourceSha256))
                 throw new InvalidOperationException("Stale training aggregation.");
         }
-        else if (job.Tensors.Length < 2 || job.Tensors.Length > _options.MaxTensors || job.Round.Workers.Count != 0)
-            throw new InvalidOperationException("Invalid training tensor count.");
     }
 
     private static void ValidateInputFiles(TrainingPaths files, TrainingJob job)
@@ -103,7 +108,7 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
     }
 
     private TrainingCheckpointReportDto Train(
-        TrainingPaths files, OrtTrainingSession active, TrainingJob job, Action<int> progress, CancellationToken token)
+        TrainingPaths files, OrtTrainingSession active, TrainingJob job, bool weighted, Action<int> progress, CancellationToken token)
     {
         var (_, samples) = TrainingShardPlanner.ComputeRange(job.Round, job.TotalSamples, job.ShardIndex, job.ShardCount);
         var batchSize = job.BatchSize == 0 ? samples : Math.Min(job.BatchSize, samples);
@@ -112,6 +117,7 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
         var session = active.Session;
         if (job.LearningRate is { } rate)
             session.SetLearningRate((float)rate);
+        var average = weighted ? new MeanSgd(session, (float)job.LearningRate!.Value, batchSize) : null;
 
         using var dataset = new TrainingBatches(files.Directory, job, session.InputNames(true),
             samples, _options.MaxBatchBytes);
@@ -128,6 +134,7 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
                 var count = Math.Min(batchSize, samples - offset);
                 if (accumulated == 0)
                     session.LazyResetGrad();
+                using var fullBatches = average?.BeforeTail(accumulated, count);
 
                 // Labels are inputs to the loss graph. Never pass labels as output buffers.
                 using var results = session.TrainStep(dataset.Read(count));
@@ -138,7 +145,8 @@ internal sealed class OrtTrainingEngine(IOptions<TrainingWorkerOptions> configur
                 accumulated++;
                 if (accumulated == job.GradientAccumulationSteps || offset == samples)
                 {
-                    session.OptimizerStep();
+                    if (average == null) session.OptimizerStep();
+                    else average.Apply(accumulated, count, fullBatches, token);
                     ++steps;
                     accumulated = 0;
                 }

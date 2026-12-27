@@ -9,6 +9,18 @@ internal static class AvailabilityEndpoints
     // Distinguish two releases that advertise the same worker protocol during a rolling update.
     private static readonly string? Build = ReadBuild();
 
+    private static readonly (string Header, string Version)[] Protocols =
+    [
+        Protocol("Tensor", HardwareCapabilitiesDto.TensorProtocol),
+        Protocol("Pipeline", HardwareCapabilitiesDto.ComponentProtocol),
+        Protocol("Tensor-Training", HardwareCapabilitiesDto.TensorTrainingProtocol),
+        Protocol("Capture", HardwareCapabilitiesDto.CaptureProtocol),
+        Protocol("Kernel", HardwareCapabilitiesDto.KernelProtocol)
+    ];
+
+    private static (string Header, string Version) Protocol(string name, int version) =>
+        ($"X-InfiniteGPU-{name}-Protocol", version.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     private static string? ReadBuild()
     {
         var version = typeof(AvailabilityEndpoints).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
@@ -33,8 +45,7 @@ internal static class AvailabilityEndpoints
             response.Headers.CacheControl = "no-store";
             if (!await probe.IsReadyAsync(ct)) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             // A rolling deployment can still serve probes from a healthy, older container.
-            response.Headers["X-InfiniteGPU-Tensor-Protocol"] =
-                HardwareCapabilitiesDto.TensorProtocol.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var (header, version) in Protocols) response.Headers[header] = version;
             if (Build != null) response.Headers["X-InfiniteGPU-Build"] = Build;
             return Results.StatusCode(StatusCodes.Status204NoContent);
         }).AllowAnonymous().ExcludeFromDescription();

@@ -54,7 +54,7 @@ export const LoginPage = () => {
   return (
     <AuthLayout
       title="Welcome back"
-      subtitle="Sign in to run models or share your computer."
+      subtitle="Sign in to run models or share your device."
       footerHint={footerHint}
     >
       <AuthForm submit="Sign in" submitting="Signing in…" busy={mutation.isPending}

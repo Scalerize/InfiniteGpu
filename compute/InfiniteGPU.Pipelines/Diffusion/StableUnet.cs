@@ -1,41 +1,15 @@
-using System.Text.Json;
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Diffusion;
 
-internal sealed record UnetConfig
+internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int frames, CancellationToken ct,
+    int tile = int.MaxValue)
 {
-    public required int[] BlockOutChannels { get; init; }
-    public int InChannels { get; init; }
-    public int OutChannels { get; init; }
-    public int AdditionTimeEmbedDim { get; init; }
-    public int NormNumGroups { get; init; } = 32;
-    public double NormEps { get; init; } = 1e-5;
-    public JsonElement AttentionHeadDim { get; init; }
-    public JsonElement CrossAttentionDim { get; init; }
-    public int PromptWidth => At(CrossAttentionDim, 0, 0);
-    public JsonElement NumAttentionHeads { get; init; }
-    public JsonElement LayersPerBlock { get; init; }
-    public bool FlipSinToCos { get; init; } = true;
-    public bool CenterInputSample { get; init; }
-    public int FreqShift { get; init; }
-    public int DownsamplePadding { get; init; } = 1;
-    private static int At(JsonElement item, int index, int fallback) => item.ValueKind switch
-    {
-        JsonValueKind.Array => item[index].GetInt32(),
-        JsonValueKind.Number => item.GetInt32(),
-        _ => fallback
-    };
-    public int Layers(int index) => At(LayersPerBlock, index, 2);
-    public int Heads(int index) => At(NumAttentionHeads, index, At(AttentionHeadDim, index, 8));
-}
+    private readonly DiffusionBlocks _blocks = new(weights, config.NormNumGroups, config.NormEps, frames, ct, tile);
 
-internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int frames, CancellationToken ct)
-{
-    private readonly DiffusionBlocks _blocks = new(weights, config.NormNumGroups, config.NormEps, frames, ct);
-
-    internal Tensor Predict(Tensor sample, double step, Tensor prompt, Tensor? conditions)
+    internal Tensor Predict(Tensor sample, double step, Tensor prompt, Tensor? conditions, Tensor? previous = null)
     {
         using var scope = NewDisposeScope();
         long batch = sample.size(0);
@@ -52,6 +26,8 @@ internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int fr
         }
         embedding = embedding.expand(batch, -1);
         var hidden = _blocks.Conv(config.CenterInputSample ? 2 * sample - 1 : sample, "conv_in");
+        if (config.Temporal && (frames > 1 || config.ConditioningLayers == 0))
+            hidden = _blocks.TemporalAttention(hidden, previous, "transformer_in", "conditioning_in", 8);
         var skips = new Stack<Tensor>();
         skips.Push(hidden);
         for (int i = 0; i < levels; i++)
@@ -60,8 +36,8 @@ internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int fr
             for (int j = 0; j < config.Layers(i); j++)
             {
                 using var layer = NewDisposeScope();
-                var x = _blocks.Residual(hidden, $"{root}.resnets.{j}", embedding);
-                hidden = _blocks.Spatial(x, prompt, $"{root}.attentions.{j}", config.Heads(i)).MoveToOuterDisposeScope();
+                var x = Residual(hidden, root, j, embedding);
+                hidden = Attend(x, prompt, previous, root, j, i).MoveToOuterDisposeScope();
                 skips.Push(hidden);
             }
             if (i < levels - 1)
@@ -72,13 +48,13 @@ internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int fr
             }
         }
 
-        hidden = _blocks.Residual(hidden, "mid_block.resnets.0", embedding);
+        hidden = Residual(hidden, "mid_block", 0, embedding);
         for (int i = 0; weights.Has($"mid_block.attentions.{i}.proj_in.weight"); i++)
         {
             using var layer = NewDisposeScope();
-            var attended = _blocks.Spatial(hidden, prompt, $"mid_block.attentions.{i}", config.Heads(levels - 1));
+            var attended = Attend(hidden, prompt, previous, "mid_block", i, levels - 1);
             hidden.Dispose();
-            hidden = _blocks.Residual(attended, $"mid_block.resnets.{i + 1}", embedding).MoveToOuterDisposeScope();
+            hidden = Residual(attended, "mid_block", i + 1, embedding).MoveToOuterDisposeScope();
         }
         for (int i = 0; i < levels; i++)
         {
@@ -88,9 +64,9 @@ internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int fr
             {
                 using var layer = NewDisposeScope();
                 using var saved = skips.Pop();
-                var x = _blocks.Residual(cat([hidden, saved], 1), $"{root}.resnets.{j}", embedding);
+                var x = Residual(cat([hidden, saved], 1), root, j, embedding);
                 hidden.Dispose();
-                hidden = _blocks.Spatial(x, prompt, $"{root}.attentions.{j}", config.Heads(scale)).MoveToOuterDisposeScope();
+                hidden = Attend(x, prompt, previous, root, j, scale).MoveToOuterDisposeScope();
             }
             if (scale > 0)
             {
@@ -102,5 +78,26 @@ internal sealed class StableUnet(ModelWeights weights, UnetConfig config, int fr
         }
         var result = _blocks.Conv(nn.functional.silu(_blocks.Group(hidden, "conv_norm_out")), "conv_out");
         return result.MoveToOuterDisposeScope();
+    }
+
+    private Tensor Residual(Tensor input, string root, int index, Tensor time)
+    {
+        using var scope = NewDisposeScope();
+        var x = _blocks.Residual(input, $"{root}.resnets.{index}", time);
+        if (config.Temporal) x = _blocks.TemporalResidual(x, $"{root}.temp_convs.{index}");
+        return x.MoveToOuterDisposeScope();
+    }
+
+    private Tensor Attend(Tensor x, Tensor prompt, Tensor? previous, string root, int index, int scale)
+    {
+        string path = $"{root}.attentions.{index}";
+        if (!weights.Has(path + ".proj_in.weight")) return x;
+        using var scope = NewDisposeScope();
+        int heads = config.Heads(scale);
+        x = _blocks.Spatial(x, prompt, path, heads);
+        if (config.Temporal)
+            x = _blocks.TemporalAttention(x, previous, $"{root}.temp_attentions.{index}",
+                $"{root}.cond_attentions.{index}", heads);
+        return x.MoveToOuterDisposeScope();
     }
 }

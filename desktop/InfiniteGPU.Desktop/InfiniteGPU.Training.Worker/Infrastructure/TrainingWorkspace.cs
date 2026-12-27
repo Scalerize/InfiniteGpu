@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 using InfiniteGPU.Contracts.Models;
-using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace InfiniteGPU.Training.Infrastructure;
 
@@ -14,7 +13,7 @@ internal sealed class TrainingWorkspace : IDisposable
 
     internal string Root => _root.FullName;
 
-    internal TrainingWorkspace(TrainingRequest request, int maxTensors, string? cachedBase)
+    internal TrainingWorkspace(TrainingRequest request, int maxTensors, int maxBatchBytes, string? cachedBase)
     {
         _request = request;
         var job = request.Job;
@@ -23,10 +22,18 @@ internal sealed class TrainingWorkspace : IDisposable
         TrainingShardPlanner.ValidateRound(job.Round);
         if (job.ShardCount is < 1 or > TrainingBarrier.MaximumWorkers ||
             job.ShardIndex < -1 || job.ShardIndex >= job.ShardCount ||
-            (_aggregate ? job.Round.Workers.Count != job.ShardCount || job.Tensors.Length != 0 :
-                job.Tensors.Length < 2 || job.Tensors.Length > maxTensors || job.Round.Workers.Count != 0) ||
+            !TrainingBatches.ValidInputCount(job, maxTensors) ||
             lengths.Length != TrainingFiles.FixedInputs + (_aggregate ? job.ShardCount : job.Tensors.Length))
             throw new InvalidDataException("Invalid training input count.");
+
+        // Check the largest local batch before acknowledging the command.
+        // Every participant must hold all shared tensors, even on a short shard.
+        if (job.Step != null) GradientUpdate.Validate(job);
+        else if (!_aggregate)
+        {
+            int samples = TrainingShardPlanner.ComputeRange(job.Round, job.TotalSamples, job.ShardIndex, job.ShardCount).Count;
+            TrainingBatches.VerifyBudget(job, samples, maxBatchBytes);
+        }
 
         long basisBytes = 0;
         if (job.Round.ParameterParentSha256 is not null)
@@ -53,7 +60,7 @@ internal sealed class TrainingWorkspace : IDisposable
                 int index = i - TrainingFiles.FixedInputs;
                 long expected = _aggregate
                     ? job.Round.Workers[index].CheckpointBytes
-                    : TensorBytes(job.Tensors[index]);
+                    : TrainingBatches.TensorBytes(job.Tensors[index]);
                 if (length != expected || length < 1 || _aggregate && length > Array.MaxLength)
                     throw new InvalidDataException("Unexpected training data length.");
             }
@@ -80,21 +87,6 @@ internal sealed class TrainingWorkspace : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetDiskFreeSpaceExW(string directory, out ulong available,
         out ulong total, out ulong free);
-
-    private static long TensorBytes(TrainingTensor tensor)
-    {
-        if (tensor.Dimensions is not { Length: > 0 and <= 32 })
-            throw new InvalidDataException("Invalid training tensor rank.");
-        long elements = 1;
-        foreach (long axis in tensor.Dimensions)
-        {
-            if (axis < 1) throw new InvalidDataException("Invalid training tensor dimension.");
-            elements = checked(elements * axis);
-        }
-
-        if (elements > Array.MaxLength) throw new InvalidDataException("Training tensor is too large.");
-        return checked(elements * TrainingBatches.GetElementSize((TensorElementType)tensor.ElementType));
-    }
 
     internal async Task ReceiveAsync(Stream input, CancellationToken token)
     {

@@ -46,12 +46,14 @@ internal sealed class TensorBlocks
     private TensorBlocks(PipelineNetwork network)
     {
         _network = network;
-        _blocks = new Block[1 + (network.PatchImage?.Layers ?? network.AxialImage?.Levels[^1] ?? network.Layers)];
+        _blocks = new Block[1 + (network.Denoising?.TextLayers ?? network.PatchImage?.Layers ??
+            network.AxialImage?.Levels[^1] ?? network.Layers)];
     }
 
     internal static TensorBlocks? For(PipelineNetwork network) =>
         network is { Heads: > 0, Expansion: > 0 } && network.Family switch
         {
+            PipelineFamily.Diffusion => network.Denoising is { TextSections: true },
             PipelineFamily.Encoder or PipelineFamily.SpeechEncoder => true,
             PipelineFamily.AudioFeatures => network.Waveform is { Conformer: null },
             PipelineFamily.Vision => network.DualAttention == null && network.Depth is not { Backbone: null } &&

@@ -52,6 +52,9 @@ public sealed record TrainingCheckpointReportDto
     public required string WorkloadSha256 { get; init; }
     public required string CheckpointSha256 { get; init; }
     public required long CheckpointBytes { get; init; }
+    /// <summary>FP32 trainable vector in optimizer order, independent of the container encoding.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TrainableSha256 { get; init; }
     /// <summary>Nonzero only when the runtime can restore from a frozen base plus a trainable vector.</summary>
     public long ReusableBaseBytes { get; init; }
 }

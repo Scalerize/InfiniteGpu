@@ -5,11 +5,13 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export class ApiRequestError extends Error {
   readonly code?: string;
   readonly status: number;
+  readonly alternatives?: unknown;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, alternatives?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.alternatives = alternatives;
   }
 }
 
@@ -77,11 +79,13 @@ export async function apiRequest<TResponse, TBody = unknown>(
 
     let errorMessage = 'An unexpected error occurred';
     let errorCode: string | undefined;
+    let alternatives: unknown;
     
     try {
       const contentType = response.headers.get('content-type');
       if (contentType && contentType.includes('application/json')) {
         const errorData = await response.json();
+        alternatives = errorData?.alternatives;
         if (typeof errorData?.code === 'string' && /^[a-z0-9_]{1,64}$/.test(errorData.code))
           errorCode = errorData.code;
         // Backend returns errors in { Error: "message" } format
@@ -102,7 +106,7 @@ export async function apiRequest<TResponse, TBody = unknown>(
       errorMessage = `Request failed with status ${response.status}`;
     }
     
-    throw new ApiRequestError(errorMessage, response.status, errorCode);
+    throw new ApiRequestError(errorMessage, response.status, errorCode, alternatives);
   }
 
   if (response.status === 204) {

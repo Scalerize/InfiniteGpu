@@ -1,6 +1,18 @@
 using System.Net;
 using InfiniteGPU.Desktop.Services;
 
+if (args is ["--signed-release", var folder, var current])
+{
+    await UpdateChecks.SignedReleaseAsync(folder, Version.Parse(current));
+    return;
+}
+
+if (args is ["--cache"])
+{
+    await CacheChecks.VerifyAsync(default);
+    return;
+}
+
 if (args is ["--media-files"])
 {
     await ArtifactChecks.MediaAsync(default);

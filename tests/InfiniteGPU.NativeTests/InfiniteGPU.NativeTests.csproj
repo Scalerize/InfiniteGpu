@@ -8,6 +8,9 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Fixtures/NoiseReference.json" LogicalName="NoiseReference.json" />
+    <EmbeddedResource Include="Fixtures/WanVideoHeaders.json.br" LogicalName="WanVideoHeaders.json.br" />
+    <EmbeddedResource Include="Fixtures/VideoComponents.json.br" LogicalName="VideoComponents.json.br" />
     <Compile Include="../InfiniteGPU.HubTests/LatentFixture.cs" Link="LatentFixture.cs" />
     <Compile Include="../InfiniteGPU.HubTests/GgmlFixture*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <ProjectReference Include="../../compute/InfiniteGPU.Pipelines/InfiniteGPU.Pipelines.csproj" />

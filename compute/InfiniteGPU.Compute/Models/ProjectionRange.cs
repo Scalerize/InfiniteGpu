@@ -2,7 +2,7 @@ namespace InfiniteGPU.Compute.Models;
 
 /// <summary>Contiguous output rows in a joined projection. The original source and row
 /// order are preserved. No weight data is materialized while building the index.</summary>
-internal readonly record struct ProjectionRange(string Name, long Start, long Rows)
+internal readonly record struct ProjectionRange(string Name, long Start, long Rows, int Columns = 0)
 {
     internal static ProjectionRange[] Attention(long rows, long query, string q, string k, string v)
     {
@@ -26,6 +26,12 @@ internal readonly record struct ProjectionRange(string Name, long Start, long Ro
             length > long.MaxValue - offset)
             throw new InvalidDataException("Invalid contiguous projection row range.");
         long stride = length / shape[0];
+        if (Columns != 0)
+        {
+            if (Columns < 1 || shape.Length != 1 || stride != 1 || Rows % Columns != 0)
+                throw new InvalidDataException("Invalid contiguous matrix view.");
+            return (offset + Start, Rows, [Rows / Columns, Columns]);
+        }
         return (offset + Start * stride, Rows * stride, shape.Length == 1 ? [Rows] : [Rows, shape[1]]);
     }
 }

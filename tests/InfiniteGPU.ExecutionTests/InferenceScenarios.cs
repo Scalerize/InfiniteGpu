@@ -117,6 +117,7 @@ internal static class InferenceScenarios
         services.AddSingleton<HubClient>();
         services.AddSingleton<ModelCatalog>();
         services.AddSingleton<RecentRoutes>();
+        services.AddScoped<AdapterStorage>();
         services.AddScoped<LanguageStore>();
         services.AddScoped<LanguageTaskHandler>();
         services.AddInference(builder.Configuration);

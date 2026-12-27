@@ -2,14 +2,19 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Operators;
 
 namespace InfiniteGPU.Compute.Models;
 
 /// <summary>Verified operator family and output heads for one immutable checkpoint.</summary>
-public sealed record TensorProgram(string Implementation, string[] Tasks)
+public sealed partial record TensorProgram(string Implementation, string[] Tasks)
 {
+    internal OperatorKey BlockOperator => new("infinitegpu.native", Implementation, 1);
     public bool Supports(string task) => Array.IndexOf(Tasks, task) >= 0;
     public const string MissingTokenizer = "The model needs a tokenizer. Choose a repository with the tokenizer files.";
+    public const string MissingMask = "Word prediction needs a masked-language head and its mask token in the tokenizer.";
+    public const string MissingLabelRoles = "For zero-shot classification, choose a sequence classifier with identifiable entailment and contradiction labels.";
+    public const string UnsupportedActivation = "The text encoder declares an unsupported activation. Import its original graph to supply that operation.";
     public const string Missing = "This repository contains weights without a model description. Choose a model with a configuration or an ONNX graph.";
     public const string Unknown = "This model describes operations the C# worker cannot execute yet.";
     public const string Incomplete = "The model description and its weights do not match. Choose a complete checkpoint.";
@@ -111,8 +116,7 @@ public sealed partial class TensorSchema
         if (network.Family == PipelineFamily.Sequence)
             network = network with { SequenceTables = schema.BindSequenceTables(config, program, network) };
         if (network.Family == PipelineFamily.Encoder && program.Supports("fill-mask") &&
-            !schema.Has("lm_head.decoder.weight") && !schema.Has("vocab_projector.weight") &&
-            !schema.Has("cls.predictions.decoder.weight"))
+            MaskedTokenHead.Resolve(schema.Has) is { Tied: true })
             network = network with { TiedOutputEmbedding = true };
         if (network.Family == PipelineFamily.Whole && !DecoderConfig.Supports(program.Implementation)) throw new NotSupportedException(TensorProgram.Incomplete);
         if (network.PatchPrompt != null)

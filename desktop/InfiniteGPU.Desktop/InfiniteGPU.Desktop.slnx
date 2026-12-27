@@ -10,6 +10,7 @@
   <Project Path="../../compute/InfiniteGPU.Node/InfiniteGPU.Node.csproj" />
   <Project Path="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
   <Project Path="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+  <Project Path="../../shared/InfiniteGPU.ModelContracts/InfiniteGPU.ModelContracts.csproj" />
   <Project Path="../InfiniteGPU.Installer/InfiniteGPU.Installer.csproj" />
   <Project Path="InfiniteGPU.Desktop/InfiniteGPU.Desktop.csproj">
     <Platform Solution="*|ARM64" Project="ARM64" />

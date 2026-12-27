@@ -212,6 +212,12 @@ if (args is ["temporal-embedding-checks", .. var temporalOptions])
     return;
 }
 
+if (args is ["encoder-operations"])
+{
+    await EncoderOperationChecks.RunAsync(CancellationToken.None);
+    return;
+}
+
 if (args is ["sequence-classifier-checks", .. var sequenceOptions])
 {
     await SequenceClassifierChecks.RunAsync(sequenceOptions, CancellationToken.None);
@@ -470,6 +476,12 @@ if (args is ["gguf", var inputPath, .. var details])
 {
     await GgufChecks.PrintAsync(inputPath, details.Length == 0 ? null : long.Parse(details[0]),
         details.ElementAtOrDefault(1), CancellationToken.None);
+    return;
+}
+
+if (args is ["survey-hub", var listFile, var reportDirectory, .. var surveyOptions])
+{
+    await HubSurvey.RunAsync(listFile, reportDirectory, surveyOptions, CancellationToken.None);
     return;
 }
 

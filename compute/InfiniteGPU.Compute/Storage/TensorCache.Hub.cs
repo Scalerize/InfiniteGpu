@@ -19,7 +19,7 @@ public sealed partial class TensorCache
         revision.ValidateRanges(definition);
         definition.Config.Validate();
         definition.Layers.Validate(revision.Config.NumHiddenLayers);
-        string prefix = ModelKey(revision.Repository, revision.Commit, definition.Layers.Slice);
+        string prefix = ModelKey(revision, definition.Layers.Slice);
         string suffix = $"-{definition.Layers.Start}-{definition.Layers.Count}-{(definition.Workload.ReturnToEmbedding ? 1 : 0)}";
         if (definition.Config.Hybrid?.Feedback != null) suffix += "-codes";
         var path = Path.Combine(_directory, prefix + suffix + ".layout");
@@ -29,7 +29,7 @@ public sealed partial class TensorCache
             // A complete directory already describes every submatrix. A torch.save
             // file still replays its pinned tape to recheck the ZIP64 structure.
             rank.Validate(revision.Config.Shape);
-            string key = ModelKey(revision.Repository, revision.Commit);
+            string key = ModelKey(revision);
             if (await CachedLayoutAsync(Path.Combine(_directory, key + suffix + ".layout"), ct) is { } whole)
             {
                 try
@@ -150,7 +150,7 @@ public sealed partial class TensorCache
         if (part is { Replace: true }) ReleasePreviousPhase(directory!);
         var acquired = new HubProgress(total, progress);
         acquired.Report(0, force: true);
-        var model = ModelKey(manifest.Revision.Repository, manifest.Revision.Commit, manifest.Stage.Layers.Slice);
+        var model = ModelKey(manifest.Revision, manifest.Stage.Layers.Slice);
         var indexPath = Path.Combine(_directory, model + ".index");
         var hashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         if (part?.Fragment != true) await ReadHubIndexAsync(indexPath, hashes, ct);
@@ -158,7 +158,7 @@ public sealed partial class TensorCache
         Dictionary<string, string>? whole = null;
         if (directory != null && part == null && manifest.Stage.Layers.Slice != null)
         {
-            string key = ModelKey(manifest.Revision.Repository, manifest.Revision.Commit);
+            string key = ModelKey(manifest.Revision);
             completeIndex = Path.Combine(_directory, key + ".index");
             // A warm rank should not need to parse the original model index.
             if (manifest.Weights.Any(w => !hashes.ContainsKey(w.Slice.Name)))

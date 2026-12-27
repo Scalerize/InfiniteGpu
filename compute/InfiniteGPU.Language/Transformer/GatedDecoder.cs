@@ -74,10 +74,11 @@ internal sealed class GatedDecoder(IGatedWeights weights, GatedTextGeometry text
 
     private static string Root(int layer) => FormattableString.Invariant($"{Prefix}layers.{layer}.");
 
-    internal Tensor AttentionPart(Tensor input, int layer, LayerCache cache, int position, int count, CancellationToken ct)
+    internal Tensor AttentionPart(Tensor input, int layer, LayerCache? cache, int position, int count, CancellationToken ct,
+        int[]? lengths = null)
     {
         double theta = text.LayerRopeTheta[layer];
-        var table = Rotation(theta, _shape.WindowFor(layer), input, position, count, cache);
+        var table = Rotation(theta, _shape.WindowFor(layer), input, position, count, cache, lengths);
         return Attention(input, Root(layer), table, cache, position, count, theta != 0, ct, partial: true);
     }
 

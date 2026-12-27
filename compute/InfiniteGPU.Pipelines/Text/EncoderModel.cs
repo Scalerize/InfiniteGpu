@@ -1,3 +1,4 @@
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Pipelines.Runtime;
 using TorchSharp;
 using static TorchSharp.torch;
@@ -25,11 +26,16 @@ internal sealed class EncoderModel(StageContext stage, EncoderConfiguration conf
     {
         if (!stage.First && !stage.Last)
             return ActivationStream.TransformRows(stage, config.Width, config.MaxPositionEmbeddings, Layers);
-        using var tokenizer = new CheckpointTokenizer(stage.Model, stage.Directory);
+        var marker = stage.Task == "fill-mask" ? EncoderMask.Load(config.ModelType, config.MaskToken,
+            config.MaskTokenId, stage.Model, stage.Limits.MaxMetadataMiB << 20, stage.Cancellation) : null;
+        using var tokenizer = new CheckpointTokenizer(stage.Model, stage.Directory, marker?.Text);
         using var source = stage.First ? null : new ActivationStream(stage, false);
         using var sink = stage.Last ? null : new ActivationStream(stage, true);
-        var inputs = new EncoderInputs(stage, config, tokenizer);
-        var head = new EncoderHead(stage, config, tokenizer, inputs, _root);
+        string table = _root + "embeddings.token_type_embeddings.weight";
+        var inputConfig = stage.First && config.TypeVocabSize > 1 && _weights.Has(table) &&
+            _weights.Describe(table).Dimensions[0] == 1 ? config with { TypeVocabSize = 1 } : config;
+        var inputs = new EncoderInputs(stage, inputConfig, tokenizer);
+        var head = new EncoderHead(stage, config, tokenizer, inputs, _root, marker);
         if (stage.Last != stage.Runs(config.Layers + 1)) throw new InvalidDataException("Incorrect encoder partition.");
         bool any = false;
         foreach (var row in inputs.Read())

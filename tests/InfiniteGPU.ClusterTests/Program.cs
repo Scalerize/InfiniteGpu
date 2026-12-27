@@ -92,10 +92,11 @@ try
         args.Contains("--paged"), args.Contains("--phases"));
     if (tensor)
     {
-        // The signed unit of a restored checkpoint is a whole layer. One read for serial
-        // inference and one for each attention rank. Feed-forward-only ranks read nothing.
+        // Exports verify every file including its header. Restores read only the signed
+        // layers from each owner. Feed-forward-only ranks never read an adapter.
         const long dataBytes = 2L * 4 * (64 + 64 + 64 + 32) * sizeof(float);
-        if (storage.WholeBytes != 0 || storage.RangeBytes != dataBytes * (1 + heads) || storage.Count != 2)
+        if (storage.WholeBytes != fixture!.ExportBytes || storage.RangeBytes != dataBytes * fixture.RestoredCopies ||
+            storage.Count != fixture.Checkpoints || storage.Count != 6)
             throw new InvalidDataException($"Adapter reads: {storage.WholeBytes} whole, {storage.RangeBytes} ranges.");
         Console.WriteLine($"PASS {storage.RangeBytes} adapter bytes, {4 - heads} ranks without adapter reads.");
     }
@@ -109,6 +110,7 @@ try
         Console.WriteLine($"PASS 2 repartitions, {storage.RangeBytes} adapter bytes, no unassigned factors.");
     }
     if (python != null) await SdkLedger.VerifyAsync(db, requester, args.Contains("--chat") ? 4 : 2, ct);
+    InfiniteGPU.TestHost.ComputeLeaseProbe.Report();
     Console.WriteLine($"PASS cluster HTTP, JWT, SignalR, native participants. {storage.Count} isolated artifacts.");
 }
 finally

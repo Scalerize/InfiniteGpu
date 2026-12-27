@@ -38,6 +38,14 @@ internal readonly record struct EncoderProjection(bool Attention, EncoderAxis Mo
 
     private static EncoderProjection Named(ReadOnlySpan<char> name, bool paired)
     {
+        // Each reduction reads its own pre-norm. The encoder's final norm
+        // belongs only to the last FFN interval, after the residual is merged.
+        if (name.StartsWith(DenoisingStack.Stack, StringComparison.Ordinal))
+        {
+            if (name.EndsWith(".layer.0.layer_norm.weight", StringComparison.Ordinal)) return new(true, EncoderAxis.Fixed);
+            if (name.EndsWith(".layer.1.layer_norm.weight", StringComparison.Ordinal)) return new(false, EncoderAxis.Fixed);
+        }
+        if (name.SequenceEqual(DenoisingStack.Text + "encoder.final_layer_norm.weight")) return new(false, EncoderAxis.Final);
         // XCLIP mixes the frames before splitting image attention. Each rank
         // needs that complete operation, including the message output bias.
         if (name.Contains(".message_attn.", StringComparison.Ordinal) ||

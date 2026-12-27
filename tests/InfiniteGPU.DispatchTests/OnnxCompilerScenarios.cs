@@ -85,6 +85,7 @@ internal sealed partial class DispatchScenarios
             await ExecuteProjectedExamplesAsync(db, first, onnx);
             await ExecuteProjectedExamplesAsync(db, first, onnx, workers);
             await WaitingOnnxAsync(db, first, onnx);
+            await BinaryMemoryFloorAsync(db, onnx);
             Console.WriteLine("PASS ONNX admission and candidate filtering, 1 SELECT per snapshot (1/32 PCs, 1/1024 examples), cached plans and all three scopes.");
         }
         finally { foreach (var worker in workers) LiveWorkers.Remove(worker); }
@@ -137,7 +138,7 @@ internal sealed partial class DispatchScenarios
         if (offline != null) foreach (var pc in offline) LiveWorkers.Remove(pc);
         try
         {
-            await writer.CreateAsync(Requester, "projected batch", definition, request, 0,
+            await writer.CreateAsync(Requester, "projected batch", definition, request, new OnnxWorkingSet(4 * GiB, 0),
                 new RateCard().Compute(2, 8 * GiB, 0, false, false), _ct, id);
         }
         finally

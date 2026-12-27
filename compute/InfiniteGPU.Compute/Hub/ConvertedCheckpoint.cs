@@ -126,14 +126,16 @@ public sealed partial class HubClient
     }
 
     private async Task<(WeightSlice[] Weights, int Bytes)> ReadConvertedAsync(Uri address, PipelineFile file,
-        HubReadPolicy policy, CancellationToken ct, Stream? recording = null, ISet<string>? expected = null)
+        HubReadPolicy policy, CancellationToken ct, Stream? recording = null, ISet<string>? expected = null,
+        Stream? local = null)
     {
         int limit = Math.Min(policy.MaxHeaderBytes, policy.MaxMetadataBytes);
         if (file.Bytes < 10 || limit < 1) throw TensorSource.Invalid();
         using var tape = CheckpointHeaders.Open(address, file, limit);
         async ValueTask Read(long offset, Memory<byte> data, CancellationToken cancellation)
         {
-            if (tape == null) await ReadRangeAsync(address, offset, data, file.Bytes, cancellation);
+            if (local != null) await ReadLocalAsync(local, offset, data, cancellation);
+            else if (tape == null) await ReadRangeAsync(address, offset, data, file.Bytes, cancellation);
             else await tape.ReadExactlyAsync(data, cancellation);
         }
         int readAhead = recording == null || policy.CheckpointHeaders != null

@@ -31,9 +31,7 @@ public sealed partial record HybridVisionGeometry(HybridGeometry Encoder, int Pa
         bool bias = root.GetProperty("projector_bias").GetBoolean();
         if (!encoder.Axial || root.GetProperty("downsample_factor").GetInt32() != encoder.SpatialMerge ||
             patch <= 0 || temporal <= 0 || channels != 3 || expansion <= 0 || output <= 0 ||
-            !double.IsFinite(epsilon) || epsilon <= 0 || activation is not ("gelu" or "gelu_new" or "gelu_fast" or
-                "gelu_pytorch_tanh" or "gelu_python" or "quick_gelu" or "relu" or "relu2" or "silu" or
-                "swish" or "tanh" or "sigmoid" or "mish" or "linear" or "identity"))
+            !double.IsFinite(epsilon) || epsilon <= 0 || !PointwiseActivation.Supports(activation))
             throw new NotSupportedException("Unsupported hybrid visual projection.");
         var shape = new HybridVisionGeometry(encoder, patch, temporal, channels, expansion, output, epsilon, activation, bias);
         _ = shape.PatchWidth;

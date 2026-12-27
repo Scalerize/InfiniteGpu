@@ -1,16 +1,20 @@
+using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Text;
 
 internal sealed class EncoderHead(StageContext stage, EncoderConfiguration config, CheckpointTokenizer tokenizer,
-    EncoderInputs inputs, string root)
+    EncoderInputs inputs, string root, EncoderMask? marker = null)
 {
     private readonly ModelWeights _weights = stage.Weights;
     private readonly Dictionary<int, (float[] Sum, long Weight)> _rows = [];
     private readonly List<TokenEntity> _detections = [];
     private readonly List<MaskPrediction[]> _predictions = [];
     private (float Score, string Answer, int Start, int End)? _best;
+    private EncoderClassifier? _classifier;
+    private MaskedTokenHead? _mask;
 
     internal void Add(EncoderWindow row, Tensor hidden)
     {
@@ -63,16 +67,18 @@ internal sealed class EncoderHead(StageContext stage, EncoderConfiguration confi
 
     private Tensor Classify(Tensor hidden)
     {
+        var head = _classifier ??= EncoderClassifier.Resolve(_weights.Has) ??
+            throw new InvalidDataException("A classification head is required.");
         var first = hidden.select(1, 0);
-        if (_weights.Has("classifier.dense.weight"))
+        if (head.Projected)
         {
-            var pooled = _weights.Linear(first, "classifier.dense");
+            var pooled = _weights.Linear(first, head.Hidden!);
             pooled = config.ModelType == "electra" ? Neural.Activate(pooled, config.HiddenAct) : pooled.tanh();
-            return _weights.Linear(pooled, "classifier.out_proj");
+            return _weights.Linear(pooled, head.Output);
         }
         if (_weights.Has(root + "pooler.dense.weight")) first = _weights.Linear(first, root + "pooler.dense").tanh();
-        if (_weights.Has("pre_classifier.weight")) first = _weights.Linear(first, "pre_classifier").relu();
-        return _weights.Linear(first, "classifier");
+        if (head.Hidden != null) first = _weights.Linear(first, head.Hidden).relu();
+        return _weights.Linear(first, head.Output);
     }
 
     private void Extract(EncoderWindow row, Tensor hidden)
@@ -119,22 +125,22 @@ internal sealed class EncoderHead(StageContext stage, EncoderConfiguration confi
 
     private void FillMasks(EncoderWindow row, Tensor hidden)
     {
-        var ids = tokenizer.Ids(config.Roberta ? "<mask>" : "[MASK]");
-        if (ids.Length != 1) throw new InvalidDataException("Tokenizer lacks a unique mask token.");
+        var head = _mask ??= MaskedTokenHead.Resolve(_weights.Has) ??
+            throw new InvalidDataException("A masked-token head is required.");
+        if (marker == null) throw new InvalidDataException(TensorProgram.MissingMask);
+        var ids = tokenizer.Ids(marker.Text);
+        if (ids.Length != 1 || marker.Id.HasValue && marker.Id.Value != ids[0] ||
+            tokenizer.Decode(ids, skipSpecial: false) != marker.Text)
+            throw new InvalidDataException(TensorProgram.MissingMask);
         for (int i = 0; i < row.Ids.Length; i++)
         {
             if (row.Ids[i] != ids[0]) continue;
             using var scope = NewDisposeScope();
-            bool roberta = _weights.Has("lm_head.dense.weight");
-            bool distil = _weights.Has("vocab_transform.weight");
-            string dense = roberta ? "lm_head.dense" : distil ? "vocab_transform" : "cls.predictions.transform.dense";
-            string norm = roberta ? "lm_head.layer_norm" : distil ? "vocab_layer_norm" : "cls.predictions.transform.LayerNorm";
-            var x = Neural.Activate(_weights.Linear(hidden.select(1, i), dense), config.HiddenAct);
-            x = _weights.Norm(x, norm, config.LayerNormEps);
-            string decoder = roberta ? "lm_head.decoder" : distil ? "vocab_projector" : "cls.predictions.decoder";
-            if (!_weights.Has(decoder + ".weight")) decoder = root + "embeddings.word_embeddings";
-            var bias = _weights.Optional(roberta ? "lm_head.bias" : distil ? "vocab_projector.bias" : "cls.predictions.bias");
-            var scores = _weights.Project(x, decoder, bias).softmax(-1).flatten();
+            var x = Neural.Activate(_weights.Linear(hidden.select(1, i), head.Transform), config.HiddenAct);
+            x = _weights.Norm(x, head.Norm, config.LayerNormEps);
+            bool legacy = stage.Parameters.Pipeline.Runtime == PipelineBundle.Runtime;
+            var bias = legacy && head.DecoderBias ? null : _weights.Optional(head.Bias);
+            var scores = _weights.Project(x, head.Output(root), bias).softmax(-1).flatten();
             var (values, indices) = scores.topk((int)Math.Min(5, scores.numel()), 0);
             var probabilities = Neural.Floats(values);
             _predictions.Add(indices.data<long>().ToArray().Select((token, index) =>
@@ -170,8 +176,15 @@ internal sealed class EncoderHead(StageContext stage, EncoderConfiguration confi
                     logits.numel() == 1 || config.ProblemType == "multi_label_classification" ? logits.sigmoid() : logits.softmax(-1));
                 return Classification.Rank(probabilities, config.Label, 1);
             case "zero-shot-classification":
-                int entailment = LabelId("entail");
-                int contradiction = LabelId("contradict");
+                // A V1 lease must retain its original label interpretation.
+                // New inverse-only maps require the component worker protocol.
+                bool legacy = stage.Parameters.Pipeline.Runtime == PipelineBundle.Runtime;
+                var roles = ClassificationLabels.Resolve(_rows[0].Sum.Length, config.Labels,
+                    legacy ? null : config.InverseLabels).Inference;
+                if (roles == null && !legacy)
+                    throw new InvalidDataException("Missing entailment or contradiction labels.");
+                int entailment = roles?.Positive ?? LabelId("entail");
+                int contradiction = roles?.Negative ?? LabelId("contradict");
                 var scores = new float[inputs.Labels.Length];
                 for (int i = 0; i < scores.Length; i++)
                 {

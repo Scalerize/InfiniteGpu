@@ -375,7 +375,10 @@ internal sealed class DecoderBlock
         return (input, _experts!.ExportRoutes(input, ct));
     }
 
-    internal Tensor FeedForwardPart(Tensor input, LayerCache cache, int count, int[]? routes, CancellationToken ct) =>
+    internal Tensor TrainingAttentionPart(Tensor input, RotaryTable rotation, int count, CancellationToken ct) =>
+        Attention(PreparePart(input, true), rotation, null, 0, count, ct, partial: true);
+
+    internal Tensor FeedForwardPart(Tensor input, LayerCache? cache, int count, int[]? routes, CancellationToken ct) =>
         routes != null ? _experts!.ForwardRouted(input, routes, ct) :
             FeedForward(PreparePart(input, false), cache, count, ct, partial: true);
 

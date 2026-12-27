@@ -1,5 +1,5 @@
 using System;
-using System.Buffers.Binary;
+using InfiniteGPU.Desktop.Services.Inference;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -28,6 +28,9 @@ internal sealed partial class OnnxWeights
     public bool HasExternal => _slices.Count != 0 || Original != null;
     internal bool Pinned => _pinned != null;
 
+    // Alternative batch plans share immutable source streams, never slice indexes.
+    internal OnnxWeights ForAnalysis() => new(_package, _pinned);
+
     // A rewritten graph shares only the explicitly supplied streams. Its generated
     // tensor headers are private to the new plan and never alter the source graph.
     internal static OnnxWeights ForRewrite(OnnxGraph source) => new(null) { Original = source };
@@ -53,7 +56,7 @@ internal sealed partial class OnnxWeights
         if (_package is null && _pinned is null)
             throw new NotSupportedException("External weights require caller-supplied streams for this model package.");
         if (tensor.DataLocation != TensorProto.Types.DataLocation.External || tensor.Segment != null ||
-            tensor.RawData.Length != 0 || TypedCount(tensor) != 0)
+            tensor.RawData.Length != 0 || DenseTensorData.TypedCount(tensor) != 0)
             throw new InvalidDataException("A tensor has conflicting or partial weight storage.");
 
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -95,78 +98,13 @@ internal sealed partial class OnnxWeights
         Original != null ? Original.Weights.Materialize(source, token) :
         _slices.TryGetValue(source.Name, out var slice) ? slice.Load(token) : source;
 
-    public static TensorLayout Inline(TensorProto tensor)
-    {
-        if (tensor.ExternalData.Count > 0 || tensor.DataLocation != TensorProto.Types.DataLocation.Default ||
-            tensor.Segment is not null)
-            throw new NotSupportedException("External or segmented tensor outside a supported dense initializer.");
-        var shape = tensor.Dims.ToArray();
-        long count = TensorLayout.Elements(shape);
-        long byteLength = TensorLayout.Bytes(tensor.DataType, count);
-        if (tensor.RawData.Length != 0)
-        {
-            if (TypedCount(tensor) != 0 || tensor.RawData.Length != byteLength)
-                throw new InvalidDataException("Raw tensor size disagrees with its type or shape.");
-        }
-        else
-        {
-            long expected = tensor.DataType switch
-            {
-                14 or 15 => checked(count * 2),
-                21 or 22 or 23 => byteLength,
-                _ => count
-            };
-            long stored = tensor.DataType switch
-            {
-                1 or 14 => tensor.FloatData.Count,
-                7 => tensor.Int64Data.Count,
-                11 or 15 => tensor.DoubleData.Count,
-                12 or 13 => tensor.Uint64Data.Count,
-                _ => tensor.Int32Data.Count
-            };
-            if (stored != expected || stored != TypedCount(tensor))
-                throw new InvalidDataException("Typed tensor size disagrees with its type or shape.");
-        }
-        return new(tensor.DataType, shape, ReadIntegers(tensor), ReadReals(tensor));
-    }
-
-    private static long TypedCount(TensorProto t) => (long)t.FloatData.Count + t.Int32Data.Count +
-        t.StringData.Count + t.Int64Data.Count + t.DoubleData.Count + t.Uint64Data.Count;
-
-    private static double[]? ReadReals(TensorProto tensor)
-    {
-        if (tensor.DataType is not (1 or 11) || tensor.Dims.Count > 1) return null;
-        long length = tensor.Dims.Count == 0 ? 1 : tensor.Dims[0];
-        if (length > TensorLayout.MaxRank) return null;
-        var values = new double[(int)length];
-        var bytes = tensor.RawData.Span;
-        for (int i = 0; i < values.Length; i++)
-            values[i] = tensor.DataType == 1
-                ? bytes.IsEmpty ? tensor.FloatData[i] : BinaryPrimitives.ReadSingleLittleEndian(bytes[(i * 4)..])
-                : bytes.IsEmpty ? tensor.DoubleData[i] : BinaryPrimitives.ReadDoubleLittleEndian(bytes[(i * 8)..]);
-        return values;
-    }
+    public static TensorLayout Inline(TensorProto tensor) => DenseTensorData.Inline(tensor);
 
     private static long Number(Dictionary<string, string> metadata, string key, long fallback)
     {
         if (!metadata.TryGetValue(key, out var text)) return fallback;
         return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long number)
             ? number : throw new InvalidDataException("Invalid offset or length in external tensor.");
-    }
-
-    // Only the small integer vectors needed to follow shape computations are decoded.
-    private static long[]? ReadIntegers(TensorProto tensor)
-    {
-        if (tensor.DataType is not (6 or 7) || tensor.Dims.Count > 1) return null;
-        var length = tensor.Dims.Count == 0 ? 1 : tensor.Dims[0];
-        if (length > TensorLayout.MaxRank) return null;
-        var values = new long[(int)length];
-        var bytes = tensor.RawData.Span;
-        for (int i = 0; i < values.Length; i++)
-            values[i] = tensor.DataType == 7
-                ? bytes.IsEmpty ? tensor.Int64Data[i] : BinaryPrimitives.ReadInt64LittleEndian(bytes[(i * 8)..])
-                : bytes.IsEmpty ? tensor.Int32Data[i] : BinaryPrimitives.ReadInt32LittleEndian(bytes[(i * 4)..]);
-        return values;
     }
 
     private sealed record WeightSlice(Stream? Stream, string Key, long Offset, long Length, TensorProto Header)

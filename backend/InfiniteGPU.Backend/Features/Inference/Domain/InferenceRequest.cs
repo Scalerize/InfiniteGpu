@@ -12,7 +12,11 @@ internal sealed record Input(string TensorName, InferencePayloadType PayloadType
         Format.Split(',').Contains(extension, StringComparer.OrdinalIgnoreCase);
 }
 internal sealed record Output(string TensorName, InferencePayloadType PayloadType, string? FileFormat);
-internal sealed record DeferredOnnx(long InputBytes, int Examples);
+internal sealed record DeferredOnnx(long InputBytes, int Examples)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AutomaticBatches { get; init; }
+}
 internal sealed record InferenceSpec(string RunMode, string OnnxModelUrl, TaskType TaskType,
     PartitioningOptionsDto? Partitioning = null)
 {
@@ -21,6 +25,9 @@ internal sealed record InferenceSpec(string RunMode, string OnnxModelUrl, TaskTy
 
     [JsonPropertyOrder(-1)]
     public OnnxCompilationDto? Compilation { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public KernelProfileDto? KernelProfile { get; init; }
 }
 internal sealed record TensorBinding(string TensorName, InferencePayloadType PayloadType, string? Payload, string? FileUrl);
 internal sealed record Execution(Guid Id, int Index, string Parameters, string Spec);

@@ -1,3 +1,5 @@
+import { suspensionNotices } from "../../../shared/services/DesktopBridge";
+import { host } from "../../../shared/host";
 import { Link } from "react-router-dom";
 import { useSharing } from "../queries/useSharing";
 import { useProviderDevices } from "../queries/useProviderDevices";
@@ -26,15 +28,15 @@ export function ProviderThroughputCard() {
   const completed = count !== null && Number.isSafeInteger(count) && count >= 0
     ? `${count.toLocaleString()} ${count === 1 ? "subtask" : "subtasks"} completed`
     : devices.isPending ? "Checking completed subtasks…" : "Subtask count unavailable";
-  const status = sharing?.enabled
+  const status = sharing?.suspensionReason ? suspensionNotices[sharing.suspensionReason] : sharing?.enabled
     ? sharing.connected
       ? sharing.direct ? "Sharing · Direct connections allowed" : "Sharing · Connected"
       : sharing.capacity.ready ? "Connecting to the network…" : "Waiting for free memory or disk space…"
-    : sharing?.signedIn ? "Sharing is off on this PC." : controls.notice;
+    : sharing?.signedIn ? "Sharing is off on " + host.currentDeviceInline + "." : controls.notice;
 
   return <>
     <section className="relative isolate overflow-hidden rounded-xl bg-linear-to-br from-indigo-900 via-indigo-700 to-indigo-500 p-4 text-white @md:p-6 dark:from-indigo-950 dark:via-indigo-800 dark:to-indigo-600"
-      aria-label="This PC">
+      aria-label={host.currentDevice}>
       <SharingBackdrop />
       <div className="relative">
         <p role="status" className="flex items-center gap-2.5 text-sm font-medium">
@@ -43,7 +45,7 @@ export function ProviderThroughputCard() {
           {status}
         </p>
         <h3 className="mt-3 text-2xl font-semibold tracking-tight tabular-nums @xl:text-[1.7rem]">{completed}</h3>
-        <p className="mt-1 text-sm text-indigo-100">On this PC in the last 24 hours</p>
+        <p className="mt-1 text-sm text-indigo-100">On {host.currentDeviceInline} in the last 24 hours</p>
         <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2">
           <SharingControls sharing={controls} dashboard />
           <Link to="/tasks?device=this" className="rounded py-2 text-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">View tasks</Link>

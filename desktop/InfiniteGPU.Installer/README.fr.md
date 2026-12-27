@@ -8,26 +8,34 @@ Le client embarque la clé **publique** de [ReleasePublicKey.txt](./ReleasePubli
 
 Le mode `-WhatIf`, les tests ci-dessous et `ReleaseSigning.ps1 -Operation Verify` fonctionnent sans la clé privée. La commande finale de construction signée est réservée au responsable de la diffusion.
 
+Sur le poste de **construction**, `python.exe` doit correspondre à CPython 3.12 x64. Le script [package_capture.py](../../tools/package_capture.py) prépare l’environnement embarqué. Aucun Python système n’est requis pour utiliser le client ou fournir du calcul.
+
+Dans les exemples, remplacer `$previous` par le dernier MSI public dont le manifeste et l’empreinte ont été vérifiés. Le chemin proposé correspond à la préparation de la version 1.2.12.0.
+
 ```powershell
 ./update-version.ps1 -Check
-$previous = 'artifacts/releases/1.1.1.0/InfiniteGPU.Desktop-1.1.1.0-x64.msi'
+$previous = 'output/release-1.2.11/verified/InfiniteGPU.Desktop-1.2.11.0-x64.msi'
 ./desktop/InfiniteGPU.Desktop/build-installer.ps1 -PreviousMsi $previous -WhatIf
 ./desktop/InfiniteGPU.Desktop/build-installer.ps1 -PreviousMsi $previous
 ```
 
 Le script publie dans un nouveau dossier le client WinUI, les processus d'inférence et d'entraînement ONNX et le moteur de langage. Il contrôle leurs binaires natifs, rassemble les avis des dépendances, construit le MSI et compare tous les fichiers extraits. Dans un répertoire de travail distinct, il signe le manifeste et valide cette signature. Il déplace ensuite les trois fichiers terminés dans le dossier final. Une erreur laisse la nouvelle version hors du dossier de diffusion. Aucun logiciel n'est installé, aucune release n'est envoyée sur Internet.
 
+Le MSI unique installe les fichiers de l’émetteur sous `Capture/Runtime`, avec un index d’intégrité, son empreinte et les avis de licence. Seul l’émetteur exécute le pont dans un AppContainer lorsqu’il prépare un modèle ou décode du texte. Les workers d’inférence, de compilation distribuée et d’entraînement utilisent les graphes, les tenseurs et leurs bibliothèques natives. Après construction, vérifier la capture dans cette disposition et le calcul sans le pont.
+
+Pour réutiliser les archives déjà téléchargées, passer `-CaptureCache <répertoire>` au script. Le répertoire contient l’archive CPython et le sous-répertoire `wheels`. Le constructeur vérifie chaque empreinte et arrête la préparation du pont si un élément manque. Cette étape fonctionne alors hors ligne. L’option `-NoRestore` utilise également le mode hors connexion pour ces dépendances, avec `artifacts/capture-deps` par défaut.
+
 Lors d'un changement de dépendances, partir d'un espace de compilation propre. Les cibles MSBuild réutilisent les sorties intermédiaires des processus `Training` et `Language` avant la copie dans le nouveau dossier de publication.
 
-La version 1.1.2.0 utilise par défaut `desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.2.0/`. On peut préciser `-OutputDirectory` avec un dossier neuf ou vide. Les versions existantes sont préservées. Les trois fichiers destinés à la publication sont les suivants.
+Le répertoire par défaut est `desktop/InfiniteGPU.Installer/bin/Release/x64/<version>/`. On peut préciser `-OutputDirectory` avec un dossier neuf ou vide. Les versions existantes sont préservées. Les trois fichiers destinés à la publication sont les suivants.
 
 | Fichier | Rôle |
 |---|---|
-| `InfiniteGPU.Desktop-1.1.2.0-x64.msi` | Installation ou mise à niveau de la version x64 |
+| `InfiniteGPU.Desktop-<version>-x64.msi` | Installation ou mise à niveau de la version x64 |
 | `release.json` | Version du fichier, nom exact, taille en octets et empreinte SHA-256 |
 | `release.json.sig` | Signature binaire de 64 octets du manifeste fourni |
 
-Conserver exactement les octets, les noms et la casse de ces fichiers. Le bouton de `landing/index.html` doit avoir un seul lien MSI vers `/releases/stable/InfiniteGPU.Desktop-1.1.2.0-x64.msi`. Placer le MSI à ce chemin versionné avant d'exposer le nouveau manifeste et sa signature dans le même répertoire. Le client contacte directement `https://www.infinite-gpu.scalerize.fr/releases/stable/`. Pour chacun des trois fichiers, vérifier qu'une requête GET sans compression renvoie HTTP 200, sans redirection ni en-tête `Content-Encoding`, et les mêmes octets que la publication locale. Empêcher la mise en cache des deux fichiers de métadonnées. Vérifier la copie téléchargée avec `-Operation Verify` avant de déployer la page d'accueil et le frontend qui exige cette version. Le script affiche également le dossier de publication de référence à conserver pour les contrôles ultérieurs.
+Conserver exactement les octets, les noms et la casse de ces fichiers. Le bouton de `landing/index.html` doit avoir un seul lien MSI vers `/releases/stable/InfiniteGPU.Desktop-<version>-x64.msi`. Placer le MSI à ce chemin versionné avant d'exposer le nouveau manifeste et sa signature dans le même répertoire. Le client contacte directement `https://www.infinite-gpu.scalerize.fr/releases/stable/`. Pour chacun des trois fichiers, vérifier qu'une requête GET sans compression renvoie HTTP 200, sans redirection ni en-tête `Content-Encoding`, et les mêmes octets que la publication locale. Empêcher la mise en cache des deux fichiers de métadonnées. Vérifier la copie téléchargée avec `-Operation Verify` avant de déployer la page d'accueil et le frontend qui exige cette version. Le script affiche également le dossier de publication de référence à conserver pour les contrôles ultérieurs.
 
 La signature du manifeste protège la mise à jour vérifiée par le client. Le MSI lui-même ne porte pas de signature Authenticode. La landing précise que Windows peut afficher un avertissement « Éditeur inconnu ».
 
@@ -53,7 +61,7 @@ dotnet run --project desktop/InfiniteGPU.Installer/Tests -c Release -- --localiz
 
 ## Préparer la version suivante
 
-Utiliser par exemple `./update-version.ps1 1.1.3.0 -WhatIf`, puis `./update-version.ps1 1.1.3.0` et enfin `./update-version.ps1 -Check`. Le script met à jour les trois versions .NET du client, la version requise par le frontend, les champs de version racine de npm dans `frontend/package.json` et `frontend/package-lock.json` et le numéro de version du lien MSI de la landing. Il laisse intactes les versions des dépendances. Le mode `-Check` refuse un lien manquant, en double, hors de `/releases/stable/` ou décalé par rapport au client. Une quatrième composante seule ne suffit pas pour une mise à niveau Windows Installer. Pour chaque nouvelle release, transmettre le dernier MSI distribué à `-PreviousMsi`.
+Utiliser par exemple `./update-version.ps1 -Version 1.2.12.0 -WhatIf`, puis `./update-version.ps1 -Version 1.2.12.0` et enfin `./update-version.ps1 -Check`. Le script met à jour les trois versions .NET du client, la version requise par le frontend, les champs de version racine de npm dans `frontend/package.json` et `frontend/package-lock.json` et le numéro de version du lien MSI de la landing. Il laisse intactes les versions des dépendances. Le mode `-Check` refuse un lien manquant, en double, hors de `/releases/stable/` ou décalé par rapport au client. Une quatrième composante seule ne suffit pas pour une mise à niveau Windows Installer. Pour chaque nouvelle release, transmettre le dernier MSI distribué à `-PreviousMsi`.
 
 ## Contrôler une release déjà construite
 
@@ -62,8 +70,9 @@ Remplacer `$publish` par le chemin indiqué en fin de construction. Le premier c
 ```powershell
 $project = 'desktop/InfiniteGPU.Installer'
 $publish = 'artifacts/publish'
-$output = 'desktop/InfiniteGPU.Installer/bin/Release/x64/1.1.2.0'
-$previous = 'artifacts/releases/1.1.1.0/InfiniteGPU.Desktop-1.1.1.0-x64.msi'
+$version = ./update-version.ps1 -Check
+$output = Join-Path $project "bin/Release/x64/$version"
+$previous = 'output/release-1.2.11/verified/InfiniteGPU.Desktop-1.2.11.0-x64.msi'
 
 & "$project/ReleaseSigning.ps1" -Operation Verify -Directory $output
 if (-not $?) { throw 'Échec du contrôle de signature' }
@@ -105,6 +114,8 @@ Les imports directs et transitifs examinés avec `dumpbin /DEPENDENTS` donnent l
 
 Lors d’un assemblage manuel, exécuter `vc-runtime --source <publication>` après `notices` et avant `build`. L’option `--archive <fichier.vsix>` utilise la copie locale. Le constructeur refuse de remplacer un fichier présent. Les commandes `build` et `verify` comparent les onze copies au manifeste de [VisualCppRuntime.cs](Infrastructure/VisualCppRuntime.cs). Elles exigent aussi l’avis `ThirdPartyNotices\Microsoft-Visual-Cpp.txt`. Les vérifications des fichiers extraits des cabinets restent obligatoires.
 
+Dans le même MSI, la capture locale apporte quatre autres copies issues des distributions de CPython, NumPy et ml_dtypes. [CaptureRuntime.cs](Infrastructure/CaptureRuntime.cs) contrôle leurs emplacements, leurs tailles et leurs empreintes avec l’inventaire de l’image. Elles conservent leur nom et leur contenu d’origine. La commande `vc-runtime` n’écrit pas dans `Capture`. Ces fichiers servent aux opérations du demandeur sur son poste.
+
 Microsoft réserve la redistribution aux titulaires d’une licence Visual Studio appropriée. Les DLL propriétaires restent inchangées et la licence MIT du projet ne les couvre pas. Avant diffusion, contrôler les [conditions de l’édition utilisée](https://visualstudio.microsoft.com/license-terms/), les obligations envers les destinataires et la [liste Microsoft des fichiers redistribuables](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution). L’[avis fourni](Infrastructure/VisualCppRuntimeNotice.txt) rappelle la provenance et les conditions propres à ces composants.
 
 Avec le [déploiement local](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute?view=msvc-180), l’éditeur doit livrer les correctifs de sécurité des DLL avec ses mises à jour. Pour chaque évolution du runtime ou des dépendances natives, vérifier les imports des trois dossiers, y compris les chargements dynamiques. Relever le nouveau composant stable et son empreinte dans le catalogue Microsoft, puis vérifier sa signature, les versions et les empreintes des DLL. Mettre à jour la sélection par version, l’avis et les tests en préservant les empreintes des MSI déjà diffusés.
@@ -134,11 +145,18 @@ Le constructeur relit le MSI avant de rendre la release disponible. Il contrôle
 ```powershell
 ./desktop/InfiniteGPU.Installer/Tests/Test-ReleaseScripts.ps1
 dotnet run --project desktop/InfiniteGPU.Installer/Tests -c Release -- $previous
+dotnet run --project desktop/InfiniteGPU.Installer/Tests -c Release -- --release-sessions $publish $msi $previous
 ```
 
 La suite crée une publication factice versionnée et des paquets temporaires. Elle vérifie en particulier les noms Unicode, les espaces, les fichiers vides et en lecture seule, 2 087 fichiers sur deux cabinets, le refus d'écriture sur une release existante, la détection des altérations, les tables des prérequis, les conditions d'identité du produit et l'ordre des actions de restauration. Le script de version est également testé sur une écriture interrompue au quatrième fichier, la landing. Aucun test de cette suite n'installe ou ne désinstalle le produit.
 
 Sur son propre MSI miniature, la suite ouvre une [session Windows Installer restreinte](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiopenpackageexw). Elle compare les résultats de la détection des prérequis avec les DLL et WebView2 du poste. Elle modifie uniquement des propriétés en mémoire pour simuler un composant absent, un produit homonyme, plusieurs anciennes versions et une tentative de retour à une version antérieure. Le moteur Windows évalue les conditions du paquet puis calcule le répertoire cible sans lancer de transaction d’installation.
+
+Pour le MSI complet, `--release-sessions` vérifie les fichiers publiés, le contenu du MSI et sa compatibilité avec la version précédente. Vérifier d’abord la signature du manifeste avec `ReleaseSigning.ps1`, puis fournir au test le dossier de publication, le nouveau MSI et le précédent.
+
+La première session restreinte teste une installation initiale. La seconde vérifie la mise à niveau. Si la version précédente est installée, le test appelle [`FindRelatedProducts`](https://learn.microsoft.com/en-us/windows/win32/msi/findrelatedproducts-action) avant `AppSearch`, vérifie l’identité du produit détecté, puis contrôle la sélection obtenue après [`MigrateFeatureStates`](https://learn.microsoft.com/en-us/windows/win32/msi/migratefeaturestates-action). Le résultat indique `registered upgrade`. En l’absence du produit enregistré, le test utilise le code produit du MSI précédent pour vérifier les conditions et le choix par défaut. Le résultat indique alors `simulated upgrade`.
+
+Après [calcul du coût par Windows Installer](https://learn.microsoft.com/en-us/windows/win32/msi/costfinalize-action), Windows doit prévoir une installation locale pour toutes les fonctionnalités. Chaque composant doit appartenir à l’une d’elles sans condition restrictive séparée. Le poste reste inchangé. Le contrôle ne simule ni la confirmation UAC ni la transaction de remplacement des fichiers.
 
 Pour la recette Windows sur une machine isolée, tester un poste neuf avec et sans prérequis, une mise à niveau depuis 1.0.16.0, un produit témoin de nom ou d'éditeur différent partageant le même UpgradeCode, une interruption pendant le transfert des fichiers et un retour à une version inférieure. La présence du produit témoin doit bloquer la mise à niveau avant le retrait de tout produit. En cas d'interruption, vérifier que les anciens fichiers, raccourcis et liens de protocole fonctionnent de nouveau. Après succès, contrôler le profil WebView2, l'identifiant de l'appareil, la confirmation UAC, les deux raccourcis et une ouverture via `infinitegpu`. Ces vérifications en situation réelle restent distinctes du contrôle statique du MSI.
 

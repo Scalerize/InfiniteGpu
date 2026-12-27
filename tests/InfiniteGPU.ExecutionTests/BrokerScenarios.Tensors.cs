@@ -1,6 +1,9 @@
 using InfiniteGPU.Backend.Features.Language.Application;
+using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
+using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Storage;
 
 namespace InfiniteGPU.ExecutionTests;
 
@@ -8,6 +11,7 @@ internal sealed partial class BrokerScenarios
 {
     internal async Task TensorBrokerAsync()
     {
+        await TensorTrainingOffersAsync();
         foreach (int count in new[] { 2, 4, 24 })
         {
             var group = await SeedAsync(count, tied: count != 2, tensor: true);
@@ -62,6 +66,60 @@ internal sealed partial class BrokerScenarios
         await CheckPaymentsAsync();
     }
 
+    internal async Task TensorTrainingOffersAsync()
+    {
+        foreach (var (count, target) in new[] { (4, RunTarget.Personal), (4, RunTarget.Mixed),
+            (4, RunTarget.Network), (24, RunTarget.Mixed) })
+        {
+            var group = await SeedAsync(count, tensor: true, training: true, target: target);
+            await CheckTensorOffersAsync(group);
+            await using var db = database.Open();
+            var store = new LanguageStore(db, database.Clock);
+            var lease = group.Leases[0];
+            var ticket = new LanguageTicketRequest(lease.SubtaskId, lease.LeaseId);
+            var sql = database.Sql;
+            sql.Reset();
+            var authorized = await store.AuthorizeAsync(ticket, lease.ProviderId, _ct);
+            Require(sql.Statements is [var auth] && auth.Contains("ProtocolVersion") && !auth.Contains("ExecutionSpecJson"));
+            sql.Reset();
+            var active = await store.ActiveAsync(authorized, Limits(), _ct);
+            Require(active.Members.Length == count && active.Members.All(m => m.Assignment.Job.Workload.TrainingOnly));
+            Require(sql.Statements is [var cohort] && cohort.Contains("TOP(") && cohort.Contains("ORDER BY"));
+            var leaseIds = group.Leases.Select(l => l.LeaseId).ToArray();
+            var before = await DispatchQueries.Group(db, leaseIds).ToArrayAsync(_ct);
+            Require(before.Length == count);
+            foreach (var item in before)
+            {
+                var member = active.Members[item.ShardIndex];
+                var now = database.Clock.GetUtcNow().UtcDateTime;
+                bool owner = item.ShardIndex == 0;
+                var result = new WorkerResult(item.ShardIndex, 1, 1000, 10, 0, 0, 2, null,
+                    owner ? 2 : null, owner ? 1 : null, owner ? new string('b', 64) : null,
+                    owner ? new AdapterCheckpoint(member.Assignment.Definition).Length : 0, 0);
+                var ready = new WorkerReady(16384, 0, 1, 16384, 1, 0, owner ? 1 : 0);
+                var report = RunReports.Create(member, ready, result, now);
+                Require(CompletionPolicy.TrySerialize(report, item.Lease, ClusterProtocol.ReportBytes, out var json,
+                    out var files) && files.Length == (owner ? 1 : 0));
+                Require(CompletionPolicy.Validate(item, item.Lease.SubtaskId, report.Metrics, json, now) != null);
+                // Changing the file owner in the submitted result cannot redefine the lease.
+                var wrong = member with { Assignment = member.Assignment with { Index = owner ? 1 : 0 } };
+                var invalid = RunReports.Create(wrong, ready, result with
+                {
+                    Index = wrong.Assignment.Index, AdapterBytes = 1, AdapterSha256 = new string('b', 64)
+                }, now);
+                Require(CompletionPolicy.TrySerialize(invalid, item.Lease, ClusterProtocol.ReportBytes, out json, out _));
+                Require(CompletionPolicy.Validate(item, item.Lease.SubtaskId, report.Metrics, json, now) == null);
+            }
+            Require(await db.Devices.Where(d => d.Id == lease.DeviceId).ExecuteUpdateAsync(b =>
+                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.TensorProtocol), _ct) == 1);
+            await ThrowsAsync<UnauthorizedAccessException>(() => store.AuthorizeAsync(ticket, lease.ProviderId, _ct));
+            await ThrowsAsync<UnauthorizedAccessException>(() => store.ActiveAsync(authorized, Limits(), _ct));
+            var after = await DispatchQueries.Group(db, leaseIds).ToArrayAsync(_ct);
+            Require(after.Length == count - 1);
+            Console.WriteLine($"PASS {target}: {count} v5 training leases, v4 downgrade excludes authorization, cohort and payment.");
+        }
+    }
+
     private async Task CheckTensorOffersAsync(Group group)
     {
         await using var db = database.Open();
@@ -80,7 +138,7 @@ internal sealed partial class BrokerScenarios
         Require(await db.Subtasks.Where(s => s.TaskId == task)
             .ExecuteUpdateAsync(b => b.SetProperty(s => s.Status, SubtaskStatus.Pending)
                 .SetProperty(s => s.AssignedProviderId, (string?)null).SetProperty(s => s.DeviceId, (Guid?)null), _ct) == ids.Length);
-        var profile = new WorkerOffers.Request(WorkerOffers.Engine.Language, group.Leases[0].ProviderId, RunTarget.Mixed,
+        var profile = new WorkerOffers.Request(WorkerOffers.Engine.Language, group.Owner, group.Target,
             null, LanguageStageDto.CacheRoot(group.Job.Model.Repository, group.Job.Model.Commit));
         foreach (int size in new[] { 1, ids.Length })
         {
@@ -93,14 +151,62 @@ internal sealed partial class BrokerScenarios
             Require(admitted.Length == size && admitted.All(c => c.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol));
             Require(sql.Statements is [var candidates] && candidates.Contains("TOP(") && candidates.Contains("ORDER BY"));
         }
+        int downgraded = group.Job.Workload.Training ? HardwareCapabilitiesDto.TensorProtocol :
+            HardwareCapabilitiesDto.NativeDecoderProtocol;
         Require(await db.Devices.Where(d => d.Id == ids[0]).ExecuteUpdateAsync(b =>
-            b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.NativeDecoderProtocol), _ct) == 1);
+            b.SetProperty(d => d.ProtocolVersion, downgraded), _ct) == 1);
+        sql.Reset();
         var filtered = await Pairs(ids);
         Require(filtered.Length == ids.Length - 1 && filtered.All(c => c.DeviceId != ids[0]));
+        var devices = await WorkerOffers.ReadAsync(db, now.AddMinutes(-5), [], profile, _ct, ids).ToArrayAsync(_ct);
+        Require(sql.Statements.Length == 2 && devices.Length == ids.Length);
+        var shape = group.Job.Model.Config.Shape;
+        var profiles = devices.Select(d => d.LanguageProfile().ToOffer("", shape.Layers)).ToArray();
+        int minimum = DecoderPlacement.MinimumProtocol(shape, group.Job.Workload, group.Job.TensorParallel);
+        var resumed = devices.Where(d => d.ProtocolVersion >= minimum).Select(d => d.Id).ToHashSet();
+        Require(minimum == downgraded + 1 && resumed.SetEquals(filtered.Select(c => c.DeviceId)));
+        Require(DecoderPlacement.Online(shape, group.Job.Workload, profiles, group.Job.TensorParallel) == filtered.Length);
+        Require(Fit(profiles, ids.Length).Placement == null);
+        if (group.Job.Workload.Training)
+        {
+            Require(devices.Count(d => d.LanguageProfile().SupportsTensorTraining) == ids.Length - 1);
+            Require(await db.Devices.Where(d => d.Id == ids[0]).ExecuteUpdateAsync(b =>
+                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.TensorTrainingProtocol), _ct) == 1);
+            int expectedOwn = group.Target switch
+            {
+                RunTarget.Personal => ids.Length,
+                RunTarget.Mixed => ids.Length / 2,
+                _ => 0
+            };
+            sql.Reset();
+            var matches = await WorkerOffers.ReadAsync(db, now.AddMinutes(-5), [], profile, _ct, ids).ToArrayAsync(_ct);
+            var pairs = await Pairs(ids);
+            Require(sql.Statements.Length == 2 && matches.Length == ids.Length);
+            Require(matches.Select(o => o.Id).ToHashSet().SetEquals(pairs.Select(p => p.DeviceId)) &&
+                matches.Count(o => o.Owner == group.Owner) == expectedOwn);
+            var selected = matches.Select(o => o.LanguageProfile().ToOffer("", 1)).ToArray();
+            Require(DecoderPlacement.Online(shape, group.Job.Workload, selected, group.Job.TensorParallel) == ids.Length);
+            var attempt = Fit(selected, selected.Length);
+            Require(attempt.Placement?.Stages.Count == selected.Length &&
+                attempt.Placement.Stages.All(s => s.Layers.Slice != null));
+            if (group.Target == RunTarget.Mixed)
+            {
+                foreach (var other in new[] { RunTarget.Personal, RunTarget.Network })
+                {
+                    var subset = await WorkerOffers.ReadAsync(db, now.AddMinutes(-5), [],
+                        profile with { Target = other }, _ct, ids).ToArrayAsync(_ct);
+                    Require(subset.Length == expectedOwn && subset.All(o => (o.Owner == group.Owner) == (other == RunTarget.Personal)));
+                }
+            }
+        }
         await transaction.RollbackAsync(_ct);
         Console.WriteLine($"PASS tensor SQL, 1..{ids.Length} PCs, 1 SELECT per offer/candidate page, downgrade excluded.");
 
         Task<Candidate[]> Pairs(Guid[] page) => DispatchQueries.Candidates(db, page, group.Leases[0].SubtaskId,
             "", now.AddSeconds(1), 32, 256, 24, null, false, null).ToArrayAsync(_ct).AsTask();
+
+        PlacementAttempt Fit(WorkerOffer[] offers, int requested) =>
+            DecoderPlacement.Fit(group.Job.Model, group.Job.Workload, offers, requested,
+                new(24, 16), false, Limits(), null, _ct);
     }
 }

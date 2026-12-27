@@ -18,10 +18,12 @@ public sealed class ProviderDashboardHandler(AppDbContext db, TimeProvider clock
                            .WithCancellation(ct))
         {
             if (items.Count == limit) return new(items, items[^1].Id);
+            var hardware = ReadHardware(row.Capabilities);
             // Existing clients interpret Connected as publicly sharing. Only expose live
             // personal connections to the account's own request picker.
             items.Add(new ProviderDevice(row.Id, row.DisplayName, row.IsCurrent, row.Connected && !row.PersonalOnly, row.Busy,
-                row.LastSeenAtUtc, row.CompletedLast24Hours, ReadMeasurements(row.Capabilities), row.Connected && row.PersonalOnly));
+                row.LastSeenAtUtc, row.CompletedLast24Hours, ReadMeasurements(hardware), row.Connected && row.PersonalOnly,
+                hardware?.DeviceKind ?? ClientDeviceKind.Desktop, hardware?.OperatingSystem ?? DeviceOperatingSystem.Windows));
         }
         return new(items, null);
     }
@@ -31,13 +33,22 @@ public sealed class ProviderDashboardHandler(AppDbContext db, TimeProvider clock
         await DispatchQueries.CollectAsync(ProviderListings.History(db, owner, device, personal, before,
             cursor ?? Guid.Empty, Math.Clamp(take ?? options.Value.PageSize, 1, options.Value.PageSize)), ct);
 
-    private static DeviceMeasurementsDto? ReadMeasurements(string? json)
+    private static HardwareCapabilitiesDto? ReadHardware(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
-        HardwareCapabilitiesDto? hardware;
-        try { hardware = JsonSerializer.Deserialize<HardwareCapabilitiesDto>(json, JsonSerializerOptions.Web); }
+        try { return JsonSerializer.Deserialize<HardwareCapabilitiesDto>(json, JsonSerializerOptions.Web); }
         catch (JsonException) { return null; }
-        if (hardware == null || hardware.Measurements != null) return hardware?.Measurements;
+    }
+
+    private static DeviceMeasurementsDto? ReadMeasurements(HardwareCapabilitiesDto? hardware)
+    {
+        if (hardware == null) return null;
+        var verified = hardware.NpuVerified && !string.IsNullOrWhiteSpace(hardware.NpuName);
+        if (hardware.Measurements is { } sample)
+        {
+            verified &= string.Equals(sample.NpuName, hardware.NpuName, StringComparison.Ordinal);
+            return sample.NpuVerified == verified ? sample : sample with { NpuVerified = verified };
+        }
 
         // Older workers reported sharing limits, not the physical core count or free RAM/disk.
         // Never present a configured limit as a hardware measurement.
@@ -46,6 +57,7 @@ public sealed class ProviderDashboardHandler(AppDbContext db, TimeProvider clock
         {
             MetricsVersion = 2,
             GpuName = hardware.GpuName, GpuVendor = hardware.GpuVendor,
+            NpuName = hardware.NpuName, NpuVerified = verified,
             VideoMemoryBudgetGb = hardware.TotalVideoMemoryBytes > 0 ? hardware.TotalVideoMemoryBytes / gib : null,
             VideoMemoryAvailable = hardware.TotalVideoMemoryBytes > 0 ? hardware.AvailableVideoMemoryBytes / gib : null,
             MemoryTotalGb = hardware.TotalRamBytes > 0 ? hardware.TotalRamBytes / gib : null,

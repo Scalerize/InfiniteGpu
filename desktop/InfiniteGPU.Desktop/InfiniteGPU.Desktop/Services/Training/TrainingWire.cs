@@ -16,6 +16,9 @@ internal static class TrainingWire
     internal const int EventBytes = 64 * 1024;
     internal const int CommandBytes = 4 * 1024 * 1024;
     private const uint Version = 0x01544749; // IGT, version 1
+    // A v1 child would ignore Shared and slice a coincidentally sized tensor.
+    // Keep every ordinary frame unchanged, and require v2 for this extension.
+    private const uint SharedVersion = 0x02544749;
     private const int HeaderBytes = 8;
 
     internal static async Task<T> ReadAsync<T>(Stream input, JsonTypeInfo<T> type, int limit, CancellationToken token)
@@ -24,11 +27,16 @@ internal static class TrainingWire
         var header = new byte[HeaderBytes];
         await input.ReadExactlyAsync(header, token).ConfigureAwait(false);
         int size = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
-        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Version || size < 1 || size > limit)
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(header);
+        if (version != Version && (version != SharedVersion || typeof(T) != typeof(TrainingRequest)) ||
+            size < 1 || size > limit)
             throw new InvalidDataException("Invalid training control frame.");
         var payload = GC.AllocateUninitializedArray<byte>(size);
         await input.ReadExactlyAsync(payload, token).ConfigureAwait(false);
-        return JsonSerializer.Deserialize(payload, type) ?? throw new InvalidDataException("Missing training control payload.");
+        var value = JsonSerializer.Deserialize(payload, type) ?? throw new InvalidDataException("Missing training control payload.");
+        if (value is TrainingRequest command && RequestVersion(command) != version)
+            throw new InvalidDataException("Training tensor roles disagree with the control frame.");
+        return value;
     }
 
     internal static async Task WriteRequestAsync(Stream output, TrainingRequest request, CancellationToken token)
@@ -39,7 +47,7 @@ internal static class TrainingWire
             JsonSerializer.Serialize(json, request, TrainingJson.Default.TrainingRequest);
         var payload = buffer.Content;
         var header = new byte[HeaderBytes];
-        Header(header, payload.Length, CommandBytes);
+        Header(header, payload.Length, CommandBytes, RequestVersion(request));
         await output.WriteAsync(header, token).ConfigureAwait(false);
         await WritePayloadAsync(output, payload, token).ConfigureAwait(false);
         await output.FlushAsync(token).ConfigureAwait(false);
@@ -87,10 +95,16 @@ internal static class TrainingWire
         output.Flush();
     }
 
-    private static void Header(Span<byte> header, int size, int limit)
+    private static uint RequestVersion(TrainingRequest command)
+    {
+        if (command.Job?.Tensors == null) throw new InvalidDataException("Missing training tensors.");
+        return Array.Exists(command.Job.Tensors, t => t is { Shared: true }) ? SharedVersion : Version;
+    }
+
+    private static void Header(Span<byte> header, int size, int limit, uint version = Version)
     {
         if (size < 1 || size > limit) throw new InvalidDataException("Training control frame is too large.");
-        BinaryPrimitives.WriteUInt32LittleEndian(header, Version);
+        BinaryPrimitives.WriteUInt32LittleEndian(header, version);
         BinaryPrimitives.WriteInt32LittleEndian(header[4..], size);
     }
 

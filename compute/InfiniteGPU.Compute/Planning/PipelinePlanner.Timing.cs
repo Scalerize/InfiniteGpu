@@ -38,7 +38,7 @@ public static partial class PipelinePlanner
             bool first, bool last, PlacementOptions options, double transfer, long frames)
         {
             double bandwidthWeight = options.BandwidthWeight;
-            double projectionSeconds = job.WeightBytes * (job.Training ? 3.0 : 1) / worker.ComputeBytesPerSecond;
+            double projectionSeconds = job.ProjectionBytes / worker.ComputeBytesPerSecond;
             double computeSecondsPerElement = LayerRate(model, job, options, frames, projectionSeconds);
             double multiplier = worker.Cached ? 0 : (job.SourceWeightBytes ?? job.WeightBytes) *
                 bandwidthWeight / worker.LinkBytesPerSecond;

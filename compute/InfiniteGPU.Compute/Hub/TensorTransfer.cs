@@ -208,7 +208,7 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
             await reader.ReadAsync(scratch[..(int)Math.Min(offset - reader.Position, scratch.Length)]);
     }
 
-    private static void Permute(byte[] input, byte[] output, int size, int channels, int inputs, int spatial)
+    internal static void Permute(ReadOnlyMemory<byte> input, Memory<byte> output, int size, int channels, int inputs, int spatial)
     {
         switch (size)
         {
@@ -221,8 +221,8 @@ internal sealed class TensorTransfer(HubClient.RangeReader reader, WeightSlice t
 
         void Copy<T>() where T : unmanaged
         {
-            var source = MemoryMarshal.Cast<byte, T>(input);
-            var target = MemoryMarshal.Cast<byte, T>(output);
+            var source = MemoryMarshal.Cast<byte, T>(input.Span);
+            var target = MemoryMarshal.Cast<byte, T>(output.Span);
             for (int k = 0; k < spatial; k++)
             for (int first = 0; first < inputs; first += 32)
             for (int channel = 0; channel < channels; channel++)

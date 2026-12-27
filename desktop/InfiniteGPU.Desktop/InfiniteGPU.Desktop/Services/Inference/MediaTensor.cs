@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Threading;
+using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Media;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using Onnx;
@@ -129,14 +131,40 @@ internal static class MediaTensor
         if (channels is not (1 or 3 or 4)) throw Invalid();
         int width = shape[planar ? 2 : 1], height = shape[planar ? 1 : 0];
         var pixels = GC.AllocateUninitializedArray<byte>(FrameLength(width, height, channels, maximum));
-        int area = width * height;
+        FillFrame(data, pixels, 0, channels, planar, ct);
+        using var image = Mat.FromPixelData(height, width, MatType.CV_8UC(channels), pixels);
+        if (!Cv2.ImEncode("." + format, image, out var result) || result.Length > maximum) throw Invalid();
+        return result;
+    }
+
+    /// <summary>The frame axis is first, after an optional unit batch. Time is never a batch of independent jobs.</summary>
+    internal static byte[] EncodeVideo(object data, int[] shape, int maximum, CancellationToken ct)
+    {
+        if (shape.Length == 5 && shape[0] == 1) shape = shape[1..];
+        if (shape is not [> 0, 3, > 0, > 0] || data is not Array values || TensorCodec.Count(shape) != values.Length)
+            throw Invalid();
+        int frames = shape[0], height = shape[2], width = shape[3];
+        int length = FrameLength(width, height, 3, maximum);
+        var path = Path.Combine(Path.GetTempPath(), $"infinitegpu-{Guid.NewGuid():N}.mp4");
+        try
+        {
+            Mp4Frames.Write(path, width, height, frames, PipelineRuntimeLimits.DefaultFramesPerSecond,
+                maximum, ct, (frame, buffer) => FillFrame(data, buffer, checked(frame * length), 3, true, ct));
+            return File.ReadAllBytes(path);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static void FillFrame(object data, Span<byte> pixels, int offset, int channels, bool planar, CancellationToken ct)
+    {
+        int area = pixels.Length / channels;
         for (int i = 0; i < area; i++)
         {
             if ((i & 65535) == 0) ct.ThrowIfCancellationRequested();
             for (int c = 0; c < channels; c++)
             {
                 int source = channels > 1 && c < 3 ? 2 - c : c;
-                int index = planar ? source * area + i : i * channels + source;
+                int index = offset + (planar ? source * area + i : i * channels + source);
                 pixels[i * channels + c] = data switch
                 {
                     byte[] a => a[index],
@@ -148,11 +176,9 @@ internal static class MediaTensor
                 };
             }
         }
-        using var image = Mat.FromPixelData(height, width, MatType.CV_8UC(channels), pixels);
-        if (!Cv2.ImEncode("." + format, image, out var result) || result.Length > maximum) throw Invalid();
-        return result;
 
-        static byte Scale(float value) => (byte)MathF.Round(Math.Clamp(value, 0f, 1f) * 255f);
+        static byte Scale(float value) => float.IsFinite(value)
+            ? (byte)MathF.Round(Math.Clamp(value, 0f, 1f) * 255f) : throw Invalid();
     }
 
     private static InvalidDataException Invalid() =>

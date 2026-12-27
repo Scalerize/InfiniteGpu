@@ -13,6 +13,7 @@ param(
     [ValidateSet('x64')][string]$Platform = 'x64',
     [string]$OutputDirectory,
     [string]$PreviousMsi,
+    [string]$CaptureCache,
     [switch]$NoRestore
 )
 
@@ -91,6 +92,24 @@ Invoke-InfiniteDotNet ($publishArguments + $common)
 Assert-InfiniteFile $publish 'Language\InfiniteGPU.Pipelines.dll'
 Assert-InfiniteFile $publish 'Language\Licenses\CMUdict.txt'
 
+# The private interpreter is an image of reviewed wheels, never the developer's site-packages.
+$image = Join-Path $publish 'Capture'
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+$capture = @('-I', (Join-Path $repo 'tools\package_capture.py'), $image, '--installed')
+if ($CaptureCache) {
+    $directory = (Get-Item -LiteralPath $CaptureCache -ErrorAction Stop)
+    if (-not $directory.PSIsContainer) { throw 'CaptureCache must contain the pinned interpreter and wheels.' }
+    $capture += @('--cache', $directory.FullName)
+}
+if ($NoRestore -or $CaptureCache) { $capture += '--offline' }
+& $python @capture
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the isolated model converter.' }
+Assert-InfiniteFile $publish 'Capture\Runtime\python.exe'
+Assert-InfiniteFile $publish 'Capture\Runtime\desktop.py'
+Assert-InfiniteFile $publish 'Capture\Runtime\RUNTIME-NOTICES.txt'
+Assert-InfiniteFile $publish 'Capture\runtime.index'
+Assert-InfiniteFile $publish 'Capture\runtime.sha256'
+
 if ([version]$version -ge [version]'1.1.2.0') {
     # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
     $updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
@@ -112,6 +131,8 @@ foreach ($required in @(
     'coreclr.dll', 'Microsoft.ui.xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'WinRT.Runtime.dll',
     'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Core.Projection.dll',
     'DirectML.dll', 'Microsoft.ML.OnnxRuntime.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
+    'InfiniteGPU.Inference.Worker.Cpu.dll', 'InfiniteGPU.Inference.Worker.Cpu.LICENSE.txt',
+    'InfiniteGPU.Inference.Worker.Cpu.ThirdPartyNotices.txt',
     'OpenCvSharp.dll', 'OpenCvSharpExtern.dll',
     'Training\coreclr.dll', 'Training\Microsoft.ML.OnnxRuntime.dll',
     'Training\onnxruntime.dll', 'Training\onnxruntime_providers_shared.dll',

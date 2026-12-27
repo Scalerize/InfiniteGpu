@@ -1,4 +1,5 @@
 import type { Partitioning, RequestorTaskStatus } from "../requestor/types";
+import type { KernelProfile } from "../../shared/kernelProfile.ts";
 
 export interface ModelField {
   name: string;
@@ -8,10 +9,34 @@ export interface ModelField {
   optional?: boolean;
   dataType?: string;
   shape?: number[];
+  encodedImage?: true;
   fixed?: unknown;
 }
 
-export interface ModelSignature {
+interface ModelPlacement {
+  supportsGuidancePair?: true;
+}
+
+export interface ModelOperation extends ModelPlacement {
+  source: "language" | "pipeline";
+  pipeline: string;
+  inputs: ModelField[];
+  outputs: ModelField[];
+  runtime: string;
+  distributed: boolean;
+}
+
+export interface PipelineAdapter {
+  basis: string;
+  basisFile?: string;
+  file: string;
+  scaling: "baked" | "alphaOverRank";
+  scale: number;
+  alpha?: number | null;
+  version: 1 | 2;
+}
+
+export interface ModelSignature extends ModelPlacement {
   source: "onnx" | "language" | "pipeline";
   model: string;
   revision?: string;
@@ -23,6 +48,9 @@ export interface ModelSignature {
   license?: string;
   distributed?: boolean;
   runtime?: string;
+  operations?: ModelOperation[];
+  componentPins?: Record<string, string>;
+  adapter?: PipelineAdapter;
 }
 
 export interface TemplateDefinition extends ModelSignature {
@@ -31,7 +59,7 @@ export interface TemplateDefinition extends ModelSignature {
   maxNewTokens?: number;
   precision?: string;
   workerCount?: number;
-  resources?: { requiresGpu?: boolean; requiresNpu?: boolean; ramBytes?: number };
+  resources?: { requiresGpu?: boolean; requiresNpu?: boolean; ramBytes?: number; kernelProfile?: KernelProfile };
   partitioning?: Partitioning;
   maxItems: number;
   maxCostUsd?: number;
@@ -101,6 +129,7 @@ export interface Quote {
   maximumUsd: string;
   units: number;
   outputUnits: number;
+  guidance?: { pairedStages: number; payloadBytes: number; duplicatedWeightBytes: number; diagnostic?: string };
 }
 
 export type RunInputs = Record<string, unknown>;

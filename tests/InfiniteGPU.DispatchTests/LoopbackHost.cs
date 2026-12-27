@@ -42,7 +42,8 @@ internal sealed class LoopbackHost : IAsyncDisposable
 
     public static async Task<LoopbackHost> StartAsync(DbContextOptions<AppDbContext> database,
         IConfiguration settings, CancellationToken ct,
-        Action<IServiceCollection>? configure = null, Action<WebApplication>? map = null)
+        Action<IServiceCollection>? configure = null, Action<WebApplication>? map = null,
+        IProviderArtifactVerifier? artifacts = null)
     {
         await using (var probe = new AppDbContext(database))
         {
@@ -74,10 +75,10 @@ internal sealed class LoopbackHost : IAsyncDisposable
         services.AddDispatch(settings);
         services.AddSubtaskHandlers();
         configure?.Invoke(services);
-        if (!services.Any(s => s.ServiceType == typeof(TaskArtifactStorage)))
+        if (artifacts != null || !services.Any(s => s.ServiceType == typeof(TaskArtifactStorage)))
         {
             services.RemoveAll<IProviderArtifactVerifier>();
-            services.AddSingleton<IProviderArtifactVerifier, NoFiles>();
+            services.AddSingleton<IProviderArtifactVerifier>(artifacts ?? new NoFiles());
         }
         var app = builder.Build();
         try

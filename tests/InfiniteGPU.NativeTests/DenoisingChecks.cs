@@ -6,6 +6,42 @@ internal static partial class DenoisingChecks
     internal static Task RunAsync(string[] args, CancellationToken ct)
     {
         set_num_threads(1);
+        ComponentDictionaries();
+        if (args is ["--native", var reference]) return NativeAsync(reference, ct);
+        if (args is ["--expert-phases", var experts]) return ExpertPhasesAsync(experts, ct);
+        if (args is ["--prompt-sections", var videos, var cog])
+            return PromptSectionsAsync(videos, cog, ct);
+        if (args is ["--guidance", var guided, var shared, var phased])
+            return GuidanceAsync(guided, shared, phased, ct);
+        if (args is ["--headers"]) return HeadersAsync(ct);
+        if (args is ["--cog-headers", var directory]) return JointHeadersAsync(directory, ct);
+        if (args is ["--cog", var joint]) return JointAsync(joint, ct);
+        if (args is ["--noise"]) { NoiseTrajectories(); return Task.CompletedTask; }
+        if (args is ["--temporal", var temporal]) return TemporalAsync(temporal, ct);
+        if (args is ["--hunyuan", var dual]) return DualStreamAsync(dual, ct);
+        if (args is ["--glyph", var glyph]) return DualStreamAsync(glyph, ct, glyph: true);
+        if (args is ["--glyph-tokens", var vocabulary]) return GlyphTokensAsync(vocabulary, ct);
+        if (args is ["--streams", var video]) return StreamsAsync(video, ct);
+        if (args is ["--audiovisual", var audiovisual]) return AudioVideoAsync(audiovisual, ct);
+        if (args is ["--parallel", var parallel]) return ParallelAsync(parallel, ct);
+        if (args is ["--dependencies"]) return DependenciesAsync(null, ct);
+        if (args is ["--ltx-headers", var ltxHeaders]) return LtxHeadersAsync(ltxHeaders, ct);
+        if (args is ["--ltx", var ltx]) return LtxAsync(ltx, ct);
+        if (args is ["--packed", var packed]) return PackedAsync(packed, ct);
+        if (args is ["--video-adapters", var videoAdapters]) return VideoAdaptersAsync(videoAdapters, ct);
+        if (args is ["--adapters", var adapters]) return AdaptersAsync(adapters, ct);
+        if (args is ["--checkpoint-adapters", var checkpoints])
+            return CheckpointAdaptersAsync(checkpoints, null, ct);
+        if (args is ["--checkpoint-adapters", var sourceDirectory, var standalone])
+            return CheckpointAdaptersAsync(sourceDirectory, standalone, ct);
+        if (args is ["--direct-pixels", var direct]) return DirectPixelsAsync(direct, ct);
+        if (args is ["--adapter-rows"]) return AdapterRowsAsync(ct);
+        if (args is ["--packed", var packedRoot, "base" or "sampled" or "int8" or "six" or "nvfp4" or "nvfp4_header"
+            or "gguf" or "lossless" or "separate" or "trellis"])
+            return PackedAsync(packedRoot, ct, args[2]);
+        if (args is ["--projection-rows"]) return ProjectionRowsAsync(ct);
+        if (args is ["--packed-index", var schema]) return PackedIndexAsync(schema, ct);
+        if (args is ["--dependencies", var captures]) return DependenciesAsync(captures, ct);
         if (args is ["--filters"])
         {
             long before = Tensor.TotalCount;
@@ -30,6 +66,8 @@ internal static partial class DenoisingChecks
         }
         long baseline = Tensor.TotalCount;
         ct.ThrowIfCancellationRequested();
+        NoiseTrajectories();
+        if (Tensor.TotalCount != baseline) throw new InvalidDataException("A solver retained a tensor.");
         Gelu();
         if (Tensor.TotalCount != baseline) throw new InvalidDataException("GELU retained a tensor.");
         Console.WriteLine("PASS tanh GELU inference, non-finite tails, immutable input, boundaries and autograd.");

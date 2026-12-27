@@ -15,7 +15,8 @@ internal sealed class AdapterSelection
     private readonly int _rank;
 
     internal static AdapterSelection? For(StageDefinition stage, AdapterCheckpoint target) =>
-        stage.Layers.Slice is { } slice && !target.Matrices.IsEmpty ? new(stage, target, slice) : null;
+        stage.Layers.Slice is { } slice && !target.Matrices.IsEmpty &&
+        !(stage.Workload.Training && slice.Index == 0) ? new(stage, target, slice) : null;
 
     private AdapterSelection(StageDefinition stage, AdapterCheckpoint target, TensorSlice slice)
     {

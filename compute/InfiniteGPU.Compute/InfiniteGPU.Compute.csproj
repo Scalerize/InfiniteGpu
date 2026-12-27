@@ -6,12 +6,25 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../shared/InfiniteGPU.ModelContracts/InfiniteGPU.ModelContracts.csproj" />
+    <EmbeddedResource Include="../../tools/model_bridge/schemas-v1.json.gz" LogicalName="InfiniteGPU.Compute.OperatorSchemas" />
+    <EmbeddedResource Include="Operators/runtime-kernels-v1.json.gz" LogicalName="InfiniteGPU.Compute.RuntimeKernels" />
+    <None Update="Operators/LICENSE-ONNXRUNTIME.txt" Link="Licenses/KernelCatalog.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../tools/model_bridge/SCHEMA-NOTICES.txt" Link="Licenses/OperatorSchemas.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Models/Gguf/ImportanceGrids.dat" LogicalName="InfiniteGPU.Compute.GgmlGrids" />
     <EmbeddedResource Include="Models/Gguf/LICENSE-GGML.txt" LogicalName="InfiniteGPU.Compute.GgmlLicense" />
+    <None Update="Hub/LICENSE-WAN.txt" Link="Licenses/Wan.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Hub/LICENSE-DIFFUSERS.txt" Link="Licenses/Diffusers.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Hub/LICENSE-UNITYVIDEO.txt" Link="Licenses/UnityVideo.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Hub/LICENSE-SANA.txt" Link="Licenses/Sana.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Hub/LICENSE-FASTVIDEO.txt" Link="Licenses/FastVideo.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Hub/LICENSE-WORLDFLOW.txt" Link="Licenses/WorldFlow.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Models/LICENSE-PROJECTIONS.txt" Link="Licenses/ProjectionFormats.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
     <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
     <InternalsVisibleTo Include="InfiniteGPU.LoraTests" />
     <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
     <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
   </ItemGroup>
 </Project>

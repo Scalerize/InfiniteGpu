@@ -69,9 +69,27 @@ internal static class PackageTables
             "File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i4");
         var hashes = new Table("MsiFileHash", "File_",
             "File_:s72 Options:i2 HashPart1:i4 HashPart2:i4 HashPart3:i4 HashPart4:i4");
+        // Windows Installer caps a feature at 1600 components. Keep the advertised
+        // exe and protocol handler on the original feature, including on upgrade.
+        const int featureLimit = 1600;
+        const int followParent = 2, disallowAbsent = 16;
+        int mainSlots = featureLimit - 2, grouped = 0;
         foreach (var payload in package.Files)
         {
-            links.Add(Product.Feature, payload.Component);
+            string owner = Product.Feature;
+            if (payload.Id != "MainExe")
+            {
+                if (mainSlots > 0 && !payload.Path.StartsWith(@"Capture\", StringComparison.OrdinalIgnoreCase))
+                    mainSlots--;
+                else
+                {
+                    owner = "RuntimeFiles" + (grouped / featureLimit + 1);
+                    if (grouped++ % featureLimit == 0)
+                        feature.Add(owner, Product.Feature, null, null, 0, 1, Product.InstallFolder,
+                            followParent | disallowAbsent);
+                }
+            }
+            links.Add(owner, payload.Component);
             components.Add(payload.Component, payload.ComponentCode, payload.Directory, 256, null, payload.Id);
             file.Add(payload.Id, payload.Component, payload.Name, payload.Size, payload.Version, payload.Language,
                 512, payload.Sequence);
@@ -98,6 +116,8 @@ internal static class PackageTables
         registry.Add("ProtocolUrl", 0, "infinitegpu", "URL Protocol", null, "ProtocolHandler");
         registry.Add("ProtocolCommand", 0, @"infinitegpu\shell\open\command", null,
             "\"[#MainExe]\" \"%1\"", "ProtocolHandler");
+        registry.Add("LaunchAtLogon", 2, @"Software\Microsoft\Windows\CurrentVersion\Run",
+            Product.Name, "\"[#MainExe]\"", "MainExeComponent");
         return [property, directory, feature, components, links, file, hashes, media, icon, shortcuts,
             registry, upgrade, .. Requirements(package.Version), Actions()];
 

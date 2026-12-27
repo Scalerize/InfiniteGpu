@@ -9,6 +9,15 @@ internal sealed record LanguageSpec(string RunMode, LanguageStageDto Language, C
     SubtaskDto.ExecutionSpecDto.ShardDescriptorDto Shard, SubtaskDto.PartitionDto Partition, Guid? ResumeFromTaskId,
     DeferredPlacement? Deferred = null)
 {
+    // Server-only proof on every rank. Older jobs may carry only the pinned
+    // files and are checked from those sources before placement.
+    internal const string ReaderKey = "\"zip64Reader\":";
+    internal const string Zip64Marker = ReaderKey + "true";
+    internal const string ArchiveSuffix = ".bin\"";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Zip64Reader => Job?.Model?.Sources?.Any(f => f.Name.EndsWith(".bin", StringComparison.Ordinal)) == true
+        ? Job.Model.RequiresZip64Reader : null;
+
     public long? MediaEffort { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? TensorEffort { get; init; }
@@ -41,5 +50,5 @@ internal sealed record ReservedMember(string Owner, WorkerLease Lease, WorkerAss
 internal sealed record PreparedJob(LanguagePlanDto Plan, ClusterJob Job, Guid?[] Preferred, DeferredPlacement? Deferred = null);
 internal sealed record SavedTask(string User, Guid Id, string? Name, TaskType Type, string? Model,
     InfiniteGPU.Contracts.Models.TaskStatus Status, DateTime CreatedAt, int Count, string Spec, string Parameters,
-    string? SubmissionSha256, bool Personal, bool Mixed);
+    string? SubmissionSha256, bool Personal, bool Mixed, decimal EstimatedCost);
 internal sealed record AdapterRow(int Index, int Count, Guid SubtaskId, string Spec, string? Results, Guid? LeaseId);

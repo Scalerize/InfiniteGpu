@@ -29,6 +29,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         await ReservationSnapshotsAsync();
         await ListingsAsync();
         await ProviderDashboardAsync();
+        await DeviceIdentityAsync();
         await CapacityAsync();
         await ConcurrencyAsync();
         await RecoveryAsync();
@@ -61,6 +62,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         int protocol = HardwareCapabilitiesDto.NativeDecoderProtocol, string execution = "cpu", double tops = 8, double latency = 25, bool language = false) => new()
     {
         ProtocolVersion = protocol, SupportsLanguage = language, ExecutionProvider = execution, TotalRamBytes = 16 * GiB,
+        KernelRuntime = protocol >= HardwareCapabilitiesDto.KernelProtocol ? KernelRuntimeDto.Current : null,
         LanguageMemoryBytes = language ? 16 * GiB : 0, LanguageCacheBytes = language ? 30 * GiB : 0,
         MaxConcurrentTasks = slots, AvailableRamBytes = available, CpuEstimatedTops = tops,
         TotalVideoMemoryBytes = 8 * GiB, AvailableVideoMemoryBytes = 6 * GiB,

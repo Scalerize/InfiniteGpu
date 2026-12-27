@@ -4,6 +4,24 @@ using System.Net.Sockets;
 using System.Text;
 using InfiniteGPU.Desktop.Services;
 
+if (args is ["--verify-layout", var packageFolder])
+{
+    CaptureLayoutCheck.Run(Path.GetFullPath(packageFolder));
+    return;
+}
+
+if (args is ["--local-module", var moduleFolder, var approvedDigest, var operation])
+{
+    await LocalModuleCheck.RunAsync(moduleFolder, approvedDigest, operation);
+    return;
+}
+
+if (args is ["--capture", var captureFixture])
+{
+    await CaptureCheck.RunAsync(captureFixture);
+    return;
+}
+
 if (args is ["--pipeline-replay", var exportFolder, .. var replayOptions])
 {
     await PipelineReplay.RunAsync(exportFolder, replayOptions);

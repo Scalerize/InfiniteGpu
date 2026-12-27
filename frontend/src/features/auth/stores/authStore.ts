@@ -1,3 +1,4 @@
+import { host } from '../../../shared/host';
 import { create } from 'zustand';
 import { DesktopBridge } from '../../../shared/services/DesktopBridge';
 
@@ -68,7 +69,8 @@ const pushTokenToDesktop = (token: string | null, attempt = 0, revision = ++toke
     window.setTimeout(() => pushTokenToDesktop(token, attempt + 1, revision), DESKTOP_SYNC_DELAY_MS);
   };
   if (!DesktopBridge.isAvailable()) return retry();
-  void DesktopBridge.invoke<boolean>('auth:setToken', { token }).then(accepted => {
+  const session = host.mobile ? { token, user: token ? getAuthUser() : null, revision } : { token };
+  void DesktopBridge.invoke<boolean>('auth:setToken', session).then(accepted => {
     if (accepted === false) retry();
   }, retry);
 };
@@ -79,6 +81,7 @@ const persistAuth = (user: AuthUser | null, token: string | null) => {
   }
 
   pushTokenToDesktop(token);
+  if (host.mobile) return;
   try {
     if (token) {
       window.localStorage.setItem(STORAGE_KEYS.token, token);
@@ -110,17 +113,27 @@ const clearPersistedAuth = () => {
   }
 };
 
-const initialState = readStoredAuth();
-pushTokenToDesktop(initialState.token);
+export async function restoreSession() {
+  if (host.mobile) {
+    const session = await DesktopBridge.invoke<Pick<AuthState, 'user' | 'token'> | null>('auth:getSession');
+    if (session && typeof session.user?.id === 'string' && session.user.id.trim() &&
+        typeof session.token === 'string' && session.token.trim() &&
+        ['Requestor', 'Provider', 'Admin'].includes(session.user.role)) {
+      useAuthStore.setState({ user: session.user, token: session.token });
+    }
+    return;
+  }
+  const initial = readStoredAuth();
+  useAuthStore.setState(initial);
+  pushTokenToDesktop(initial.token);
+}
 
 export const useAuthStore = create<AuthState>((set) => ({
-  ...initialState,
-  setAuth: (user, token = null) =>
-    set(() => {
-      const resolvedToken = token ?? null;
-      persistAuth(user, resolvedToken);
-      return { user, token: resolvedToken };
-    }),
+  ...FALLBACK_STATE,
+  setAuth: (user, token = null) => {
+    set({ user, token });
+    persistAuth(user, token);
+  },
   clearAuth: () =>
     set(() => {
       clearPersistedAuth();

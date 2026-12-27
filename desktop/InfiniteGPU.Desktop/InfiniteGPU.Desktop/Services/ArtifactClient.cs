@@ -12,11 +12,23 @@ using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Desktop.Services;
 
+/// <summary>Interpret a bounded header and select one contiguous interval from an immutable artifact.</summary>
+internal interface IArtifactWindow
+{
+    int HeaderBytes(ReadOnlySpan<byte> prefix);
+    (int Offset, int Length) Select(ReadOnlySpan<byte> header, int total);
+}
+
 /// <summary>Never forward credentials to a provider-supplied host. Only Azure receives a read SAS.</summary>
 public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, TransferMetrics? metrics = null)
 {
+    private const int ProbeBytes = 256;
+
     public Task<byte[]> DownloadAsync(string reference, string? authToken, CancellationToken ct) =>
         ReadAsync(reference, authToken, settings.MaxInputMiB, ct);
+
+    internal Task<byte[]> DownloadWindowAsync(string reference, IArtifactWindow window, string? authToken, CancellationToken ct) =>
+        ReadAsync(reference, authToken, settings.MaxInputMiB, ct, window: window);
 
     public Task<byte[]> DownloadModelAsync(string reference, string? authToken, CancellationToken ct) =>
         ReadAsync(reference, authToken, settings.MaxArtifactMiB, ct);
@@ -41,7 +53,7 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
 
     private async Task<byte[]> ReadAsync(string reference, string? authToken, int maxMiB, CancellationToken ct,
         PipelineActivation? expected = null, string? destination = null, long? fieldLimit = null,
-        IncrementalHash? sourceHash = null)
+        IncrementalHash? sourceHash = null, IArtifactWindow? window = null)
     {
         if (reference.Length > 8192 || !Uri.TryCreate(http.BaseAddress, reference, out var address))
             throw new InvalidDataException("Invalid artifact address.");
@@ -63,6 +75,11 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
                 if (string.IsNullOrEmpty(authToken)) throw new UnauthorizedAccessException("Authentication required.");
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken);
             }
+            else if (window != null)
+            {
+                request.Headers.Range = new RangeHeaderValue(0, ProbeBytes - 1);
+                request.Headers.AcceptEncoding.Add(new("identity"));
+            }
 
             long start = Stopwatch.GetTimestamp();
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
@@ -77,6 +94,15 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
             var length = response.Content.Headers.ContentLength;
             int maximum = checked((int)Math.Min(maxMiB * 1048576L, fieldLimit ?? long.MaxValue));
             if (length < 0 || length > maximum) throw new InvalidDataException("Artifact exceeds the local limit.");
+            if (window != null)
+            {
+                // A plain 200 is a complete, ordinary download. Once a range
+                // was served, never retry without its immutable version.
+                if (!internalApi && response.StatusCode == HttpStatusCode.PartialContent)
+                    return await ReadWindowAsync(address, response, window, maximum, start, token).ConfigureAwait(false);
+                if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentRange != null)
+                    throw InvalidWindow();
+            }
             await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             if (destination is not null)
             {
@@ -109,6 +135,65 @@ public sealed class ArtifactClient(HttpClient http, ExecutionSettings settings, 
             finally { ArrayPool<byte>.Shared.Return(rented, clearArray: true); }
         }
         throw new InvalidDataException("Unexpected artifact redirect.");
+    }
+
+    private static InvalidDataException InvalidWindow() => new("Invalid or changed input artifact range.");
+
+    // The signed URL is obtained once by the normal authenticated read and
+    // never cached. Every subsequent range is conditional on the same strong ETag.
+    private async Task<byte[]> ReadWindowAsync(Uri source, HttpResponseMessage initial, IArtifactWindow window,
+        int maximum, long started, CancellationToken ct)
+    {
+        if (initial.Content.Headers.ContentRange?.Length is not long length || length <= 0 || length > maximum ||
+            initial.Headers.ETag is not { IsWeak: false, Tag.Length: > 2 } tag)
+            throw InvalidWindow();
+        int total = (int)length;
+        var prefix = new byte[Math.Min(total, ProbeBytes)];
+        await CopyAsync(initial, started, 0, prefix).ConfigureAwait(false);
+        if (prefix.Length == total) return prefix;
+
+        int header = window.HeaderBytes(prefix);
+        if (header <= 0 || header > total || header > ushort.MaxValue + 12) throw InvalidWindow();
+        if (header > prefix.Length)
+        {
+            int previous = prefix.Length;
+            Array.Resize(ref prefix, header);
+            await FetchAsync(previous, prefix.AsMemory(previous)).ConfigureAwait(false);
+        }
+        var (offset, size) = window.Select(prefix.AsSpan(0, header), total);
+        if (offset < header || offset > total || size < 0 || size > total - offset) throw InvalidWindow();
+        var result = GC.AllocateUninitializedArray<byte>(size);
+        int available = Math.Clamp(prefix.Length - offset, 0, size);
+        if (available > 0) prefix.AsSpan(offset, available).CopyTo(result);
+        if (available < size)
+            await FetchAsync(offset + available, result.AsMemory(available)).ConfigureAwait(false);
+        return result;
+
+        async Task FetchAsync(int start, Memory<byte> buffer)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, source);
+            request.Headers.AcceptEncoding.Add(new("identity"));
+            request.Headers.Range = new RangeHeaderValue(start, start + buffer.Length - 1L);
+            request.Headers.IfMatch.Add(tag);
+            long begin = Stopwatch.GetTimestamp();
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            await CopyAsync(response, begin, start, buffer).ConfigureAwait(false);
+        }
+
+        async Task CopyAsync(HttpResponseMessage response, long begin, int start, Memory<byte> buffer)
+        {
+            var headers = response.Content.Headers;
+            if (response.StatusCode != HttpStatusCode.PartialContent || response.Headers.ETag?.Equals(tag) != true ||
+                response.RequestMessage?.RequestUri is { } origin && origin != source ||
+                headers.ContentLength != buffer.Length || headers.ContentEncoding.Count != 0 ||
+                headers.ContentRange is not { Unit: "bytes" } range || range.From != start ||
+                range.To != start + buffer.Length - 1L || range.Length != total)
+                throw InvalidWindow();
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(buffer, ct).ConfigureAwait(false);
+            if (await stream.ReadAsync(new byte[1], ct).ConfigureAwait(false) != 0) throw InvalidWindow();
+            metrics?.Record(false, buffer.Length, Stopwatch.GetElapsedTime(begin));
+        }
     }
 
     // A media upload may have no Content-Length. Activations always carry a trusted byte count and hash.

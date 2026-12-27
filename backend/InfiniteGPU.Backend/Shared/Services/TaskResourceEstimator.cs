@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Features.Inference.Application;
+using InfiniteGPU.Backend.Features.Inference.Domain;
 using Microsoft.Extensions.Options;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Contracts.Models;
@@ -27,6 +28,11 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         TaskResourceRequirementsDto? requested,
         CancellationToken cancellationToken)
     {
+        var profile = taskType == TaskType.Inference ? requested?.InferenceProfile() : requested?.KernelProfile;
+        if (requested != null && (taskType == TaskType.Inference
+            ? !requested.CanPlaceInference(profile)
+            : profile != null || taskType == TaskType.Train && requested.ReservesAccelerator()))
+            throw new ArgumentException("Unsupported graph runtime requirements.");
         var keys = artifactUris.Where(u => !string.IsNullOrWhiteSpace(u)).Distinct(StringComparer.Ordinal)
             .Select(u => ArtifactReference.TryParse(u, out var key) ? key :
                 throw new ArgumentException("Only managed task artifacts can be used.")).ToArray();
@@ -66,9 +72,7 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         }
         else
         {
-            estimatedRam = modelBytes > 0
-                ? SaturatingAdd(SaturatingMultiply(modelBytes, 2), SaturatingMultiply(inputBytes, 3), 512 * Mebibyte)
-                : Gibibyte;
+            estimatedRam = modelBytes > 0 ? OnnxWorkingSet.Estimate(modelBytes, inputBytes).PeakBytes : Gibibyte;
             estimatedDisk = resolvedBytes > 0 ? SaturatingAdd(resolvedBytes, 256 * Mebibyte) : Gibibyte;
         }
 
@@ -81,7 +85,10 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         {
             WorkloadRamBytes = estimatedRam,
             InputBytes = inputBytes,
+            TrainingProgramBytes = taskType != TaskType.Train ? 0 : sources.Where((_, i) =>
+                keys[i].FileType == TaskUploadFileType.Model && keys[i].InputName == "program").Sum(s => s.Bytes),
             OnnxPackage = package,
+            KernelProfile = package?.Captured == true ? KernelProfileDto.ForCapture(profile) : profile,
             RamBytes = Math.Max(estimatedRam, requested?.RamBytes ?? 0),
             VideoMemoryBytes = requiresGpu
                 ? Math.Max(estimatedRam, requested?.VideoMemoryBytes ?? 0)

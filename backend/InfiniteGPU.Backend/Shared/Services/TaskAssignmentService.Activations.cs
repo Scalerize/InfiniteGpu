@@ -6,6 +6,18 @@ namespace InfiniteGPU.Backend.Shared.Services;
 
 public sealed partial class TaskAssignmentService
 {
+    internal Task<ActivationAssignment?> ReserveGuidanceAsync(WorkerLease leader, CancellationToken ct) =>
+        store.AtomicAsync(token => store.ReserveGuidanceAsync(leader, token), ct, retryConflict: true);
+
+    internal async Task<bool> ConfirmGuidanceAsync(WorkerLease helper, GuidanceReceiptDto proof, CancellationToken ct)
+    {
+        var confirmation = await store.AtomicAsync(
+            token => store.ConfirmGuidanceAsync(helper, proof, token), ct, retryConflict: true);
+        if (confirmation == null) return false;
+        wakeup.Signal();
+        return true;
+    }
+
     internal async Task<ActivationProposal?> PrepareActivationsAsync(WorkerLease source, SubmitResultDto proposal,
         CancellationToken ct)
     {
@@ -23,6 +35,10 @@ public sealed partial class TaskAssignmentService
         if (peers.Length == 0) return null;
         var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, JsonSerializerOptions.Web);
         if (parameters?.Partition is not { } partition || partition.Index + 1 >= partition.Stages.Length) return null;
+        // A paired block needs a durable input for the whole interval to be
+        // replayable after either worker fails. Its output commits both roles.
+        if (partition.Stages[partition.Index].Guidance != null || partition.Stages[partition.Index + 1].Guidance != null)
+            return null;
         return new(work, partition, receipt, files.Length, peers);
     }
 

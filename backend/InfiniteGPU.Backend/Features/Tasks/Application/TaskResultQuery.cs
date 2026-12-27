@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Backend.Features.Tasks.Domain;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Application;
@@ -15,7 +17,8 @@ internal interface ITaskAdapterExport
 internal sealed record TaskResultPartDto(string Reference, string Sha256);
 
 internal sealed record TaskResultFileDto(string Name, string Format, string? FileUrl, string? Payload, string? Sha256,
-    TaskResultPartDto[]? NumpyParts, bool Generated, long? Bytes);
+    TaskResultPartDto[]? NumpyParts, bool Generated, long? Bytes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PinnedTokenDecoder? TextDecoder = null);
 
 internal sealed class TaskResultQuery(ITaskResultStore store)
 {
@@ -28,7 +31,7 @@ internal sealed class TaskResultQuery(ITaskResultStore store)
             return new TaskResultFileDto(file.Name, file.Format, source?.Address.ToString(), file.Payload, source?.Sha256,
                 file.Kind == ResultKind.Numpy
                     ? file.Sources.Select(p => new TaskResultPartDto(p.Address.ToString(), p.Sha256!)).ToArray()
-                    : null, file.Kind == ResultKind.Adapter, source?.Bytes);
+                    : null, file.Kind == ResultKind.Adapter, source?.Bytes, file.TextDecoder);
         }).ToArray();
     }
 }

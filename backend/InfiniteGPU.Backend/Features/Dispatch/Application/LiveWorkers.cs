@@ -21,7 +21,7 @@ internal static class LiveWorkers
 
     private static int InferenceWorker(WorkerConnection? worker) =>
         worker?.Capabilities is { SupportsPipelines: true } or
-            { ProtocolVersion: >= HardwareCapabilitiesDto.TensorProtocol } ? 1 : 0;
+            { ProtocolVersion: >= HardwareCapabilitiesDto.TensorProtocol, Engines: null or { OnnxInference: true } } ? 1 : 0;
 
     public static void Register(WorkerConnection worker)
     {
@@ -91,6 +91,24 @@ internal static class LiveWorkers
         lock (Gate) return Connections.GetValueOrDefault(id)?.Capabilities?.DirectLanguage;
     }
 
+    private static bool AllowsGuidance(HardwareCapabilitiesDto? capabilities) => capabilities is
+    {
+        SupportsPipelines: true, PipelineRuntime: Compute.Hub.PipelineBundle.Runtime,
+        DirectActivations: true, ProtocolVersion: >= HardwareCapabilitiesDto.ComponentProtocol
+    };
+
+    internal static bool SupportsGuidance(Guid id, string? connection = null)
+    {
+        lock (Gate) return Connections.TryGetValue(id, out var worker) &&
+            (connection == null || connection == worker.ConnectionId) && AllowsGuidance(worker.Capabilities);
+    }
+
+    internal static Guid[] GuidanceDevices(Guid[] devices)
+    {
+        lock (Gate) return Array.FindAll(devices, id =>
+            Connections.TryGetValue(id, out var worker) && AllowsGuidance(worker.Capabilities));
+    }
+
     // Never infer consent from platform, account, model support or an earlier connection.
     internal static bool AllowsActivations(WorkerLease lease)
     {
@@ -99,7 +117,8 @@ internal static class LiveWorkers
             worker.Capabilities is { SupportsPipelines: true, DirectActivations: true };
     }
 
-    internal static Guid[] ActivationPeers(WorkerLease source, string requester, int take, bool mixed = false)
+    internal static Guid[] ActivationPeers(WorkerLease source, string requester, int take,
+        bool mixed = false, bool guidance = false)
     {
         lock (Gate)
         {
@@ -112,6 +131,7 @@ internal static class LiveWorkers
             {
                 var peer = Connections[id];
                 return id != source.DeviceId && peer.Capabilities is { SupportsPipelines: true, DirectActivations: true } &&
+                    (!guidance || AllowsGuidance(peer.Capabilities)) &&
                     (peer.ProviderId == requester ? personal || mixed : (mixed || !personal) && !peer.Capabilities.PersonalOnly);
             }).Take(take).ToArray();
         }

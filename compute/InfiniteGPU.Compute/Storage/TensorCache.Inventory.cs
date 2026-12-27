@@ -18,7 +18,7 @@ public sealed partial class TensorCache
     // Public, immutable model identity and geometry only. Prompts, results and adapters never
     // enter this catalogue. The actual tensor names and digests stay in the existing .index.
     private sealed record ProviderModel(string Repository, string Commit, TransformerShape Shape, int WeightBytes,
-        TensorSlice? Slice = null);
+        TensorSlice? Slice = null, bool WideTorch = false);
     private const int InventoryLimit = 64;
     private const int InventoryFileLimit = ClusterProtocol.ControlBytes;
     private const int ModelIndexLimit = 16 << 20;
@@ -27,7 +27,14 @@ public sealed partial class TensorCache
     public static string ProviderRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfiniteGPU", "Weights", "provider");
 
-    private static string ModelKey(string repository, string commit, TensorSlice? slice = null)
+    // Both compact pipelines and named tensors cached before the ZIP64 offset fix
+    // can contain bytes from the descriptor. Keep unrelated archives and tokenizers warm.
+    private const string WideTorchVersion = "torch-zip64-v2";
+
+    private static string ModelKey(HubRevision revision, TensorSlice? slice = null) =>
+        ModelKey(revision.Repository, revision.Commit, slice, revision.RequiresZip64Reader);
+
+    private static string ModelKey(string repository, string commit, TensorSlice? slice = null, bool wideTorch = false)
     {
         // Independent indices prevent a slice from replacing a full tensor or a
         // different interval of identical size. Other ranks may move or change
@@ -35,6 +42,7 @@ public sealed partial class TensorCache
         string key = slice is not { } s ? $"{repository}@{commit}" : FormattableString.Invariant(
             $"{repository}@{commit}\0rank/{s.Index == 0}/{s.FirstHead}/{s.Heads}/{s.FirstKeyValueHead}/{s.KeyValueHeads}/{s.FirstNeuron}/{s.Neurons}");
         if (slice is { TokenCount: > 0 }) key += FormattableString.Invariant($"/{slice.FirstToken}/{slice.TokenCount}");
+        if (wideTorch) key += "\0" + WideTorchVersion;
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
     }
 
@@ -45,7 +53,7 @@ public sealed partial class TensorCache
         try
         {
             var model = new ProviderModel(revision.Repository, revision.Commit, revision.Config.Shape,
-                revision.Config.SourceWeightBytes, slice);
+                revision.Config.SourceWeightBytes, slice, revision.RequiresZip64Reader);
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 JsonSerializer.Serialize(stream, model);
             File.Move(temporary, final, overwrite: true);
@@ -97,6 +105,7 @@ public sealed partial class TensorCache
                     string key = ModelKey(model.Repository, model.Commit, model.Slice);
                     if (key != Path.GetFileNameWithoutExtension(profile.Name)) continue;
                     model.Shape.Validate();
+                    if (model.WideTorch) key = ModelKey(model.Repository, model.Commit, model.Slice, true);
                     var index = new FileInfo(Path.Combine(root.FullName, key + ".index"));
                     if (!index.Exists || !Regular(index) || index.Length is <= 0 or > ModelIndexLimit ||
                         index.Length > budget) continue;

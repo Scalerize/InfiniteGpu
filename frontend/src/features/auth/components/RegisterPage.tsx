@@ -97,7 +97,7 @@ export const RegisterPage = () => {
   return (
     <AuthLayout
       title="Create your account"
-      subtitle="Use one account to run models and earn from your computer."
+      subtitle="Use one account to run models and earn from your device."
       footerHint={footerHint}
     >
       <AuthForm submit="Create account" submitting="Creating account…" busy={mutation.isPending}

@@ -5,7 +5,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Data;
-using ExecutionPlan = InfiniteGPU.Backend.Data.Entities.ExecutionPlan;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Subtasks.Queries;
 using InfiniteGPU.Contracts.Models;
@@ -28,22 +27,35 @@ internal sealed partial class Requester : IDisposable
     private readonly string _token;
     private readonly string? _outsiderToken;
     private readonly string? _mixedOwner;
+    private readonly ComputeGrants _grants;
     private bool Personal => _outsiderToken != null;
     private string TaskPath => Personal ? "/api/personal/tasks" : "/api/tasks";
     private readonly HttpClient _http;
     private readonly ArtifactClient _artifacts;
 
-    public Requester(Uri host, int port, string token, string? outsiderToken = null, string? mixedOwner = null)
+    public Requester(Uri host, int port, string token, ComputeGrants grants,
+        string? outsiderToken = null, string? mixedOwner = null)
     {
         if (!host.IsLoopback || host.Host != "127.0.0.1") throw new InvalidOperationException("Local HTTP only.");
         _token = token;
         _outsiderToken = outsiderToken;
         _mixedOwner = mixedOwner;
+        _grants = grants;
         _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
         _artifacts = new ArtifactClient(_http, new ExecutionSettings
         {
             LocalStoragePort = port, TransferSeconds = 30, MaxArtifactMiB = 128, MaxInputMiB = 16
         });
+    }
+
+    private async Task ConnectAfterSubmissionAsync(Guid taskId, Func<Task>? connectProviders, CancellationToken ct)
+    {
+        if (connectProviders == null) return;
+        var pending = await ApiAsync<SubtaskDto[]>($"/api/tasks/{taskId:D}/subtasks?take=100", null, ct);
+        Check(pending is [{ Status: SubtaskStatus.Pending, ExecutionSpec.RunMode: "inference" }],
+            "expected direct inference before the first PC connected");
+        Console.WriteLine("Verified pending direct inference before provider registration.");
+        await connectProviders();
     }
 
     public async Task VerifyAnonymousDeniedAsync(CancellationToken ct)
@@ -96,14 +108,31 @@ internal sealed partial class Requester : IDisposable
         if (replayKey is not null) request.Headers.Add("Idempotency-Key", replayKey);
         if (body != null) request.Content = JsonContent.Create(body, options: Json);
         using var response = await _http.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.BadRequest && reference.EndsWith("/tasks/create", StringComparison.Ordinal) &&
+            response.Content.Headers.ContentType?.MediaType is "application/json" or "application/problem+json")
+        {
+            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            var root = json.RootElement;
+            if (root.TryGetProperty("errors", out var fields))
+                foreach (var field in fields.EnumerateObject())
+                    foreach (var message in field.Value.EnumerateArray()) Explain(message.GetString());
+            if (root.TryGetProperty("error", out var reason)) Explain(reason.GetString());
+
+            static void Explain(string? error)
+            {
+                if (error is { Length: > 0 and <= 200 } && error.All(c =>
+                    char.IsAsciiLetterOrDigit(c) || " '.,()-_".Contains(c)))
+                    Console.WriteLine($"Request rejected — {error}");
+            }
+        }
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<T>(Json, ct) ?? throw new InvalidDataException("Empty API response.");
     }
 
     private async Task<string> UploadAsync(Guid taskId, Guid subtaskId, TaskUploadFileType fileType, string inputName,
-        string fileExtension, byte[] bytes, CancellationToken ct)
+        string fileExtension, byte[] bytes, CancellationToken ct, string? taskPath = null)
     {
-        var ticket = await ApiAsync<Upload>(TaskPath + "/upload-url",
+        var ticket = await ApiAsync<Upload>((taskPath ?? TaskPath) + "/upload-url",
             new { taskId, subtaskId, fileType, inputName, fileExtension }, ct);
         Check(ArtifactReference.IsFor(ticket.BlobUri, taskId, subtaskId, fileType, inputName, fileExtension) &&
             _artifacts.IsStorage(ticket.UploadUri), "invalid upload ticket");
@@ -176,13 +205,7 @@ internal sealed partial class Requester : IDisposable
             created.Synthetic == templateApi && created.ViaApi == templateApi, "compiler was not queued for this request");
         Console.WriteLine($"Submitted {fixture.Name}, {fixture.Batches} microbatches, " +
             (fixture.Automatic ? "automatic partitioning." : $"{ModelCase.Stages} requested stages."));
-        if (connectProviders != null)
-        {
-            var pending = await ApiAsync<SubtaskDto[]>($"/api/tasks/{taskId:D}/subtasks?take=100", null, ct);
-            Check(pending is [{ Status: SubtaskStatus.Pending, ExecutionSpec.RunMode: "inference" }],
-                "expected direct inference before the first PC connected");
-            await connectProviders();
-        }
+        await ConnectAfterSubmissionAsync(taskId, connectProviders, ct);
         await VerifyHoldAsync(created, quote, download, ct);
         TaskDto completed;
         try { completed = await terminal.Task.WaitAsync(TimeSpan.FromMinutes(fixture.Pinned ? 12 : 2), ct); }
@@ -223,20 +246,22 @@ internal sealed partial class Requester : IDisposable
     }
 
     private async Task<TaskDto> SubmitDesktopAsync(ModelCase fixture, Guid taskId, Guid initialSubtaskId,
-        string modelUrl, PartitioningOptionsDto? partitioning, CancellationToken ct)
+        string modelUrl, PartitioningOptionsDto? partitioning, CancellationToken ct, string? taskPath = null,
+        KernelProfileDto? kernelProfile = null)
     {
         var bindings = new List<TaskDto.InferenceParametersDto.BindingDto>(fixture.Files.Count);
         foreach (var (tensorName, content) in fixture.Files)
         {
-            var fileUrl = await UploadAsync(taskId, initialSubtaskId, TaskUploadFileType.Input, tensorName, "npy", content, ct);
+            var fileUrl = await UploadAsync(taskId, initialSubtaskId, TaskUploadFileType.Input, tensorName, "npy", content, ct, taskPath);
             bindings.Add(new() { TensorName = tensorName, FileUrl = fileUrl, PayloadType = InferencePayloadType.Binary });
         }
         var outputs = fixture.Expected.Keys.Select(tensorName =>
             new { tensorName, payloadType = InferencePayloadType.Binary, fileFormat = "npy" }).ToArray();
-        return await ApiAsync<TaskDto>(TaskPath + "/create", new
+        return await ApiAsync<TaskDto>((taskPath ?? TaskPath) + "/create", new
         {
             taskId, initialSubtaskId, name = fixture.Name, type = TaskType.Inference, fillBindingsViaApi = false, modelUrl,
-            inference = new { bindings, outputs }, partitioning
+            inference = new { bindings, outputs }, partitioning,
+            resources = kernelProfile == null ? null : new { kernelProfile }
         }, ct);
     }
 
@@ -247,20 +272,20 @@ internal sealed partial class Requester : IDisposable
         foreach (var job in jobs) Console.WriteLine($"Batch {job.ShardIndex}: {job.Status} {job.FailureReason}");
     }
 
-    private sealed record Lease(Guid SubtaskId, Guid? ExecutionStageId, string ProviderUserId, Guid DeviceId,
-        DateTime AcquiredAtUtc, DateTime? ReleasedAtUtc);
+    internal sealed record Lease(Guid SubtaskId, Guid? ExecutionStageId, string ProviderUserId, Guid DeviceId,
+        DateTime AcquiredAtUtc, DateTime? ReleasedAtUtc, string DeviceIdentifier, bool PersonalOnly);
 
     private static readonly Func<AppDbContext, Guid, IAsyncEnumerable<Lease>> ReadLeases =
         EF.CompileAsyncQuery((AppDbContext db, Guid taskId) =>
-            db.ExecutionLeases.Where(l => l.Subtask.TaskId == taskId).Select(l =>
+            db.ExecutionLeases.Where(l => l.Subtask.TaskId == taskId).OrderBy(l => l.AcquiredAtUtc).ThenBy(l => l.Id).Select(l =>
                 new Lease(l.SubtaskId, l.Subtask.ExecutionStageId, l.ProviderUserId, l.DeviceId,
-                    l.AcquiredAtUtc, l.ReleasedAtUtc)));
+                    l.AcquiredAtUtc, l.ReleasedAtUtc, l.Device.DeviceIdentifier, l.Device.PersonalOnly)));
 
     private static async Task<Dictionary<Guid, Lease>> VerifyAssignmentsAsync(AppDbContext db, Guid taskId,
         string[] users, ModelCase fixture,
         SubtaskDto[] jobs, CancellationToken ct)
     {
-        var plan = await ReadPlan(db, taskId, ct);
+        var plan = (await ReadPlans(db, taskId).ToArrayAsync(ct)).Single();
         Check(plan.Status == ExecutionPlanStatus.Completed && plan.Stages.Count == ModelCase.Stages &&
             plan.SourceModelSha256.Length == 64 &&
             plan.SourceModelSha256.Equals(fixture.Digest, StringComparison.OrdinalIgnoreCase) != fixture.Pinned,
@@ -324,9 +349,21 @@ internal sealed partial class Requester : IDisposable
         return leases.ToDictionary(l => l.SubtaskId);
     }
 
-    private static readonly Func<AppDbContext, Guid, CancellationToken, Task<ExecutionPlan>> ReadPlan =
-        EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken ct) =>
-            db.ExecutionPlans.AsNoTracking().Include(p => p.Stages).Single(p => p.TaskId == id));
+    private sealed record StageTrace(Guid Id, int Index, int TopologyLevel, bool IsTerminal,
+        string ModelSha256, long ModelSizeBytes, long EstimatedPeakMemoryBytes, string InputNamesJson,
+        string OutputNamesJson, string PredecessorIndicesJson);
+
+    private sealed record PlanTrace(ExecutionPlanStatus Status, string SourceModelSha256, int MicroBatchCount,
+        List<StageTrace> Stages);
+
+    // Neither the private blob URI nor the submitter's metadata belongs in a test report.
+    private static readonly Func<AppDbContext, Guid, IAsyncEnumerable<PlanTrace>> ReadPlans =
+        EF.CompileAsyncQuery((AppDbContext db, Guid id) =>
+            db.ExecutionPlans.Where(p => p.TaskId == id).OrderBy(p => p.CreatedAtUtc).ThenBy(p => p.Id)
+                .Select(p => new PlanTrace(p.Status, p.SourceModelSha256, p.MicroBatchCount,
+                    p.Stages.OrderBy(s => s.Index).Select(s => new StageTrace(s.Id, s.Index, s.TopologyLevel,
+                        s.IsTerminal, s.ModelSha256, s.ModelSizeBytes, s.EstimatedPeakMemoryBytes, s.InputNamesJson,
+                        s.OutputNamesJson, s.PredecessorIndicesJson)).ToList())));
 
     private async Task VerifyDownloadsAsync(ModelCase fixture, SubtaskDto[] ordered, string oldProviderToken,
         FrontendProbe probe, CancellationToken ct)
@@ -339,28 +376,22 @@ internal sealed partial class Requester : IDisposable
 
         foreach (var (name, reference) in fixture.Expected)
         {
-            int rowCount = 0, index = 0;
-            float worst = 0;
-            var combined = new float[reference.Values.Length];
-            foreach (var job in ordered)
+            if (reference.Values is long[] tokens)
             {
-                var output = job.OutputArtifacts.Single(v => v.TensorName == name);
-                Check(output.FileFormat == "npy" && output.PayloadType == InferencePayloadType.Binary &&
-                    ArtifactReference.IsFor(output.FileUrl, job.TaskId, job.Id, TaskUploadFileType.Output, name, "npy"),
-                    "invalid terminal artifact");
-                var file = await _artifacts.DownloadAsync(output.FileUrl!, _token, ct);
-                TensorCodec.Verify(file, output.Sha256);
-                var tensor = NumpyTensor.DecodeOwned(name, file).AsTensor<float>();
-                Check(tensor.Dimensions[1..].SequenceEqual(reference.Shape.AsSpan(1)), "output shape changed");
-                rowCount += tensor.Dimensions[0];
-                foreach (float value in tensor) combined[index++] = value;
+                var ids = await DownloadRowsAsync<long>(name, reference, ordered, ct);
+                Check(tokens.SequenceEqual(ids), $"Token identifiers or lengths differ for {name}.");
+                Console.WriteLine($"Verified {name} [{string.Join(",", reference.Shape)}], max absolute error 0.");
+                continue;
             }
-            Check(rowCount == reference.Shape[0] && index == combined.Length, "lost or repeated output rows");
+
+            var expected = (float[])reference.Values;
+            var combined = await DownloadRowsAsync<float>(name, reference, ordered, ct);
+            float worst = 0;
             for (int i = 0; i < combined.Length; i++)
             {
-                float difference = Math.Abs(combined[i] - reference.Values[i]);
-                if (!(difference <= 1e-4f * Math.Max(1f, Math.Abs(reference.Values[i]))))
-                    throw new InvalidOperationException($"Unexpected {name}[{i}], expected {reference.Values[i]}, actual {combined[i]}.");
+                float difference = Math.Abs(combined[i] - expected[i]);
+                if (!(difference <= 1e-4f * Math.Max(1f, Math.Abs(expected[i]))))
+                    throw new InvalidOperationException($"Unexpected {name}[{i}], expected {expected[i]}, actual {combined[i]}.");
                 worst = Math.Max(worst, difference);
             }
             probe.Add(name, reference.Shape, combined);
@@ -377,6 +408,33 @@ internal sealed partial class Requester : IDisposable
                 Console.WriteLine("Once upon a -> time (token 640), verified first and last rows.");
             }
         }
+    }
+
+    private async Task<T[]> DownloadRowsAsync<T>(string name, ModelCase.Reference reference,
+        SubtaskDto[] ordered, CancellationToken token) where T : unmanaged
+    {
+        int rowCount = 0, index = 0;
+        var combined = new T[reference.Values.Length];
+        foreach (var job in ordered)
+        {
+            var output = job.OutputArtifacts.Single(v => v.TensorName == name);
+            Check(output.FileFormat == "npy" && output.PayloadType == InferencePayloadType.Binary &&
+                ArtifactReference.IsFor(output.FileUrl, job.TaskId, job.Id, TaskUploadFileType.Output, name, "npy"),
+                "invalid terminal artifact");
+            var file = await _artifacts.DownloadAsync(output.FileUrl!, _token, token);
+            TensorCodec.Verify(file, output.Sha256);
+            var tensor = NumpyTensor.DecodeOwned(name, file).AsTensor<T>();
+            int shard = job.ExecutionSpec!.Shard!.Index;
+            long first = (long)reference.Shape[0] * shard / ordered.Length;
+            long last = (long)reference.Shape[0] * (shard + 1) / ordered.Length;
+            Check(tensor.Dimensions.Length > 0 && tensor.Dimensions[1..].SequenceEqual(reference.Shape.AsSpan(1)) &&
+                first == rowCount && tensor.Dimensions[0] == last - first &&
+                tensor.Length <= combined.Length - index, "output shape or assigned sample range changed");
+            rowCount += tensor.Dimensions[0];
+            foreach (T value in tensor) combined[index++] = value;
+        }
+        Check(rowCount == reference.Shape[0] && index == combined.Length, "lost or repeated output rows");
+        return combined;
     }
 
     private static void Check(bool success, string reason)

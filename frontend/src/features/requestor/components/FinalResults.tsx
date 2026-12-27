@@ -8,6 +8,7 @@ import { DownloadButton } from "./ArtifactDownload";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { Payload } from "./Payload";
 import { hintStyle, textButton } from "./request/formStyles";
+import { GeneratedText } from "./GeneratedText";
 
 function fileIcon(format: string) {
   switch (format) {
@@ -66,7 +67,9 @@ export function FinalResults({ taskId }: { taskId: string }) {
                   <DownloadButton target={{ taskId, index, file }} label={label} />
                 </div>
               </div>
-              {file.payload != null && <Payload text={file.payload} expanded label={file.format === "txt" ? "Generated text" : "Content"} />}
+              {file.textDecoder && <GeneratedText owner={owner} taskId={taskId} file={file} files={files} />}
+              {file.payload != null && <Payload text={file.payload} expanded={!file.textDecoder}
+                label={file.textDecoder ? "Token IDs" : file.format === "txt" ? "Generated text" : "Content"} />}
             </div>
           );
         })}

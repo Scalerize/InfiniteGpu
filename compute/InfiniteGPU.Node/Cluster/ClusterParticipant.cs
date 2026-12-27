@@ -154,9 +154,9 @@ internal static class ClusterParticipant
         string? sha = null;
         long bytes = 0;
         byte[]? layerHashes = null;
-        if (job.Epochs > 0)
+        if (job.Epochs > 0 && stage.Version <= startVersion) throw new InvalidOperationException("No adapter update.");
+        if (TensorTraining.OwnsCheckpoint(definition))
         {
-            if (stage.Version <= startVersion) throw new InvalidOperationException("No adapter update.");
             bytes = new AdapterCheckpoint(self.Definition).Length;
             var digests = await broker.UploadAsync(control, local, stage.Version, bytes, token);
             layerHashes = digests.LayerHashes;
@@ -196,10 +196,11 @@ internal static class ClusterParticipant
         await using var channel = await broker.LinkAsync(self, self.Index, ct);
         var job = self.Job;
         // A leader is another provider, not an administrator. Bound its work with the assigned job.
-        long maxPositions = job.Epochs > 0 ? (long)job.MaxTrainingSteps * job.SequencesPerStep * job.Workload.ChunkTokens
+        long maxPositions = job.Epochs > 0
+            ? checked((long)job.MaxTrainingSteps * job.SequencesPerStep * job.Workload.ChunkTokens * stage.RowsPerPosition)
             : checked(job.MaximumGenerationPositions() * stage.RowsPerPosition);
         int projections = stage.Definition.Layers.Slice is { TokenCount: > 0 } ? job.MaximumOutputSteps() : 0;
-        long maxCalls = job.Epochs > 0 ? (long)job.MaxTrainingSteps * (3 * job.SequencesPerStep + 4) + 4 :
+        long maxCalls = job.Epochs > 0 && !job.TensorParallel ? (long)job.MaxTrainingSteps * (3 * job.SequencesPerStep + 4) + 4 :
             job.MaximumPeerCalls(stage.Definition.Layers);
         long sourceCalls = job.SourceCalls(), sourceRows = job.SourcePositions();
         int sourceWindow = 0, nextRow = 0;

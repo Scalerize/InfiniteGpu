@@ -43,7 +43,8 @@ internal sealed partial class DispatchScenarios
         {
             using var http = HostClient(app);
             await using var worker = Socket(app, Provider, "api-files");
-            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct);
+            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct)
+                { PipelineProtocol = HardwareCapabilitiesDto.KernelProtocol };
             await api.ConnectAsync();
             await api.DirectOnnxAsync();
             await api.TemplateOnnxAsync();
@@ -108,6 +109,7 @@ internal sealed partial class DispatchScenarios
             {
                 ProtocolVersion = DecoderLimitMiB > 0
                     ? Math.Max(HardwareCapabilitiesDto.NativeDecoderProtocol, PipelineProtocol) : PipelineProtocol,
+                KernelRuntime = PipelineProtocol >= HardwareCapabilitiesDto.KernelProtocol ? KernelRuntimeDto.Current : null,
                 SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = (long)DecoderLimitMiB << 20,
                 LanguageCacheBytes = DecoderLimitMiB > 0 ? 32 * GiB : 0, MemoryBandwidthGBps = 12,
                 SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = DirectActivations,

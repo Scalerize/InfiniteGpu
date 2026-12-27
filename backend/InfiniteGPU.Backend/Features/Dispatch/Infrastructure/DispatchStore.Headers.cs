@@ -13,7 +13,7 @@ public sealed partial class DispatchStore
         if (headers.Count == 0 || parameters.Length >= ClusterProtocol.ControlBytes) return parameters;
         var job = JsonSerializer.Deserialize<PipelineParameters>(parameters, Json);
         if (job is not { Pipeline: { } pipeline, Assembly: null } ||
-            modelUri != $"https://huggingface.co/{pipeline.Model}/tree/{pipeline.Revision}#pipeline")
+            modelUri != Compute.Hub.ComponentSelection.Uri(pipeline.Model, pipeline.Revision, pipeline.ComponentPins, pipeline.Adapter))
             return parameters;
         long limit = Math.Min(ClusterProtocol.ControlBytes, (long)(pipeline.Limits?.MaxRequestMiB ?? 2) << 20);
         if (parameters.Length + headers.Values.Sum(bytes => bytes.LongLength) > limit) return parameters;

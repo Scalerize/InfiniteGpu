@@ -28,7 +28,8 @@ public sealed record HubLocation(string Repository, string Folder, string? Check
         if (!HubClient.IsRepositoryPath(path)) return false;
         int separator = path.LastIndexOf('/');
         location = path.EndsWith(".ckpt", StringComparison.OrdinalIgnoreCase) ||
-            path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
+            path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ||
+            HubClient.IsProgramFile(path)
             ? new(repo, path[..(separator + 1)], path[(separator + 1)..])
             : new(repo, path + "/", null);
         return true;

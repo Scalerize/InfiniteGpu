@@ -28,13 +28,28 @@ internal static class NumpyTensor
 
     private static NamedOnnxValue Decode(string name, ReadOnlySpan<byte> body, byte[]? owner)
     {
+        int offset = PayloadOffset(body);
+        if (offset > body.Length) throw Invalid();
+        var (type, shape) = ReadHeader(body[..offset]);
+        return TensorCodec.FromRaw(name, type, shape, body[offset..], owner);
+    }
+
+    internal static int PayloadOffset(ReadOnlySpan<byte> body)
+    {
         if (!IsNpy(body) || body[6] is < 1 or > 3 || body[7] != 0) throw Invalid();
         int start = body[6] == 1 ? 10 : 12;
         if (body.Length < start) throw Invalid();
         int headerLength = start == 10 ? BinaryPrimitives.ReadUInt16LittleEndian(body[8..])
             : BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
-        if (headerLength is <= 0 or > ushort.MaxValue || headerLength > body.Length - start) throw Invalid();
-        var match = Header.Match(Encoding.ASCII.GetString(body.Slice(start, headerLength)));
+        if (headerLength is <= 0 or > ushort.MaxValue) throw Invalid();
+        return start + headerLength;
+    }
+
+    internal static (int Type, int[] Shape) ReadHeader(ReadOnlySpan<byte> body)
+    {
+        if (PayloadOffset(body) != body.Length) throw Invalid();
+        int start = body[6] == 1 ? 10 : 12;
+        var match = Header.Match(Encoding.ASCII.GetString(body[start..]));
         if (!match.Success) throw Invalid();
         int type = match.Groups["type"].Value switch
         {
@@ -59,7 +74,7 @@ internal static class NumpyTensor
         var shape = new int[dimensions.Length];
         for (int i = 0; i < shape.Length; i++)
             if (!int.TryParse(dimensions[i], NumberStyles.None, CultureInfo.InvariantCulture, out shape[i])) throw Invalid();
-        return TensorCodec.FromRaw(name, type, shape, body[(start + headerLength)..], owner);
+        return (type, shape);
     }
 
     public static async Task<NamedOnnxValue> FromArchiveAsync(string name, byte[] payload, int maxBytes, CancellationToken token)
@@ -90,6 +105,11 @@ internal static class NumpyTensor
             return result;
         }
         var bytes = TensorCodec.Raw(data, out int type);
+        return EncodeRaw(bytes, type, shape, maxBytes);
+    }
+
+    internal static byte[] EncodeRaw(ReadOnlySpan<byte> bytes, int type, int[] shape, int maxBytes)
+    {
         TensorCodec.Validate(type, shape, bytes.Length);
         var dtype = type switch
         {

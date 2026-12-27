@@ -229,8 +229,7 @@ public sealed partial class DecoderStage
                 }
                 var joined = _stateBlocks != null ? value.add_(residual) :
                     _conditional?.AddResidual(value, residual, layer, cursor.Contribution, ct) ??
-                    _hybrid?.AddResidual(value, residual, layer, self) ??
-                    _gated?.AddResidual(value, residual, layer, self) ?? _blocks[layer].AddResidual(value, residual, self);
+                    MergeResidual(value, residual, layer, self);
                 if (!self && _shape.Latent?.Loop?.End == layer + 1)
                     joined = state.Latent!.Blend(joined);
                 cursor.CompletePart(state, cursor.Contribution, routed);

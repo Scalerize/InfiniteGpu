@@ -433,6 +433,8 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
             WeightLayout.ForStage(decoder.Shape, new(0, decoder.NumHiddenLayers), false)
                 .ToDictionary(t => t.Name, StringComparer.Ordinal);
         var index = Hybrid?.Model.Text.Compressed == true ? new BlockMatrixIndex(tensors) : null;
+        var calibrated = Denoising?.Packed != null && tensors.Any(t => CalibratedProjection.IsScale(t.Name)) ?
+            CalibratedProjection.Logical(tensors) : null;
         var filters = new ProjectionTiles.Filters(Family, ImageLayers, DepthwiseImage, RecurrentVideo?.Stem);
         foreach (WeightSlice tensor in tensors)
         {
@@ -449,10 +451,17 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
                 "F32" or "I32" => 4, "F16" or "BF16" => 2, "F64" or "I64" => 8, "I8" or "U8" => 1,
                 "U32" when physical?.Packing != null => 4,
                 "F8_E4M3" when compressed != null || physical?.Packing is { Scaled: true } => 1,
+                "F8_E4M3" when calibrated != null && CalibratedProjection.IsScale(tensor.Name) => 1,
                 _ => throw new NotSupportedException($"Unsupported weight encoding {tensor.DType}.")
             };
             if (checked(elements * width) != tensor.Length) throw new InvalidDataException("Invalid model tensor shape.");
             if (physical?.Packing is { Scaled: false } encoding) elements = checked(elements * 32) / encoding.Bits;
+            var projection = calibrated?.GetValueOrDefault(tensor.Name);
+            if (projection != null && projection != tensor)
+            {
+                elements = projection.Length / sizeof(float);
+                rowScratch = Math.Max(rowScratch, 3 * PipelinePlanner.ConversionBufferBytes);
+            }
             if (tensor.Ggml is { } encodingType)
             {
                 // In-band scales: at most one encoded and one decoded tile plus native conversion
@@ -460,7 +469,8 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
                 long row = GgmlRows.Columns(tensor, encodingType) * (long)sizeof(float);
                 rowScratch = Math.Max(rowScratch, 3 * Math.Max(row, PipelinePlanner.ConversionBufferBytes));
             }
-            bool retained = tensor.Ggml == null && compressed == null && physical?.Auxiliary != true;
+            bool retained = tensor.Ggml == null && compressed == null && physical?.Auxiliary != true &&
+                (calibrated == null || projection != null);
             long resident = retained ? checked(elements * sizeof(float)) : 0;
             if (tensor.Name.EndsWith(".weight_v", StringComparison.Ordinal) ||
                 tensor.Name.EndsWith(".parametrizations.weight.original1", StringComparison.Ordinal))
@@ -468,6 +478,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
             if (retained && tensor.Dimensions is [var rows, > 0] && rows > 0)
             {
                 if (physical?.Packing is { Channels: true } channels) rows = channels.LogicalDimensions(physical).Rows;
+                else if (projection != null && projection != tensor) rows = projection.Dimensions[0];
                 long columns = elements / rows;
                 matrices.Add(new(block, columns, rows));
                 // Language decoders have their own storage and memory policy. A compound vision
@@ -475,7 +486,7 @@ public sealed partial record PipelineNetwork(PipelineFamily Family, int Layers, 
                 if (Family is not (PipelineFamily.Causal or PipelineFamily.Whole) &&
                     (Family != PipelineFamily.VisionLanguage || block != Blocks - 1 || DualAttention != null) &&
                     ProjectionTiles.ResidentBytes(physical?.Packing is { Channels: false }
-                        ? tensor with { DType = "F32", Dimensions = [rows, columns] } : tensor, out bool newer) is > 0 and var bytes)
+                        ? tensor with { DType = "F32", Dimensions = [rows, columns] } : projection ?? tensor, out bool newer) is > 0 and var bytes)
                     projections.Add(new(block, bytes, columns, newer));
             }
             else if (retained && tensor.Dimensions.Length is 3 or 4 or 5 &&

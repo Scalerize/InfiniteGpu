@@ -47,7 +47,9 @@ internal sealed partial class DispatchScenarios
             var job = Present(await OnnxReservation(db, taskId, ct));
             var price = FrozenPrice.Restore(Present(job.Price));
             long workload = (512L << 20) + Model.LongLength * 2;
-            Require(job.Ram == requestedRam + binaryBytes && job.Video == requestedVideo);
+            long floor = workload + 3 * binaryBytes;
+            Require(job.Ram == Math.Max(requestedRam + binaryBytes, floor) &&
+                job.Video == (requestedVideo > 0 ? Math.Max(requestedVideo, floor) : 0));
             Require(price.Profile == (requestedVideo > 0 ? "gpu" : "cpu") && price.Limit == count &&
                 price.RamBytes == (workload + binaryBytes) * count &&
                 price.VideoBytes == (requestedVideo > 0 ? workload * count : 0));
@@ -98,7 +100,8 @@ internal sealed partial class DispatchScenarios
             var uploadGroup = upload.GetProperty("uploadGroup").GetGuid();
             var files = upload.GetProperty("files");
             var model = await PutAsync(files[0], Model);
-            var definition = Onnx(model.ToString("D")) with { Resources = new TaskResourceRequirementsDto { RamBytes = 9 * GiB } };
+            var definition = Onnx(model.ToString("D")) with
+                { Resources = new TaskResourceRequirementsDto { RamBytes = 9 * GiB }, MaxCostUsd = .01m };
             var signature = await PostAsync(_general, "/v1/models/inspect", 200, definition);
             Require(signature.GetProperty("model").GetGuid() == model);
             foreach (var other in new[] { _sibling, _foreign })
@@ -110,7 +113,14 @@ internal sealed partial class DispatchScenarios
             for (int i = 0; i < ids.Length; i++) await PutAsync(files[i + 1], Tensor(i + 1));
             await PostAsync(_general, "/v1/quotes", 422, new { definition, uploadGroup = Guid.NewGuid(), body.run });
             await PostAsync(_sibling, "/v1/runs", 422, body);
-            var quote = await PostAsync(_general, "/v1/quotes", 200, body);
+            foreach (var target in new object?[] { "Personal", "Mixed", 1, 2, null })
+            {
+                var invalid = new { definition, uploadGroup, body.run, target };
+                await PostAsync(_general, "/v1/quotes", 400, invalid);
+                await PostAsync(_general, "/v1/runs", 400, invalid);
+            }
+            var quote = await PostAsync(_general, "/v1/quotes", 200,
+                new { definition = definition with { MaxCostUsd = .010m }, uploadGroup, body.run, target = "Network" });
             var standard = await PostAsync(_general, "/v1/quotes", 200,
                 new { definition = definition with { Resources = null }, uploadGroup, body.run });
             Require(!quote.GetProperty("transfersBilled").GetBoolean() && quote.GetProperty("profile").GetString() == "cpu" &&
@@ -118,6 +128,8 @@ internal sealed partial class DispatchScenarios
             var quoteId = quote.GetProperty("quoteId").GetString();
             await PostAsync(_general, "/v1/runs", 409, new { definition, uploadGroup, run = new { inputs = items[0], quoteId } });
             var accepted = new { definition, uploadGroup, run = new { items, quoteId } };
+            await PostAsync(_general, "/v1/runs", 409,
+                new { definition = definition with { MaxCostUsd = .011m }, uploadGroup, accepted.run });
             var callers = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ =>
                 PostAsync(_general, "/v1/runs", 202, accepted, "binary-batch")));
             var ticket = callers.Single(r => !r.GetProperty("replayed").GetBoolean());
@@ -125,7 +137,9 @@ internal sealed partial class DispatchScenarios
             Require(quote.GetProperty("maximumUsd").GetString() == ticket.GetProperty("maximumUsd").GetString());
             var taskId = ticket.GetProperty("taskId").GetGuid();
             await CheckReservationAsync(taskId, items.Length, Tensor(1).Length, 9 * GiB);
-            var replay = await PostAsync(_general, "/v1/runs", 202, accepted, "binary-batch");
+            var replay = await PostAsync(_general, "/v1/runs", 202,
+                new { definition = definition with { MaxCostUsd = .0100m }, uploadGroup, accepted.run,
+                    target = "Network" }, "binary-batch");
             Require(replay.GetProperty("replayed").GetBoolean() && replay.GetProperty("taskId").GetGuid() == taskId);
             await PostAsync(_general, "/v1/runs", 422, body);
             await PostAsync(_general, "/v1/models/inspect", 422, definition);
@@ -134,6 +148,7 @@ internal sealed partial class DispatchScenarios
             for (int i = 0; i < ids.Length; i++)
             {
                 var work = await ReceiveAsync(taskId);
+                Require(work.Subtask.ExecutionSpec?.KernelProfile == KernelRuntimeDto.Current.Profile);
                 await ReadAsProviderAsync(modelPath, Model);
                 var input = Binding(work);
                 Require(ArtifactReference.TryParse(input, out var file));
@@ -243,6 +258,8 @@ internal sealed partial class DispatchScenarios
             var ticket = await PostAsync(_restricted, path + "/runs", 202,
                 new { inputs, version = 1, quoteId = quote.GetProperty("quoteId") }, "compiler");
             var taskId = ticket.GetProperty("taskId").GetGuid();
+            await CheckReservationAsync(taskId, 1, Tensor(7).LongLength, 0);
+            Require(ticket.GetProperty("maximumUsd").GetString() == quote.GetProperty("maximumUsd").GetString());
             var compiler = await ReceiveAsync(taskId);
             Require(compiler.Subtask.ExecutionSpec?.Partitioning?.TargetStageMemoryBytes == 0);
             Require(compiler.CompilerCapacities is { Length: > 0 } &&
@@ -494,6 +511,7 @@ internal sealed partial class DispatchScenarios
             Require(replay.GetProperty("taskId").GetGuid() == taskId);
             await PostAsync(_owner, "/api/model-runs", 409, new { taskId, definition, run = new { inputs }, name = "changed" }, "desktop");
             var work = await ReceiveAsync(taskId);
+            Require(work.Subtask.ExecutionSpec?.KernelProfile == null);
             await ReadAsProviderAsync(model.ToString(), Model);
             await ReadAsProviderAsync(input.ToString(), Tensor(3));
             await BinaryResultAsync(work, "y", "npy", Tensor(3));

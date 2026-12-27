@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using InfiniteGPU.Desktop.Services.Partitioning;
 using Microsoft.ML.OnnxRuntime;
 using Onnx;
 using Xunit;
@@ -6,7 +7,7 @@ using static InfiniteGPU.PartitionTests.Graphs;
 
 namespace InfiniteGPU.PartitionTests;
 
-public sealed class ConditionalTests
+public sealed partial class ConditionalTests
 {
     [Fact]
     public void AtomicNestedBranchesCarryImplicitInputsAndWeightsAcrossCuts()
@@ -40,6 +41,22 @@ public sealed class ConditionalTests
         Assert.Throws<NotSupportedException>(() => Compiler.Compile(graph.ToByteArray(), Feeds(true, true), 8192));
     }
 
+    [Fact]
+    public void WorkerRechecksAChangedPredicateEvenIfTheFeedShapesAreIdentical()
+    {
+        var model = Conditional();
+        // This declaration only describes a singleton input and is invalid on the active path.
+        var body = model.Graph.Node[1].Attribute[1].G;
+        body.Output[0] = Tensor("otherwise", 1, 1, 4);
+        var source = model.ToByteArray();
+        var worker = new ExecutionAdmission(source, 1L << 22, 1 << 20, default);
+        var data = Feeds(true, false);
+        data[0] = Input("x", new float[12], 3, 4);
+        worker.Verify(data, default);
+        data[1] = Input("choose", new[] { false });
+        Assert.Throws<ArgumentException>(() => worker.Verify(data, default));
+    }
+
     private static NamedOnnxValue[] Feeds(bool choose, bool nested) =>
     [
         Input("x", new float[] { 1, -3, 5, 0 }, 1, 4),
@@ -47,11 +64,11 @@ public sealed class ConditionalTests
         Input("nested", new bool[] { nested })
     ];
 
-    private static ModelProto Conditional()
+    private static ModelProto Conditional(string axis = "batch")
     {
         var model = Model("nested");
         var graph = model.Graph;
-        graph.Input.Add(Tensor("x", 1, "batch", 4));
+        graph.Input.Add(Tensor("x", 1, axis, 4));
         graph.Input.Add(Tensor("choose", 9));
         graph.Input.Add(Tensor("nested", 9));
         graph.Initializer.Add(new TensorProto { Name = "delta", Dims = { 1 }, FloatData = { 2 }, DataType = 1 });
@@ -64,16 +81,16 @@ public sealed class ConditionalTests
         gate.Attribute.Add(Branch("else_branch", Op("Sub", ["residual", "delta"], "otherwise")));
         graph.Node.Add(gate);
         graph.Node.Add(Op("Neg", ["value"], "output"));
-        graph.Output.Add(Tensor("output", 1, "batch", 4));
+        graph.Output.Add(Tensor("output", 1, axis, 4));
         return model;
 
-        static AttributeProto Branch(string name, NodeProto node) => new()
+        AttributeProto Branch(string name, NodeProto node) => new()
         {
             Name = name,
             Type = AttributeProto.Types.AttributeType.Graph,
             G = new GraphProto
             {
-                Name = node.Output[0], Node = { node }, Output = { Tensor(node.Output[0], 1, "batch", 4) }
+                Name = node.Output[0], Node = { node }, Output = { Tensor(node.Output[0], 1, axis, 4) }
             }
         };
     }

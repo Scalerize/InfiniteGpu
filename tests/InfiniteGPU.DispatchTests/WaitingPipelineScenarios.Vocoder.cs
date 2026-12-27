@@ -25,8 +25,8 @@ internal sealed partial class DispatchScenarios
             "voice", 0, 5 * GiB / 2, "BF16", [4096, 65536, 5]);
         var slices = Enumerable.Range(0, model.Blocks).Select(i =>
             new WeightSlice($"other.{i}.bias", "voice", 0, 2, "BF16", [1])).Append(kernel).ToArray();
-        var bundle = new PipelineBundle("local/voice", new string('b', 40), task, "", "", [])
-            { Network = model, Layout = model.Measure(slices, 1024) };
+        var bundle = new PipelineBundle("local/voice", new string('b', 40), task, "vits", "", [])
+            { Network = model, Layout = model.Measure(slices, 1024), Program = new("vits", [task]) };
         var reader = new PipelineCapacityReader(db, database.Clock, database.Options);
         var queue = new WaitingInference(db, database.Clock, new DeferredCatalog(bundle), reader,
             database.Options, Options.Create(new InferenceOptions()));

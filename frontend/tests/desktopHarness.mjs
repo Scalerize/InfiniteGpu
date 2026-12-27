@@ -44,7 +44,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
   if (window !== window.top) return;
   const user = legacy ? { id: "legacy", role, email: "legacy@example.test" } :
     { id: `user-${role}`, role, userName: "Casey", firstName: "Casey", lastName: "Martin" };
-  if (role && (!release?.expired || !sessionStorage.getItem("legacy-session-initialized"))) {
+  if (role && !release?.mobile && (!release?.expired || !sessionStorage.getItem("legacy-session-initialized"))) {
     if (release?.expired) sessionStorage.setItem("legacy-session-initialized", "1");
     window.localStorage.setItem("infinitegpu.auth.user", JSON.stringify(user));
     window.localStorage.setItem("infinitegpu.auth.token", token);
@@ -80,6 +80,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
       capacity: { ramGiB: 8, cacheGiB: 84, threads: 7 }, generation: 1, configured: true,
       ramGiB: 4, cacheGiB: 32, threads: 2, accelerators: true, minimumGrossHourly: 0 },
   };
+  if (release?.mobile) Object.assign(bridge.status, { signedIn: !!role, firstSetup: true });
   const handlers = new Map();
   let updateSequence = release?.updateStatus?.sequence ?? 0;
   bridge.fire = (name, value) => {
@@ -87,11 +88,37 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
       updateSequence = Math.max(value.sequence, updateSequence);
     handlers.get(name)?.forEach(f => f(value));
   };
+  const trainingResponse = (request, name) => {
+    const { taskId, subtaskId, objective } = request;
+    (bridge.conversions ??= []).push({ ...request, name });
+    const reference = (key, ext = "onnx") => subtaskId &&
+      `/api/tasks/artifact?taskId=${taskId}&subtaskId=${subtaskId}&fileType=0&inputName=${key}&fileExtension=${ext}`;
+    return {
+      signature: {
+        inputs: [{ name: "x", dataType: "float32", shape: [-1, 3] },
+          ...objective.target ? [{ name: objective.target, shape: [-1], dataType: "int64" }] : []],
+        outputs: [{ name: "loss" }],
+      },
+      sourceSha256: "b".repeat(64),
+      modelUrl: reference("model"), optimizerModelUrl: reference("optimizer"), checkpointUrl: reference("checkpoint", "ckpt"),
+      capturedSgd: request.partition && subtaskId ? {
+        trainingUrl: reference("model"), programUrl: reference("program"), manifestUrl: reference("manifest", "json"),
+        graphSha256: "1".repeat(64), checkpointSha256: "2".repeat(64), programSha256: "3".repeat(64),
+        manifestSha256: "4".repeat(64), tensorParallel: request.tensorParallel, loss: "loss",
+        gradients: ["dW", "db"], checkpointBytes: 123,
+        ...((request.hub?.frozen || request.checkpoint) && { weights: { captured: true, repository: "lab/backbone",
+          revision: "f".repeat(40), file: "capture-" + "3".repeat(64) + ".onnx",
+          weightBytes: 5 * 2 ** 30, graphBytes: 4300, digest: "3".repeat(64) } }),
+      } : null,
+    };
+  };
   window.DesktopBridge = {
     invoke: async (method, payload) => {
+      if (method === "auth:getSession" && release?.mobile) return role ? { user, token } : null;
       if (method === "device:getIdentifier") return { identifier: "local-desktop" };
       if (method === "app:getVersion" && release?.missingVersion) throw new Error("Missing version response");
       if (method === "app:getVersion") return {
+        ...(release?.mobile && { deviceKind: "phone", operatingSystem: "android", bridgeVersion: 1 }),
         version: release?.version ?? "999.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
         backgroundUpdates: release?.background,
       };
@@ -118,8 +145,69 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         };
         throw new Error("Unrecognized offline method.");
       }
+      if (method === "runtime:prepareHubTraining") {
+        if (payload.hub.frozen === "explicit" && payload.objective.parameters[1] === "bad.bias")
+          return { error: "Some parameter names did not match trainable weights.",
+            diagnostic: { version: 1, stage: "objective", invalidParameters: [1] } };
+        if (payload.hub.frozen === "adapter") return {
+          ...trainingResponse(payload, payload.hub.model),
+          revision: "c".repeat(40), baseModel: "lab/backbone@" + "f".repeat(40), frozenBytes: 5 * 2 ** 30,
+          objective: { ...payload.objective, parameters: ["attention.lora_A", "attention.lora_B"] },
+        };
+        return { ...trainingResponse(payload, payload.hub.model), revision: "c".repeat(40),
+          objective: { ...payload.objective, parameters: ["classifier.weight", "classifier.bias"] } };
+      }
+      if (method === "runtime:prepareModuleTraining") {
+        return { ...trainingResponse(payload, "module"),
+          ...(payload.checkpoint && { revision: "f".repeat(40), frozenBytes: 5 * 2 ** 30 }),
+          objective: { kind: "loss", output: "objective", parameters: ["projection.weight", "projection.bias"] } };
+      }
+      if (method === "runtime:decodeText") {
+        bridge.graph = payload;
+        (bridge.decoded ??= []).push(payload);
+        if (bridge.holdImport) await new Promise(resolve => { bridge.resumeImport = resolve; });
+        return { text: "jour rouge" };
+      }
       if (method === "runtime:importOnnx") {
         bridge.graph = payload;
+        if (payload.processor?.generation) {
+          const { maxNewTokens } = payload.processor.generation;
+          const tokens = { input_ids: [4, 5], attention_mask: [1, 1] };
+          const decoder = { className: "SampleTokenizer", version: 1, sha256: "a".repeat(64), configSha256: "b".repeat(64),
+            vocabSize: 24, maxNewTokens };
+          return { model: "/api/tasks/artifact?taskId=" + payload.taskId, revision: payload.revision, tokens,
+            processor: { className: decoder.className, decoder, length: 2, truncated: false },
+            file: "capture.onnx", signature: { inputs: Object.keys(tokens).map(name => ({ name, dataType: "int64", shape: [-1, -1] })),
+              outputs: [{ name: "generated_ids", dataType: "int64", shape: [-1, maxNewTokens] },
+                { name: "generated_length", dataType: "int64", shape: [-1] }] } };
+        }
+        if (payload.processor) {
+          const tokens = { input_ids: [4, 5, 6, 8], attention_mask: [1, 1, 1, 1], token_type_ids: [0, 0, 1, 1] };
+          return { model: "/api/tasks/artifact?taskId=" + payload.taskId, revision: payload.revision, tokens,
+            processor: { className: "SampleTokenizer", length: 4, truncated: true },
+            file: "capture.onnx", signature: { inputs: Object.keys(tokens).map(name => ({ name, dataType: "int64", shape: [-1, -1] })),
+              outputs: [{ name: "logits", dataType: "float32", shape: [-1, 3] }] } };
+        }
+        if (payload.generation) {
+          const { task, frames, height, width, sequenceLength } = payload.generation;
+          const ids = Array(sequenceLength).fill(42);
+          const tokens = { input_ids: ids, negative_input_ids: ids, attention_mask: ids.map(() => 1),
+            negative_attention_mask: ids.map(() => 0) };
+          return { model: "/api/tasks/artifact?taskId=" + payload.taskId, revision: payload.revision, tokens,
+            file: "capture.onnx", signature: { inputs: [
+              ...Object.keys(tokens).map(name => ({ name, dataType: "int64", shape: [1, sequenceLength] })),
+              { name: "latents", dataType: "float32", shape: [1, 4, 2, 8, 8] },
+              ...(task === "image-to-video" ? [{ name: "image", dataType: "float32", shape: [1, 3, height, width] }] : []),
+            ], outputs: [{ name: "frames", dataType: "float32", shape: [1, frames, 3, height, width] }] } };
+        }
+        if (payload.repository === "lab/signature" && !payload.call)
+          return { error: "Check the model’s inputs and outputs. You can define a model signature in the advanced options.",
+            diagnostic: { version: 1, stage: "signature", required: ["input_ids"], optional: ["position_ids"] } };
+        if (payload.baseModel && !payload.libraryTask) return {
+          error: "Choose what the installed model library should prepare.",
+          choices: [{ task: "text-classification", className: "TextForClassification" },
+            { task: "feature-extraction", className: "TextModel" }],
+        };
         if (bridge.holdImport) await new Promise(resolve => { bridge.resumeImport = resolve; });
         return { model: "/api/tasks/artifact?taskId=" + payload.taskId, revision: "a".repeat(40),
           file: payload.file ?? "model.onnx", signature: { inputs: [{ name: "input_ids", dataType: "int64", shape: [-1, -1] }],
@@ -139,6 +227,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         return { metricsVersion: 2, timestamp: new Date().toISOString(), calibratedAt: new Date(Date.now() - 180000).toISOString(),
           cpuCores: 8, cpuFrequencyGhz: 4.2, cpuGflops: 76.41, gpuGflops: 124.62,
           npuName: "Intel NPU", npuProvider: "OpenVINOExecutionProvider", npuGflops: 61.25,
+          ...(release?.mobile && { npuName: "Phone accelerator", npuProvider: "QNNExecutionProvider", npuVerified: true }),
           memoryAvailableGb: 6, memoryTotalGb: 16, gpuName: "Intel Iris Xe", videoMemoryAvailable: 1.5, videoMemoryBudgetGb: 4,
           networkDownlinkMbps: 125, networkUplinkMbps: 28, networkLatencyMs: 43.1,
           storageFreeGb: 20, storageTotalGb: 256, cpuTops: 99999, gpuTops: 99999 };
@@ -151,6 +240,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         Object.assign(bridge.status, payload.preferences, { firstSetup: false });
         bridge.status.generation++;
         bridge.status.enabled = bridge.status.connected = payload.enabled;
+        if (!payload.enabled) delete bridge.status.suspensionReason;
         return { ...bridge.status };
       }
       return {};
@@ -172,10 +262,37 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
   const view = new EventTarget();
   view.postMessageWithAdditionalObjects = (message, files) => {
     const training = files[0].name === "train.onnx";
-    const payload = {
+    let payload = {
       inputs: training ? [{ name: "x" }, { name: "labels" }] : [{ name: "x" }],
       outputs: [{ name: training ? "loss" : "prediction" }],
+      parameters: message.payload?.listParameters ? ["W", "b"] : undefined,
     };
+    if (message.name === "runtime:parseOnnxModel" && files[0].name === "packed-port.onnx")
+      payload = { code: "unsupported_onnx_port", error: "private-bridge-detail" };
+    if (message.name === "runtime:importMediaGraph") {
+      const header = "{'descr': '<f4', 'fortran_order': False, 'shape': (1, 3, 2, 2), }".padEnd(117) + "\n";
+      const file = btoa("\x93NUMPY\x01\x00\x76\x00" + header + "\x00".repeat(48));
+      bridge.localFile = files[0].name;
+      const text = message.payload.processor?.text;
+      bridge.graph = message.payload;
+      const limit = message.payload.mediaGeneration?.maxNewTokens;
+      const decoder = limit && { className: "SampleTokenizer", version: 1, sha256: "a".repeat(64),
+        configSha256: "b".repeat(64), vocabSize: 24, maxNewTokens: limit };
+      const ids = "{'descr': '<i8', 'fortran_order': False, 'shape': (1, 4), }".padEnd(117) + "\n";
+      const tokenFile = btoa("\x93NUMPY\x01\x00\x76\x00" + ids + "\x00".repeat(32));
+      payload = { model: "/api/tasks/artifact?taskId=" + message.payload.taskId, revision: message.payload.revision,
+        media: { className: text ? "JointProcessor" : "ImageProcessorPil", decoder,
+          ...(text && { textLength: 4 }), tensors: { pixel_values: file, ...(text && { input_ids: tokenFile }) } },
+        file: "capture.onnx",
+        signature: { inputs: [{ name: "pixel_values", dataType: "float32", shape: [-1, 3, 2, 2] },
+          ...(text ? [{ name: "input_ids", dataType: "int64", shape: [-1, -1] }] : [])],
+          outputs: limit ? [{ name: "generated_ids", dataType: "int64", shape: [-1, limit] },
+            { name: "generated_length", dataType: "int64", shape: [-1] }]
+            : [{ name: "logits", dataType: "float32", shape: [-1, 3] }] } };
+    }
+    if (message.name === "runtime:prepareTraining") {
+      payload = trainingResponse(message.payload, files[0].name);
+    }
     queueMicrotask(() => view.dispatchEvent(new MessageEvent("message", {
       data: { type: "methodResponse", requestId: message.requestId, status: "success", payload },
     })));
@@ -366,6 +483,7 @@ async function serveApi(route, url, state) {
       (_, first, rest) => '"' + first.toLowerCase() + rest + '":'));
     // Use fixed, non-legacy thresholds for assertions even when local appsettings change.
     limits.language.maxWorkers = 7;
+    limits.onnx.maxExternalModelGiB = 128;
     limits.language.maxTrainingSteps = 1000000;
     limits.pipelines.maxLabels = 37;
     return route.fulfill({ json: limits });
@@ -703,7 +821,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
         return await route.abort();
       }
       const asset = /^\/assets\/[\w.-]+$/.test(url.pathname);
-      if (!asset && !["/", "/requests", "/tasks", "/api-access", "/settings", "/finance", "/reset-password",
+      if (!asset && !["/", "/requests", "/studio", "/tasks", "/api-access", "/settings", "/finance", "/reset-password",
         "/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password"].includes(url.pathname))
         return route.fulfill({ status: 204 });
       const name = asset ? url.pathname.slice(1) : "index.html";

@@ -407,7 +407,13 @@ namespace InfiniteGPU.Desktop
             _webViewBridge.RegisterMethod("provider:setSharing", ChangeSharingAsync);
             _webViewBridge.RegisterMethod("runtime:getState", HandleRuntimeGetStateAsync);
             _webViewBridge.RegisterMethodWithObjects("runtime:parseOnnxModel", HandleRuntimeParseOnnxModelAsync);
+            _webViewBridge.RegisterMethodWithObjects("runtime:prepareTraining", HandlePrepareTrainingAsync);
             _webViewBridge.RegisterMethod("runtime:importOnnx", ImportGraphAsync);
+            _webViewBridge.RegisterMethod("runtime:decodeText", DecodeTextAsync);
+            _webViewBridge.RegisterMethodWithObjects("runtime:importMediaGraph", ImportMediaGraphAsync);
+            _webViewBridge.RegisterMethod("runtime:localModule", HandleLocalModuleAsync);
+            _webViewBridge.RegisterMethod("runtime:prepareHubTraining", PrepareHubTrainingAsync);
+            _webViewBridge.RegisterMethod("runtime:prepareModuleTraining", PrepareModuleTrainingAsync);
             _webViewBridge.RegisterEventHandler("runtime:cancelImport", CancelImportAsync);
             _webViewBridge.RegisterMethod("app:getVersion", HandleAppGetVersionAsync);
             RegisterDownloads();
@@ -456,35 +462,33 @@ namespace InfiniteGPU.Desktop
             return Task.FromResult<JsonNode?>(result);
         }
 
+        // A string from web content must never grant access to a local file.
+        private static string SelectedModel(IReadOnlyList<object> additionalObjects)
+        {
+            if (additionalObjects is not [CoreWebView2File file] || string.IsNullOrWhiteSpace(file.Path) ||
+                !File.Exists(file.Path))
+                throw new ArgumentException("Choose a local ONNX model.");
+            return file.Path;
+        }
+
         private async Task<JsonNode?> HandleRuntimeParseOnnxModelAsync(JsonNode? payload, IReadOnlyList<object> additionalObjects)
         {
-            // Extract file from additional objects
-            string? filePath = null;
-            
-            foreach (var obj in additionalObjects)
-            {
-                if (obj is CoreWebView2File file && !string.IsNullOrEmpty(file.Path))
-                {
-                    filePath = file.Path;
-                    break;
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(filePath))
-            {
-                throw new ArgumentException("ONNX model file is required. Please pass the file as an additional object.");
-            }
-
-            if (!File.Exists(filePath))
-            {
-                throw new FileNotFoundException($"ONNX model file not found: {filePath}");
-            }
-
+            string filePath = SelectedModel(additionalObjects);
+            bool parameters = payload?["listParameters"]?.GetValue<bool>() == true;
+            bool training = !parameters && payload?["training"]?.GetValue<bool>() == true;
             // Read only the graph signature off the UI thread. Keep WebView2 objects on their owning thread.
             return await Task.Run(() =>
             {
-                var signature = _onnxParsingService.GetInputOutputNames(filePath);
-                return System.Text.Json.JsonSerializer.SerializeToNode(signature);
+                try
+                {
+                    var signature = _onnxParsingService.GetInputOutputNames(filePath, selfContained: parameters,
+                        listParameters: parameters, training: training);
+                    return System.Text.Json.JsonSerializer.SerializeToNode(signature);
+                }
+                catch (UnsupportedOnnxPortException error)
+                {
+                    return new JsonObject { ["code"] = "unsupported_onnx_port", ["error"] = error.Message };
+                }
             });
         }
 

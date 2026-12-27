@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Features.Artifacts.Domain;
+using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Training.Domain;
 using System.Text;
@@ -21,6 +22,7 @@ internal sealed record LeaseSnapshot(
     bool Metered, long VideoBytes, long StageSize, long ReservedRamBytes, long ReservedVideoBytes,
     bool Pipeline = false, bool Intermediate = false, Guid? PendingActivationId = null, string? ActivationOfferJson = null, bool Mixed = false)
 {
+    internal int ProtocolVersion { get; init; }
     public bool Active(DateTime now) => Released is null && Expiry > now &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;
 }
@@ -88,15 +90,39 @@ internal static class CompletionPolicy
         }
     }
 
-    public static AcceptedResult? Validate(
-        LeaseSnapshot work, Guid subtaskId, ExecutionMetricsDto metrics, string json, DateTime now)
+    private static bool ValidCounters(LeaseSnapshot work, ExecutionMetricsDto metrics, DateTime now)
     {
-        if (!work.Active(now) || work.PendingActivationId.HasValue || work.Ram <= 0 ||
+        if (!work.Active(now) || work.Ram <= 0 ||
             !double.IsFinite(metrics.DurationSeconds) || metrics.DurationSeconds < 0 ||
             metrics.DurationSeconds > (now - work.Acquired).TotalSeconds ||
             !double.IsFinite(metrics.MemoryGBytes) || metrics.MemoryGBytes < 0 ||
             metrics.MemoryGBytes > work.Ram / 1_073_741_824d + 0.000001d)
+            return false;
+        return true;
+    }
+
+    internal static AcceptedResult? GuidanceReceipt(LeaseSnapshot work, GuidanceReceiptDto proof, DateTime now)
+    {
+        if (!work.Metered || !work.Pipeline || work.Cooperative || !work.Intermediate ||
+            work.StageId == null || work.GroupId == null || work.PendingActivationId != proof.SourceId ||
+            proof.LeaseId != work.Lease.LeaseId || proof.SubtaskId != work.Lease.SubtaskId || proof.Receipt == Guid.Empty ||
+            proof.Metrics is not { Device: "cpu", InputUnits: 0, OutputUnits: 0, AcceleratorBytes: 0 } metrics ||
+            !ValidCounters(work, metrics, now)) return null;
+        var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, Json);
+        if (parameters?.GuidanceSeat is not { Negative: true } seat || seat.Scope != GuidanceSeat.Session(proof.Receipt) ||
+            parameters.Inputs.Count != 0 || parameters.Partition is not { Input: null, Join: null } partition ||
+            (uint)partition.Index >= (uint)partition.Stages.Length || partition.Stages[partition.Index].Guidance == null)
             return null;
+        long ram = work.ReservedRamBytes > 0 ? Math.Min(work.Ram, work.ReservedRamBytes) : work.Ram;
+        var meter = Meter.Capture(metrics, "cpu", ram, 0, false, "pipeline-stage", Math.Max(1L, work.StageSize) / 2m);
+        if (meter.ActiveSeconds <= 0 || meter.RamBytes <= 0) return null;
+        return new AcceptedResult("""{"outputs":[]}""", metrics.DurationSeconds, 0, false, JsonSerializer.Serialize(meter));
+    }
+
+    public static AcceptedResult? Validate(
+        LeaseSnapshot work, Guid subtaskId, ExecutionMetricsDto metrics, string json, DateTime now)
+    {
+        if (work.PendingActivationId.HasValue || !ValidCounters(work, metrics, now)) return null;
 
         try
         {
@@ -114,8 +140,8 @@ internal static class CompletionPolicy
                 ("compile", "compiler-cpu" or "cpu") => "cpu",
                 ("training-aggregate", "local-sgd-aggregator" or "cpu") => "cpu",
                 ("compile" or "training-aggregate", _) => null,
-                ("language-stage" or "training", "cpu") => "cpu",
-                ("language-stage" or "training", _) => null,
+                ("language-stage" or "training" or "training-stage" or "training-step", "cpu") => "cpu",
+                ("language-stage" or "training" or "training-stage" or "training-step", _) => null,
                 (_, "cpu") when !work.RequiresGpu && !work.RequiresNpu => "cpu",
                 (_, "gpu") when !work.RequiresNpu && registered == "gpu" && work.Gpu => "gpu",
                 (_, "npu") when !work.RequiresGpu && work.Npu &&
@@ -123,6 +149,11 @@ internal static class CompletionPolicy
                 _ => null
             };
             if (device is null) return null;
+            if (spec.RootElement.TryGetProperty("kernelProfile", out var profile) &&
+                profile.ValueKind == JsonValueKind.Object && profile.TryGetProperty("cpuOnly", out var cpuOnly) &&
+                cpuOnly.ValueKind == JsonValueKind.True && (device != "cpu" ||
+                    KernelProfileDto.ReservesAccelerator(work.RequiresGpu, work.RequiresNpu, work.ReservedVideoBytes)))
+                return null;
             using var result = JsonDocument.Parse(json);
             var outputs = result.RootElement.GetProperty("outputs");
             if (work.ActivationOfferJson is { } offered && ActivationOffer.Read(offered).Result.Json != json)
@@ -131,7 +162,7 @@ internal static class CompletionPolicy
             {
                 if (!ValidCodes(work, subtaskId, spec.RootElement, outputs)) return null;
             }
-            else if (!ValidOutputs(work, subtaskId, mode, outputs)) return null;
+            else if (!ValidOutputs(work, subtaskId, mode, spec.RootElement, outputs)) return null;
             if (work.Metered)
             {
                 decimal effort = 1;
@@ -188,11 +219,37 @@ internal static class CompletionPolicy
         }
     }
 
-    private static bool ValidOutputs(LeaseSnapshot work, Guid subtaskId, string? mode, JsonElement outputs)
+    private static bool ValidOutputs(LeaseSnapshot work, Guid subtaskId, string? mode, JsonElement spec, JsonElement outputs)
     {
         if (outputs.ValueKind != JsonValueKind.Array) return false;
         if (mode == "compile") return outputs.GetArrayLength() == 0;
         if (outputs.GetArrayLength() == 0) return false;
+        if (mode == "training-step")
+        {
+            if (work.Type != TaskType.Train || work.StageId == null || work.GroupId == null ||
+                !spec.TryGetProperty("trainingRound", out var current) ||
+                !spec.TryGetProperty("capturedSgd", out var captured) ||
+                current.Deserialize<TrainingRoundDto>(Json) is not { } round ||
+                captured.Deserialize<CapturedSgdDto>(Json) is not { } program) return false;
+            try
+            {
+                var result = new TrainingResult(outputs.Deserialize<CheckpointArtifact[]>(Json));
+                CapturedProgramPlan.VerifiedUpdate(work.TaskId, subtaskId, round, program, result);
+                return true;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or OverflowException)
+            {
+                return false;
+            }
+        }
+        bool backward = mode == "training-stage";
+        if (backward && (work.Type != TaskType.Train || !work.StageId.HasValue || !work.GroupId.HasValue))
+            return false;
+        bool contribution = backward && spec.TryGetProperty("sgdBatch", out var group) &&
+            group.ValueKind == JsonValueKind.Object;
+        if (contribution && (outputs.GetArrayLength() != 1 || work.ShardIndex < 0 ||
+            work.ShardIndex >= work.ShardCount - 1)) return false;
+        bool training = work.Type == TaskType.Train && !backward;
 
         var seen = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var output in outputs.EnumerateArray())
@@ -200,6 +257,9 @@ internal static class CompletionPolicy
             var name = Field(output, "tensorName");
             if (string.IsNullOrWhiteSpace(name) || !seen.TryAdd(name, output)) return false;
             var file = Field(output, "fileUrl");
+            if (backward && (!PlanGraph.IsDigest(Field(output, "sha256")) ||
+                Field(output, "format") != "igt" || Field(output, "payloadType") != "Binary" ||
+                string.IsNullOrEmpty(file) || contribution && name != SgdMicroBatchDto.Output)) return false;
             if (work.Cooperative)
             {
                 if (!ValidLanguageOutput(work, subtaskId, output, name, file)) return false;
@@ -207,7 +267,7 @@ internal static class CompletionPolicy
             }
             if (string.IsNullOrEmpty(file))
             {
-                if (work.Type == TaskType.Train && name == "updated_weights" ||
+                if (training && name == "updated_weights" ||
                     !output.TryGetProperty("payload", out var value) ||
                     value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
                     Field(output, "payloadType")?.Equals("Binary", StringComparison.OrdinalIgnoreCase) == true)
@@ -217,7 +277,7 @@ internal static class CompletionPolicy
 
             var format = Field(output, "format") ?? Field(output, "fileFormat");
             if (string.IsNullOrWhiteSpace(format) || format.Length > 50) return false;
-            if (work.Type == TaskType.Train && name == "updated_weights")
+            if (training && name == "updated_weights")
             {
                 var checkpoint = work.ShardIndex < 0 ? "aggregate" : $"worker-{work.ShardIndex}";
                 var matchingCheckpoint = format == "ckpt" && ArtifactReference.IsFor(file, work.TaskId, subtaskId,
@@ -229,15 +289,23 @@ internal static class CompletionPolicy
                 return false;
         }
         if (work.Cooperative)
-            return seen.ContainsKey("stage") && (work.Type == TaskType.Train
-                ? seen.ContainsKey("adapter") : work.ShardIndex != 0 || (seen.ContainsKey("text") ^ seen.ContainsKey("texts")));
-        if (work.Type == TaskType.Train) return seen.ContainsKey("updated_weights");
+        {
+            if (!seen.ContainsKey("stage")) return false;
+            if (work.Type != TaskType.Train)
+                return work.ShardIndex != 0 || (seen.ContainsKey("text") ^ seen.ContainsKey("texts"));
+            // Layer stages own disjoint files. A tensor group reduces its gradients
+            // before committing the full adapter on rank zero. Trust only the lease.
+            bool owner = work.ShardIndex == 0 || !spec.TryGetProperty("tensorEffort", out _);
+            return seen.ContainsKey("adapter") == owner;
+        }
+        if (training) return seen.ContainsKey("updated_weights");
         using var parameters = JsonDocument.Parse(work.Parameters);
         if (parameters.RootElement.ValueKind == JsonValueKind.Object &&
             parameters.RootElement.TryGetProperty("inference", out var inference) &&
             inference.ValueKind == JsonValueKind.Object &&
             inference.TryGetProperty("outputs", out var bindings) && bindings.ValueKind == JsonValueKind.Array)
         {
+            if (backward && bindings.GetArrayLength() != seen.Count) return false;
             foreach (var expected in bindings.EnumerateArray())
             {
                 if (Field(expected, "tensorName") is not { } expectedName || !seen.TryGetValue(expectedName, out var output))
@@ -275,6 +343,10 @@ internal static class CompletionPolicy
         {
             if (!work.Pipeline || work.StageId == null || work.GroupId == null ||
                 (uint)partition.Index >= (uint)partition.Stages.Length) return false;
+            var guidance = partition.Stages[partition.Index].Guidance;
+            if (guidance is { Required: true } && parameters.GuidanceSeat == null ||
+                parameters.GuidanceSeat is { Negative: true } ||
+                parameters.GuidanceSeat != null && guidance == null) return false;
             bool next = partition.Index + 1 < partition.Stages.Length;
             bool passage = parameters.Passage != null;
             if (next || passage)

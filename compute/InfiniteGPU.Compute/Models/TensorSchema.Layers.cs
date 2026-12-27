@@ -144,9 +144,8 @@ public sealed partial class TensorSchema
             long available = length + 2L * pad - (long)dilation * (kernel - 1) - 1;
             return available >= 0 ? checked((int)(available / stride + 1)) : throw Invalid();
         }
-        static bool Supported(string name) => name is "linear" or "identity" or "relu" or "relu2" or "gelu" or
-            "gelu_new" or "gelu_pytorch_tanh" or "gelu_fast" or "quick_gelu" or "silu" or "swish" or
-            "sigmoid" or "mish" or "tanh" or "softmax";
+        // Keep the layer manifest schema compatible with the original worker vocabulary.
+        static bool Supported(string name) => name == "softmax" || name != "gelu_python" && PointwiseActivation.Supports(name);
     }
 
     private static InvalidDataException Invalid() => new(TensorProgram.Incomplete);

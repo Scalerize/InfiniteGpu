@@ -1,3 +1,4 @@
+import { host } from "../shared/host";
 import { StatusLabel } from "../shared/components/StatusLabel";
 import { LoadingText } from "../shared/components/LoadingText";
 import { useState } from "react";
@@ -59,7 +60,7 @@ function StudioList({ account }: { account: string }) {
     },
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   });
-  const create = (
+  const create = host.canCreate && (
     <button className={primaryButton + " inline-flex items-center gap-2"} onClick={() => open("create")}>
       <Plus size={16} /> New studio
     </button>
@@ -72,8 +73,8 @@ function StudioList({ account }: { account: string }) {
         {list.data?.length === 0 && (
           <EmptyState
             icon={MessagesSquare}
-            title="Give your model a workspace"
-            description="Choose a model and set your preferences to start your first conversation."
+            title={host.canCreate ? "Give your model a workspace" : "No studios yet"}
+            description={host.canCreate ? "Choose a model and set your preferences to start your first conversation." : "Create a studio on your computer to start a conversation here."}
           />
         )}
         {list.data?.map((item) => {
@@ -115,7 +116,7 @@ function StudioList({ account }: { account: string }) {
                   ]}
                   more={[
                     { label: "Rename", icon: Pencil, run: () => setRename(item) },
-                    { label: "Duplicate", icon: Copy, run: () => run("duplicate") },
+                    ...(host.canCreate ? [{ label: "Duplicate", icon: Copy, run: () => run("duplicate") }] : []),
                     ready
                       ? { label: "Pause", icon: Pause, run: () => run("pause") }
                       : { label: "Resume", icon: Play, run: () => run("resume") },
@@ -129,7 +130,7 @@ function StudioList({ account }: { account: string }) {
           );
         })}
       </ListPanel>
-      {wizard && (
+      {wizard && (wizard !== "create" || host.canCreate) && (
         <NewTaskRequestDialog
           open
           template

@@ -20,8 +20,9 @@ internal sealed class AdaptedWeights : IGatedWeights
         for (int layer = layers.Start; layer < layers.End; layer++)
         {
             var targets = AdapterLayout.Layer(shape, layer);
-            _updates.Add(targets.First.Name, adapters.Create(targets.First, layer * 2));
-            _updates.Add(targets.Second.Name, adapters.Create(targets.Second, layer * 2 + 1));
+            var (first, second) = adapters.CreateLayer(shape, layer);
+            _updates.Add(targets.First.Name, first!);
+            _updates.Add(targets.Second.Name, second!);
         }
     }
 

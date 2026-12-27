@@ -16,9 +16,20 @@ internal sealed record TrainingJob(
     string SourceSha256,
     string GraphSha256,
     string WorkloadSha256,
-    TrainingTensor[] Tensors);
+    TrainingTensor[] Tensors)
+{
+    public TrainingGradientStep? Step { get; init; }
+    internal bool SlicesDataset => ShardCount > 1 || BatchSize > 0 && BatchSize < TotalSamples;
+}
 
-internal sealed record TrainingTensor(string Name, int ElementType, long[] Dimensions);
+/// <summary>One gradient per named parameter, packed into a single stream in manifest order.</summary>
+internal sealed record TrainingGradientStep(double Loss, string ParameterSha256, TrainingTensor[] Parameters);
+
+internal sealed record TrainingTensor(string Name, int ElementType, long[] Dimensions)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
+}
 
 internal sealed record TrainingRequest(Guid Id, TrainingJob Job, bool KeepAlive, long[] InputBytes);
 

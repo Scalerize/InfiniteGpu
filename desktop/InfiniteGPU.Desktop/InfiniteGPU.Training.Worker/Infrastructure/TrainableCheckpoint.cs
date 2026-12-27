@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using InfiniteGPU.Contracts.Models;
@@ -13,9 +12,6 @@ namespace InfiniteGPU.Training.Infrastructure;
 /// </summary>
 internal static class TrainableCheckpoint
 {
-    private static ReadOnlySpan<byte> Magic => "IGPUFP01"u8;
-    private static ReadOnlySpan<byte> GlobalMagic => "IGPUGA01"u8;
-
     public static void Write(string path, TrainingJob job, ReadOnlySpan<float> values)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException();
@@ -25,33 +21,19 @@ internal static class TrainableCheckpoint
         using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         Span<byte> header = stackalloc byte[TrainingCheckpointEncoding.HeaderBytes];
         var global = job.ShardIndex == -1;
-        WriteHeader(header, values.Length, global ? job.Round.Index : job.ShardIndex, job.GraphSha256, job.SourceSha256, global);
+        TrainingParameterHeader.Write(header, values.Length, global ? job.Round.Index : job.ShardIndex, job.GraphSha256, job.SourceSha256, global);
         output.Write(header);
         output.Write(MemoryMarshal.AsBytes(values));
-    }
-
-    private static void WriteHeader(Span<byte> header, int count, int index, string graph, string source, bool global = false)
-    {
-        (global ? GlobalMagic : Magic).CopyTo(header);
-        BinaryPrimitives.WriteInt32LittleEndian(header[8..], count);
-        BinaryPrimitives.WriteInt32LittleEndian(header[12..], index);
-        Convert.FromHexString(graph).CopyTo(header[16..48]);
-        Convert.FromHexString(source).CopyTo(header[48..80]);
     }
 
     internal static void ReadGlobal(string path, TrainingJob job, Span<float> destination, CancellationToken token)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException();
-        if (job.Round.ParameterParentSha256 is not { } parent || job.Round.Index < 1)
-            throw new InvalidDataException("A global vector must follow a committed training update.");
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 1, FileOptions.SequentialScan);
         Span<byte> header = stackalloc byte[TrainingCheckpointEncoding.HeaderBytes];
-        Span<byte> expected = stackalloc byte[TrainingCheckpointEncoding.HeaderBytes];
         input.ReadExactly(header);
-        WriteHeader(expected, destination.Length, job.Round.Index - 1, job.GraphSha256, parent, global: true);
-        if (input.Length != (long)destination.Length * sizeof(float) + header.Length || !header.SequenceEqual(expected))
-            throw new InvalidDataException("Global vector header or length mismatch.");
+        TrainingParameterHeader.ValidateGlobal(header, input.Length, destination.Length, job.Round, job.GraphSha256);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(header);
         while (!destination.IsEmpty)
@@ -97,7 +79,7 @@ internal static class TrainableCheckpoint
                 var input = sources[i] = new FileStream(Path.Combine(workspace, TrainingFiles.Shard(i)),
                     FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
                 input.ReadExactly(header);
-                WriteHeader(expectedHeader, destination.Length, i, job.GraphSha256, job.SourceSha256);
+                TrainingParameterHeader.Write(expectedHeader, destination.Length, i, job.GraphSha256, job.SourceSha256);
                 if (input.Length != expectedBytes || !header.SequenceEqual(expectedHeader))
                     throw new InvalidDataException("Invalid checkpoint vector header.");
                 hashes[i] = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

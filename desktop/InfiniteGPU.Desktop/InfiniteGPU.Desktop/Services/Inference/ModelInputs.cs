@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using InfiniteGPU.Desktop.Services.Partitioning;
+using Microsoft.ML.OnnxRuntime;
 using Onnx;
 
 namespace InfiniteGPU.Desktop.Services.Inference;
@@ -40,6 +42,22 @@ internal static class ModelInputs
         }
         if (!seen) throw Invalid();
         return result;
+    }
+
+    // A filename and a uint8 declaration are not proof of an encoded image.
+    // Borrow initializer data only on this path and leave the pixel work to the worker.
+    internal static IReadOnlySet<string> ImagePorts(byte[]? model, CancellationToken token)
+    {
+        if (model == null) throw ImageDecoderPlan.Unsupported();
+        return ImageDecoderPlan.Create(new OnnxEnvelope(true, true, token).Read(model), token)?.Streams
+            ?? throw ImageDecoderPlan.Unsupported();
+    }
+
+    internal static NamedOnnxValue EncodedImage(IReadOnlySet<string> ports, string name, byte[] payload, int remaining)
+    {
+        if (payload.Length > remaining) throw TensorCodec.Oversize();
+        if (!ports.Contains(name)) throw ImageDecoderPlan.Unsupported();
+        return TensorCodec.FromRaw(name, 2, [payload.Length], payload, payload);
     }
 
     private static InvalidDataException Invalid() => new("Invalid ONNX graph inputs.");

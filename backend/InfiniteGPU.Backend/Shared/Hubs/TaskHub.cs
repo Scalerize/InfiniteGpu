@@ -74,10 +74,24 @@ public sealed class TaskHub(
     {
         // Pausing public sharing can reuse the existing connection and its personal lease.
         var current = capabilities ?? Worker.Capabilities ?? throw new HubException("A hardware profile is required.");
-        return JoinAvailableTasks(string.Empty, "Personal", current with { PersonalOnly = true });
+        return RegisterAsync(string.Empty, current with { PersonalOnly = true });
     }
 
-    public async Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null)
+    public Task JoinProfiledTasks(HardwareCapabilitiesDto capabilities)
+    {
+        if (capabilities is not { ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol, Engines: not null })
+            throw new HubException("A versioned worker profile is required.");
+        return RegisterAsync(string.Empty, capabilities);
+    }
+
+    public Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null)
+    {
+        if (hardwareCapabilities is { ProtocolVersion: >= HardwareCapabilitiesDto.ProfileProtocol })
+            throw new HubException("Use the versioned worker registration.");
+        return RegisterAsync(userId, hardwareCapabilities);
+    }
+
+    private async Task RegisterAsync(string userId, HardwareCapabilitiesDto? hardwareCapabilities)
     {
         var provider = UserId;
         if (!string.IsNullOrEmpty(userId) && userId != provider)
@@ -143,6 +157,20 @@ public sealed class TaskHub(
         if (update is null) throw new HubException("The worker lease is no longer active.");
         if (update.Changed) await DispatchEvents.ProgressAsync(Clients, update.Subtask, lease.ProviderId);
     }
+
+    public async Task<GuidanceReservationDto> ReserveGuidance(Guid subtaskId, Guid leaseId, bool direct)
+    {
+        var leader = RequireLease(subtaskId, leaseId);
+        if (!direct || await assignmentService.ReserveGuidanceAsync(leader, Context.ConnectionAborted) is not { } pair)
+            return new(null, null, "guidance_unavailable");
+        var link = activations.Pair(leader, pair);
+        await NotifyActivationAsync(DispatchEvents.AssignedAsync(Clients, pair.Grant with { GuidanceLink = link.Receiver }));
+        return new(GuidanceSeat.Session(pair.Receipt), link.Sender);
+    }
+
+    public Task<bool> ConfirmGuidance(GuidanceReceiptDto receipt) =>
+        assignmentService.ConfirmGuidanceAsync(RequireLease(receipt.SubtaskId, receipt.LeaseId),
+            receipt, Context.ConnectionAborted);
 
     public async Task<ActivationLinkDto[]> OfferActivations(SubmitResultDto result)
     {

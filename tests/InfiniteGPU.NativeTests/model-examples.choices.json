@@ -1,0 +1,112 @@
+{
+  "SulphurAI/Sulphur-2-base": {
+    "variant": "SulphurAI/Sulphur-2-base/sulphur_dev_bf16.safetensors",
+    "components": {
+      "Efficient-Large-Model/LTX-2.3-Diffusers": "Efficient-Large-Model/LTX-2.3-Diffusers@362acdf779d42e785fb26910c32254e9458e78c2"
+    }
+  },
+  "AmaLS367/MiniMax-H3-AmaFloat": {
+    "variant": "AmaLS367/MiniMax-H3-AmaFloat/minimax_h3_fl2va_bf16.amaf.safetensors",
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "larryvrh/MiniMax-H3-Turbo-Lora": {
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    },
+    "adapter": {
+      "file": "minimax_h3_turbo_4step.safetensors",
+      "basis": "Comfy-Org/MiniMax-H3/diffusion_models@7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e",
+      "basisFile": "minimax_h3_fl2va_bf16.safetensors",
+      "scaling": "baked",
+      "version": 2,
+      "scale": 1.0
+    }
+  },
+  "OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD": {
+    "variant": "OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD/Minimax-H3-Hybrid-DMAD-PDMD_int8.safetensors",
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "Jojocodex/minimax-h3-Camera-Motion-lora": {
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    },
+    "adapter": {
+      "file": "camera_motion_h3_lora_v1_3000_pruned.safetensors",
+      "basis": "Comfy-Org/MiniMax-H3/diffusion_models@7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e",
+      "basisFile": "minimax_h3_fl2va_pruned_bf16.safetensors",
+      "scaling": "baked",
+      "version": 2,
+      "scale": 1.0
+    }
+  },
+  "smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models": {
+    "variant": "smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models/minimax_h3_hybrid_fl2va_ref2va_b15-49-int8.safetensors",
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "ZhengmingYu/DMAD": {
+    "adapter": {
+      "file": "minimax_h3/dmad_minimax_h3_4step_lora_critic_comfyui.safetensors",
+      "basis": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc",
+      "scaling": "alphaOverRank",
+      "version": 1,
+      "scale": 1.0
+    }
+  },
+  "IHaBiS/MiniMax-H3-FITQ": {
+    "variant": "IHaBiS/MiniMax-H3-FITQ/minimax_h3_fl2va_pruned-fitq-compact-gptaq.safetensors",
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "inlineresearch/minimax-h3-pixel-art-lora": {
+    "adapter": {
+      "file": "minimax-h3-pixel-art-lora.safetensors",
+      "basis": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc",
+      "scaling": "alphaOverRank",
+      "version": 1,
+      "scale": 1.0
+    }
+  },
+  "lilcheaty/MiniMax-H3-NVFP4": {
+    "variant": "lilcheaty/MiniMax-H3-NVFP4/minimax_h3_fl2va_pruned_nvfp4.safetensors",
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "Abiray/Sulphur-3-GGUF": {
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    }
+  },
+  "Relic-Studios/DWD-UltraFrame": {
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc",
+      "Comfy-Org/MiniMax-H3": "Comfy-Org/MiniMax-H3@7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e"
+    }
+  },
+  "TianxingWu/WorldFlow": {
+    "components": {
+      "Efficient-Large-Model/LTX-2.3-Diffusers": "Efficient-Large-Model/LTX-2.3-Diffusers@362acdf779d42e785fb26910c32254e9458e78c2",
+      "Lightricks/LTX-2.3": "Lightricks/LTX-2.3@c1521179de480464f366a98a9d9b2acc4cc097b9"
+    }
+  },
+  "drbaph/MiniMax-H3-Turbo-Lora-ComfyUI": {
+    "components": {
+      "MiniMaxAI/MiniMax-H3": "MiniMaxAI/MiniMax-H3@12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    },
+    "adapter": {
+      "file": "minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_resized_avg_rank_20_bf16.safetensors",
+      "basis": "Comfy-Org/MiniMax-H3/diffusion_models@7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e",
+      "basisFile": "minimax_h3_fl2va_pruned_bf16.safetensors",
+      "scaling": "baked",
+      "version": 2,
+      "scale": 1.0
+    }
+  }
+}

@@ -27,23 +27,34 @@ internal sealed partial class ProjectionPlanner
         Input = { node.Input }, Attribute = { node.Attribute }, Output = { output }
     };
 
-    private string Emit(Projection projection, int first, int count, GraphProto target, OnnxWeights weights)
+    private string Emit(Projection projection, int first, int count, GraphProto target, OnnxWeights weights,
+        string? localInput = null)
     {
         var op = Copy(projection.Node, Next());
+        if (op is { Domain: "com.microsoft", OpType: "MatMulNBits" })
+            for (int i = 0; i < op.Attribute.Count; ++i)
+                if (op.Attribute[i].Name == "N")
+                    op.Attribute[i] = new AttributeProto { Type = AttributeProto.Types.AttributeType.Int, Name = "N", I = count };
         // Gemm already applies alpha to each product. Apply beta*C exactly once.
-        if (projection.OutputAxis < 0 && first != 0 && op.OpType == "Gemm" && op.Input.Count == 3)
+        if (op.OpType == "Gemm" && op.Input.Count == 3 && projection.Matrix is { } matrix && !matrix.IncludesBias(first))
             op.Input.RemoveAt(2);
-        if (op.OpType == "Conv")
+        if (op.OpType is "Conv" or "QLinearConv" or "ConvInteger")
             for (int i = 0; i < op.Attribute.Count; i++)
                 if (op.Attribute[i] is { Name: "group", I: > 1 })
                     op.Attribute[i] = new AttributeProto { Type = AttributeProto.Types.AttributeType.Int, Name = "group", I = count };
         foreach (var part in projection.Parts)
         {
+            if (part.Slot == 0 && localInput != null)
+            {
+                op.Input[0] = localInput;
+                continue;
+            }
             int offset = checked(first * part.Scale);
             int width = checked(count * part.Scale);
-            string value = Next();
+            string value;
             if (part.Tensor != null)
             {
+                value = Next();
                 target.Initializer.Add(weights.Band(graph.Weights, part.Tensor, value, part.Axis, offset, width));
                 for (int i = part.Preparation.Count - 1; i >= 0; i--)
                 {
@@ -53,15 +64,7 @@ internal sealed partial class ProjectionPlanner
                     target.Node.Add(step);
                 }
             }
-            else
-            {
-                target.Node.Add(new NodeProto
-                {
-                    OpType = "Slice", Domain = op.Domain,
-                    Input = { op.Input[part.Slot], Scalar(offset), Scalar(offset + width), Scalar(part.Axis) },
-                    Output = { value }
-                });
-            }
+            else value = Slice(target, op.Domain, op.Input[part.Slot], part.Axis, offset, width);
             op.Input[part.Slot] = value;
         }
         if (op.OpType == "Gather" && projection.OutputAxis < 0)
@@ -71,6 +74,20 @@ internal sealed partial class ProjectionPlanner
                 if (op.Input[i].Length != 0) op.Input[i] = Cast(target, op.Domain, op.Input[i], Next(), 1);
         target.Node.Add(op);
         return op.Output[0];
+    }
+
+    private string Slice(GraphProto target, string domain, string input, int axis, int offset, int width, int step = 1)
+    {
+        string value = Next();
+        var slice = new NodeProto
+        {
+            OpType = "Slice", Domain = domain,
+            Input = { input, Scalar(offset), Scalar(checked(offset + width)), Scalar(axis) },
+            Output = { value }
+        };
+        if (step != 1) slice.Input.Add(Scalar(step));
+        target.Node.Add(slice);
+        return value;
 
         string Scalar(int number)
         {
@@ -85,16 +102,19 @@ internal sealed partial class ProjectionPlanner
         }
     }
 
-    private void Assemble(Projection projection, List<string> results, GraphProto target)
+    private void Assemble(Projection projection, List<string> results, GraphProto target) =>
+        Assemble(target, results, projection.Node.Output[0], projection.AssemblyDomain,
+            projection.OutputAxis, projection.NarrowTo);
+
+    private void Assemble(GraphProto target, List<string> results, string name, string domain,
+        int outputAxis, int narrowTo = 0)
     {
-        string name = projection.Node.Output[0];
-        string domain = projection.Node.Domain;
-        if (projection.OutputAxis >= 0)
+        if (outputAxis >= 0)
         {
             target.Node.Add(new NodeProto
             {
                 OpType = "Concat", Domain = domain, Input = { results }, Output = { name },
-                Attribute = { new AttributeProto { Name = "axis", Type = AttributeProto.Types.AttributeType.Int, I = projection.OutputAxis } }
+                Attribute = { new AttributeProto { Name = "axis", Type = AttributeProto.Types.AttributeType.Int, I = outputAxis } }
             });
             return;
         }
@@ -104,7 +124,7 @@ internal sealed partial class ProjectionPlanner
             var next = new List<string>((results.Count + 1) / 2);
             for (int i = 0; i + 1 < results.Count; i += 2)
             {
-                string sum = results.Count == 2 && projection.NarrowTo == 0 ? name : Next();
+                string sum = results.Count == 2 && narrowTo == 0 ? name : Next();
                 target.Node.Add(new NodeProto
                 {
                     OpType = "Add", Domain = domain, Input = { results[i], results[i + 1] }, Output = { sum }
@@ -114,16 +134,12 @@ internal sealed partial class ProjectionPlanner
             if ((results.Count & 1) != 0) next.Add(results[^1]);
             results = next;
         }
-        if (projection.NarrowTo != 0) Cast(target, domain, results[0], name, projection.NarrowTo);
+        if (narrowTo != 0) Cast(target, domain, results[0], name, narrowTo);
     }
 
     private static string Cast(GraphProto graph, string domain, string input, string output, int type)
     {
-        graph.Node.Add(new NodeProto
-        {
-            Domain = domain, OpType = "Cast", Input = { input }, Output = { output },
-            Attribute = { new AttributeProto { Name = "to", Type = AttributeProto.Types.AttributeType.Int, I = type } }
-        });
+        graph.Node.Add(PortableKernels.Cast(domain, input, output, type));
         return output;
     }
 
@@ -163,7 +179,7 @@ internal sealed partial class ProjectionPlanner
         if (projection.NarrowTo != 0) layout = layout with { ElementType = 1 };
         target.Output.Add(layout.AsBoundary(result));
         var probe = new OnnxGraph(model, inputs, weights, token);
-        var window = new StageWindow(probe);
+        var window = new StageWindow(probe, budget.Limits);
         window.Measure(0, probe.Nodes.Length);
         return budget.Eligible(window);
     }

@@ -41,6 +41,8 @@ internal sealed record DeferredPipeline(PipelineSizes Sizes, int Requested, long
     // Only the count of distinct outputs is needed to recheck the run budget.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int AssemblyItems { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public GuidancePreference Guidance { get; init; }
 }
 
 // Keep only the options and measured audio headers that cannot be recovered
@@ -62,25 +64,28 @@ internal sealed partial record PipelineSchedule
     internal static PipelineSchedule? Refit(WaitingPipelineSpec spec, PipelineBundle checkpoint,
         PipelineDevice[] devices, int count)
     {
-        if (devices.Length == 0 || count < 1 || spec.Pipeline.Revision != checkpoint.Revision ||
-            spec.Pipeline.Runtime != PipelineBundle.Runtime) return null;
-        var saved = spec.DeferredPipeline;
         var job = spec.Pipeline;
+        if (devices.Length == 0 || count < 1 || job.Model != checkpoint.Repository ||
+            job.Revision != checkpoint.Revision || job.Runtime is not (PipelineBundle.Runtime or PipelineBundle.ComponentRuntime))
+            return null;
+        checkpoint = checkpoint.ForSavedOperation(job.Pipeline, job.Revision, job.Runtime);
+        if (!checkpoint.SupportsAssignment(job.Pipeline, job.Runtime)) return null;
+        var saved = spec.DeferredPipeline;
         var bundle = checkpoint.ForTask(job.Pipeline, job.MaxNewTokens);
         if (bundle.Layout == null) return null;
         if (saved.AssemblyItems != 0 && (saved.AssemblyItems < 1 || saved.AssemblyItems >= count ||
             saved.AssemblyItems > saved.Policy.MaxItems || saved.Windows != 1 ||
             bundle.Layout.Network.Family != PipelineFamily.Vits || job.Pipeline != "text-to-audio")) return null;
         var plan = PlanStages(bundle, saved.Sizes, saved.Requested, saved.Target, saved.Policy, job.Pipeline,
-            saved.Windows, devices, job.MaxNewTokens, null, saved.Text);
+            saved.Windows, devices, job.MaxNewTokens, null, saved.Text, saved.Guidance, count);
         int stages = plan.Stages.Length;
         if (saved.Target > 0 && plan.Stages.Any(s => s.MemoryBytes > saved.Target)) return null;
-        long runs = checked((long)stages * count + saved.AssemblyItems);
+        long runs = checked((long)stages * count + saved.AssemblyItems + (plan.Guidance?.PairedStages ?? 0));
         int windows = LimitWindows(stages, count, runs, saved.Windows, plan.Limits);
         // The input rows remain in SQL. Only the stage and window descriptors change.
         return new(plan.Stages, [], AssemblyStage(saved.AssemblyItems, plan.Limits), windows)
         {
-            Preferences = plan.Preferences, ExecutionLimits = plan.Limits, ExtendedStreaming = plan.ExtendedStreaming
+            Preferences = plan.Preferences, ExecutionLimits = plan.Limits, ExtendedStreaming = plan.ExtendedStreaming, Guidance = plan.Guidance
         };
     }
 

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Use the same WebView2 SDK as the WinUI application, without launching it. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
+    <EmbeddedResource Include="Offline.js" LogicalName="Offline.js" />
+    <EmbeddedResource Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/WebViewCommunicationService.cs"
+                      LogicalName="DesktopBridge.cs" />
+  </ItemGroup>
+  <!-- The WebView2 package includes WPF even for a WinForms HWND. Its WindowsBase reference
+       conflicts with the runtime facade. This host only calls the native controller API. -->
+  <Target Name="UseWebViewControllerOnly" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'
+                                      or '%(Reference.Filename)' == 'Microsoft.Web.WebView2.WinForms'" />
+    </ItemGroup>
+  </Target>
+</Project>

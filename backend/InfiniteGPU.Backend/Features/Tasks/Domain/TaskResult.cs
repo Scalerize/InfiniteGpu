@@ -4,7 +4,8 @@ namespace InfiniteGPU.Backend.Features.Tasks.Domain;
 
 internal enum ResultKind { File, Inline, Numpy, Adapter }
 internal sealed record ResultSource(ArtifactAddress Address, string? Sha256, long? Bytes = null);
-internal sealed record TaskResult(string Name, string Format, ResultKind Kind, ResultSource[] Sources, string? Payload = null);
+internal sealed record TaskResult(string Name, string Format, ResultKind Kind, ResultSource[] Sources,
+    string? Payload = null, PinnedTokenDecoder? TextDecoder = null);
 internal sealed record ResultItem(int Index, int Count, bool Microbatch, bool Adapter, TaskResult[] Files);
 
 /// <summary>One outcome per requested output, in input order. Attempts and graph pages are not results.</summary>

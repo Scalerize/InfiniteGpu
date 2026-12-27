@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { requiredDesktopVersion } from "../../../package.json";
+import { isVersion, newerThan } from "../desktopVersion";
 import { DesktopBridge } from "../services/DesktopBridge";
 
 export type DesktopRelease = { version: string; nativeUpdates?: boolean; backgroundUpdates?: boolean };
@@ -15,20 +16,6 @@ type UpdateState = {
 };
 
 const initial: UpdateState = { phase: "idle", sequence: -1 };
-
-function isVersion(value: unknown): value is string {
-  return typeof value === "string" && /^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(value);
-}
-
-function newerThan(installed: string, version: string) {
-  const left = installed.split(".").map(Number);
-  const right = version.split(".").map(Number);
-  for (let i = 0; i < 4; i++) {
-    const difference = (right[i] ?? 0) - (left[i] ?? 0);
-    if (difference) return difference > 0;
-  }
-  return false;
-}
 
 export function useDesktopRelease(recovery: boolean) {
   const [release, setRelease] = useState<DesktopRelease | null>(null);

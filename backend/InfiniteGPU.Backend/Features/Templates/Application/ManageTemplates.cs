@@ -62,21 +62,32 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
     {
         if (definition == null || !Enum.IsDefined(definition.Target) || definition.MaxItems < 1 || definition.MaxCostUsd is <= 0 or > 100000 ||
             definition.Source is not ("onnx" or "language" or "pipeline" or "huggingface") ||
+            definition.Adapter != null && !definition.Adapter.IsValid() ||
             definition.MaxNewTokens < 1 || definition.WorkerCount < 0 ||
             definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))
             throw new AdmissionException(422, "Invalid model, budget or generation limits.");
-        ModelInspector.ValidateFields(definition.Inputs, definition.Outputs);
+        ModelInspector.ValidateFields(definition.Inputs, definition.Outputs, definition.Source == "onnx");
+        if (definition.Inputs.Any(i => i.EncodedImage) &&
+            (definition.Resources?.KernelProfile is not { CpuOnly: true } profile || (profile.Types & (1 << 2)) == 0))
+            throw new AdmissionException(422, "An encoded image input requires an inspected CPU graph with a uint8 port.");
+        if (definition.Partitioning is { Guidance: not GuidancePreference.Serial } candidate &&
+            (!candidate.Enabled || candidate.TensorParallel || !Enum.IsDefined(candidate.Guidance) ||
+                definition.Source is "onnx" or "language"))
+            throw new AdmissionException(422, "Two-worker guidance requires native pipeline partitioning.");
         if (definition.Source == "onnx")
         {
             var policy = inference.Value;
-            if (definition.MaxItems > policy.MaxItems || !ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
+            if (definition.Adapter != null || definition.ComponentPins != null ||
+                definition.MaxItems > policy.MaxItems || !ArtifactReference.TryParse(definition.Model, out var file) || file.FileType != TaskUploadFileType.Model ||
                 file.InputName != "model" || !file.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) ||
+                definition.Partitioning is { TensorParallel: true } tp && !tp.CanSplitTensor(policy.MaxStages, policy.MaxStageRuns) ||
                 definition.Inputs.Any(i => i.Optional && !i.Fixed.HasValue) || definition.Partitioning is { Enabled: true } p &&
                     (p.TargetStageMemoryBytes < 0 || p.RequestedStageCount < 0 || p.RequestedStageCount > policy.MaxStages ||
                      p.MicroBatchCount < 1 || p.MicroBatchCount > policy.MaxMicroBatches ||
                      (long)p.RequestedStageCount * p.MicroBatchCount > policy.MaxStageRuns ||
                      p.WarmReplicaCount is < 0 or > 16 || definition.MaxItems != 1) ||
-                definition.Resources is { } r && (r.RequiresGpu && r.RequiresNpu || r.RamBytes is < 0 or > (1L << 42)
+                definition.Resources is { } r && (!r.CanPlaceInference(r.KernelProfile) ||
+                    r.RamBytes is < 0 or > (1L << 42)
                     || r.VideoMemoryBytes is < 0 or > (1L << 40) || r.DiskBytes is < 0 or > (1L << 43) ||
                     r.MinimumComputeTops is < 0 or > 1000000 || r.MinimumNetworkMbps is < 0 or > 100000))
                 throw new AdmissionException(422, "Invalid ONNX model, resource limits or partitioning.");
@@ -86,7 +97,9 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         }
 
         var signature = await inspector.InspectAsync(owner, new InspectModel(definition.Model, definition.Revision,
-            definition.Pipeline, definition.Source, Studio: studio), ct);
+            definition.Pipeline, definition.Source, Studio: studio, ComponentPins: definition.ComponentPins, Adapter: definition.Adapter), ct);
+        if (definition.Partitioning is { Guidance: not GuidancePreference.Serial } && !signature.SupportsGuidancePair)
+            throw new AdmissionException(422, "The selected operation does not support two-worker guidance.");
         if (definition.Inputs.Length != signature.Inputs.Length || signature.Inputs.Any(f =>
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
@@ -104,6 +117,7 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         return inputs.ValidatePresets(definition with
         {
             Source = signature.Source, Pipeline = signature.Pipeline, Revision = signature.Revision, Resources = null,
+            ComponentPins = signature.ComponentPins, Adapter = signature.Adapter,
             Partitioning = signature.Source == "pipeline" && definition.Partitioning is { Enabled: true }
                 ? definition.Partitioning : null, Outputs = signature.Outputs,
             Inputs = signature.Inputs.Select(f => f with

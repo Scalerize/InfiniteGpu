@@ -7,13 +7,17 @@ namespace InfiniteGPU.Compute.Models;
 public static class BytePairVocabulary
 {
     public static byte[] Build(byte[] vocab, byte[] merges, int limit, int vocabularySize = int.MaxValue,
-        CancellationToken ct = default)
+        CancellationToken ct = default) => Build(vocab, merges, limit, vocabularySize, ct, null);
+
+    internal static byte[] Build(byte[] vocab, byte[] merges, int limit, int vocabularySize,
+        CancellationToken ct, string? maskToken)
     {
         if (vocab.Length == 0 || (long)vocab.Length + merges.Length > limit) throw Invalid();
         var vocabulary = TokenMetadata.Vocabulary(vocab, vocabularySize, ct);
         bool clip = vocabulary.ContainsKey("<|startoftext|>") && vocabulary.ContainsKey("<|endoftext|>");
         string[] specials = clip ? ["<|startoftext|>", "<|endoftext|>"] :
             ["<s>", "</s>", "<pad>", "<unk>", "<mask>", "<|endoftext|>"];
+        if (maskToken != null && !specials.Contains(maskToken)) specials = [.. specials, maskToken];
         using var json = new TokenizerJson(limit, ct);
         var writer = json.Writer;
         writer.WriteStartArray("added_tokens");

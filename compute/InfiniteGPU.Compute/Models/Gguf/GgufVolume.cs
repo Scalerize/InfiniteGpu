@@ -12,6 +12,13 @@ internal readonly partial record struct GgufVolumeName(string Stem, int Part, in
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex NumberedName();
 
+    internal static bool IsFirst(string name)
+    {
+        var match = NumberedName().Match(name);
+        return match.Success && match.Groups[2].ValueSpan.SequenceEqual("00001") &&
+            int.Parse(match.Groups[3].ValueSpan, CultureInfo.InvariantCulture) is > 0 and <= ushort.MaxValue;
+    }
+
     internal static GgufVolumeName Parse(string file)
     {
         var match = NumberedName().Match(file);

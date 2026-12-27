@@ -45,6 +45,7 @@ public static partial class ProjectionTiles
             "embedding" => path.Contains(".depth_embeddings.", StringComparison.Ordinal),
             "patch_embedding" => path.EndsWith(".patch_embedder.patch_embedding", StringComparison.Ordinal),
             "vision_projection" => true,
+            "text_proj" => path is "transformer.patch_embed.text_proj",
             "q" or "k" or "v" or "o" or "query" or "key" or "value" or "qkv" or
                 "q_proj" or "k_proj" or "v_proj" or "o_proj" or "in_proj" or "out_proj" or "z_proj" or "relative_k_proj" or
                 "q_lin" or "k_lin" or "v_lin" or "out_lin" or "to_q" or "to_k" or "to_v" or "proj_attn" => true,
@@ -80,6 +81,32 @@ public static partial class ProjectionTiles
     // instance Zipformer) can use a view of a similarly named position matrix.
     private static bool Additional(ReadOnlySpan<char> path)
     {
+        if (path is "transformer.context_embedder.1" || path.StartsWith("transformer.adapter.", StringComparison.Ordinal) ||
+            path.StartsWith("transformer_2.adapter.", StringComparison.Ordinal) ||
+            path is "vae.decoder.feature_expand" or "vae.decoder.first_frame_proj_out" ||
+            (path.StartsWith("transformer.", StringComparison.Ordinal) ||
+             path.StartsWith("vae.decoder.transformer_blocks.", StringComparison.Ordinal)) &&
+                path.EndsWith(".attn.qkv_proj", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.transformer_blocks.", StringComparison.Ordinal) &&
+            path[(path.LastIndexOf('.') + 1)..] is "add_q_proj" or "add_k_proj" or "add_v_proj" or "to_add_out" or "to_gate_compress" ||
+            path.StartsWith("text_encoder.layers.", StringComparison.Ordinal) &&
+            path.Contains(".linear_attn.", StringComparison.Ordinal) &&
+            path[(path.LastIndexOf('.') + 1)..] is "in_proj_qkv" or "in_proj_z" or "in_proj_a" or "in_proj_b")
+            return true;
+        // The two audio/video streams use bias-free and gated projections.
+        // Norms and modulation tables never match this two-dimensional .weight path.
+        if (path.StartsWith("connectors.", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.world.", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.av_cross_attn_", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.audio_", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.prompt_adaln.", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.time_embed.", StringComparison.Ordinal) ||
+            path is "transformer.proj_in" or "transformer.vjepa_patchify_proj" or "transformer.context_embedder" or
+                "vae.decoder.proj_in" ||
+            path.StartsWith("transformer.transformer_blocks.", StringComparison.Ordinal) &&
+                path.EndsWith(".to_gate_logits", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.audio.", StringComparison.Ordinal) ||
+            path.StartsWith("transformer.video.", StringComparison.Ordinal)) return true;
         int last = path.LastIndexOf('.');
         if (last < 0) return path is "encoder_projector" or "projector" or "qa_outputs" or "image_projection";
         var root = path[..last];
@@ -104,7 +131,12 @@ public static partial class ProjectionTiles
             "0" or "2" => root.EndsWith(".continuous_position_bias_mlp", StringComparison.Ordinal),
             "3" => root.EndsWith(".mlp", StringComparison.Ordinal) &&
                 root.StartsWith("prompts_generator.", StringComparison.Ordinal),
-            "proj_in" => root is "backbone" || root.StartsWith("unet.", StringComparison.Ordinal),
+            "proj_in" => root is "backbone" or "transformer.context_embedder" or "transformer.auxiliary" ||
+                root.StartsWith("unet.", StringComparison.Ordinal),
+            "add_q_proj" or "add_k_proj" or "add_v_proj" or "to_add_out" =>
+                root.StartsWith("transformer.transformer_blocks.", StringComparison.Ordinal) &&
+                root.EndsWith(".attn", StringComparison.Ordinal),
+            "proj_mlp" => root.StartsWith("transformer.single_transformer_blocks.", StringComparison.Ordinal),
             "time_emb_proj" => root.StartsWith("unet.", StringComparison.Ordinal),
             "projection" => root.EndsWith("feature_projection", StringComparison.Ordinal) ||
                 root.Contains("encoder.layers.", StringComparison.Ordinal) &&
@@ -126,7 +158,9 @@ public static partial class ProjectionTiles
     // 2D and 3D kernels are dense and contiguous on the output-channel axis.
     private static bool Filter(string name)
     {
-        if (name == "transformer.patch_embedding.weight") return true;
+        if (name is "transformer.patch_embedding.weight" or "transformer_2.patch_embedding.weight" or
+            "transformer.patch_embed.proj.weight" or "transformer.x_embedder.proj.weight" or "transformer.x_embedder.weight" or
+            "transformer.auxiliary.patch_embedding.weight" or "transformer.video.x_embedder.proj.weight") return true;
         if (!name.EndsWith(".weight", StringComparison.Ordinal) ||
             !(name.StartsWith("unet.", StringComparison.Ordinal) || name.StartsWith("vae.", StringComparison.Ordinal)))
             return false;

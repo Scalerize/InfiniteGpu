@@ -6,8 +6,11 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 public sealed record Assignment(Subtask Subtask, int Siblings, Guid LeaseId, string ConnectionId)
 {
     internal StageCapacityDto[]? CompilerCapacities { get; init; }
+    internal int? CompilerTensorBytes { get; init; }
+    internal bool AllowIterationReuse { get; init; }
     internal long? GraphBytes { get; init; }
     internal ActivationLinkDto[]? ActivationLinks { get; init; }
+    internal ActivationLinkDto? GuidanceLink { get; init; }
 
     internal WorkerLease ReceiverLease() => new(Subtask.Id, LeaseId, Subtask.DeviceId!.Value,
         Subtask.AssignedProviderId!, ConnectionId);

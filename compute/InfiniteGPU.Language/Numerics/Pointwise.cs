@@ -1,21 +1,22 @@
+using InfiniteGPU.Compute.Planning;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Language.Numerics;
 
 internal static class Pointwise
 {
-    internal static Tensor Activate(Tensor x, string name) => name switch
+    internal static Tensor Activate(Tensor x, string name) => PointwiseActivation.Parse(name) switch
     {
-        "gelu" or "gelu_python" => x.gelu(),
-        "gelu_new" or "gelu_pytorch_tanh" or "gelu_fast" => TanhGelu(x),
-        "quick_gelu" => x * (x * 1.702).sigmoid(),
-        "relu" => x.relu(),
-        "relu2" => x.relu().square(),
-        "silu" or "swish" => nn.functional.silu(x),
-        "tanh" => x.tanh(),
-        "sigmoid" => x.sigmoid(),
-        "mish" => x * nn.functional.softplus(x).tanh(),
-        "linear" or "identity" => x,
+        PointwiseKind.Gelu => x.gelu(),
+        PointwiseKind.TanhGelu => TanhGelu(x),
+        PointwiseKind.QuickGelu => x * (x * 1.702).sigmoid(),
+        PointwiseKind.Relu => x.relu(),
+        PointwiseKind.SquaredRelu => x.relu().square(),
+        PointwiseKind.Silu => nn.functional.silu(x),
+        PointwiseKind.Tanh => x.tanh(),
+        PointwiseKind.Sigmoid => x.sigmoid(),
+        PointwiseKind.Mish => x * nn.functional.softplus(x).tanh(),
+        PointwiseKind.Identity => x,
         _ => throw new NotSupportedException($"Unsupported activation {name}.")
     };
 

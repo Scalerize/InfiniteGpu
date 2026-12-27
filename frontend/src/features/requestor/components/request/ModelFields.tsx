@@ -1,11 +1,15 @@
 import { useId } from "react";
 import { Cpu, Network } from "lucide-react";
 import { SignatureFields } from "../../../access/components/SignatureFields";
+import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
+import { selectOperation } from "../../modelSelection";
 import { fieldDescription } from "../../../access/presentation";
 import { acceptsImageOrPrompt, pipelineJsonExample } from "../../../access/inputExamples";
 import type { ModelField } from "../../../access/contracts";
 import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { generative, isTemplate, singlePcCapacity } from "../../modelRequest";
+import { supportsGuidance } from "../../pipelinePartition";
+import { GuidancePair } from "./GuidancePair";
 import type { RequestDraft, FieldValue } from "../../requestDraft";
 import { Advanced, Field, FileField } from "./Fields";
 import { generationLimit, type TaskLimits } from "../../taskLimits";
@@ -51,6 +55,7 @@ function ValueField({ field, value, template, onChange, limits }: {
 }
 
 export function ModelFields({ draft, onChange }: { draft: RequestDraft; onChange: (value: RequestDraft) => void }) {
+  const taskId = useId();
   const { inference, language } = draft;
   const signature = inference.signature!;
   const template = isTemplate(draft);
@@ -60,6 +65,14 @@ export function ModelFields({ draft, onChange }: { draft: RequestDraft; onChange
   const setSettings = (patch: Partial<RequestDraft["language"]>) =>
     onChange({ ...draft, language: { ...language, ...patch } });
   return <div className="space-y-5">
+    {signature.operations && signature.operations.length > 1 && <div className="space-y-1.5">
+      <label className={labelStyle} htmlFor={taskId}>What would you like to do?</label>
+      <SelectDropdown id={taskId} value={signature.pipeline ?? ""}
+        onValueChange={task => onChange(selectOperation(draft, task))}
+        options={signature.operations.map(({ pipeline }) => ({
+          value: pipeline, label: pipeline[0].toUpperCase() + pipeline.slice(1).replaceAll("-", " "),
+        }))} />
+    </div>}
     <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/60">
       <Icon aria-hidden size={18} className="mt-0.5 shrink-0 text-indigo-600 dark:text-indigo-300" />
       <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
@@ -92,6 +105,8 @@ export function ModelFields({ draft, onChange }: { draft: RequestDraft; onChange
           hint={signature.pipeline === "text-to-audio" ? "Long passages can run on separate PCs. The audio is joined in order."
             : "Leave blank to choose automatically. Each PC can run part of the model."}
           onChange={workerCount => setSettings({ workerCount })} />
+        {supportsGuidance(signature) && <GuidancePair value={inference.guidance}
+          onChange={guidance => onChange({ ...draft, inference: { ...inference, guidance } })} />}
       </Advanced>}
     </>}
     <SignatureFields title="Outputs" fields={signature.outputs}/>

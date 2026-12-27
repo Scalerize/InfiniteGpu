@@ -17,10 +17,11 @@ internal sealed class WorkerImage : IDisposable
 {
     private DirectoryInfo? _copy;
     internal bool IsPipeline { get; }
+    internal bool IsCapture { get; }
     internal string Executable { get; }
     internal string DirectoryPath { get; }
 
-    internal WorkerImage(string file, SecurityIdentifier identity)
+    internal WorkerImage(string file, SecurityIdentifier identity, bool capture = false, CancellationToken ct = default)
     {
         if (!Path.IsPathFullyQualified(file) || !File.Exists(file) ||
             (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
@@ -28,10 +29,11 @@ internal sealed class WorkerImage : IDisposable
         file = Path.GetFullPath(file);
         string parent = Path.GetDirectoryName(file)!;
         IsPipeline = Path.GetFileName(file).Equals("InfiniteGPU.Node.exe", StringComparison.OrdinalIgnoreCase);
-        if (IsInstalled(file))
+        IsCapture = capture;
+        if (IsInstalled(file) && (!capture || CaptureImage.IsLayout(file)))
         {
-            DirectoryPath = parent;
-            Executable = file;
+            Executable = capture ? CaptureImage.OpenLayout(file, null, ct) : file;
+            DirectoryPath = Path.GetDirectoryName(Executable)!;
             return;
         }
 
@@ -44,6 +46,13 @@ internal sealed class WorkerImage : IDisposable
                 AccessControlType.Allow));
             _copy.SetAccessControl(permissions);
             DirectoryPath = _copy.FullName;
+            if (capture)
+            {
+                Executable = CaptureImage.IsLayout(file)
+                    ? CaptureImage.OpenLayout(file, DirectoryPath, ct)
+                    : CaptureImage.Extract(file, DirectoryPath, ct);
+                return;
+            }
             string name = Path.GetFileNameWithoutExtension(file);
             Executable = Path.Combine(DirectoryPath, Path.GetFileName(file));
             foreach (var source in new DirectoryInfo(parent).EnumerateFiles())
@@ -88,6 +97,12 @@ internal sealed class WorkerImage : IDisposable
                 if (!copy.Exists) return;
                 if ((copy.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Unexpected worker image directory.");
+                if (IsCapture)
+                {
+                    // This tree was created solely from the installed archive. The worker has read access only.
+                    copy.Delete(recursive: true);
+                    return;
+                }
                 foreach (var file in copy.EnumerateFiles())
                 {
                     if ((file.Attributes & FileAttributes.ReparsePoint) != 0)

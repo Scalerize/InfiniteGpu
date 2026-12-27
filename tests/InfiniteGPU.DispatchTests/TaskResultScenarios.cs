@@ -40,7 +40,8 @@ internal sealed partial class DispatchScenarios
         var checkpoint = CheckpointResults();
         var batches = OrderedResults();
         var examples = ProjectedExamples(65);
-        db.Tasks.AddRange(one, running, audio, many, language, checkpoint, batches, examples);
+        var generation = GeneratedTextResults();
+        db.Tasks.AddRange(one, running, audio, many, language, checkpoint, batches, examples, generation);
         await SaveAsync(db);
 
         async Task<TaskResultFileDto[]> Read(Entity.Task task, string owner = Requester, bool inspect = false)
@@ -80,10 +81,49 @@ internal sealed partial class DispatchScenarios
         foreach (var row in examples.Subtasks.Where(s => s.ExecutionStage is { IsTerminal: true }))
             Require(projections[row.ShardIndex].FileUrl == ResultAddress(row, "prediction", "npy") &&
                 projections[row.ShardIndex].NumpyParts == null);
+        var generated = await Read(generation, inspect: true);
+        Require(generated.Length == 4 && (await Read(generation, Other)).Length == 0);
+        foreach (var i in new[] { 1, 2 })
+        {
+            var tokens = generated.Single(f => f.Name == $"item-{i}-generated_ids");
+            Require(tokens.TextDecoder is { Repository: "lab/text", Decoder.MaxNewTokens: 4 } pin &&
+                pin.Revision == new string('a', 40) && pin.Digest == ResultDigest(3) &&
+                pin.File == $"folder/capture-{pin.Digest}.onnx" && pin.Decoder.ConfigSha256 == ResultDigest(2));
+            Require(generated.Single(f => f.Name == $"item-{i}-generated_length").TextDecoder == null);
+        }
         await OnnxCompilerPlacementAsync(db);
         await InvalidResultsAsync(db, query);
         Console.WriteLine("PASS task results, 1 SELECT for 1, 15 and 129 steps, final WAV, inline payloads, ownership, " +
-            "shared leader, checkpoint and ordered ONNX microbatches.");
+            "shared leader, checkpoint, pinned generated text and ordered ONNX microbatches.");
+    }
+
+    private Entity.Task GeneratedTextResults()
+    {
+        var task = ProjectedExamples(2);
+        var package = new OnnxPackageDto("lab/text", new string('a', 40), $"folder/capture-{ResultDigest(3)}.onnx",
+            128, ResultDigest(3), 4096)
+        {
+            Captured = true, TextDecoder = new("Tokenizer", ResultDigest(1), ResultDigest(2), 24, 4)
+        };
+        string Spec(bool terminal) => JsonSerializer.Serialize(new
+        {
+            partition = new { isTerminal = terminal }, runMode = "inference",
+            compilation = new OnnxCompilationDto(4096, 1, package)
+        }, JsonSerializerOptions.Web);
+        foreach (var row in task.Subtasks.Where(s => s.ExecutionStage is { IsTerminal: true }))
+        {
+            row.ExecutionSpecJson = Spec(true);
+            ReportResults(row,
+                new { tensorName = "generated_ids", payloadType = "Json",
+                    payload = new { dtype = "int64", shape = new[] { 1, 4 }, data = new[] { 4, 5, 2, 0 } } },
+                new { tensorName = "generated_length", payloadType = "Json",
+                    payload = new { dtype = "int64", shape = new[] { 1 }, data = new[] { 3 } } });
+            var raw = row.ResultsJson!;
+            Require(ResultVocabulary.Bind(raw, Spec(false)) == raw && ResultVocabulary.Bind(raw, "{}") == raw);
+            row.ResultsJson = ResultVocabulary.Bind(raw, row.ExecutionSpecJson);
+            Require(row.ResultsJson != raw && row.ResultsJson == ResultVocabulary.Bind(raw, Spec(true)));
+        }
+        return task;
     }
 
     private Entity.Task ProjectedExamples(int count)

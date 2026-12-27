@@ -34,11 +34,17 @@ The compatible endpoints are `GET /v1/models`, `POST /v1/completions` and `POST 
 
 ## Reuse a Hugging Face or ONNX model
 
-Choose a supported model in **Requests** to run it once, or publish a template in **API access** and assign it to a key. For example, a captioning template can take a different batch of product photos on every call. Use **Assigned templates** permissions to limit a key to its published templates.
+In **Requests**, enter a repository ID and choose an operation. For example, `Wan-AI/Wan2.2-TI2V-5B` offers text-to-video and image-to-video. A repository with multiple weight files, graphs or components may require an explicit choice. Review the selected revision, inputs, destination and maximum cost before submitting.
+
+For a new architecture, supply an ONNX graph or an approved local PyTorch module. The [sender bridge](tools/model_bridge/README.md) captures exportable models with sample inputs and checks the mapping between the graph and its parameters. The same Windows installer includes the sender tools and the native workers. Only the sender starts Python. Dynamic Python that cannot be exported can run locally with approval. Distributed workers receive executable graph stages or native operations, never the Python source.
+
+For repeated requests, publish a template in **API access** and assign it to a key. For example, a captioning template can take a different batch of product photos on every call. Use **Assigned templates** permissions to limit a key to its published templates.
 
 1. Read the input and output definitions with `GET /v1/templates/{id}`.
 2. Request a price with `POST /v1/templates/{id}/quotes`. Send the quoted inputs and quote ID to `POST /v1/templates/{id}/runs`.
 3. Follow the task with `GET /v1/runs/{taskId}`. Append `/topology` for the worker graph or `/receipt` for the final charge.
+
+With a key that allows direct requests, inspect a model at `POST /v1/models/inspect`. Use `POST /v1/tasks/plan` for a language plan, `POST /v1/tasks/training/quote` for the training quote, `POST /v1/tasks/upload-url` for an input file and `POST /v1/tasks/create` to submit the task. Direct requests by key run on the network. Select **My PCs** or **Mixed** in the Windows app to include your own PCs.
 
 The previous ONNX `/api/inference` routes have been retired. Existing definitions were migrated to templates. The [API guide](https://www.infinite-gpu.scalerize.fr/public-inference-api.html) includes cURL, Python and .NET examples for templates, direct runs and file uploads.
 
@@ -54,7 +60,7 @@ The previous ONNX `/api/inference` routes have been retired. Existing definition
 | ONNX inference | A provider can divide a graph into stages and batches, including fragments of a single supported operator. | The workers run and combine the fragments with ONNX Runtime. Pinned external weights can be read by HTTP range. The Windows worker runs in an AppContainer. |
 | ONNX training | Training artifacts, input samples and labels are assigned to workers. Synchronous rounds wait for the required participants. | The coordinator validates the results before a reduced checkpoint advances the round. |
 
-A Hugging Face repository needs a usable model description and the weights for the selected operation. The inspector binds tensor names, shapes, layouts, processors and configuration data to C# operators. Supported representations include SafeTensors, GGUF, plain PyTorch tensor dictionaries in ZIP and legacy streams, and compatible Flax and Keras checkpoints. Format support alone does not imply support for every architecture, quantization method or task. The worker does not import repository code or launch Python. For example, a causal decoder may use attention or a supported state-space recurrence. A signed 8-bit or FP8 checkpoint needs its corresponding scale layout. A data type on its own does not describe the computation. If the required graph or operation cannot be determined, inspection reports an error before scheduling.
+A Hugging Face repository needs a usable model description and the weights for the selected operation. The inspector binds tensor names, shapes, layouts, processors and configuration data to the selected program. Supported representations include SafeTensors, GGUF, plain PyTorch tensor dictionaries in ZIP and legacy streams, and compatible Flax and Keras checkpoints. Format support alone does not imply support for every architecture, quantization method or task. For example, an FP8 checkpoint needs its corresponding scale layout. The selector can ask for the base model of an adapter, a compatible component or the program that defines the operation. The native execution path checks operator versions and hardware before placement.
 
 A model may exceed the combined memory of the participating PCs. The scheduler first looks for a plan that keeps weights available. Where supported, it can reuse a worker for later stages or load another part of a frozen weight file between operations. Replaying weights costs extra transfers and time. Each step still needs room for its smallest indivisible operation, live activations, caches and runtime. A single short response may be faster on one PC.
 
@@ -102,6 +108,8 @@ dotnet test tests/InfiniteGPU.HubTests -c Release
 dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release -- --placement
 dotnet run --project tests/InfiniteGPU.Validation -c Release
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release
+dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -- --engine-v2
+dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release -- --broker
 dotnet run --project tests/InfiniteGPU.DispatchTests -c Release -- --stripe-mode
 dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release
 dotnet run --project tests/InfiniteGPU.ExecutionTests -c Release -- --completions
@@ -109,7 +117,7 @@ dotnet run --project tests/InfiniteGPU.TrainingTests/Coordination -c Release
 dotnet run --project tests/InfiniteGPU.MigrationTests -c Release
 ```
 
-For a real three-process language run, see the [cluster tests](tests/InfiniteGPU.ClusterTests/README.md). Their model download is opt-in. The [browser checks](frontend/tests/README.md) run against fixtures. The [database guide](backend/README.md) lists the compiled queries and their expected access paths.
+The [ONNX cluster tests](tests/InfiniteGPU.OnnxClusterTests/README.md) exercise inference, training and partitioning with local providers. For a three-process language run, see the [language cluster tests](tests/InfiniteGPU.ClusterTests/README.md). Their model download is opt-in. The [browser checks](frontend/tests/README.md) run against fixtures. The [database guide](backend/README.md) lists the compiled queries and their expected access paths.
 
 [MIT license](LICENSE). Third-party software and model weights retain their own license terms.
 

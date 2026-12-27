@@ -14,42 +14,18 @@ internal sealed partial class WanTransformer(ModelWeights weights, WanTransforme
             "condition_embedder.text_embedder.linear_2").MoveToOuterDisposeScope();
     }
 
-    private Tensor Time(int timestep, bool firstFrame)
+    private Tensor Time(float timestep, bool firstFrame)
     {
         using var scope = NewDisposeScope();
         int half = config.FreqDim / 2;
         if (half < 1 || half * 2 != config.FreqDim) throw new InvalidDataException("Invalid time embedding.");
-        var phase = arange(half, dtype: ScalarType.Float32).mul_(-Math.Log(10000) / half).exp_().mul_(timestep);
-        var position = cat([phase.cos(), phase.sin()]).unsqueeze(0);
+        var type = config.NativeProcessing ? ScalarType.Float64 : ScalarType.Float32;
+        var phase = arange(half, dtype: type).mul_(-Math.Log(10000) / half).exp_().mul_(timestep);
+        var position = cat([phase.cos(), phase.sin()]).to_type(ScalarType.Float32).unsqueeze(0);
         if (firstFrame) position = cat([cat([ones(half), zeros(half)]).unsqueeze(0), position]);
         var hidden = weights.Linear(position, "condition_embedder.time_embedder.linear_1");
         var time = weights.Linear(nn.functional.silu(hidden), "condition_embedder.time_embedder.linear_2");
         return time.unsqueeze(0).MoveToOuterDisposeScope();
-    }
-
-    private static Tensor Axes(int frames, int height, int width, int depth)
-    {
-        int spatial = depth / 6, temporal = depth / 2 - 2 * spatial;
-        if (depth % 2 != 0 || spatial == 0) throw new InvalidDataException("Invalid rotary width.");
-        Tensor Axis(int length, int pairs, int axis)
-        {
-            long[] shape = [1, 1, 1, pairs];
-            shape[axis] = length;
-            var freq = (arange(pairs, dtype: ScalarType.Float64) * (-Math.Log(10000) / pairs)).exp();
-            return (arange(length, dtype: ScalarType.Float64).unsqueeze(-1) * freq).view(shape)
-                .expand(frames, height, width, pairs);
-        }
-        return cat([Axis(frames, temporal, 0), Axis(height, spatial, 1), Axis(width, spatial, 2)], -1)
-            .reshape(1, -1, 1, depth / 2);
-    }
-
-    private void Rotate(Tensor x, Tensor cos, Tensor sin)
-    {
-        using var scope = NewDisposeScope();
-        var pair = x.view(x.size(0), x.size(1), config.NumAttentionHeads, -1, 2).unbind(-1);
-        var real = pair[0].mul(cos).sub_(pair[1] * sin);
-        pair[1].mul_(cos).add_(pair[0] * sin);
-        pair[0].copy_(real);
     }
 
     private Tensor Rms(Tensor x, string name)
@@ -58,7 +34,7 @@ internal sealed partial class WanTransformer(ModelWeights weights, WanTransforme
         return x.mul_(x.square().mean([-1], keepdim: true).add_(config.Eps).rsqrt_()).mul_(weights[name + ".weight"]);
     }
 
-    private Tensor Attention(Tensor x, string key, Tensor cos, Tensor sin, Tensor? prompt = null)
+    private Tensor Attention(Tensor x, string key, Tensor cos, Tensor sin, Tensor? prompt = null, int history = 0)
     {
         using var scope = NewDisposeScope();
         var query = Rms(weights.Linear(x, key + ".to_q"), key + ".norm_q");
@@ -68,14 +44,18 @@ internal sealed partial class WanTransformer(ModelWeights weights, WanTransforme
         var v = prompt is null ? Values() : weights.Cached(key + ".prompt.values", Values);
         if (prompt is null)
         {
-            Rotate(query, cos, sin);
-            Rotate(k, cos, sin);
+            VideoAttention.Rotate(query, cos, sin, config.NumAttentionHeads);
+            VideoAttention.Rotate(k, cos, sin, config.NumAttentionHeads);
         }
-        var attended = Attend(query, k, v);
+        // Clean history can see itself but must never depend on the current noisy
+        // block. Recompute the bounded prefix rather than retaining two full video
+        // tensors for every layer on a worker.
+        var attended = history == 0 ? VideoAttention.Apply(query, k, v, config.NumAttentionHeads, tile, ct)
+            : VideoAttention.WithHistory(query, k, v, config.NumAttentionHeads, tile, history, ct);
         return weights.Linear(attended, key + ".to_out.0").MoveToOuterDisposeScope();
     }
 
-    internal Tensor Predict(Tensor latent, int time, Tensor text, bool firstFrame)
+    internal Tensor Predict(Tensor latent, float time, Tensor text, bool firstFrame, int history = 0)
     {
         using var scope = NewDisposeScope();
         int[] patch = config.PatchSize;
@@ -83,27 +63,52 @@ internal sealed partial class WanTransformer(ModelWeights weights, WanTransforme
             latent.size(3) % patch[1] != 0 || latent.size(4) % patch[2] != 0)
             throw new InvalidDataException("Incompatible latent and patch sizes.");
         int t = (int)latent.size(2) / patch[0], h = (int)latent.size(3) / patch[1], w = (int)latent.size(4) / patch[2];
-        var angles = weights.Cached("rope", () => Axes(t, h, w, config.AttentionHeadDim));
-        var cosine = weights.Cached("rope.cos", () => angles.cos().to_type(ScalarType.Float32));
-        var sine = weights.Cached("rope.sin", () => angles.sin().to_type(ScalarType.Float32));
-        var features = weights.Convolve(latent, "patch_embedding", [patch[0], patch[1], patch[2]], [0, 0, 0])
+        bool paired = config.VideoStreams?.Paired == true;
+        if (history < 0 || history >= t || history > 0 && (firstFrame || paired) ||
+            latent.size(0) != (paired ? 2 : 1) || paired && text.size(0) != 2)
+            throw new InvalidDataException("Mismatched latent stream dimensions.");
+        int columns = paired ? checked(2 * w) : w;
+        string position = $"rope.{t}.{h}.{columns}";
+        var angles = weights.Cached(position, () => VideoAttention.Grid(t, h, columns, config.AttentionHeadDim));
+        var cosine = weights.Cached(position + ".cos", () => angles.cos().to_type(ScalarType.Float32));
+        var sine = weights.Cached(position + ".sin", () => angles.sin().to_type(ScalarType.Float32));
+        Tensor Patches(int index, string prefix) => weights.Convolve(latent.narrow(0, index, 1),
+            prefix + "patch_embedding", [patch[0], patch[1], patch[2]], [0, 0, 0])
             .flatten(2).transpose(1, 2).contiguous();
-        var state = features.expand(text.size(0), -1, -1);
-        int frame = checked(h * w);
-        var embedding = Time(time, firstFrame);
+        var features = Patches(0, "");
+        var state = paired ? Combine(features, weights.Linear(Patches(1, "auxiliary."), "auxiliary.proj_in")
+                .add_(weights["auxiliary.embeddings." + config.VideoStreams!.Auxiliary]), w)
+            : features.expand(text.size(0), -1, -1);
+        int frame = checked(h * columns * Math.Max(1, history));
+        var embedding = Time(time, firstFrame || history > 0);
         var projected = weights.Linear(nn.functional.silu(embedding), "condition_embedder.time_proj")
             .view(1, embedding.size(1), 6, -1);
         for (int i = 0; i < config.NumLayers; i++)
         {
             ct.ThrowIfCancellationRequested();
-            var result = Fuse(state, projected, text, cosine, sine, $"blocks.{i}.", frame);
+            var result = Fuse(state, projected, text, cosine, sine, $"blocks.{i}.", frame,
+                paired ? w : 0, history > 0 ? frame : 0);
             state.Dispose();
             state = result;
         }
-        var final = (weights["scale_shift_table"] + embedding.unsqueeze(2)).unbind(2);
-        var patches = weights.Linear(Modulate(state, final[0], final[1], frame), "proj_out");
-        return patches.reshape(state.size(0), t, h, w, patch[0], patch[1], patch[2], -1)
-            .permute(0, 7, 1, 4, 2, 5, 3, 6).reshape(state.size(0), -1, latent.size(2), latent.size(3), latent.size(4))
+        if (!paired) return Output(state, "").MoveToOuterDisposeScope();
+        var fields = Split(state, w);
+        return cat([Output(fields.narrow(0, 0, 1), ""), Output(fields.narrow(0, 1, 1), "auxiliary.")])
             .MoveToOuterDisposeScope();
+
+        Tensor Output(Tensor input, string prefix)
+        {
+            var final = (weights[prefix + "scale_shift_table"] + embedding.unsqueeze(2)).unbind(2);
+            var patches = weights.Linear(Modulate(input, final[0], final[1], frame), prefix + "proj_out");
+            return patches.reshape(input.size(0), t, h, w, patch[0], patch[1], patch[2], -1)
+                .permute(0, 7, 1, 4, 2, 5, 3, 6).reshape(input.size(0), -1, latent.size(2), latent.size(3), latent.size(4));
+        }
     }
+
+    private static Tensor Combine(Tensor left, Tensor right, int columns) =>
+        cat([left.reshape(-1, columns, left.size(-1)), right.reshape(-1, columns, right.size(-1))], 1)
+            .view(1, -1, left.size(-1));
+
+    private static Tensor Split(Tensor input, int columns) =>
+        input.reshape(-1, 2, columns, input.size(-1)).transpose(0, 1).reshape(2, -1, input.size(-1));
 }

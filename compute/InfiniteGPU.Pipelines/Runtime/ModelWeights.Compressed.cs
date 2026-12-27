@@ -18,7 +18,10 @@ internal sealed partial class ModelWeights : ICodebookWeights
     private BlockMatrixIndex Compressed => _compressed ??= new(archive.Tensors);
     private readonly Dictionary<string, IMatrixRows> _rows = new(StringComparer.Ordinal);
 
+    private readonly bool _hasCalibration = archive.Tensors.Any(CalibratedRows.IsDescriptor);
+
     private bool Streamed(WeightSlice slice) =>
+        _hasCalibration && CalibratedRows.Streams(archive, slice) ||
         streamFromBytes > 0 && slice.Ggml == null && (_filters is { } filters && slice.Dimensions.Length >= 3
             ? filters.ResidentBytes(slice) : ProjectionTiles.ResidentBytes(slice, extendedStreaming)) >= streamFromBytes;
 
@@ -40,7 +43,10 @@ internal sealed partial class ModelWeights : ICodebookWeights
         // The same embedding can be looked up and projected on every decoding step. Cache only
         // its slice reader, never its expanded rows, for the lifetime of the stage or component.
         if (_rows.TryGetValue(key, out var reader)) return reader;
-        if (Compressed.For(prefix + key) is { } compressed)
+        var compressed = Compressed.For(prefix + key);
+        if (_hasCalibration && Has(key) && CalibratedRows.Open(archive, prefix + key, compressed) is { } calibrated)
+            reader = calibrated;
+        else if (compressed != null)
         {
             if (!Has(key)) throw new InvalidDataException("A packed projection is outside the current weight section.");
             reader = new BlockMatrixReader(compressed);
@@ -63,7 +69,8 @@ internal sealed partial class ModelWeights : ICodebookWeights
     {
         string key = name + ".weight";
         var rows = OpenRows(key);
-        return rows == null ? Linear(input, this[key], bias) : TiledLinear.Project(rows, input, bias, cancellation);
+        var result = rows == null ? Linear(input, this[key], bias) : TiledLinear.Project(rows, input, bias, cancellation);
+        return WithDelta(input, result, name);
     }
 
     internal Tensor ProjectRows(Tensor input, string name, int firstRow, int rowCount)
@@ -71,13 +78,43 @@ internal sealed partial class ModelWeights : ICodebookWeights
         string key = name + ".weight";
         var bias = Optional(name + ".bias");
         var rows = OpenRows(key);
-        if (rows != null) return TiledLinear.Project(rows, input, bias, cancellation, firstRow, rowCount);
         using var scope = NewDisposeScope();
-        var matrix = this[key];
-        if (firstRow < 0 || rowCount < 1 || firstRow > matrix.size(0) - rowCount)
-            throw new InvalidDataException("Invalid projection row range.");
-        return Linear(input, matrix.narrow(0, firstRow, rowCount), bias?.narrow(0, firstRow, rowCount))
-            .MoveToOuterDisposeScope();
+        Tensor result;
+        if (rows != null) result = TiledLinear.Project(rows, input, bias, cancellation, firstRow, rowCount);
+        else
+        {
+            var matrix = this[key];
+            if (firstRow < 0 || rowCount < 1 || firstRow > matrix.size(0) - rowCount)
+                throw new InvalidDataException("Invalid projection row range.");
+            result = Linear(input, matrix.narrow(0, firstRow, rowCount), bias?.narrow(0, firstRow, rowCount));
+        }
+        return WithDelta(input, result, name, firstRow).MoveToOuterDisposeScope();
+    }
+
+    // A denoising step may evaluate a weighted sum of consecutive prediction
+    // heads. Keep the existing per-head memory bound and share the same row
+    // selection with the low-rank delta, whether the base is streamed or resident.
+    internal Tensor ProjectMixture(Tensor input, string name, int first, int rows, ReadOnlySpan<float> coefficients)
+    {
+        if (rows < 1 || first < 0 || coefficients.IsEmpty || first + (long)rows * coefficients.Length > int.MaxValue)
+            throw new InvalidDataException("Invalid prediction head range.");
+        using var scope = NewDisposeScope();
+        var projection = zeros(rows, input.size(-1), ScalarType.Float32);
+        var temporary = empty_like(projection);
+        var sourceBias = Optional(name + ".bias");
+        var bias = sourceBias is null ? null : zeros(rows, dtype: ScalarType.Float32);
+        for (int j = 0; j < coefficients.Length; ++j)
+        {
+            using var part = NewDisposeScope();
+            int start = first + j * rows;
+            if (!float.IsFinite(coefficients[j])) throw new InvalidDataException("Invalid prediction coefficient.");
+            CopyRows(name + ".weight", start, temporary);
+            projection.add_(temporary.mul_(coefficients[j]));
+            if (sourceBias is not null) bias!.add_(sourceBias.narrow(0, start, rows) * coefficients[j]);
+        }
+        // Every step has a different projection. Do not retain it in a matrix cache.
+        var result = nn.functional.linear(input, projection, bias);
+        return WithDelta(input, result, name, first, coefficients).MoveToOuterDisposeScope();
     }
 
     // Keep a view for resident tables. For a streamed checkpoint only the signed

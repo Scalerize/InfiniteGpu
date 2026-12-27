@@ -8,9 +8,13 @@ namespace InfiniteGPU.Language.Transformer;
 /// IDs, while excluding static padding or truncation saved by the checkpoint's training job.</summary>
 internal static class TokenizerSource
 {
-    internal static Tokenizer Open(string model, string scratch)
+    internal static Tokenizer Open(string model, string scratch, int index = 1, int count = 1) =>
+        Open(model, scratch, index, count, null);
+
+    internal static Tokenizer Open(string model, string scratch, int index, int count, string? maskToken)
     {
-        string? path = LocalVocabulary.JsonPath(model);
+        string file = LocalVocabulary.JsonName(index, count);
+        string? path = index == 1 ? LocalVocabulary.JsonPath(model) : Path.Combine(model, file);
         using var source = path != null ? File.OpenRead(path) : null;
         Span<byte> header = stackalloc byte[4096];
         int length = 0;
@@ -45,7 +49,7 @@ internal static class TokenizerSource
                         stream.Write(bytes);
                     }
                 }
-                else stream.Write(LocalVocabulary.Build(model));
+                else stream.Write(LocalVocabulary.Build(model, null, int.MaxValue, CancellationToken.None, maskToken));
             }
             return Tokenizer.FromFile(copy);
         }

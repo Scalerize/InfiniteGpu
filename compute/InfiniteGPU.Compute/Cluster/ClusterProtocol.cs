@@ -36,10 +36,15 @@ public sealed record ClusterJob(Guid TaskId, HubRevision Model, Workload Workloa
     public long SourceCalls() => Source().Calls;
     public long SourcePositions() => Source().Positions;
 
-    public long MaximumFrameBytes() => checked(DecoderPayload.FrameOverhead +
-        Workload.ChunkTokens * (TensorParallel
-            ? DecoderPayload.TensorRowBytes(Model.Config.Shape, Workload.LeaderMediaFileBytes > 0, Workload.ContextTokens)
-            : DecoderPayload.MaximumRowBytes(Model.Config.Shape, Workload.LeaderMediaFileBytes > 0)));
+    public long MaximumFrameBytes()
+    {
+        var shape = Model.Config.Shape;
+        long row = TensorParallel
+            ? DecoderPayload.TensorRowBytes(shape, Workload.LeaderMediaFileBytes > 0, Workload.ContextTokens)
+            : DecoderPayload.MaximumRowBytes(shape, Workload.LeaderMediaFileBytes > 0);
+        long tile = TensorParallel && Workload.Training ? TensorTraining.TileBytes(shape, Workload.AdapterRank) : 0;
+        return checked(DecoderPayload.FrameOverhead + Math.Max(tile, Workload.ChunkTokens * row));
+    }
 
     // Text shares its item budget across all windows. A terminating EOS occupies a
     // prediction slot without consuming a visible token in the shared budget.
@@ -64,8 +69,11 @@ public sealed record ClusterJob(Guid TaskId, HubRevision Model, Workload Workloa
         : checked(MaximumGenerationCalls() * (Model.Config.Latent?.Loop is { } loop ? Layers.Max(loop.Visits) : 1));
 
     public long MaximumPeerCalls(LayerRange layer) => layer.Slice is { Index: > 0 } rank
-        ? TensorCalls.MaximumFollower(this, rank)
+        ? Workload.Training ? MaximumTrainingCalls(rank, MaxTrainingSteps) : TensorCalls.MaximumFollower(this, rank)
         : checked(MaximumGenerationCalls() * (Model.Config.Latent?.Loop?.Visits(layer) ?? 1));
+
+    public long MaximumTrainingCalls(TensorSlice rank, int steps) =>
+        TensorTraining.Calls(Model.Config.Shape, Workload, rank, (long)steps * SequencesPerStep, steps);
 
     /// <summary>Checked independently before the broker assigns a stage and before the worker fetches its data.</summary>
     public void ValidatePurpose(bool estimate = false)
@@ -74,9 +82,10 @@ public sealed record ClusterJob(Guid TaskId, HubRevision Model, Workload Workloa
             throw new InvalidDataException("The job does not match the reserved training mode.");
         Workload.ValidateMode();
         TensorSlice.ValidateGroup(Model.Config.Shape, Workload, Layers);
-        if (TensorParallel && (!Model.HasTensorRanges || Epochs != 0 || MaxNewTokens < 1 ||
-            Resume != (Workload.AdapterRank > 0) || Resume && !Workload.InferenceOnly ||
-            MaximumFrameBytes() > FrameLimit))
+        if (TensorParallel && (!Model.HasTensorRanges || MaximumFrameBytes() > FrameLimit ||
+            (Workload.Training ? !Workload.TrainingOnly || Epochs > MaxTrainingSteps || SequencesPerStep < 1 ||
+                !double.IsFinite(LearningRate) || LearningRate is <= 0 or > 1 :
+                Epochs != 0 || MaxNewTokens < 1 || Resume != (Workload.AdapterRank > 0) || Resume && !Workload.InferenceOnly)))
             throw new InvalidDataException("This job cannot execute a tensor group.");
         if (Model.Config.Delta?.Streams != null && MaximumFrameBytes() > FrameLimit)
             throw new InvalidDataException("A decoder chunk exceeds the negotiated frame size.");

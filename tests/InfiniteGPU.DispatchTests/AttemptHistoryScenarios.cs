@@ -72,7 +72,7 @@ internal sealed partial class DispatchScenarios
         var store = new LanguageStore(db, database.Clock);
         Require((await store.CheckpointsAsync(training.Id, Other, _ct)).Length == 0);
         database.Sql.Reset();
-        database.Sql.CaptureNextSelect = true;
+        database.Sql.CaptureSelectTag = "Language.Checkpoints";
         var rows = await store.CheckpointsAsync(training.Id, Requester, _ct);
         Require(rows.Length == 2 && rows[0].SubtaskId == stages[0].Id && rows[0].LeaseId == winner &&
             rows[1].SubtaskId == stages[1].Id && rows[1].LeaseId == other);

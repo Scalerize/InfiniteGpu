@@ -18,6 +18,13 @@ public static class ExecutionPlanValidator
             (long)submission.Stages.Count * submission.MicroBatchCount > limits.MaxStageRuns)
             throw new ArgumentException("Partition count exceeds the execution limit.");
 
+        if (submission.SliceInputNames is { } names)
+        {
+            ValidateNames(names);
+            if (names.Count == 0 || submission.MicroBatchCount == 1)
+                throw new ArgumentException("A slice selector requires named inputs and multiple microbatches.");
+        }
+
         Span<bool> present = stackalloc bool[submission.Stages.Count];
         Span<bool> hasChild = stackalloc bool[submission.Stages.Count];
         present.Clear();
@@ -39,6 +46,8 @@ public static class ExecutionPlanValidator
             }
             ValidateNames(stage.InputNames);
             ValidateNames(stage.OutputNames);
+            if (!stage.IsTerminal && !TensorFileResult.FitsActivations(stage.OutputNames))
+                throw new ArgumentException("Intermediate tensor references exceed the result message limit.");
         }
         foreach (var stage in submission.Stages)
         {
@@ -49,8 +58,7 @@ public static class ExecutionPlanValidator
 
     private static void ValidateNames(IReadOnlyList<string>? names)
     {
-        if (names is not { Count: <= 1024 } ||
-            names.Any(n => string.IsNullOrWhiteSpace(n) || n.Length > 512 || n.Any(char.IsControl)) ||
+        if (names is not { Count: <= StagePorts.MaximumCount } || names.Any(n => !ArtifactReference.ValidName(n)) ||
             names.Distinct(StringComparer.Ordinal).Count() != names.Count)
             throw new ArgumentException("Invalid or duplicate tensor name.");
     }

@@ -13,7 +13,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
 {
     internal const int MaxStages = 256;
     private const int MaxCuts = 1024;
-    private readonly StageWindow _window = new(graph);
+    private readonly StageWindow _window = new(graph, budget.Limits);
     private readonly record struct Path(int Count, int Previous, double Cost);
 
     public PartitionGraph Plan(long sourceBytes) => TryPlan(sourceBytes) ?? throw NoPlan();
@@ -26,21 +26,27 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         _window.Measure(0, n);
         long graphBytes = _window.WireBytes;
         long compact = _window.RequiredFor(graphBytes);
-        bool original = !graph.Weights.HasExternal && sourceBytes <= Array.MaxLength;
+        bool compactFits = _window.FitsTransfer();
+        // A normalized graph or a rewritten projection is a different executable. Charge
+        // and emit its validated bytes even when no partition boundary is needed.
+        bool original = sourceBytes > 0 && sourceBytes <= Array.MaxLength && !graph.Weights.HasExternal &&
+            ReferenceEquals(graph.OriginalModel, graph.Model);
         if (original) _window.IncludeOriginalFeeds();
         long wholeSize = original ? sourceBytes : _window.WireBytes;
         long whole = _window.RequiredFor(wholeSize);
-        if (requested <= 1 && budget.Eligible(whole, wholeSize, _window.RemoteRuns) > 0)
-            return Build([0, n], whole, original);
-        if (requested <= 1 && original && n > 0 && budget.Eligible(compact, graphBytes) > 0)
-            return Build([0, n], whole, false);
+        if (requested <= 1 && _window.FitsTransfer() &&
+            budget.Eligible(whole, wholeSize, _window.RemoteRuns, terminal: true) > 0)
+            return Build([0, n], whole, original ? wholeSize : null);
+        if (requested <= 1 && original && compactFits && n > 0 &&
+            budget.Eligible(compact, graphBytes, terminal: true) > 0)
+            return Build([0, n], whole);
         if (n == 0 || requested == 1 || n < requested || budget.MaximumStages < 2) return null;
 
         int limit = requested == 0 ? budget.MaximumStages : requested;
         if (graphBytes > limit * budget.WireCeiling) return null;
         bool pairs = requested <= 2 && n > 1 && graphBytes <= 2 * budget.WireCeiling;
         var tail = pairs || n >= MaxCuts ? TerminalCosts() : [];
-        if (pairs && BestPair(tail) is > 0 and var cut) return Build([0, cut, n], whole, false);
+        if (pairs && BestPair(tail) is > 0 and var cut) return Build([0, cut, n], whole);
         if (requested == 2) return null;
 
         int[] allowed = Enumerable.Range(0, n + 1).Where(i => graph.CanCut[i]).ToArray();
@@ -91,7 +97,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         {
             int target = stages == 0 ? limit : stages - 1;
             if (graphBytes <= target * budget.WireCeiling && Recover(allowed, tail, target) is { } path)
-                return Build(path, whole, false);
+                return Build(path, whole);
         }
         if (stages == 0) return null;
         var boundaries = new int[stages + 1];
@@ -100,7 +106,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             boundaries[depth] = cuts[last];
             last = paths[last * width + (requested == 0 ? 0 : depth)].Previous;
         }
-        return Build(boundaries, whole, false);
+        return Build(boundaries, whole);
     }
 
     private bool Advance(ref int cursor, int end)
@@ -110,8 +116,8 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             if ((cursor & 255) == 0) token.ThrowIfCancellationRequested();
             _window.Append(cursor++);
             // The final copy may shrink as later operators consume large intermediates.
-            // Only the monotone lower bound is safe to use for early termination.
-            if (_window.WireBytes > budget.WireCeiling || _window.MinimumRequired > budget.Ceiling)
+            // External feeds cannot shrink while growing a window to the right.
+            if (!_window.FitsInputs || _window.WireBytes > budget.WireCeiling || _window.MinimumRequired > budget.Ceiling)
                 return false;
         }
         if (end == graph.Nodes.Length) _window.Finish();
@@ -168,8 +174,9 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
         return anchors.ToArray();
     }
 
-    private PartitionGraph Build(int[] boundaries, long whole, bool original)
+    private PartitionGraph Build(int[] boundaries, long whole, long? sourceBytes = null)
     {
+        bool original = sourceBytes.HasValue;
         var result = new PartitionGraph
         {
             TotalModelMemoryBytes = whole,
@@ -187,7 +194,9 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
             {
                 Id = i, StartNodeIndex = start, EndNodeIndex = end,
                 EstimatedMemoryBytes = original ? whole : _window.Required,
-                TransferBytes = _window.TransferBytes, SerializedBytes = _window.WireBytes,
+                // A pinned graph may become self-contained after loading its
+                // small shape inputs. Reuse preserves its exact protobuf header.
+                TransferBytes = _window.TransferBytes, SerializedBytes = sourceBytes ?? _window.WireBytes,
                 NodeIndices = new List<int>(end - start),
                 Analysis = graph
             };
@@ -245,6 +254,7 @@ internal sealed partial class StagePlanner(OnnxGraph graph, StageBudget budget, 
     }
 
     internal InvalidOperationException NoPlan() => new(
-        $"No valid ONNX partition found under {budget.Ceiling} bytes per stage for " +
+        $"No valid ONNX partition found within {budget.Ceiling} memory bytes, {budget.WireCeiling} model bytes " +
+        $"and {budget.Limits.TensorBytes} input or output bytes per stage for " +
         (requested == 0 ? $"up to {budget.MaximumStages} stages." : $"{requested} requested stages."));
 }

@@ -210,7 +210,7 @@ public static partial class PipelinePlanner
         private Bound LowerBound(int maxStages)
         {
             double best = workers.Max(w => w.ComputeBytesPerSecond);
-            double projection = job.WeightBytes * (job.Training ? 3.0 : 1) / best;
+            double projection = job.ProjectionBytes / best;
             double rate = StageTiming.LayerRate(model, job, options, frames, projection);
             double fetch = workers.Any(w => w.Cached || w.CachedRange != null) ? 0 :
                 options.BandwidthWeight / (workers.Max(w => w.LinkBytesPerSecond) * (maxStages - 1));

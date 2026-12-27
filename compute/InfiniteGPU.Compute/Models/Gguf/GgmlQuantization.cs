@@ -101,8 +101,11 @@ internal static partial class GgmlQuantization
             int bits = packed[i];
             int a = (bits & 15) | (int)(high >> i & 1) << 4;
             int b = (bits >> 4) | (int)(high >> (i + 16) & 1) << 4;
-            output[i] = (a - zero) * step + minimum;
-            output[i + 16] = (b - zero) * step + minimum;
+            // Q4_0 and Q5_0 have no offset. Adding +0 would erase the sign of
+            // zero from negative scales and change the materialized checkpoint.
+            float lower = (a - zero) * step, upper = (b - zero) * step;
+            output[i] = affine ? lower + minimum : lower;
+            output[i + 16] = affine ? upper + minimum : upper;
         }
     }
 

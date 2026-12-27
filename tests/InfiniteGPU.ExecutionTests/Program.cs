@@ -2,8 +2,10 @@ using InfiniteGPU.DispatchTests;
 using InfiniteGPU.ExecutionTests;
 
 if (args is ["--placement-bench"]) { PlacementBenchmarks.Run(); return; }
+if (args is ["--batch-contracts"]) { AutomaticBatchContracts.Verify(); return; }
 if (args is ["--tensor-fit"]) { TensorPlacementScenarios.Feasibility(); return; }
 if (args is ["--tensor-fleet"]) { TensorPlacementScenarios.Fleet(); return; }
+if (args is ["--tensor-training"]) { TensorPlacementScenarios.CheckTensorTraining(); return; }
 if (args is ["--tensor-fit", var seed, var trials])
 {
     TensorPlacementScenarios.Feasibility(int.Parse(seed), int.Parse(trials));
@@ -35,6 +37,7 @@ if (args is ["--acquisition"]) { await AcquisitionScenarios.RunAsync(database); 
 if (args is ["--availability"]) { await AvailabilityScenarios.RunAsync(database); return; }
 if (args is ["--broker"]) { await new BrokerScenarios(database).RunAsync(); return; }
 if (args is ["--tensor-sql"]) { await new BrokerScenarios(database).TensorBrokerAsync(); return; }
+if (args is ["--tensor-training-sql"]) { await new BrokerScenarios(database).TensorTrainingOffersAsync(); return; }
 if (args is ["--tensor-api"]) { await new BrokerScenarios(database).TensorCompletionAsync(); return; }
 if (args is ["--training-quotes"]) { await new BrokerScenarios(database).TrainingQuotesAsync(); return; }
 if (args is ["--admission"]) { await new BrokerScenarios(database).AdmissionLoadAsync(); return; }

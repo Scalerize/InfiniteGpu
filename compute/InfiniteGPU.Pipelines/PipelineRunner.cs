@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Transport;
 using InfiniteGPU.Language.Numerics;
 using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Pipelines.Diffusion;
@@ -34,13 +36,16 @@ public static class PipelineRunner
             var line = await Console.In.ReadLineAsync(ct) ?? throw new EndOfStreamException();
             var request = JsonSerializer.Deserialize<PipelineRequest>(line, Protocol)
                 ?? throw new InvalidDataException("Missing request.");
-            result = Run(Environment.CurrentDirectory, request, ct);
+            await using var guidance = request.Parameters.GuidanceSeat == null ? null :
+                new GuidancePipe(Console.OpenStandardInput(), Console.OpenStandardOutput());
+            result = Run(Environment.CurrentDirectory, request, ct, guidance);
         }
         catch (Exception e)
         {
             // Stable codes only. Native errors can contain private text and host paths.
             result = new(false, Error: e switch
             {
+                GuidanceTransportException => "guidance_transport_unavailable",
                 NotSupportedException => "unsupported_model",
                 OutOfMemoryException => "memory_budget",
                 System.Runtime.InteropServices.ExternalException native when
@@ -55,11 +60,16 @@ public static class PipelineRunner
         return result.Ok ? 0 : 1;
     }
 
-    public static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct = default)
+    public static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct = default) =>
+        Run(directory, request, ct, null);
+
+    private static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct, IMessageChannel? guidance)
     {
         var parameters = request.Parameters;
         var limits = parameters.Pipeline.Limits ?? new PipelineRuntimeLimits();
         Validator.ValidateObject(limits, new ValidationContext(limits), true);
+        if (parameters.Assembly != null && (guidance != null || parameters.GuidanceSeat != null))
+            throw new InvalidDataException("A guidance pair cannot assemble a passage.");
         if (parameters.Assembly is { } parts)
         {
             if (parameters.Pipeline.Pipeline != "text-to-audio") throw new InvalidDataException("Invalid audio assembly.");
@@ -68,11 +78,12 @@ public static class PipelineRunner
             return joined with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
         }
         var model = Path.Combine(directory, "model");
-        return RunModel(directory, model, parameters, limits, request.Threads, ct);
+        return RunModel(directory, model, parameters, limits, request.Threads, ct, guidance: guidance);
     }
 
     internal static PipelineReply RunModel(string directory, string model, PipelineParameters parameters,
-        PipelineRuntimeLimits limits, int threads, CancellationToken ct, SafeTensorArchive? archive = null)
+        PipelineRuntimeLimits limits, int threads, CancellationToken ct, SafeTensorArchive? archive = null,
+        IMessageChannel? guidance = null)
     {
         ct.ThrowIfCancellationRequested();
         var start = Stopwatch.GetTimestamp();
@@ -86,7 +97,8 @@ public static class PipelineRunner
             if (partition.Stages == null || (uint)partition.Index >= partition.Stages.Length ||
                 partition.Stages[partition.Index] == null)
                 throw new InvalidDataException("Invalid pipeline stage index.");
-            if (partition.Stages.Any(s => s?.Tensor != null)) partition.ValidateStages();
+            if (parameters.GuidanceSeat != null || partition.Stages.Any(s => s?.Tensor != null || s?.Guidance != null))
+                partition.ValidateStages();
             assignment = partition.Stages[partition.Index];
         }
         long reserved = assignment?.MatrixWorkspaceBytes ?? parameters.MatrixWorkspaceBytes;
@@ -96,16 +108,21 @@ public static class PipelineRunner
             throw new InvalidDataException("Invalid matrix workspace.");
         using var matrix = reserved > 0 && limits.MatrixRelativeTolerance > 0 ?
             new AdaptiveMatrix(reserved, limits.MatrixRelativeTolerance) : null;
-        using var description = archive.Tensors.Any(BlockMatrixIndex.NeedsConfiguration)
-            ? Configuration.Read<JsonDocument>(model) : null;
-        var packed = description == null ? null : new BlockMatrixIndex(archive.Tensors, description.RootElement);
+        var packed = ReadProjections(model, archive);
         using var weights = new ModelWeights(archive, ct, matrix: matrix, streamFromBytes: streamFrom,
             compressed: packed, extendedStreaming: parameters.Pipeline.ExtendedStreaming);
         var stage = new StageContext(directory, model, weights, parameters, limits, ct);
-        if (assignment?.Tensor != null)
-            return RunSection(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+        var exchange = GuidanceExchange.Bind(stage, guidance);
+        if (exchange != null)
+        {
+            if (!File.Exists(Path.Combine(model, "model_index.json")))
+                throw new InvalidDataException("A guidance pair requires a diffusion graph.");
+            stage = stage with { Guidance = exchange };
+        }
         if (File.Exists(Path.Combine(model, "model_index.json")))
             return DiffusionRun.Execute(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+        if (assignment?.Tensor != null)
+            return RunSection(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
         var architecture = Configuration.Read<ModelType>(model).ModelTypeName;
         var reply = (architecture, stage.Task) switch
         {
@@ -182,6 +199,25 @@ public static class PipelineRunner
         if (stage.FrameEnds != null)
             reply = reply with { Windows = ActivationStream.Split(stage) };
         return reply with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+    }
+
+    internal static BlockMatrixIndex? ReadProjections(string model, SafeTensorArchive archive)
+    {
+        if (!archive.Tensors.Any(BlockMatrixIndex.NeedsConfiguration)) return null;
+        if (!File.Exists(Path.Combine(model, "model_index.json")))
+        {
+            using var config = Configuration.Read<JsonDocument>(model);
+            return new BlockMatrixIndex(archive.Tensors, config.RootElement);
+        }
+        JsonElement Read(string name)
+        {
+            using var config = Configuration.Read<JsonDocument>(model, name);
+            return config.RootElement.Clone();
+        }
+        var index = Read("model_index.json");
+        var description = DiffusionArchitecture.WithProjectionStorage(index, Read("transformer.config.json"),
+            DiffusionArchitecture.Boundary(index) == null ? null : Read("transformer_2.config.json"));
+        return new BlockMatrixIndex(archive.Tensors, description);
     }
 
     private static PipelineReply RunSection(StageContext stage)

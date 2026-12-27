@@ -21,6 +21,7 @@ internal static partial class TrainingTests
         await VerifyWeightsAsync(tied: true, projectFirst: true, ct);
         await VerifyWeightsAsync(tied: true, projectFirst: false, ct);
         await VerifyWeightsAsync(tied: false, projectFirst: false, ct);
+        await VerifyTensorTrainingAsync(ct);
         await VerifyStreamingAsync(ct);
         await VerifyActivationCheckpointsAsync(ct);
         await VerifyPagedEvaluationAsync(ct);

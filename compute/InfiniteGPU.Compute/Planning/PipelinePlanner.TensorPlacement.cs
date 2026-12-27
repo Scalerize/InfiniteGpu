@@ -25,7 +25,7 @@ public static partial class PipelinePlanner
             double Capacity(WorkerOffer w) => Math.Min(
                 _storage.NeuronBytes == 0 ? double.MaxValue : w.CacheLimitBytes / _storage.NeuronBytes,
                 Math.Max(0, w.MemoryBytes - job.RuntimeBytes) / (double)Math.Max(1L, PerNeuron));
-            double Speed(WorkerOffer w) => 1 / (_frames * job.WeightBytes / w.ComputeBytesPerSecond +
+            double Speed(WorkerOffer w) => 1 / (_frames * job.ProjectionBytes / w.ComputeBytesPerSecond +
                 (w.Cached ? 0 : options.BandwidthWeight * (job.SourceWeightBytes ?? job.WeightBytes) / w.LinkBytesPerSecond));
             // Prune impossible cohort sizes using only mandatory bytes, before constructing
             // any per-device shapes. Do not mix the memory and disk of two PCs in admission.
@@ -136,7 +136,8 @@ public static partial class PipelinePlanner
             var stages = new StagePlacement[workers.Length];
             double load = 0, critical = 0, outbound = 0;
             long shared = 0;
-            double positions = (options.EstimatedInputTokens + (double)job.Frames - 1 +
+            double positions = job.Training ? Math.Min(int.MaxValue, (long)options.EstimatedInputTokens * job.Frames) :
+                (options.EstimatedInputTokens + (double)job.Frames - 1 +
                 ContextReplay.For(model, job, options.EstimatedInputTokens, job.Frames).Positions) * options.InferenceSequences;
             var source = SourceTransfer.For(model.CrossAttention, job.ChunkTokens, options.InferenceSequences);
             double projectionCalls = splitVocabulary ? (double)job.Frames * options.InferenceSequences : 0;
@@ -166,9 +167,22 @@ public static partial class PipelinePlanner
                 // Cross-attention projects the encoded keys and values once per source chunk.
                 if (encodedSource.Calls > 0)
                     body += 2d * model.Width * local.KeyValueWidth * model.Layers * (encodedSource.Calls / (double)_frames - 1);
-                double compute = (body + head) * job.WeightBytes / worker.ComputeBytesPerSecond;
+                double compute = (body + head) * job.ProjectionBytes / worker.ComputeBytesPerSecond;
+                if (job.CheckpointActivations)
+                    compute += body * (1d - TensorTraining.RetainedLayers(model, job) / (double)model.Layers) *
+                        job.WeightBytes / worker.ComputeBytesPerSecond;
                 double link = 0;
-                if (i > 0)
+                if (i > 0 && job.Training)
+                {
+                    // Batch packing is not known before tokenization. Charge one adapter
+                    // exchange per estimated frame and both activation passes per token.
+                    long steps = Math.Min(1_000_000L, _frames);
+                    long calls = TensorTraining.Calls(model, job, slice, (long)Math.Min(positions, _frames), steps);
+                    double traffic = TensorTraining.LinkBytes(model, job, slice, (long)positions, steps, estimate: true);
+                    link = options.ExchangeSeconds(workers[0], worker, calls, traffic) / _frames;
+                    outbound += traffic * options.BandwidthWeight / workers[0].LinkBytesPerSecond;
+                }
+                else if (i > 0)
                 {
                     double phases = (model.StateSpace != null ? 2d : slice.Heads == 0 ? 1d :
                         model.CrossAttention == null ? 2d : 3d) * visits;

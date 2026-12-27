@@ -3,12 +3,24 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Models;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Compute.Hub;
 
 public sealed record HubReadPolicy(int MaxHeaderBytes = 32 << 20, int MaxMetadataBytes = 192 << 20, int MaxFiles = 8192,
     IReadOnlyDictionary<string, string>? PinnedComponents = null)
 {
+    // Only the catalog requests public recovery hints. Workers replay a fixed selection.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncludeAlternatives { get; init; }
+    /// <summary>A catalog may resolve a unique declared public dependency. A worker
+    /// requires the exact pins that were selected during inspection.</summary>
+    public bool AutoResolveComponents { get; init; } = true;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PipelineAdapter? Adapter { get; init; }
+    // Server configuration can include pins for unrelated families. Keep the
+    // caller's explicit choices separate so they cannot silently be discarded.
+    internal IReadOnlyDictionary<string, string>? SelectedComponents { get; init; }
     internal IReadOnlyDictionary<string, byte[]>? CheckpointHeaders { get; private init; }
     /// <summary>Maximum extra bytes to coalesce legacy metadata reads on the inspecting server.</summary>
     public int LegacyProbeBytes { get; init; }
@@ -20,6 +32,12 @@ public sealed record HubReadPolicy(int MaxHeaderBytes = 32 << 20, int MaxMetadat
 
 public sealed record PipelineFile(string Remote, string Name, long Bytes, string? Digest)
 {
+    // The pinned, normalized name identifies the actual reader. A .pt, .pth or
+    // .ckpt source also becomes .bin. Only a single file spanning the ZIP32
+    // boundary can contain a storage whose local header itself needs 64 bits.
+    public static bool RequiresZip64Reader(IEnumerable<PipelineFile>? files) =>
+        files?.Any(f => f.Bytes > uint.MaxValue && f.Name.EndsWith(".bin", StringComparison.Ordinal)) == true;
+
     internal byte[]? Content { get; init; }
     // Generated from a checkpoint header. The stage writes it locally, but the model's
     // advertised source size already includes these bytes in the original container.
@@ -36,25 +54,47 @@ public sealed record PipelineFile(string Remote, string Name, long Bytes, string
     internal bool TorchRows { get; init; }
     public ComponentSource? Component { get; init; }
     internal string? TensorPrefix { get; init; }
+    // Chosen by trusted import code, never deserialized from a model or a network job.
+    internal ComponentCheckpoint? Checkpoint { get; init; }
+    internal bool ComponentVocabulary { get; init; }
+    internal bool IsDescription => Embedded && Name is "model_index.json" or "text_encoder.config.json" or "text_encoder_2.config.json"
+        or "transformer.config.json" or "transformer_2.config.json" or "vae.config.json" or "scheduler_config.json"
+        or DenoisingPlan.Name;
 }
 public sealed partial record PipelineBundle(string Repository, string Revision, string Tag, string Architecture,
     string License, IReadOnlyList<PipelineFile> Files)
 {
     // The adapter revision is part of the capability advertised to the dispatcher.
     public const string Runtime = "dotnet-pipelines-v1";
+    // A storage requirement must not enable a new program, partition or guidance mode.
+    internal bool ComponentProgram { get; private init; }
+    /// <summary>The assigned provider must support both the selected program and all its checkpoint readers.</summary>
+    public bool RequiresComponentRuntime
+    {
+        get => ComponentProgram || PipelineFile.RequiresZip64Reader(Files);
+        init => ComponentProgram = value;
+    }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PipelineAdapter? Adapter { get; init; }
+    /// <summary>Immutable public dependencies resolved with the primary revision.
+    /// Workers must replay these pins and may never resolve a floating base.</summary>
+    public IReadOnlyDictionary<string, string> ComponentPins { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
     internal WeightSlice[]? Index { get; init; }
     public TensorProgram? Program { get; init; }
     public HubRevision? Decoder { get; init; }
     public bool Supports(string task) => Program?.Supports(task) == true;
     public PipelineBundle ForCatalog() => this with
     {
-        Index = null, Files = Files.Select(f => f.Content == null ? f : f with { Content = null }).ToArray()
+        Index = null, Files = Files.Select(f => f.Content == null || f.IsDescription ? f : f with { Content = null }).ToArray()
     };
     public PipelineNetwork? Network { get; init; }
     public PipelineLayout? Layout { get; init; }
     public long Bytes => Files.Sum(f => f.Embedded ? 0 : f.Bytes);
     /// <summary>Worker vocabulary size after any conversion. A tokenizer.json supersedes split BPE files.</summary>
-    public long VocabularyBytes => Files.FirstOrDefault(f => f.Name == "tokenizer.json") is { } tokenizer
+    public long VocabularyBytes => checked(PrimaryVocabularyBytes + Files
+        .Where(f => LocalVocabulary.Additional(f.Name) || f.Name == LocalVocabulary.ByteConfiguration).Sum(f => f.Bytes));
+    private long PrimaryVocabularyBytes => Files.FirstOrDefault(f => f.Name == "tokenizer.json") is { } tokenizer
         ? checked(tokenizer.Bytes + (SentencePiece?.Mapping?.EncoderVocabularyBytes ?? 0L)) :
         Files.Where(f => f.Name is "vocab.json" or "merges.txt" or "vocab.txt" or "spiece.model" or
             "tokenizer.model" or "sentencepiece.bpe.model" or "sentencepiece.model" or "tokenizer.model.v3").Sum(f => f.Bytes);
@@ -70,7 +110,7 @@ public sealed partial record PipelineBundle(string Repository, string Revision, 
             ? paired.EncoderVocabularyBytes : VocabularyBytes;
     }
 
-    public string CacheKey => $"https://huggingface.co/{Repository}/tree/{Revision}#pipeline";
+    public string CacheKey => ComponentSelection.Uri(Repository, Revision, ComponentPins, Adapter);
 }
 
 public sealed partial class HubClient
@@ -98,12 +138,25 @@ public sealed partial class HubClient
         HubReadPolicy? policy = null)
     {
         policy ??= new HubReadPolicy();
+        var bundle = await InspectSelectedAsync(repository, revision, ct, policy);
+        ComponentSelection.Check(policy.SelectedComponents, bundle.ComponentPins, policy.Adapter, bundle.Adapter);
+        return bundle;
+    }
+
+    private async Task<PipelineBundle> InspectSelectedAsync(string repository, string? revision, CancellationToken ct,
+        HubReadPolicy policy)
+    {
         var location = HubLocation.Parse(repository);
         var manifest = await ReadRepositoryAsync(location.Repository, revision, policy, ct);
-        if (location.Folder.Length > 0) manifest = Subdirectory(manifest, location.Folder);
+        bool expertFiles = HasPairedVolumes(location, manifest);
+        if (!expertFiles && location.Folder.Length > 0) manifest = Subdirectory(manifest, location.Folder);
         bool graph = manifest.Files.Any(f => IsRepositoryPath(f.Remote) && f.Remote.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase));
+        bool? hasLibrary = null;
         try
         {
+            if (policy.Adapter is { } adapter)
+                return await InspectAdapterAsync(repository, location, manifest, policy, adapter, ct);
+            if (expertFiles) return await InspectPairedVolumesAsync(repository, location, manifest, policy, ct);
             if (location.Checkpoint?.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) == true ||
                 location.Checkpoint == null && manifest.Files.Any(IsGguf) &&
                 !manifest.Files.Any(f => f.Remote == "model_index.json" || WeightFile().IsMatch(f.Remote) ||
@@ -113,9 +166,30 @@ public sealed partial class HubClient
                 return await InspectEmbeddedAsync(repository, location, manifest, policy, ct);
             if (manifest.Files.Any(f => f.Remote == "model_index.json"))
                 return await InspectDiffusionAsync(repository, manifest, policy, ct);
+            if (manifest.Files.Any(f => f.Remote == "modular_model_index.json") &&
+                await InspectModularVideoAsync(repository, manifest, policy, ct) is { } modular)
+                return modular;
+            if (manifest.Files.Any(f => f.Remote == "high_noise_model/config.json") &&
+                manifest.Files.Any(f => f.Remote == "low_noise_model/config.json"))
+                return await InspectExpertDiffusionAsync(repository, manifest, policy, ct);
             if (!manifest.Files.Any(f => f.Remote == "config.json"))
                 return await InspectEmbeddedAsync(repository, location, manifest, policy, ct);
-            return await InspectCheckpointAsync(repository, manifest, policy, ct);
+            var metadata = manifest.Files.Single(f => f.Remote == "config.json");
+            var content = await ReadFileAsync(location.Resolve(manifest.Revision, metadata.Remote),
+                policy.MaxMetadataBytes, ct);
+            if (metadata.Digest != null) CheckDescription(metadata, content);
+            using var config = CheckpointDescription(content);
+            hasLibrary = DeclaredLibrary(config.RootElement) != null;
+            return await InspectCheckpointAsync(repository, manifest, metadata, content, config.RootElement, policy, ct);
+        }
+        catch (ModelLoadException) { throw; }
+        catch (Exception ex) when (policy.IncludeAlternatives &&
+            ex is NotSupportedException or InvalidDataException or KeyNotFoundException or JsonException or DivideByZeroException or OverflowException)
+        {
+            // Paired experts inspect both folders together. The picker expects paths
+            // relative to just the folder the user selected, like every other import.
+            if (expertFiles && location.Folder.Length > 0) manifest = Subdirectory(manifest, location.Folder);
+            throw await DescribeFailureAsync(location, manifest, policy, ex, hasLibrary, ct);
         }
         catch (NotSupportedException) when (graph)
         {
@@ -127,11 +201,14 @@ public sealed partial class HubClient
         }
     }
 
-    private async Task<PipelineBundle> InspectCheckpointAsync(string repository, PublicRepository manifest, HubReadPolicy policy,
-        CancellationToken ct)
+    private async Task<PipelineBundle> InspectCheckpointAsync(string repository, PublicRepository manifest,
+        PipelineFile metadata, byte[] content, JsonElement config, HubReadPolicy policy, CancellationToken ct)
     {
         var commit = manifest.Revision;
         var sources = manifest.Files;
+        if (await InspectVideoComponentsAsync(repository, manifest, config, metadata, content,
+            policy, ct) is { } components)
+            return components;
         bool compat = !sources.Any(f => f.Remote == "tokenizer.json") &&
             sources.Any(f => f.Remote == LocalVocabulary.Compatibility + "tokenizer.json");
         string? native = compat ? null : SentencePiecePrefix(sources);
@@ -159,10 +236,8 @@ public sealed partial class HubClient
         selected.AddRange(checkpoint);
         ValidateFiles(selected, policy);
         var bundle = new PipelineBundle(repository, commit, manifest.Tag, "", manifest.License, selected);
-        using var config = JsonDocument.Parse(await ReadFileAsync(
-            HubLocation.Parse(repository).Resolve(commit, "config.json"), policy.MaxMetadataBytes, ct));
-        var codec = await ReadCodecAsync(bundle, config.RootElement, manifest, selected, policy, ct);
-        return await DescribeAsync(bundle, config.RootElement, policy, ct, audioCodec: codec);
+        var codec = await ReadCodecAsync(bundle, config, manifest, selected, policy, ct);
+        return await DescribeAsync(bundle, config, policy, ct, audioCodec: codec);
     }
 
     /// <summary>Source and destination are both derived from a pinned, independently resolved allowlist.</summary>
@@ -180,7 +255,12 @@ public sealed partial class HubClient
         }
         if (file.Content is { } content)
         {
-            if (file.Name is not ("config.json" or "tokenizer.json") || content.Length != file.Bytes)
+            bool description = file.IsDescription || file.Name is "transformer.config.json" or "transformer_2.config.json"
+                or "text_encoder.config.json" or "text_encoder_2.config.json" or
+                "tokenizer_config.json" or "special_tokens_map.json";
+            if (!description && file.Name is not ("config.json" or "tokenizer.json") ||
+                content.Length != file.Bytes || description &&
+                file.Digest != Convert.ToHexStringLower(SHA256.HashData(content)))
                 throw new InvalidDataException("Invalid checkpoint metadata.");
             await using var config = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true);
             await config.WriteAsync(content, ct);

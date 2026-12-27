@@ -33,9 +33,9 @@ export function useSharing() {
   });
   const status = state.data;
   const retry = !status && state.isError && available && !!account ? state.refetch : undefined;
-  const notice = !available ? "Open InfiniteGPU on Windows to manage sharing."
+  const notice = !available ? "Open the InfiniteGPU app to manage sharing."
     : retry ? "Couldn’t load sharing settings."
-    : !account || (status && !status.signedIn) ? "Waiting for Windows to confirm your sign-in…"
+    : !account || (status && !status.signedIn) ? "Waiting for the app to confirm your sign-in…"
     : "Checking sharing settings…";
   return { status, notice, retry, checking: state.isFetching, change };
 }

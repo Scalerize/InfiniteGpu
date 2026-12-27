@@ -8,11 +8,15 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture*.cs" Link="Isolation/%(Filename)%(Extension)" />
+    <Compile Include="../InfiniteGPU.ClusterTests/TensorCheckpoint.cs" Link="Isolation/TensorCheckpoint.cs" />
+    <Compile Include="../InfiniteGPU.NativeTests/HubSurvey.cs" Link="TestHost/HubSurvey.cs" />
     <Compile Include="../InfiniteGPU.OnnxClusterTests/LocalStorage.cs" Link="TestHost/LocalStorage.cs" />
     <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/BridgeOrigin.cs" Link="BridgeOrigin.cs" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
     <ProjectReference Include="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
     <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/ActivationClient.cs" Link="Isolation/ActivationClient.cs" />
+    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/GuidanceSession.cs" Link="Isolation/GuidanceSession.cs" />
+    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/PipelineWorkerChannel.cs" Link="Isolation/PipelineWorkerChannel.cs" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="TypedSignalR.Client" Version="3.6.0" PrivateAssets="all" />
     <None Update="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
@@ -28,7 +32,6 @@
     <Compile Include="$(DesktopServices)/Language/LanguageNodeClient.cs;$(DesktopServices)/Hardware/TransferMetrics.cs;$(DesktopServices)/ExecutionHeartbeat.cs"
              Link="Isolation/%(Filename)%(Extension)" />
     <Compile Include="../InfiniteGPU.NativeTests/LocalCheckpoint.cs" Link="Isolation/LocalCheckpoint.cs" />
-    <Compile Include="../InfiniteGPU.ClusterTests/TensorCheckpoint.cs" Link="Isolation/TensorCheckpoint.cs" />
     <Compile Include="../InfiniteGPU.NativeTests/AudioFixture.cs" Link="Isolation/AudioFixture.cs" />
     <Compile Include="../InfiniteGPU.NativeTests/VideoFixture.cs" Link="Isolation/VideoFixture.cs" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />

@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
@@ -20,17 +21,21 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
                 t.PublishedVersion == v.Version && t.ApiKeyId == key && t.Kind == (key == null ? TemplateKind.Studio : TemplateKind.Api)
              select new VersionRow(t.Name, v.Version, v.DefinitionJson, t.LegacyTaskId == t.Id)).SingleOrDefault());
 
+    private static readonly Expression<Func<Data.Entities.Task, RunTicket>> Ticket = t =>
+        new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
+            t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic, t.Type == TaskType.Train,
+            t.Type == TaskType.Train && t.Status == InfiniteGPU.Contracts.Models.TaskStatus.Completed &&
+                t.Subtasks.Any(s => s.Cooperative && s.ReplacedById == null));
+
     private static readonly Func<AppDbContext, string, Guid?, string, CancellationToken, Task<RunTicket?>> ByReplay =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, string replay, CancellationToken ct) =>
             d.Tasks.Where(t => t.UserId == owner && t.BillingKeyId == key && t.ReplayKey == replay)
-                .Select(t => new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
-                    t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic)).SingleOrDefault());
+                .Select(Ticket).SingleOrDefault());
 
     private static readonly Func<AppDbContext, string, Guid?, Guid, CancellationToken, Task<RunTicket?>> ById =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, Guid id, CancellationToken ct) =>
             d.Tasks.TagWith("ProgrammaticAccess.Ticket").Where(t => t.Id == id && t.UserId == owner && t.BillingKeyId == key)
-                .Select(t => new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
-                    t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic)).SingleOrDefault());
+                .Select(Ticket).SingleOrDefault());
 
     public async Task<Blueprint> ResolveAsync(string owner, Guid id, CancellationToken ct)
     {
@@ -69,7 +74,7 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
     }
 
     internal static RequestTemplate ConvertLegacy(Data.Entities.Task job, Guid? key, OnnxPackageDto? package = null,
-        PartitioningOptionsDto? partitioning = null)
+        PartitioningOptionsDto? partitioning = null, KernelProfileDto? kernelProfile = null)
     {
         var definition = new TemplateDefinition("onnx", job.OnnxModelBlobUri!,
             job.InferenceBindings.Select(i => new ModelField(i.TensorName, i.PayloadType.ToString().ToLowerInvariant())).ToArray(),
@@ -77,6 +82,7 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
             MaxItems: partitioning?.Enabled == true ? 1 : 1024, Partitioning: partitioning, Resources: new TaskResourceRequirementsDto
             {
                 RamBytes = job.RequiredRamBytes, DiskBytes = job.RequiredDiskBytes, OnnxPackage = package,
+                KernelProfile = kernelProfile,
                 RequiresGpu = job.RequiresGpu, RequiresNpu = job.RequiresNpu, VideoMemoryBytes = job.RequiredVideoMemoryBytes,
                 MinimumComputeTops = job.RequiredComputeTops, MinimumNetworkMbps = job.RequiredNetworkMbps,
                 SafetyFactor = job.ResourceSafetyFactor

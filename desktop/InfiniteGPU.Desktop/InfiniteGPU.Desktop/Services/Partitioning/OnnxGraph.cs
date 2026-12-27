@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using InfiniteGPU.Compute.Operators;
+using InfiniteGPU.Desktop.Services.Inference;
 using Onnx;
 
 namespace InfiniteGPU.Desktop.Services.Partitioning;
 
-internal sealed class TensorEdge
+internal sealed class TensorEdge : IProgramValue
 {
     internal const int GraphInput = -1;
     internal const int Weight = -2;
@@ -23,12 +25,27 @@ internal sealed class TensorEdge
     public long RemoteRuns { get; init; }
     public ValueInfoProto? Annotation { get; init; }
     public bool PublicOutput { get; set; }
+    internal bool CheckResultExtent { get; set; }
     public ValueInfoProto Declaration => Annotation ?? Layout.AsBoundary(Name);
+    public bool CanTransfer => Layout.CanTransfer;
+    public ValueRole Role => Producer switch
+    {
+        GraphInput => ValueRole.Input,
+        Weight => ValueRole.Parameter,
+        _ => PublicOutput ? ValueRole.Output : ValueRole.Intermediate
+    };
+    ValueShape IProgramValue.Shape => new((ScalarType)Layout.ElementType, Layout.HasVariableSize
+        ? Layout.Dimensions.Select((d, i) => Layout.IsVariable(i) ? new Axis($"extent_{Id}_{i}") : new Axis(d)).ToArray()
+        : Array.ConvertAll(Layout.Dimensions, static d => new Axis(d)));
 }
 
 internal sealed record Operation(
     int SourceIndex, TensorEdge[] Inputs, TensorEdge[] Outputs,
-    long WireBytes, long ExtraMemory, double Work, bool IsWeightPreparation);
+    long WireBytes, long ExtraMemory, double Work, bool IsWeightPreparation,
+    OperatorKey Operator) : IProgramStep<TensorEdge>
+{
+    public PortableOperation? Semantics { get; init; }
+}
 
 /// <summary>One shape, liveness and dependency analysis per submission. Does not mutate the source protobuf.</summary>
 internal sealed class OnnxGraph
@@ -36,6 +53,14 @@ internal sealed class OnnxGraph
     private readonly Dictionary<string, ValueInfoProto> _annotations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _symbols = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TensorEdge> _values = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _versions = new(StringComparer.Ordinal);
+    internal IOperatorSchemas Schemas { get; }
+    internal OperatorShapes Shapes { get; }
+    internal IReadOnlySet<string>? MutableOutputs { get; }
+    internal long Iterations { get; }
+    internal OperatorKey Key(NodeProto node) =>
+        OperatorKey.Onnx(node.Domain, node.OpType, _versions.GetValueOrDefault(node.Domain, 1));
+    internal OperatorSchema Schema(NodeProto node) => Schemas.Resolve(Key(node));
     private int _layoutElements;
 
     public ModelProto Model { get; }
@@ -48,13 +73,16 @@ internal sealed class OnnxGraph
     public long GraphHeaderBytes { get; }
     public double TotalWork { get; private set; }
     public double ActivationVolume { get; private set; }
+    internal bool HasVariableSize { get; private set; }
     public IEnumerable<TensorEdge> Values => _values.Values;
     public int ValueCount => _values.Count;
     public TensorEdge this[string name] => _values[name];
     internal bool TryResolve(string name, out TensorEdge value) => _values.TryGetValue(name, out value!);
 
     public OnnxGraph(ModelProto model, IReadOnlyDictionary<string, TensorLayout> inputs,
-        OnnxWeights weights, CancellationToken token, int depth = 0, ModelProto? originalModel = null)
+        OnnxWeights weights, CancellationToken token, int depth = 0, ModelProto? originalModel = null,
+        IOperatorSchemas? schemas = null, long iterations = 1, OperatorShapes? shapes = null,
+        IReadOnlySet<string>? mutableOutputs = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         token.ThrowIfCancellationRequested();
@@ -63,24 +91,38 @@ internal sealed class OnnxGraph
         if (model.IrVersion < 4 || model.TrainingInfo.Count != 0 || model.Functions.Count != 0)
             throw new NotSupportedException("Export an inference model with IR >= 4 and inline local functions before partitioning.");
 
-        Model = model;
         OriginalModel = originalModel ?? model;
+        if (depth == 0 && originalModel == null)
+        {
+            model = PortableKernels.Lower(model, token);
+            graph = model.Graph;
+        }
+        Model = model;
+        Iterations = iterations;
+        Schemas = schemas ?? OperatorSchemas.Standard;
+        Shapes = shapes ?? OperatorShapes.Standard;
+        MutableOutputs = mutableOutputs;
+        foreach (var import in model.OpsetImport)
+            if (!_versions.TryAdd(import.Domain, import.Version)) throw InvalidGraph();
         Weights = weights;
         HeaderBytes = CreateHeader().CalculateSize();
         GraphHeaderBytes = CreateGraph(0).CalculateSize();
         _values.EnsureCapacity(graph.Input.Count + graph.Initializer.Count + graph.Node.Count);
         foreach (var value in graph.ValueInfo) _annotations[value.Name] = value;
-        foreach (var output in graph.Output) _annotations[output.Name] = output;
+        foreach (var output in graph.Output)
+            if (depth == 0 || output.Type != null) _annotations[output.Name] = output;
 
         // Bind by declared symbolic name across all feeds, including zero-length KV caches and scalar inputs.
         var feeds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var input in graph.Input)
         {
             if (!feeds.Add(input.Name)) throw InvalidGraph();
-            if (inputs.TryGetValue(input.Name, out var actual)) TensorLayout.Bind(input, actual, _symbols);
+            if (inputs.TryGetValue(input.Name, out var actual) && (depth == 0 || input.Type != null))
+                TensorLayout.Bind(input, actual, _symbols);
         }
         foreach (var pair in inputs)
             if (!feeds.Contains(pair.Key)) throw new ArgumentException("Feed is not an input of this model.", nameof(inputs));
+        OnnxConstraints.CheckDimensions(model, _symbols);
 
         foreach (var tensor in graph.Initializer)
         {
@@ -94,14 +136,12 @@ internal sealed class OnnxGraph
         }
         foreach (var sparse in graph.SparseInitializer)
         {
-            var values = OnnxWeights.Inline(sparse.Values ?? throw InvalidGraph());
-            var indices = OnnxWeights.Inline(sparse.Indices ?? throw InvalidGraph());
-            var layout = new TensorLayout(values.ElementType, sparse.Dims.ToArray());
+            var (layout, bytes) = SparseTensorData.Measure(sparse);
             Add(new()
             {
                 Id = _values.Count, Name = sparse.Values.Name, Producer = TensorEdge.Weight,
                 Layout = layout, Sparse = sparse,
-                Bytes = checked(layout.ByteCount + values.ByteCount + indices.ByteCount),
+                Bytes = bytes,
                 SerializedBytes = OnnxWeights.WireBytes(sparse.CalculateSize())
             });
         }
@@ -113,35 +153,55 @@ internal sealed class OnnxGraph
                 continue;
             }
             var layout = inputs.TryGetValue(input.Name, out var actual)
-                ? actual with { ElementType = input.Type.TensorType.ElemType }
+                ? actual with { ElementType = input.Type?.TensorType?.ElemType ?? actual.ElementType }
                 : TensorLayout.Resolve(input, _symbols) ?? throw new ArgumentException("Provide sample shapes for all dynamic inputs.");
+            if (depth == 0 && LowPrecision.IsInternal(layout.ElementType) && !layout.CanTransfer)
+                throw new NotSupportedException("Packed and FP8 tensors must remain internal to a stage. Expose a dense graph input.");
             AddEdge(input.Name, layout, TensorEdge.GraphInput, input);
         }
 
+        int pendingResults = 0;
         Nodes = new Operation[graph.Node.Count];
         for (int i = 0; i < Nodes.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             var node = graph.Node[i];
             ExecutionAdmission.CheckOperator(node);
+            var key = Key(node);
+            LibrarySchemas.Standard.Onnx(key)?.CheckCall(node.Input, node.Output, node.Attribute.Select(a => a.Name));
             var inputsByPosition = new TensorLayout?[node.Input.Count];
             var edges = new List<TensorEdge>(node.Input.Count);
             bool staticInputs = true;
+            bool variable = false;
             HashSet<int>? seen = node.Input.Count > 8 ? new() : null;
             for (int j = 0; j < node.Input.Count; j++)
             {
                 if (node.Input[j].Length == 0) continue; // omitted optional parameter
                 if (!_values.TryGetValue(node.Input[j], out var edge)) throw InvalidGraph();
                 inputsByPosition[j] = edge.Layout;
+                variable |= edge.Layout.HasVariableSize;
                 if (seen?.Add(edge.Id) ?? !edges.Contains(edge)) edges.Add(edge);
                 if (edge.Producer == TensorEdge.GraphInput || (edge.Producer >= 0 && !Nodes[edge.Producer].IsWeightPreparation))
                     staticInputs = false;
             }
+            if (ImageDecoderPlan.Matches(node) && (depth != 0 || key.Version < ImageDecoderPlan.MinimumOpset ||
+                edges is not [{ Producer: TensorEdge.GraphInput }]))
+                throw ImageDecoderPlan.Unsupported();
             TensorLayout[]? branchLayouts = null;
+            double nestedWork = 0;
             long innerBytes;
             if (node.OpType == "If")
                 (branchLayouts, innerBytes) = ConditionalBranches.Analyze(this, node, edges, depth, token);
+            else if (node.OpType is "Loop" or "Scan")
+                (branchLayouts, innerBytes, nestedWork) = BoundedIteration.Analyze(this, node,
+                    inputsByPosition, edges, depth, token);
             else innerBytes = InspectAttributes(node);
+            if (pendingResults != 0 && edges.Any(static edge => edge.CheckResultExtent))
+                throw new ArgumentException("A data-dependent intermediate must have a dynamic declaration.");
+            var call = new ShapeCall(key, node, inputsByPosition);
+            var binding = Shapes.Bind(key);
+            var lower = variable && branchLayouts == null && !binding.VariableCardinality
+                ? ShapeInference.LowerEndpoint(call) : null;
             var results = new List<TensorEdge>(node.Output.Count);
             long outputVolume = 0;
             for (int j = 0; j < node.Output.Count; j++)
@@ -150,21 +210,43 @@ internal sealed class OnnxGraph
                 if (name.Length == 0) continue;
                 _annotations.TryGetValue(name, out var annotation);
                 var declared = TensorLayout.Resolve(annotation, _symbols);
-                var layout = branchLayouts?[j] ?? ShapeInference.Output(node, inputsByPosition, j, declared);
+                var layout = branchLayouts?[j] ?? (lower is { } minimum
+                    ? ShapeInference.Interval(binding, call, minimum, j)
+                    : binding.Output(call, j, declared));
+                bool checkExtent = false;
                 if (annotation != null)
                 {
                     if (annotation.Type?.TensorType == null) throw new NotSupportedException("Only dense tensor activations can be distributed.");
-                    TensorLayout.Bind(annotation, layout, _symbols);
+                    checkExtent = TensorLayout.Bind(annotation, layout, _symbols,
+                        allowResultCheck: depth == 0 && binding.VariableCardinality);
                 }
                 var result = AddEdge(name, layout, i, annotation);
+                result.CheckResultExtent = checkExtent;
+                if (checkExtent) ++pendingResults;
                 outputVolume = checked(outputVolume + result.Bytes);
                 results.Add(result);
             }
-            bool preparation = staticInputs && node.Domain is "" or "ai.onnx"
-                && node.OpType is "Identity" or "Constant" or "Transpose" or "Cast";
-            double work = EstimateWork(node, inputsByPosition, outputVolume);
+            if (binding.Estimate != null && node.Output.Count > 0 && node.Output[0].Length != 0)
+                call = call with { PrimaryOutput = results[0].Layout };
+            var cost = binding.Estimate?.Invoke(call) ?? default;
+            if (cost.WorkspaceBytes < 0 || !double.IsFinite(cost.Work) || cost.Work < 0) throw InvalidGraph();
+            innerBytes = checked(innerBytes + cost.WorkspaceBytes);
+            // A folded conversion can leave a dense copy of the packed weight resident
+            // in the native session across all later operations, even after its last use.
+            if (staticInputs && key is { Domain: "", Name: "Cast" or "CastLike" or "DequantizeLinear" } &&
+                call.Has(0) && LowPrecision.IsInternal(call.Input(0).ElementType) &&
+                call.PrimaryOutput is { CanTransfer: true })
+                innerBytes = checked(innerBytes + outputVolume);
+            // A seed can be a constant at initialization yet carry a new value at every later interval.
+            bool preparation = staticInputs && Schemas.Resolve(key) is { CanPrepare: true, Effects: OperatorEffects.None } &&
+                (MutableOutputs == null || !node.Output.Any(MutableOutputs.Contains));
+            double work = Math.Max(cost.Work, EstimateWork(node, inputsByPosition, outputVolume)) + nestedWork;
             Nodes[i] = new Operation(i, edges.ToArray(), results.ToArray(), OnnxWeights.WireBytes(node.CalculateSize()),
-                innerBytes, work, preparation);
+                innerBytes, work, preparation, key)
+            {
+                Semantics = Formats.Onnx.OnnxOperations.Normalize(node, key.Version,
+                    inputsByPosition.Length == 0 ? -1 : inputsByPosition[0]?.Dimensions.Length ?? -1)
+            };
             TotalWork += work;
             ActivationVolume += outputVolume;
         }
@@ -173,13 +255,17 @@ internal sealed class OnnxGraph
         for (int i = 0; i < Results.Length; i++)
         {
             if (!_values.TryGetValue(graph.Output[i].Name, out var item) || item.PublicOutput) throw InvalidGraph();
-            TensorLayout.Bind(graph.Output[i], item.Layout, _symbols);
+            if (depth == 0 || graph.Output[i].Type != null)
+                TensorLayout.Bind(graph.Output[i], item.Layout, _symbols, item.CheckResultExtent);
+            if (item.CheckResultExtent) --pendingResults;
             if (depth == 0 && !item.Layout.CanTransfer)
                 throw new NotSupportedException("The terminal output cannot be represented by the binary tensor contract.");
             item.PublicOutput = true;
             Results[i] = item;
         }
-        CanCut = OrderByDependency();
+        if (pendingResults != 0) throw new ArgumentException("A variable declaration is required for internal values.");
+        PackedPreparations.Attach(Nodes, MutableOutputs, token);
+        CanCut = OrderByDependency(token);
     }
 
     private TensorEdge AddEdge(string name, TensorLayout layout, int producer, ValueInfoProto? declared)
@@ -199,89 +285,52 @@ internal sealed class OnnxGraph
     {
         // A short sequence of operators can repeatedly propagate a large shape or a
         // shape expression even when the serialized annotations themselves are tiny.
+        HasVariableSize |= edge.Layout.HasVariableSize;
         _layoutElements = checked(_layoutElements + edge.Layout.Dimensions.Length +
-            (edge.Layout.Integers?.Length ?? 0) + (edge.Layout.Reals?.Length ?? 0));
+            (edge.Layout.Minimum?.Length ?? 0) + (edge.Layout.Integers?.Length ?? 0) + (edge.Layout.Reals?.Length ?? 0));
         if (_layoutElements > 1048576 || _values.Count >= 262144)
             throw new NotSupportedException("Too many intermediate ONNX values or inferred dimensions.");
         if (string.IsNullOrWhiteSpace(edge.Name) || !_values.TryAdd(edge.Name, edge)) throw InvalidGraph();
     }
 
-    public ModelProto CreateHeader()
+    public ModelProto CreateHeader() => CreateHeader(Model);
+
+    internal static ModelProto CreateHeader(ModelProto model)
     {
         var header = new ModelProto
         {
-            IrVersion = Model.IrVersion, ProducerName = Model.ProducerName, ProducerVersion = Model.ProducerVersion,
-            Domain = Model.Domain, ModelVersion = Model.ModelVersion, DocString = Model.DocString
+            IrVersion = model.IrVersion, ProducerName = model.ProducerName, ProducerVersion = model.ProducerVersion,
+            Domain = model.Domain, ModelVersion = model.ModelVersion, DocString = model.DocString
         };
-        header.OpsetImport.Add(Model.OpsetImport);
-        header.MetadataProps.Add(Model.MetadataProps);
+        header.OpsetImport.Add(model.OpsetImport);
+        header.MetadataProps.Add(model.MetadataProps);
         return header;
     }
 
     public GraphProto CreateGraph(int id) => new() { Name = $"InfiniteGPU.stage-{id:D3}" };
 
-    private bool[] OrderByDependency()
+    private bool[] OrderByDependency(CancellationToken token)
     {
-        // Some exporters place a transpose of the token embedding at the beginning for the
-        // final language head. Move such immutable preparations next to their first use.
-        int n = Nodes.Length;
-        var canCut = new bool[n + 1];
-        canCut[0] = canCut[n] = true;
-        var group = new int[n];
-        for (int i = 0; i < n; i++) group[i] = Nodes[i].IsWeightPreparation ? n : i;
-        for (int i = n - 1; i >= 0; --i)
-            foreach (var input in Nodes[i].Inputs)
-                if (input.Producer >= 0 && Nodes[input.Producer].IsWeightPreparation)
-                    group[input.Producer] = Math.Min(group[input.Producer], group[i]);
-
-        // Stable counting sort preserves producer order within a group.
-        var next = new int[n + 2];
-        foreach (int target in group) next[target + 1]++;
-        for (int i = 1; i < next.Length; i++) next[i] += next[i - 1];
-        var ordered = new Operation[n];
-        for (int i = 0; i < n; i++)
+        var schedule = ProgramSchedule.Analyze(Nodes, Values, ValueCount, token);
+        var ordered = new Operation[Nodes.Length];
+        for (int i = 0; i < ordered.Length; i++) ordered[i] = Nodes[schedule.Order[i]];
+        Array.Copy(ordered, Nodes, ordered.Length);
+        foreach (var value in Values)
         {
-            int position = next[group[i]]++;
-            ordered[position] = Nodes[i];
-            if (group[i] != n && !Nodes[i].IsWeightPreparation && position + 1 < next[n + 1])
-                canCut[position + 1] = true;
+            value.Producer = schedule.Producer[value.Id];
+            value.LastUse = schedule.LastUse[value.Id];
         }
-        if (n > 0 && group.Contains(n)) canCut[next[n - 1]] = false;
-        Array.Copy(ordered, Nodes, n);
-
-        for (int i = 0; i < n; i++)
-        {
-            foreach (var edge in Nodes[i].Outputs)
-            {
-                edge.Producer = i;
-                edge.LastUse = edge.PublicOutput ? n : i;
-            }
-            foreach (var input in Nodes[i].Inputs)
-            {
-                if (input.Producer >= i) throw InvalidGraph();
-                input.LastUse = Math.Max(input.LastUse, i);
-            }
-        }
-
-        var blocked = new int[n + 2];
-        foreach (var edge in _values.Values)
-        {
-            if (edge.Producer < 0 || edge.Layout.CanTransfer || edge.LastUse == edge.Producer) continue;
-            blocked[edge.Producer + 1]++;
-            blocked[edge.LastUse + 1]--;
-        }
-        int barriers = 0;
-        for (int j = 1; j < n; j++)
-        {
-            barriers += blocked[j];
-            if (barriers > 0) canCut[j] = false;
-        }
-        return canCut;
+        return schedule.CanCut;
     }
 
     private static double EstimateWork(NodeProto node, TensorLayout?[] inputs, long outputBytes)
     {
-        double operations = Math.Max(1L, outputBytes);
+        // A conversion performs one operation per element. Its wider result
+        // already contributes its full byte cost to liveness and transfers.
+        // Using bytes as operations too would reward exporting a promoted
+        // intermediate to balance a cheap cast against a real computation.
+        double operations = node.OpType is "Cast" or "CastLike" && inputs is [{ } value, ..]
+            ? Math.Max(1L, TensorLayout.Elements(value.Dimensions)) : Math.Max(1L, outputBytes);
         if (node.OpType is "MatMul" or "Gemm" or "MatMulInteger" && inputs.Length > 0 &&
             inputs[0] is { Dimensions.Length: > 0 } a)
             operations *= Math.Max(1L, a.Dimensions[^1]);

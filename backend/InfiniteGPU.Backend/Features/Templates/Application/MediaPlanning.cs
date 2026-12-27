@@ -17,6 +17,9 @@ internal interface IActivationLinkBudget
 /// still run independent windows. The public input and output types stay those of the pipeline.</summary>
 internal static class MediaPlanning
 {
+    internal static bool GeneratesFromVisualInput(string? pipeline) =>
+        pipeline is "image-to-text" or "image-text-to-text" or "video-text-to-text";
+
     // Perform the complete size check before quoting or looking for a worker. The two
     // planners must use the same measured grid, including on batches of different sizes.
     internal static (PipelineLimits Limits, MediaBudget? Decoder) Prepare(TemplateDefinition definition,
@@ -86,7 +89,7 @@ internal static class MediaPlanning
         if (inputs.CompressedAudioFrames != policy.CompressedAudioFrames)
             policy = policy with { CompressedAudioFrames = inputs.CompressedAudioFrames };
         policy = MeasureGrid(bundle.Network, inputs, policy, definition.Pipeline == "image-text-to-text");
-        if (definition.Pipeline is not ("image-text-to-text" or "video-text-to-text") || bundle.Network is not { } network)
+        if (!GeneratesFromVisualInput(definition.Pipeline) || bundle.Network is not { } network)
             return policy with { MediaPromptTokens = null };
         int frames = definition.Pipeline == "video-text-to-text" ? policy.VideoFramesPerPrompt : 1;
         int temporalFrames = definition.Pipeline == "video-text-to-text" ? Math.Min(frames, policy.MaxVideoFrames) : 0;

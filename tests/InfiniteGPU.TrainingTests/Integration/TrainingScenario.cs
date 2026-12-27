@@ -137,6 +137,7 @@ internal sealed class TrainingScenario(Uri host, LoopbackIdentity identity, Canc
         Guid task, int round, string role, HashSet<Guid> observed)
     {
         var item = await _assignments.Reader.ReadAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(35), token);
+        TestHost.ComputeLeaseProbe.Verify(item.Grant);
         var job = item.Grant.Subtask;
         Check(job.TaskId == task && observed.Add(job.Id) &&
             job.ExecutionSpec?.TrainingRound?.Index == round && job.ExecutionSpec.RunMode == role,

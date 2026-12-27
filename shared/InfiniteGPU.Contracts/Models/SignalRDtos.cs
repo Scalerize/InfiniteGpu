@@ -15,6 +15,13 @@ public sealed class SubtaskProgressUpdateDto
 /// <summary>Usable resources on a single worker, after reservations and safety margins. No device ID is shared.</summary>
 public sealed record StageCapacityDto(long MemoryBytes, long DiskBytes)
 {
+    /// <summary>Paired capacity of the same PC after accounting for the SGD
+    /// checkpoint and gradient barrier. Null for ordinary inference offers.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? OptimizerMemoryBytes { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? OptimizerDiskBytes { get; init; }
+
     public static long RequiredDisk(long modelBytes) => Math.Max(checked(modelBytes * 2), 64L << 20);
 }
 
@@ -25,11 +32,19 @@ public sealed record ActivationLinkDto(Guid SourceId, Guid ReceiverId, int Outpu
 public sealed record ActivationReceiptDto(Guid SubtaskId, Guid LeaseId, Guid SourceId, int OutputIndex,
     long Bytes, string Sha256, Guid Receipt);
 
+public sealed record GuidanceReservationDto(Guid? Scope, ActivationLinkDto? Link, string? Diagnostic = null);
+public sealed record GuidanceReceiptDto(Guid SubtaskId, Guid LeaseId, Guid SourceId, Guid Receipt, ExecutionMetricsDto Metrics);
+
 public sealed class ExecutionRequestedDto
 {
     public ActivationLinkDto[]? ActivationLinks { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ActivationLinkDto? GuidanceLink { get; init; }
     /// <summary>Only sent to the worker compiling an ONNX graph.</summary>
     public StageCapacityDto[]? CompilerCapacities { get; init; }
+    /// <summary>A stricter server tensor ceiling, independently of in-memory or disk-backed compilation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? CompilerTensorBytes { get; init; }
     /// <summary>Tensor budget of a compiled stage, excluding the native process overhead.</summary>
     public long? GraphBytes { get; init; }
     public bool Personal { get; init; }

@@ -20,23 +20,33 @@ public sealed class InputParsingService(ArtifactClient artifacts, TokenizerServi
         string? authToken = null, byte[]? modelBytes = null) =>
         BuildAsync(parametersJson, false, modelBytes, authToken, cancellationToken);
 
+    internal Task<List<NamedOnnxValue>> BuildBatchAsync(string? parametersJson, int index, int count,
+        IReadOnlyList<string>? names, byte[] modelBytes, string? authToken, CancellationToken token) =>
+        BuildAsync(parametersJson, false, modelBytes, authToken, token, new InferenceTensors.Batch(index, count, names));
+
     public Task<List<NamedOnnxValue>> BuildNamedOutputsAsync(string? parametersJson, CancellationToken cancellationToken,
         string? authToken = null) =>
         BuildAsync(parametersJson, true, null, authToken, cancellationToken);
 
     private async Task<List<NamedOnnxValue>> BuildAsync(string? json, bool targets, byte[]? model,
-        string? authToken, CancellationToken ct)
+        string? authToken, CancellationToken ct, InferenceTensors.Batch? batch = null)
     {
         ct.ThrowIfCancellationRequested();
         var values = new List<NamedOnnxValue>();
-        if (string.IsNullOrWhiteSpace(json)) return values;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            if (batch != null) throw new InvalidDataException("A batch requires input bindings.");
+            return values;
+        }
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         var declarations = ModelInputs.Read(model, ct);
+        IReadOnlySet<string>? imagePorts = null;
         var names = new HashSet<string>(StringComparer.Ordinal);
         int remaining = checked(settings.MaxInputMiB * 1048576);
         await AppendAsync("training", targets ? "outputs" : "inputs").ConfigureAwait(false);
         if (values.Count == 0) await AppendAsync("inference", targets ? "outputs" : "bindings").ConfigureAwait(false);
+        batch?.Verify(names);
         return values;
 
         async Task AppendAsync(string section, string field)
@@ -54,26 +64,45 @@ public sealed class InputParsingService(ArtifactClient artifacts, TokenizerServi
                     throw new InvalidDataException("A binding is unnamed or duplicated.");
                 declarations.TryGetValue(name, out var declaration);
                 int type = declaration?.Type?.TensorType?.ElemType ?? 0;
+                bool selected = batch?.Selected(name) == true;
+                // Only an original numeric NPY with an explicit type can use a
+                // byte window. Whole-file hashes, booleans and activations
+                // require the complete buffer for validation.
+                var window = selected && !inline && type is >= 1 and <= 7 or >= 10 and <= 13 &&
+                    !binding.TryGetProperty("sha256", out _) && ArtifactReference.TryParse(reference, out var source) &&
+                    source is { FileType: TaskUploadFileType.Input, FileExtension: "npy" }
+                    ? new NumpyWindow(batch!, type, remaining) : null;
+                if (type == 2 && !string.IsNullOrWhiteSpace(reference) && OnnxImageInput.IsImageFile(Format(binding, reference)))
+                {
+                    // Confirm the operator before requesting storage. A byte count is never a sample count.
+                    imagePorts ??= ModelInputs.ImagePorts(model, ct);
+                    if (selected || !imagePorts.Contains(name)) throw ImageDecoderPlan.Unsupported();
+                }
                 var tensor = !string.IsNullOrWhiteSpace(reference)
-                    ? await DownloadAsync(name, reference, binding, declaration, authToken, remaining, ct).ConfigureAwait(false)
+                    ? await DownloadAsync(name, reference, binding, declaration, authToken, remaining, ct, window, imagePorts).ConfigureAwait(false)
                     : inline ? Inline(name, binding, value, type, remaining, ct)
                     : throw new InvalidDataException("Missing input payload.");
                 var layout = TensorLayout.ReadInputs(new[] { tensor })[name];
                 if (type != 0 && type != layout.ElementType) throw new InvalidDataException("Input type does not match model.");
-                if (layout.ByteCount > remaining) throw TensorCodec.Oversize();
-                remaining -= (int)layout.ByteCount;
-                values.Add(tensor);
+                long original = window?.OriginalBytes ?? layout.ByteCount;
+                if (original > remaining) throw TensorCodec.Oversize();
+                remaining -= (int)original;
+                values.Add(selected && window?.OriginalBytes == null ? batch!.Take(tensor) : tensor);
             }
         }
     }
 
     private async Task<NamedOnnxValue> DownloadAsync(string name, string reference, JsonElement binding,
-        ValueInfoProto? declaration, string? authToken, int remaining, CancellationToken ct)
+        ValueInfoProto? declaration, string? authToken, int remaining, CancellationToken ct, NumpyWindow? window,
+        IReadOnlySet<string>? imagePorts)
     {
         var format = Format(binding, reference);
         var digest = Text(binding, "sha256");
-        var data = await artifacts.DownloadAsync(reference, authToken, ct).ConfigureAwait(false);
+        var data = window == null
+            ? await artifacts.DownloadAsync(reference, authToken, ct).ConfigureAwait(false)
+            : await artifacts.DownloadWindowAsync(reference, window, authToken, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        if (window?.OriginalBytes != null) return window.Decode(name, data);
         if (digest is not null || format == "igt") TensorCodec.Verify(data, digest);
         switch (format)
         {
@@ -93,9 +122,41 @@ public sealed class InputParsingService(ArtifactClient artifacts, TokenizerServi
             case "txt":
                 if (data.Length > JsonTensor.MaximumJsonBytes) throw TensorCodec.Oversize();
                 return Tokenize(name, binding, Encoding.UTF8.GetString(data), remaining);
+            case var _ when declaration?.Type?.TensorType is { ElemType: 2 }:
+                // Other media preprocessing yields a float tensor and must not run for a uint8 port.
+                if (imagePorts == null || !OnnxImageInput.IsImageFile(format)) throw ImageDecoderPlan.Unsupported();
+                if (declaration.Type.TensorType.Shape?.Dim is [{ HasDimValue: true } size] && size.DimValue != data.LongLength)
+                    throw new InvalidDataException("The encoded file length does not match the model's byte vector.");
+                return ModelInputs.EncodedImage(imagePorts, name, data, remaining);
             default:
                 return MediaTensor.Decode(name, data, format, declaration, remaining, ct);
         }
+    }
+
+    private sealed class NumpyWindow(InferenceTensors.Batch batch, int type, int remaining) : IArtifactWindow
+    {
+        private int[]? _shape;
+        internal int? OriginalBytes { get; private set; }
+
+        public int HeaderBytes(ReadOnlySpan<byte> prefix) => NumpyTensor.PayloadOffset(prefix);
+
+        public (int Offset, int Length) Select(ReadOnlySpan<byte> header, int total)
+        {
+            var (actual, shape) = NumpyTensor.ReadHeader(header);
+            int bytes = total - header.Length;
+            if (actual != type || shape.Length == 0) throw new InvalidDataException("Invalid batched input declaration.");
+            if (bytes > remaining) throw TensorCodec.Oversize();
+            TensorCodec.Validate(type, shape, bytes);
+            var rows = batch.Rows(shape[0]);
+            int stride = bytes / shape[0];
+            shape[0] = rows.Count;
+            _shape = shape;
+            OriginalBytes = bytes;
+            return (checked(header.Length + rows.Offset * stride), checked(rows.Count * stride));
+        }
+
+        internal NamedOnnxValue Decode(string name, byte[] rows) =>
+            TensorCodec.FromRaw(name, type, _shape!, rows, rows);
     }
 
     private NamedOnnxValue Inline(string name, JsonElement binding, JsonElement payload,

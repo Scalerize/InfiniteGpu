@@ -132,7 +132,8 @@ internal sealed class ActivationClient(ITaskHub hub, Uri api, Func<bool> enabled
         }
     }
 
-    private async Task<IMessageChannel> ConnectAsync(ActivationLinkDto link, bool sender, CancellationToken ct)
+    internal async Task<IMessageChannel> ConnectAsync(ActivationLinkDto link, bool sender, CancellationToken ct,
+        TimeSpan? peerTimeout = null)
     {
         if (link.NegotiationSeconds is < 1 or > 45)
             throw new InvalidDataException("Invalid WebRTC timeout.");
@@ -146,7 +147,7 @@ internal sealed class ActivationClient(ITaskHub hub, Uri api, Func<bool> enabled
             // Even a peer that opted out after reservation sends its refusal to the broker.
             // NegotiateAsync exchanges no ICE candidates unless both peers still agree.
             return await DirectNegotiation.NegotiateAsync(socket, link.ReceiverId, sender ? 0 : 1, 1, enabled(),
-                stun, timeout, transferTimeout, ActivationTransfer.FrameBytes, lifetime.Token);
+                stun, timeout, peerTimeout ?? transferTimeout, ActivationTransfer.FrameBytes, lifetime.Token);
         }
         catch
         {

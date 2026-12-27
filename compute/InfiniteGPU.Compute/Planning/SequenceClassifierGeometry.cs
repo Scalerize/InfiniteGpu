@@ -63,6 +63,8 @@ public sealed partial record PipelineNetwork
 
     public (int Width, int Heads, int Expansion) SectionShape(int block)
     {
+        if (Denoising is { TextSections: true } text && block > 0 && block <= text.TextLayers)
+            return (text.TextWidth, text.TextHeads, text.TextExpansion);
         if (Contrastive is { } pair)
         {
             var tower = block > pair.Bridge ? pair.Text : pair.Vision;

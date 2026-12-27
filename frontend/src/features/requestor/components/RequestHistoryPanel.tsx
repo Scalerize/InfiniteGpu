@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { getTask } from "../api";
@@ -159,7 +160,7 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
         <time dateTime={task.createdAt} title={new Date(task.createdAt).toLocaleString()}>{getRelativeTime(task.createdAt)}</time>
       </div>
       <span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-400">
-        {task.personal ? "My PCs" : task.mixed ? "Mixed" : "Network"}
+        {task.personal ? host.mobile ? "My devices" : "My PCs" : task.mixed ? "Mixed" : "Network"}
         {task.studioConversationId && task.templateId && <Link className="text-indigo-600 hover:underline dark:text-indigo-300"
           to={"/studio/"+task.templateId+"/conversations/"+task.studioConversationId}> · Studio · v{task.templateVersion}</Link>}
         {task.viaApi && <span className="text-indigo-700 dark:text-indigo-300">
@@ -248,7 +249,7 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
       {history.isLoading ? <LoadingText className="p-5">Loading requests…</LoadingText> :
         history.isError && !data ? <Message variant="danger" className="m-4">Unable to load request history.</Message> :
         !data?.length ? <EmptyState icon={ClipboardList} title="No requests yet"
-          description="Choose New request to run a model on your PCs or on the network." /> :
+          description={host.canCreate ? "Choose New request to run a model on your devices or on the network." : "Runs from Studio and your other devices will appear here."} /> :
         <div className="request-history">
           <table aria-label="Request history" className="block w-full text-left text-sm">
             <thead className="sr-only @[56rem]:not-sr-only @[56rem]:block">

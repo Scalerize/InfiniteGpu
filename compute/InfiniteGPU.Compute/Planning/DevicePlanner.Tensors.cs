@@ -7,7 +7,8 @@ public sealed partial class DevicePlanner
     private TiledPlan? TensorPlan(int maximum, int windows, GenerationBudget generation,
         Func<int, long[]> workspaceFor, Func<int, long?>? transfer, long transferLimit)
     {
-        if (layout.Sections == null || maximum < 3 || RequiresTail(generation) || devices.Length == 0) return null;
+        if (layout.Sections == null || maximum < 3 || RequiresTail(generation) || devices.Length == 0 ||
+            layout.Network.Denoising != null && transfer == null) return null;
         var capable = Array.FindAll(devices, static d => d.SupportsTensorSections || d.Id == Guid.Empty);
         if (capable.Length == 0) return null;
         var sectionLayout = layout;
@@ -90,8 +91,9 @@ public sealed partial class DevicePlanner
                 layout.TensorUnits(first, true) > 0 && layout.TensorUnits(first, false) > 0)
             {
                 int before = stages.Count;
-                long payload = SectionPayload(layout.Network, generation,
-                    first < length - 1 ? transfer?.Invoke(first) : transfer?.Invoke(first - 1));
+                var boundary = first < length - 1 ? transfer?.Invoke(first) : transfer?.Invoke(first - 1);
+                if (layout.Network.Denoising != null && boundary is not > 0) return null;
+                long payload = SectionPayload(layout.Network, generation, boundary);
                 if (payload <= transferLimit && Divide(first, true, payload) && Divide(first, false, payload))
                 {
                     split = true;
@@ -165,6 +167,10 @@ public sealed partial class DevicePlanner
         checked
         {
             var network = layout.Network;
+            // The prompt workspace already includes two independent residuals,
+            // their accumulators, the reference latent and one active T5 branch.
+            // PromptTokens alone cannot bound the optional image activation.
+            if (network.Denoising is { TextSections: true }) return workspace[block];
             if (network.Contrastive is { } towers)
                 return block > towers.Bridge && budget.Labels <= 0 ? workspace[block]
                     : towers.SectionWorkspace(block, section, budget.PrefillChunkTokens, budget.Labels);
@@ -205,6 +211,10 @@ public sealed partial class DevicePlanner
 
     private static long SectionPayload(PipelineNetwork network, GenerationBudget budget, long? payload)
     {
+        // The last prompt layer normally emits one padded tensor. Until the
+        // FFN finishes, the branches have separate lengths and rank-3 headers.
+        if (network.Denoising is { TextSections: true } && payload is > 0)
+            return DiffusionWorkspace.PromptPairBytes(payload.Value);
         if (payload is > 0) return payload.Value;
         if (network.SequenceClassifier != null)
             return checked((4096L + 2L * network.Width * budget.PromptTokens * sizeof(float)) *

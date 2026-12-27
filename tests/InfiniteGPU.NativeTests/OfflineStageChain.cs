@@ -16,7 +16,8 @@ internal sealed class OfflineStageChain(PipelineJob job, Dictionary<string, Json
     private string[] _previous = [];
 
     internal PipelineReply Run(int index, string model, bool trace, CancellationToken ct,
-        Func<string, string, PipelineParameters, PipelineReply>? syntheticInput = null, SafeTensorArchive? archive = null)
+        Func<string, string, PipelineParameters, PipelineReply>? syntheticInput = null, SafeTensorArchive? archive = null,
+        Func<string, string, PipelineParameters, PipelineReply>? isolated = null)
     {
         bool first = index == 0, last = index == stages.Length - 1;
         int jobs = last ? 1 : Branches;
@@ -43,9 +44,9 @@ internal sealed class OfflineStageChain(PipelineJob job, Dictionary<string, Json
                 Window: jobs > 1 ? new(0, 1, branch, jobs) : null, Join: join);
             var parameters = new PipelineParameters(job, inputs, partition)
                 { StreamFromBytes = partition == null ? stages[index].StreamFromBytes : 0 };
-            var reply = first && syntheticInput != null
-                ? syntheticInput(work, model, parameters)
-                : PipelineRunner.RunModel(work, model, parameters, job.Limits!, threads, ct, archive);
+            var executor = first && syntheticInput != null ? syntheticInput : isolated;
+            var reply = executor != null ? executor(work, model, parameters) :
+                PipelineRunner.RunModel(work, model, parameters, job.Limits!, threads, ct, archive);
             if (!reply.Ok) throw new InvalidDataException(reply.Error);
             if (export && (!first || syntheticInput == null)) OfflineStageReference.Save(work, new(threads, parameters), reply);
             replies[branch] = reply;

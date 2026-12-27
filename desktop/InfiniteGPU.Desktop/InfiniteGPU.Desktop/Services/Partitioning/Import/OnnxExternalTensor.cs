@@ -57,12 +57,7 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
         }
         if (!assets.TryGetValue(Location, out var asset))
             throw new InvalidDataException("The specified external weight is missing.");
-        if (asset.Tensors is { } tensors)
-        {
-            if (!tensors.TryGetValue(Name, out var named))
-                throw new InvalidDataException("The SafeTensors archive does not contain this graph initializer.");
-            return Bind(named);
-        }
+        if (asset.Tensors is { } tensors) return Named(tensors);
         long start = Offset ?? 0;
         if (start > asset.Bytes || Bytes > asset.Bytes - start || (Length ?? asset.Bytes - start) != Bytes)
             throw new InvalidDataException("External weight lies outside its file.");
@@ -71,13 +66,33 @@ internal sealed record OnnxExternalTensor(string Name, string? Location, int Typ
 
     internal long OffsetIn(GraphAsset asset)
     {
-        if (asset.Tensors != null)
-            return asset.Tensors.TryGetValue(Name, out var item) ? Bind(item).Start :
-                throw new InvalidDataException("The checkpoint does not contain this initializer.");
+        if (asset.Tensors != null) return Named(asset.Tensors).Start;
         long start = Offset ?? 0;
         if (start > asset.Bytes || Bytes > asset.Bytes - start || (Length ?? asset.Bytes - start) != Bytes)
             throw new InvalidDataException("An external weight lies outside its file.");
         return start;
+    }
+
+    private WeightRange Named(IReadOnlyDictionary<string, WeightSlice> tensors)
+    {
+        // A composed pipeline can have several independent parameters called "weight".
+        // Only the exact component folder can qualify a key from that file.
+        const string prefix = "infinitegpu.component.";
+        bool direct = tensors.TryGetValue(Name, out var item);
+        if (Location != null && Name.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            int slash = Location.IndexOf('/');
+            int end = Name.IndexOf('.', prefix.Length);
+            if (slash is >= 1 and <= 96 && end == prefix.Length + slash && end + 1 < Name.Length &&
+                Name.AsSpan(prefix.Length, slash).SequenceEqual(Location.AsSpan(0, slash)) &&
+                tensors.TryGetValue(Name[(end + 1)..], out var local))
+            {
+                if (direct) throw new InvalidDataException("Ambiguous component parameter.");
+                return Bind(local);
+            }
+        }
+        if (direct) return Bind(item!);
+        throw new InvalidDataException("The checkpoint does not contain this initializer.");
     }
 
     private WeightRange Bind(WeightSlice tensor)

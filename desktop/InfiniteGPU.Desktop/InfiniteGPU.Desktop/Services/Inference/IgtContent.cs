@@ -21,7 +21,7 @@ internal sealed class IgtContent : HttpContent
     {
         var raw = TensorCodec.Raw(data, out int type);
         TensorCodec.Validate(type, shape, raw.Length);
-        _header = new byte[8 + 4 * shape.Length];
+        _header = new byte[TensorCodec.HeaderBytes(shape.Length)];
         if (raw.Length > maximumBytes - _header.Length) throw TensorCodec.Oversize();
         TensorCodec.WriteHeader(_header, type, shape);
         _size = raw.Length;

@@ -1,9 +1,11 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
+using InfiniteGPU.Backend.Features.Tasks.Commands;
 using Job = InfiniteGPU.Backend.Data.Entities.Task;
 
 namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
@@ -14,37 +16,48 @@ internal static partial class OnnxCompilerAdmission
     // InferenceSpec puts this server-generated field first. Older compilers may
     // allocate the entire model, so they cannot claim this reduced reservation.
     internal const string SpecPrefix = "{\"compilation\":{";
+    // Both the original inline compiler and the later disk-backed compiler
+    // carry this server-authored mode, including jobs queued before V5.
+    internal const string CompilerMarker = "\"runMode\":\"compile\"";
     internal sealed record Placement(long RamBytes, string Spec);
+
+    internal static bool CanChooseBatches(CreateTaskCommand request) =>
+        request is { Type: TaskType.Inference, FillBindingsViaApi: false, Partitioning: null,
+            Inference.Outputs: { Count: > 0 } outputs } && PlanGraph.CanJoin(outputs);
 
     internal static Task<Placement?> SelectAsync(AppDbContext db, Job job, RunContext? context,
         FrozenPrice price, PartitioningOptionsDto? options, long inputs, int examples,
-        DispatchOptions dispatch, InferenceOptions limits, CancellationToken ct, OnnxPackageDto? package = null) =>
+        DispatchOptions dispatch, InferenceOptions limits, CancellationToken ct, OnnxPackageDto? package = null,
+        bool automaticBatches = false, KernelProfileDto? kernelProfile = null) =>
         SelectAsync(db, job, context?.Target ?? RunTarget.Network, (context?.Quote ?? price).ConservativeHourly,
-            job.CreatedAt, options, inputs, examples, dispatch, limits, ct, package);
+            job.CreatedAt, options, inputs, examples, dispatch, limits, ct, package, automaticBatches, kernelProfile);
 
     private static async Task<Placement?> SelectAsync(AppDbContext db, Job job, RunTarget target,
         decimal hourly, DateTime now, PartitioningOptionsDto? options, long inputs, int examples,
-        DispatchOptions dispatch, InferenceOptions limits, CancellationToken ct, OnnxPackageDto? package)
+        DispatchOptions dispatch, InferenceOptions limits, CancellationToken ct, OnnxPackageDto? package,
+        bool automaticBatches, KernelProfileDto? kernelProfile)
     {
         if (job.Type != TaskType.Inference || package == null && options is { Enabled: false } ||
             job.OnnxModelBlobUri == null || examples < 1) return null;
+        // A pre-upgrade deferred request can become a compiler after rollout.
+        if (KernelProfileDto.ReservesAccelerator(job.RequiresGpu, job.RequiresNpu, job.RequiredVideoMemoryBytes))
+            kernelProfile ??= KernelRuntimeDto.Current.Profile;
         if (options is { MicroBatchCount: < 1 } || options?.MicroBatchCount > limits.MaxMicroBatches)
             throw new AdmissionException(422, "Invalid ONNX microbatch count.");
         int maxStages = Math.Min(limits.MaxStages, limits.MaxStageRuns / examples / (options?.MicroBatchCount ?? 1));
+        if (options is { TensorParallel: true } && !options.CanSplitTensor(maxStages, limits.MaxStageRuns))
+            throw new AdmissionException(422, "This request leaves no room for all tensor branches and their reduction.");
         if (maxStages < 1 && package == null) return null;
         if (package != null)
         {
-            long maximum = (long)limits.MaxExternalModelGiB << 30;
-            if (package.WeightBytes <= 0 || package.GraphBytes is <= 0 or > OnnxPackageDto.MaxGraphBytes ||
-                package.WeightBytes > maximum - package.GraphBytes ||
-                options is { Enabled: false })
+            if (options is { Enabled: false })
                 throw new AdmissionException(422, "This pinned ONNX export requires distributed inference within the package limit.");
 
             // Only the graph and its input metadata are needed on the compiler. Executors
             // independently fetch their assigned weight ranges, even for a single stage.
             long graph = checked(2 * package.GraphBytes + 3 * inputs);
             long reserved = OnnxMemory.Committed(graph, false);
-            long transfers = Math.Min(maximum, checked(2 * package.WeightBytes + package.GraphBytes + (16L << 20)));
+            long transfers = PinnedTransferLimit(package, limits);
             return Compile(reserved, (long)limits.MaxModelMiB << 20, transfers);
         }
         var request = new WorkerOffers.Request(WorkerOffers.Engine.Onnx, job.UserId, target, hourly, "");
@@ -57,6 +70,8 @@ internal static partial class OnnxCompilerAdmission
                 job.RequiredNetworkMbps > (pc.Network ?? 0)) continue;
             long ram = (long)(pc.Ram * job.ResourceSafetyFactor);
             long disk = (long)(pc.Disk * job.ResourceSafetyFactor);
+            if ((options?.TensorParallel == true || kernelProfile != null) &&
+                pc.ProtocolVersion < HardwareCapabilitiesDto.CaptureProtocol) continue;
             if (pc.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol && disk >= job.RequiredDiskBytes)
                 compilerRam = Math.Max(compilerRam, ram);
             if (Capacity(job, pc, job.ResourceSafetyFactor) == null) continue;
@@ -64,7 +79,8 @@ internal static partial class OnnxCompilerAdmission
             // Preserve direct execution and explicitly requested ordinary plans when
             // a complete reservation fits. Never assemble RAM and disk across PCs.
             if (job.RequiredRamBytes <= ram && job.RequiredDiskBytes <= disk &&
-                job.RequiredVideoMemoryBytes <= pc.Video * job.ResourceSafetyFactor) return null;
+                job.RequiredVideoMemoryBytes <= pc.Video * job.ResourceSafetyFactor &&
+                (!pc.UnifiedMemory || job.RequiredVideoMemoryBytes <= ram - job.RequiredRamBytes)) return null;
         }
         if (!canExecute || compilerRam <= 0) return null;
         compilerRam = Math.Min(job.RequiredRamBytes, compilerRam);
@@ -75,24 +91,65 @@ internal static partial class OnnxCompilerAdmission
         Placement Compile(long ram, long maximum, long transfers)
         {
             if (maxStages < 1) throw new AdmissionException(422, "The ONNX batch exceeds the execution limit.");
+            int batches = Math.Min(limits.MaxStageRuns, limits.MaxMicroBatches);
+            bool choose = automaticBatches && options == null && examples == 1 && batches > 1;
             var spec = new InferenceSpec("compile", job.OnnxModelBlobUri, TaskType.Inference,
                 options ?? new PartitioningOptionsDto { Enabled = true })
             {
+                KernelProfile = kernelProfile,
                 Compilation = new OnnxCompilationDto(maximum, maxStages, package, transfers)
+                {
+                    MaxAutoMicroBatches = choose ? batches : null,
+                    MaxStageRuns = choose ? limits.MaxStageRuns : null
+                }
             };
             return new(ram, JsonSerializer.Serialize(spec, InferenceRequest.Json));
         }
     }
 
-    internal static StageCapacityDto? Capacity(Job task, WorkerOffers.Offer pc, decimal safety)
+    internal static long PinnedTransferLimit(OnnxPackageDto package, InferenceOptions limits)
     {
-        if (task.RequiredComputeTops > (pc.Tops ?? 0) || task.RequiredNetworkMbps > (pc.Network ?? 0)) return null;
-        if (task.RequiresGpu && !(pc.Gpu && pc.Provider == "gpu" && pc.Video > 0)) return null;
-        if (task.RequiresNpu && !(pc.Npu && (pc.Provider == "npu" || pc.Provider == "gpu" && task.RequiredComputeTops <= 0)))
-            return null;
-        long ram = OnnxMemory.GraphCapacity((long)(pc.Ram * safety), task.RequiresGpu || task.RequiresNpu);
-        if (task.RequiresGpu) ram = Math.Min(ram, (long)(pc.Video * safety));
+        long maximum = (long)limits.MaxExternalModelGiB << 30;
+        if (package.WeightBytes <= 0 || package.GraphBytes is <= 0 or > OnnxPackageDto.MaxGraphBytes ||
+            package.WeightBytes > maximum - package.GraphBytes)
+            throw new AdmissionException(422, "The graph and its pinned weights exceed the ONNX package limit.");
+        return Math.Min(maximum, checked(2 * package.WeightBytes + package.GraphBytes + (16L << 20)));
+    }
+
+    internal static StageCapacityDto? Capacity(Job task, WorkerOffers.Offer pc, decimal safety) =>
+        Capacity(task.RequiredComputeTops, task.RequiredNetworkMbps, task.RequiresGpu, task.RequiresNpu, pc, safety,
+            task.RequiredVideoMemoryBytes);
+
+    internal static StageCapacityDto? Capacity(double tops, double network, bool gpu, bool npu, WorkerOffers.Offer pc,
+        decimal safety, long videoReservation = 0)
+    {
+        if (tops > (pc.Tops ?? 0) || network > (pc.Network ?? 0)) return null;
+        if ((gpu || videoReservation > 0) && (npu || !pc.Gpu || pc.Provider != "gpu" || pc.Video <= 0 ||
+            !gpu && videoReservation > pc.Video * safety)) return null;
+        if (npu && !(pc.Npu && (pc.Provider == "npu" || pc.Provider == "gpu" && tops <= 0))) return null;
+        long budget = (long)(pc.Ram * safety);
+        if (pc.UnifiedMemory && !gpu) budget -= videoReservation;
+        long ram = OnnxMemory.GraphCapacity(budget, gpu || npu);
+        if (gpu)
+        {
+            ram = Math.Min(ram, (long)(pc.Video * safety));
+            if (pc.UnifiedMemory) ram = UnifiedGraphCapacity(budget, ram);
+        }
         long disk = (long)(pc.Disk * safety);
         return ram > 0 && disk >= StageCapacityDto.RequiredDisk(0) ? new(ram, disk) : null;
+    }
+
+    // At most one extra allocation of the stage peak for GPU storage. The host process
+    // commitment is bucketed, so subtracting the peak after inverting it would over-reserve.
+    private static long UnifiedGraphCapacity(long budget, long maximum)
+    {
+        long low = 0, high = maximum;
+        while (low < high)
+        {
+            long mid = low + (high - low + 1) / 2;
+            if (OnnxMemory.Committed(mid, true) <= budget - mid) low = mid;
+            else high = mid - 1;
+        }
+        return low;
     }
 }

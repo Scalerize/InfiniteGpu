@@ -4,6 +4,7 @@ using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
+using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +17,8 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 /// <summary>All writes share a scoped context with plan/training handlers and a single retryable transaction.</summary>
 public sealed partial class DispatchStore(
     AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> options, IOptions<LanguageOptions> sessions,
-    RecentRoutes? routes = null, PipelineCheckpointHeaders? checkpointHeaders = null)
+    RecentRoutes? routes = null, PipelineCheckpointHeaders? checkpointHeaders = null,
+    IOptions<InferenceOptions>? inference = null)
 {
     private readonly DispatchOptions _limits = options.Value;
     private readonly LanguageOptions _language = sessions.Value;
@@ -91,7 +93,8 @@ public sealed partial class DispatchStore(
             .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.UpdatedAt, now), ct), taskIds.Length);
 
     private IQueryable<ExecutionLease> CurrentLease(WorkerLease lease, DateTime now) =>
-        db.ExecutionLeases.Where(l => l.Id == lease.LeaseId && l.SubtaskId == lease.SubtaskId &&
+        db.ExecutionLeases.Where(DispatchQueries.SupportsGraph)
+            .Where(l => l.Id == lease.LeaseId && l.SubtaskId == lease.SubtaskId &&
             l.DeviceId == lease.DeviceId && l.ProviderUserId == lease.ProviderId &&
             l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
             l.Device.ProviderUserId == lease.ProviderId && l.Device.IsConnected && l.Device.Provider.IsActive &&

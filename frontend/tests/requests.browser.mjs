@@ -180,6 +180,17 @@ async function taskResultFiles({ page, state }) {
   const outputs = [file("audio", "wav"), file("depth", "png"), file("video", "avi"), file("mesh", "ply"),
     file("features", "newformat"),
     { name: "text", format: "txt", payload: "  héllo\nworld!\n" }, { name: "labels", format: "json", payload: '["B","A"]' }];
+  const source = {
+    repository: "lab/text", revision: "a".repeat(40), digest: "d".repeat(64),
+    file: "folder/capture-" + "d".repeat(64) + ".onnx",
+    decoder: { className: "SampleTokenizer", version: 1, sha256: "a".repeat(64),
+      configSha256: "b".repeat(64), vocabSize: 24, maxNewTokens: 4 },
+  };
+  outputs.push(
+    { name: "item-2-generated_ids", format: "json", textDecoder: source,
+      payload: JSON.stringify({ dtype: "int64", shape: [1, 4], data: [4, 5, 2, 0] }) },
+    { name: "item-2-generated_length", format: "json",
+      payload: JSON.stringify({ dtype: "int64", shape: [1], data: [3] }) });
   const intermediate = file("activation", "igpa");
   const part = file("audio", "wav");
   const rows = [intermediate, part].map((output, index) => ({
@@ -209,6 +220,15 @@ async function taskResultFiles({ page, state }) {
   assert.doesNotMatch(await full.textContent(), /igpa|zip|Download all/i);
   assert.equal(state.downloads, 0);
   await shot(page, "final-files");
+  await page.evaluate(() => { window.fixtureRuntime.holdImport = true; });
+  await byName(full, "Read generated text").click();
+  await byName(full, "Cancel").click();
+  await page.waitForFunction(() => window.fixtureRuntime.importCanceled);
+  await byName(full, "Read generated text").click();
+  await full.getByText("jour rouge", { exact: true }).waitFor();
+  const calls = await page.evaluate(() => window.fixtureRuntime.decoded);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], { taskId: id, source, tokenIds: [4, 5, 2] });
   await page.evaluate(() => {
     window.showSaveFilePicker = async ({ suggestedName }) =>
       (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
@@ -716,6 +736,11 @@ async function requester({ page, state }) {
 
   dialog = await open("Graph pipeline");
   await dialog.getByText("ONNX file", { exact: true }).click();
+  await dialog.getByLabel("ONNX model", { exact: true }).setInputFiles(fixture("packed-port.onnx"));
+  await next();
+  await dialog.getByText(/Export the model with dense numeric/).waitFor();
+  assert.equal(await dialog.getByLabel("Input 1 name").count(), 0);
+  assert.equal(await dialog.getByText("private-bridge-detail").count(), 0);
   await dialog.getByLabel("ONNX model", { exact: true }).setInputFiles(fixture("graph.onnx"));
   await next();
   assert.equal(await dialog.getByLabel("Input 1 name").inputValue(), "x");
@@ -736,6 +761,9 @@ async function requester({ page, state }) {
   await dialog.getByLabel("Inference hardware").click();
   await page.getByRole("option", { name: "GPU (DirectML)" }).click();
   await dialog.getByLabel("Split the graph into stages").check();
+  await select(dialog, /Split the calculation by/, "A matrix operation");
+  await dialog.getByLabel("Parallel branches").fill("3");
+  await select(dialog, /Split the calculation by/, "Layers");
   await dialog.getByLabel("Stages", { exact: true }).fill("2");
   await dialog.getByLabel("Microbatches").fill("4");
   const stageMemory = dialog.getByLabel("Memory per stage (MiB)");
@@ -882,6 +910,178 @@ async function requester({ page, state }) {
   await row.getByText("Failed").waitFor();
   console.log("ONNX training input and label uploads, synchronous validation, checkpoint filtering and stop confirmation passed.");
 
+  dialog = await open("Converted classifier");
+  await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("ONNX file", { exact: true }).click();
+  await dialog.getByLabel("Prepare training from an inference model").check();
+  await dialog.getByLabel("ONNX model", { exact: true }).setInputFiles(fixture("generic.onnx"));
+  await select(dialog, /Training goal/, "Classify examples");
+  await dialog.getByText("Choose which weights to update").click();
+  const weights = dialog.getByLabel("Weight names (optional)");
+  await weights.fill("W\nmissing");
+  await next();
+  await dialog.getByText(/one weight name per line/).waitFor();
+  await weights.fill("W\nb");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await checkDialog(page);
+  await shot(page, "training-prepare");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const beforeConversion = state.uploads.length;
+  await next();
+  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("vectors.npy", trainingArray(8, 3)));
+  await dialog.getByLabel("Target 1 file").setInputFiles(fixture("labels.npy", trainingArray(8)));
+  assert.equal(await dialog.getByLabel("Target 1 name").inputValue(), "labels");
+  assert.equal(await dialog.getByLabel("Target 1 name").isDisabled(), true);
+  await dialog.getByText("Detected 8 examples in vectors.npy.").waitFor();
+  await select(dialog, /How to share the work/, "Split the model by layers");
+  await dialog.getByText("Partition settings").click();
+  await dialog.getByLabel("Stages", { exact: true }).fill("3");
+  await select(dialog, /How to share the work/, "Split a matrix calculation");
+  await dialog.getByLabel("Parallel branches").fill("2");
+  await next();
+  await button("Request execution").waitFor();
+  assert.equal(state.uploads.length, beforeConversion);
+  const conversions = () => page.evaluate(() => window.fixtureRuntime.conversions);
+  const previews = await conversions();
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].subtaskId, undefined);
+  assert.deepEqual(previews[0].objective, { kind: "crossEntropy", output: "prediction", target: "labels", parameters: ["W", "b"] });
+  await submit();
+  const converted = state.creates.at(-1);
+  const runs = await conversions();
+  assert.equal(runs.length, 2);
+  assert.equal(runs[1].sourceSha256, "b".repeat(64));
+  assert.equal(runs[1].subtaskId, converted.initialSubtaskId);
+  assert.equal(converted.training.capturedSgd.tensorParallel, true);
+  assert.equal(converted.partitioning.requestedStageCount, 2);
+  assert.equal(converted.training.distributed, undefined);
+  assert.equal(converted.training.sampleCount, 8);
+  assert.match(converted.optimizerModelUrl, /inputName=optimizer&fileExtension=onnx/);
+  assert.match(converted.checkpointUrl, /inputName=checkpoint&fileExtension=ckpt/);
+  assert.deepEqual(state.uploads.slice(beforeConversion).map(slot => slot.inputName), ["x", "target_labels"]);
+  console.log("Local SGD preparation, model selection, narrow layout, review and submission passed.");
+
+  dialog = await open("Hub classifier");
+  await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("Hugging Face", { exact: true }).click();
+  await dialog.getByLabel("Hugging Face model ID").fill("lab/tiny");
+  await dialog.getByLabel(/Train a prediction head/).check();
+  await dialog.getByText(/Next downloads up to/).waitFor();
+  await next();
+  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("vectors.npy", trainingArray(8, 3)));
+  await dialog.getByLabel("Target 1 file").setInputFiles(fixture("labels.npy", trainingArray(8)));
+  await dialog.getByText("Detected 8 examples in vectors.npy.").waitFor();
+  await select(dialog, /How to share the work/, "Split the model by layers");
+  await next();
+  await dialog.getByText(/classifier.weight, classifier.bias/).waitFor();
+  await submit();
+  const pinned = (await conversions()).at(-1);
+  assert.equal(pinned.hub.revision, "c".repeat(40));
+  assert.equal(pinned.hub.model, "lab/tiny");
+  assert.deepEqual(pinned.objective.parameters, ["classifier.weight", "classifier.bias"]);
+  assert.equal(state.creates.at(-1).training.capturedSgd.tensorParallel, false);
+  console.log("Pinned Hub classification, label binding, review and staged training passed.");
+
+  dialog = await open("Hub adapter");
+  await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("Hugging Face", { exact: true }).click();
+  await dialog.getByLabel("Hugging Face model ID").fill("lab/adapter");
+  await dialog.getByLabel(/Train a prediction head/).check();
+  await dialog.getByText("Choose which weights to update").click();
+  await select(dialog, /Trainable weights/, "Named parameters");
+  await dialog.getByLabel("Parameter names").fill("classifier.weight\n\nbad.bias");
+  await next();
+  await dialog.getByText(/Some parameter names did not match/).waitFor();
+  await dialog.getByText("bad.bias", { exact: true }).waitFor();
+  await select(dialog, /Trainable weights/, "Existing LoRA adapter");
+  await next();
+  await dialog.getByText(/Enter the base model ID/).waitFor();
+  await dialog.getByLabel("LoRA base model ID").fill("lab/backbone");
+  await page.setViewportSize({ width: 360, height: 680 });
+  await checkDialog(page);
+  await shot(page, "training-adapter");
+  await next();
+  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("vectors.npy", trainingArray(8, 3)));
+  await dialog.getByLabel("Target 1 file").setInputFiles(fixture("labels.npy", trainingArray(8)));
+  await dialog.getByText("Detected 8 examples in vectors.npy.").waitFor();
+  await select(dialog, /How to share the work/, "Split the examples");
+  await dialog.getByLabel("Training microbatches").fill("3");
+  await next();
+  await dialog.getByText(/Frozen weights/).waitFor();
+  await dialog.getByText("Train a LoRA adapter", { exact: true }).waitFor();
+  await dialog.getByText(/3 microbatches/).waitFor();
+  await checkDialog(page);
+  await shot(page, "training-frozen-review");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await submit();
+  const staged = state.creates.at(-1);
+  assert.equal(staged.partitioning.microBatchCount, 3);
+  assert.equal(staged.partitioning.requestedStageCount, 1);
+  assert.equal(staged.training.capturedSgd.weights.revision, "f".repeat(40));
+  assert.equal(staged.training.capturedSgd.weights.repository, "lab/backbone");
+  assert.equal(staged.training.maxTrainingSteps, staged.training.epochs);
+  const reviewed = (await conversions()).at(-1);
+  assert.equal(reviewed.hub.baseModel, "lab/backbone@" + "f".repeat(40));
+  assert.equal(reviewed.hub.frozen, "adapter");
+  console.log("Frozen base, LoRA adapter and three unequal training microbatches passed.");
+
+  dialog = await open("Local supervised module");
+  await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("ONNX file", { exact: true }).click();
+  await byName(dialog, "Train a local Python model").click();
+  await dialog.getByText(/Review the code in the desktop app/).waitFor();
+  await page.setViewportSize({ width: 360, height: 680 });
+  await checkDialog(page);
+  await shot(page, "training-local-module");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const beforeModule = state.uploads.length;
+  await next();
+  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("vectors.npy", trainingArray(8, 3)));
+  await dialog.getByText("Detected 8 examples in vectors.npy.").waitFor();
+  assert.equal(await dialog.getByLabel("Target 1 file").count(), 0);
+  await select(dialog, /How to share the work/, "Split the model by layers");
+  await next();
+  await dialog.getByText(/Local Python model · bbbbbbbbbb/).waitFor();
+  await dialog.getByText(/Loss · objective/).waitFor();
+  assert.equal(state.uploads.length, beforeModule);
+  await submit();
+  const moduleCalls = (await conversions()).filter(item => item.name === "module");
+  assert.equal(moduleCalls.length, 2);
+  assert.equal(moduleCalls[0].subtaskId, undefined);
+  assert.equal(moduleCalls[1].sourceSha256, "b".repeat(64));
+  assert.equal(moduleCalls[1].objective.output, "objective");
+  assert.equal(moduleCalls[1].subtaskId, state.creates.at(-1).initialSubtaskId);
+  assert.deepEqual(state.uploads.slice(beforeModule).map(slot => slot.inputName), ["x"]);
+  console.log("Reviewed local training module, embedded objective and submit-only uploads passed.");
+
+  dialog = await open("Local architecture with external state");
+  await select(dialog, /Execution mode/, "Training");
+  await dialog.getByText("ONNX file", { exact: true }).click();
+  await byName(dialog, "Train a local Python model").click();
+  await dialog.getByText("Use weights from Hugging Face", { exact: true }).click();
+  await dialog.getByLabel("Train selected weights from a public checkpoint").check();
+  await dialog.getByLabel("Checkpoint file or index").fill("lab/backbone/model.py");
+  await next();
+  await dialog.getByText(/Enter the full Hugging Face path/).waitFor();
+  await dialog.getByLabel("Checkpoint file or index").fill("lab/backbone/folder/model.safetensors");
+  await page.setViewportSize({ width: 360, height: 680 });
+  await checkDialog(page);
+  await dialog.getByLabel("Checkpoint file or index").scrollIntoViewIfNeeded();
+  await shot(page, "training-program-checkpoint");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await next();
+  await dialog.getByLabel("Input 1 file").setInputFiles(fixture("vectors.npy", trainingArray(8, 3)));
+  await dialog.getByText("Detected 8 examples in vectors.npy.").waitFor();
+  await next();
+  await dialog.getByText("lab/backbone/folder/model.safetensors@" + "f".repeat(40)).waitFor();
+  await dialog.getByText(/Frozen weights/).waitFor();
+  await submit();
+  const linked = (await conversions()).at(-1);
+  assert.deepEqual(linked.checkpoint, { model: "lab/backbone", file: "folder/model.safetensors", revision: "f".repeat(40) });
+  assert.equal(linked.partition, true);
+  assert.equal(linked.objective.output, "objective");
+  console.log("Pinned external checkpoint and a reviewed local training module passed.");
+
   const first = state.tasks[0];
   while (state.tasks.length < 101) {
     state.tasks.push({ ...first, id: crypto.randomUUID(), name: `Archived ${state.tasks.length}` });
@@ -981,8 +1181,13 @@ async function sharing({ page, state }) {
   assert.equal((await calls()).length, 0);
   await page.getByText("Sharing is off on this PC.").waitFor();
   await shot(page, "dashboard");
-  await answer("fail");
+  await page.evaluate(() => { window.fixtureRuntime.status.capacity.ramGiB = 0; });
   await start.click();
+  await consent.getByText(/Waiting for available memory/).waitFor();
+  assert.equal(await accept.isDisabled(), true);
+  assert.doesNotMatch(await consent.textContent(), /1–0/);
+  await page.evaluate(() => { window.fixtureRuntime.status.capacity.ramGiB = 8; });
+  await answer("fail");
   await accept.click();
   await consent.getByText(/Could not save your limits/).waitFor();
   await shot(page, "sharing-error");
@@ -998,22 +1203,16 @@ async function sharing({ page, state }) {
   await page.getByText("Waiting for free memory or disk space…").waitFor();
   await pause.click();
   await start.waitFor();
-  await start.click();
-  await consent.getByText(/Waiting for available memory/).waitFor();
-  assert.equal(await accept.isDisabled(), true);
-  assert.doesNotMatch(await consent.textContent(), /1–0/);
   await page.evaluate(() => {
     window.fixtureRuntime.status.capacity.ramGiB = 8;
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await answer("allow-direct");
-  assert.equal(await direct.isChecked(), false, "Reopening respects a saved opt-out");
-  await direct.check();
-  await profiles.getByRole("button", { name: /Custom/ }).click();
-  assert.equal(await consent.getByLabel("RAM", { exact: true }).inputValue(), "4");
-  assert.equal(await consent.getByLabel("Disk cache", { exact: true }).inputValue(), "5");
-  await accept.click();
-  await page.getByText("Sharing · Direct connections allowed").waitFor();
+  await start.click();
+  await page.getByText("Sharing · Connected").waitFor();
+  assert.equal(await consent.count(), 0);
+  const changes = await calls();
+  assert.deepEqual(changes[3].preferences, changes[1].preferences);
+  assert.equal(changes[3].preferences.direct, false);
   await page.evaluate(() => {
     window.fixtureRuntime.status.completedLastHour = 7;
     document.dispatchEvent(new Event("visibilitychange"));
@@ -1026,11 +1225,15 @@ async function sharing({ page, state }) {
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await byName(page, "Edit sharing limits").click();
   const edit = page.getByRole("dialog", { name: "Sharing limits" });
-  assert.equal(await edit.getByLabel(/Allow direct connections/).isChecked(), true);
+  const editDirect = edit.getByLabel(/Allow direct connections/);
+  assert.equal(await editDirect.isChecked(), false);
+  await editDirect.check();
   const customize = edit.getByRole("button", { name: /Custom/ });
   assert.equal(await edit.getByLabel("RAM", { exact: true }).count(), 0);
   await shot(page, "sharing-limits");
   await customize.click();
+  assert.equal(await edit.getByLabel("RAM", { exact: true }).inputValue(), "4");
+  assert.equal(await edit.getByLabel("Disk cache", { exact: true }).inputValue(), "5");
   await edit.getByLabel("RAM", { exact: true }).fill("6");
   await edit.getByRole("button", { name: /Light/ }).click();
   assert.equal(await edit.getByLabel("RAM", { exact: true }).count(), 0);

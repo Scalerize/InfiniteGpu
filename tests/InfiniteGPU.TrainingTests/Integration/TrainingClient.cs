@@ -92,7 +92,9 @@ internal sealed class TrainingClient : IAsyncDisposable
         const long gib = 1L << 30;
         var hardware = new HardwareCapabilitiesDto
         {
-            ProtocolVersion = 2, ExecutionProvider = "cpu", MaxConcurrentTasks = 1, CpuEstimatedTops = 4,
+            ProtocolVersion = HardwareCapabilitiesDto.CaptureProtocol, ExecutionProvider = "cpu",
+            KernelRuntime = KernelRuntimeDto.Current,
+            MaxConcurrentTasks = 1, CpuEstimatedTops = 4,
             TotalRamBytes = 16 * gib, AvailableRamBytes = 12 * gib,
             TotalDiskBytes = 64 * gib, AvailableDiskBytes = 48 * gib,
             NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = 20

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -103,20 +104,44 @@ internal sealed class InferenceWorkerPool(ExecutionSettings settings) : IDisposa
             // this work or block an inventory update or cancellation on the UI thread.
             if (previous != null) await Task.Run(previous.Dispose).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            if (child == null)
+            long started = Stopwatch.GetTimestamp();
+            var limit = TimeSpan.FromSeconds(settings.TransferSeconds);
+            OnnxInferenceResult result;
+            while (true)
             {
-                child = await Task.Run(() => new InferenceProcess(device, budget), ct).ConfigureAwait(false);
-                Interlocked.Increment(ref _starts);
-                ct.ThrowIfCancellationRequested();
+                if (child == null)
+                {
+                    child = await Task.Run(() => new InferenceProcess(device, budget), ct).ConfigureAwait(false);
+                    Interlocked.Increment(ref _starts);
+                    ct.ThrowIfCancellationRequested();
+                }
+                lock (_state)
+                {
+                    if (_disposed || generation != _generation) throw new OperationCanceledException("The ONNX lease was released.");
+                    _running = child;
+                }
+                try
+                {
+                    // Process creation and a possible ABI switch share a single
+                    // monotonic deadline. Never reset it when the new child starts.
+                    var remaining = limit - Stopwatch.GetElapsedTime(started);
+                    if (remaining <= TimeSpan.Zero) throw new TimeoutException("Timed out starting ONNX inference.");
+                    result = await child.ExecuteAsync(model, inputs, remaining, ct, replacement).ConfigureAwait(false);
+                    break;
+                }
+                catch (RuntimeChangeException) when (replacement != null)
+                {
+                    // Exactly one fresh process, with the original device, Job budget and deadline.
+                    // A change can only be signaled before Ready, never after execution starts.
+                    lock (_state) _running = null;
+                    await Task.Run(child.Dispose).ConfigureAwait(false);
+                    child = null;
+                    replacement = null;
+                    ct.ThrowIfCancellationRequested();
+                    if (Stopwatch.GetElapsedTime(started) >= limit)
+                        throw new TimeoutException("Timed out changing ONNX runtime.");
+                }
             }
-            lock (_state)
-            {
-                if (_disposed || generation != _generation) throw new OperationCanceledException("The ONNX lease was released.");
-                _running = child;
-            }
-
-            var result = await child.ExecuteAsync(model, inputs, TimeSpan.FromSeconds(settings.TransferSeconds), ct, replacement)
-                .ConfigureAwait(false);
             lock (_state)
             {
                 _running = null;

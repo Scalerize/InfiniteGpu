@@ -45,6 +45,9 @@ text_run, file_run, generation_id = str(uuid4()), str(uuid4()), str(uuid4())
 quote_id, upload_id = str(uuid4()), str(uuid4())
 api_key = "local-contract-test"
 upload_uri = 'https://storage.example.test/test.npy?temporary=yes'
+graph_uri = 'https://storage.example.test/model.onnx?temporary=yes'
+graph_payload = b'local ONNX fixture'
+tasks = {}
 # A valid NumPy 1.0 file with two float32 values, without a NumPy dependency.
 header = b"{'descr': '<f4', 'fortran_order': False, 'shape': (1, 2), }".ljust(117) + b'\n'
 storage_payload = b'\x93NUMPY\x01\x00' + struct.pack('<H', len(header)) + header + struct.pack('<ff', 1, 2)
@@ -72,17 +75,41 @@ def reply(client, request, **kwargs):
         return transport.Response(code, json=data, headers=headers, request=request)
 
     if request.method == 'PUT':
-        assert str(url) == upload_uri
+        assert str(url) in (upload_uri, graph_uri)
+        payload = graph_payload if str(url) == graph_uri else storage_payload
         assert 'authorization' not in request.headers and 'x-api-key' not in request.headers
         assert all(api_key not in value for value in request.headers.values())
         assert request.headers['x-ms-blob-type'] == "BlockBlob"
-        assert int(request.headers['content-length']) == len(storage_payload)
-        assert request.read() == storage_payload
+        assert int(request.headers['content-length']) == len(payload)
+        assert request.read() == payload
         return result({}, 201)
 
     assert url.host == 'api.infinite-gpu.scalerize.fr'
     assert request.headers['authorization'] == 'Bearer ' + api_key
     body = json.loads(request.read()) if request.method == 'POST' else {}
+    if url.path.startswith('/v1/tasks/'):
+        assert request.method == 'POST'
+        task_id = str(UUID(body['taskId']))
+        if url.path == '/v1/tasks/training/quote':
+            assert body == {'taskId': task_id, 'source': 'huggingface', 'maxTrainingSteps': 4}
+            tasks['lora'] = task_id
+            return result({'quoteId': quote_id, 'maximumUsd': '0.0004'})
+        if url.path == '/v1/tasks/upload-url':
+            assert body['fileType'] == 'Model' and body['inputName'] == 'model' and body['fileExtension'] == 'onnx'
+            tasks['onnx'] = task_id
+            tasks['subtask'] = str(UUID(body['subtaskId']))
+            return result({'uploadUri': graph_uri, 'blobUri': 'graph-reference'})
+        assert url.path == '/v1/tasks/create'
+        if body['source'] == 'huggingface':
+            assert task_id == tasks['lora'] and body['type'] == 'Train'
+            assert body['quoteId'] == quote_id and body['maxTrainingSteps'] == 4 and body['maxCostUsd'] == 0.01
+            assert body['adapterRank'] == 4 and body['model'] and body['prompt']
+        else:
+            assert body['source'] == 'onnx' and requests[-2] == ('PUT', '/model.onnx')
+            assert task_id == tasks['onnx'] and body['initialSubtaskId'] == tasks['subtask']
+            assert body['modelUrl'] == 'graph-reference' and body['type'] == 'Inference'
+            assert json.loads(body['inference']['bindings'][0]['payload']) == [[1, 2]]
+        return result({'id': task_id, 'status': 'Pending'}, 201)
     if url.path == text_path:
         assert request.method == 'GET'
         return result({'version': 3, 'inputs': [{'name': 'prompt', 'kind': 'text'}]})
@@ -137,9 +164,10 @@ def reply(client, request, **kwargs):
 page = Path(__file__).resolve().parents[2] / 'landing' / 'public-inference-api.html'
 html = page.read_text(encoding='utf-8')
 assert '/api/inference' not in html.lower() and 'x-api-key' not in html.lower()
+assert '/tasks/language' not in html
 samples = Snippets()
 samples.feed(html)
-assert len(samples.values) == 6
+assert len(samples.values) == 8
 env = {'INFINITEGPU_API_KEY': api_key, 'INFINITEGPU_TEMPLATE_ID': text_template}
 with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env, clear=True), ExitStack() as stack:
     for module in filter(None, [httpx, httpx2]):
@@ -151,6 +179,7 @@ with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env, clear=Tr
     try:
         os.chdir(work)
         Path('input.npy').write_bytes(storage_payload)
+        Path('model.onnx').write_bytes(graph_payload)
         scope = {}
         for index, value in enumerate(samples.values):
             code = ast.parse(value, f"sample {index+1}")
@@ -159,21 +188,24 @@ with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env, clear=Tr
                 assert scope['task_id'] == text_run
                 os.environ['INFINITEGPU_TEMPLATE_ID'] = file_template
                 scope = {}
-            elif index == 1:
+            elif index in (1, 2):
+                assert scope['task']['id'] == scope['task_id'] == tasks['lora' if index == 1 else 'onnx']
+                scope = {}
+            elif index == 3:
                 assert scope['task_id'] == file_run
-            elif index == 2:
+            elif index == 4:
                 sleep.assert_called_once_with(7)
                 assert scope['outputs'] == [item['outputs'] for item in items]
                 scope = {}
-            elif index == 3:
+            elif index == 5:
                 assert scope['result'].choices[0].text == ' Celsius'
                 stack.callback(scope['client'].close)
-            elif index == 4:
+            elif index == 6:
                 assert scope['event'].usage.total_tokens == 27
                 scope = {}
-            elif index == 5:
+            elif index == 7:
                 assert scope['state'].status_code == 202
     finally:
         os.chdir(cwd)
-assert len(requests) == 13 and len(operations) == 5
+assert len(requests) == 18 and len(operations) == 5
 print("PASS", len(samples.values), "Python examples with OpenAI", openai.__version__, "and", len(requests), "offline requests")

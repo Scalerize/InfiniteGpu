@@ -1,57 +1,10 @@
-using System.Text.Json.Serialization;
+using InfiniteGPU.Compute.Models;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Diffusion;
 
-internal sealed record NoiseSchedule
+internal sealed record NoiseSchedule : DiffusionNoise
 {
-    [JsonPropertyName("_class_name")] public string Scheduler { get; init; } = "DDIMScheduler";
-    public int NumTrainTimesteps { get; init; } = 1000;
-    public double BetaStart { get; init; } = .00085;
-    public double BetaEnd { get; init; } = .012;
-    public string BetaSchedule { get; init; } = "scaled_linear";
-    public string PredictionType { get; init; } = "epsilon";
-    public bool SetAlphaToOne { get; init; }
-    public bool SkipPrkSteps { get; init; }
-    public int StepsOffset { get; init; }
-    public double? SigmaMax { get; init; }
-    public double? SigmaMin { get; init; }
-    public string TimestepType { get; init; } = "discrete";
-    public string TimestepSpacing { get; init; } = "linspace";
-    public bool UseKarrasSigmas { get; init; }
-
-    private double[] Alphas()
-    {
-        if (NumTrainTimesteps <= 1 || !(BetaStart > 0 && BetaEnd < 1 && BetaStart <= BetaEnd))
-            throw new InvalidDataException("Invalid training noise schedule.");
-        var result = new double[NumTrainTimesteps];
-        double cumulative = 1;
-        for (int i = 0; i < result.Length; i++)
-        {
-            double ratio = i / (result.Length - 1d);
-            double beta = BetaSchedule switch
-            {
-                "linear" => BetaStart + (BetaEnd - BetaStart) * ratio,
-                "scaled_linear" => Math.Pow(Math.Sqrt(BetaStart) * (1 - ratio) + Math.Sqrt(BetaEnd) * ratio, 2),
-                _ => throw new NotSupportedException("Unsupported noise schedule.")
-            };
-            result[i] = cumulative *= 1 - beta;
-        }
-        return result;
-    }
-
-    private double[] Timesteps(int steps)
-    {
-        if (steps < 1 || steps > NumTrainTimesteps) throw new InvalidDataException("Invalid number of denoising steps.");
-        return Enumerable.Range(0, steps).Select(i => TimestepSpacing switch
-        {
-            "trailing" => Math.Round((steps - i) * (double)NumTrainTimesteps / steps) - 1,
-            "leading" => Math.Min(NumTrainTimesteps - 1, (steps - 1 - i) * (NumTrainTimesteps / steps) + StepsOffset),
-            _ when Scheduler == "PNDMScheduler" => Math.Min(NumTrainTimesteps - 1,
-                (steps - 1 - i) * (NumTrainTimesteps / steps) + StepsOffset),
-            _ => (1 - i / Math.Max(1d, steps - 1)) * (NumTrainTimesteps - 1)
-        }).ToArray();
-    }
 
     internal Tensor Solve(Tensor noise, Tensor? image, double strength, int steps, Func<Tensor, double, Tensor> evaluate)
     {
@@ -78,9 +31,13 @@ internal sealed record NoiseSchedule
         for (int i = start; i < times.Length; i++)
         {
             using var step = NewDisposeScope();
-            double a = Scale(i), b = Scale(i + 1);
+            double a = Scale(i);
+            // DDIM addresses the discrete training stride, even for rounded linspace or trailing times.
+            int previous = checked((int)times[i] - alpha.Length / times.Length);
+            double b = plms ? Scale(i + 1) : previous < 0 ? (SetAlphaToOne ? 1 : alpha[0]) : alpha[previous];
             Tensor Update(Tensor prediction)
             {
+                if (!plms) return Ddim(current, prediction, a, b);
                 var epsilon = PredictionType switch
                 {
                     "epsilon" => prediction,
@@ -113,6 +70,21 @@ internal sealed record NoiseSchedule
         return current.MoveToOuterDisposeScope();
     }
 
+    private Tensor Ddim(Tensor current, Tensor prediction, double alpha, double target)
+    {
+        double signal = Math.Sqrt(alpha), noise = Math.Sqrt(1 - alpha);
+        var (sample, epsilon) = PredictionType switch
+        {
+            "epsilon" => ((current - noise * prediction) / signal, prediction),
+            "sample" => (prediction, (current - signal * prediction) / noise),
+            "v_prediction" => (signal * current - noise * prediction, signal * prediction + noise * current),
+            _ => throw new NotSupportedException("Unsupported DDIM prediction.")
+        };
+        // Clipping the estimated clean sample does not change the predicted noise.
+        if (ClipSample) sample = sample.clamp(-ClipSampleRange, ClipSampleRange);
+        return Math.Sqrt(target) * sample + Math.Sqrt(1 - target) * epsilon;
+    }
+
     private Tensor Euler(Tensor noise, Tensor? image, int start, double[] times, double[] alpha,
         Func<Tensor, double, Tensor> evaluate)
     {
@@ -143,6 +115,7 @@ internal sealed record NoiseSchedule
                 }
             }
         }
+        if (FinalSigmasType == "sigma_min") sigmas[^1] = training[0];
         double scale = sigmas[start];
         var current = image is null ? noise * (TimestepSpacing == "leading" ? Math.Sqrt(1 + scale * scale) : scale) :
             image + noise * scale;

@@ -15,12 +15,13 @@ public static partial class PipelinePlanner
         long minimumDisk = checked(storage.Shared - storage.AttentionShared + storage.Neuron);
         long tile = Math.Min(ConversionBufferBytes, (long)model.Width * storage.Alignment.Neurons *
             (initial.SourceWeightBytes ?? sizeof(float)));
-        var candidates = offers.Where(o => o.SupportsTensorSlices && o.CacheLimitBytes > 0 &&
+        var candidates = offers.Where(o => o.SupportsTensorWork(initial) && o.CacheLimitBytes > 0 &&
             o.CacheLimitBytes >= minimumDisk && o.MemoryBytes - initial.RuntimeBytes >= tile).ToArray();
         int limit = Math.Min(TensorSlice.MaximumRanks(model), Math.Min(candidates.Length, options.MaximumStages));
         if (limit < Math.Max(requested, 2)) return null;
         if (exact) return Try(initial);
-        var work = initial with { MatrixWorkspaceBytes = 0 };
+        var work = initial with { MatrixWorkspaceBytes = 0,
+            ConcurrentSequences = initial.Training ? 1 : initial.ConcurrentSequences };
         if (TryChunks(work) is { } resident) return resident;
         if (allowBfloat16 && work is { WeightBytes: 4, SourceWeightBytes: 2 })
         {
@@ -29,7 +30,14 @@ public static partial class PipelinePlanner
         }
         var streamed = work with { StreamWeights = true };
         if (!work.StreamWeights && TryChunks(streamed) is { } tiled) return tiled;
-        if (work.AttentionPageTokens != 0 || model.KeyValueWidth == 0 ||
+        if (work.TrainingOnly && !work.CheckpointActivations && model.Layers > 1)
+        {
+            var replay = work with { CheckpointActivations = true };
+            if (Try(replay) is { } residentReplay) return residentReplay;
+            if (!work.StreamWeights && Try(replay with { StreamWeights = true }) is { } streamedReplay)
+                return streamedReplay;
+        }
+        if (work.TrainingOnly || work.AttentionPageTokens != 0 || model.KeyValueWidth == 0 ||
             model.KeyValueWidth > Array.MaxLength / (2 * sizeof(float)) ||
             AttentionLayout.For(model, new(0, model.Layers)).Count == 0) return null;
         if (!work.StreamWeights && Paged(work) is { } residentPaged) return residentPaged;
@@ -60,7 +68,7 @@ public static partial class PipelinePlanner
         PlacementAttempt? TryChunks(Workload input)
         {
             if (Try(input) is { } direct) return direct;
-            if (input.ConcurrentSequences == 1 && input.ChunkTokens == 1) return null;
+            if (input.Training || input.ConcurrentSequences == 1 && input.ChunkTokens == 1) return null;
             var minimum = input with { ConcurrentSequences = 1, ChunkTokens = 1 };
             if (Try(minimum) is not { } fit) return null;
             int low = 2, high = input.ChunkTokens;
@@ -95,7 +103,7 @@ public static partial class PipelinePlanner
             var solver = new TensorPlacement(model, candidate, options, false, ct, storage);
             var best = solver.Find(candidates, requested, limit);
             int rows = model.Vocabulary / TensorAlignment.For(model)!.Value.Tokens;
-            int ranks = TensorSlice.CanDivideVocabulary(model) ? Math.Min(limit, rows) : 0;
+            int ranks = !candidate.Training && TensorSlice.CanDivideVocabulary(model) ? Math.Min(limit, rows) : 0;
             if (ranks >= Math.Max(2, requested) && (best == null || !candidate.StreamWeights &&
                 model.EmbeddingElements * 8d >= (double)model.Layers * model.BlockElements))
             {
@@ -122,7 +130,7 @@ public static partial class PipelinePlanner
             double total = plan.Placement!.ProjectedSeconds;
             var job = plan.Workload;
             if (!job.StreamWeights || model.Gated != null || !TensorSlice.CanRetain(model)) return total;
-            double visits = options.Frames(job, model), extra = 0;
+            double visits = options.Frames(job, model) * (job.Training ? 2d : 1), extra = 0;
             foreach (var stage in plan.Placement.Stages)
             {
                 var range = stage.Layers;
@@ -134,7 +142,8 @@ public static partial class PipelinePlanner
                 body -= retained?.Bytes(local, range, false, job.WeightBytes) ?? 0;
                 int rows = range.Slice is { TokenCount: > 0 } partial ? partial.TokenCount : model.Vocabulary;
                 double head = projects && retained?.Head != true
-                    ? (double)rows * model.Width * job.WeightBytes * job.Frames * options.InferenceSequences : 0;
+                    ? (double)rows * model.Width * job.WeightBytes *
+                        (job.Training ? visits : (double)job.Frames * options.InferenceSequences) : 0;
                 double seconds = (Math.Max(0, body) * visits + head) / rates[stage.Worker];
                 extra = range.Slice == null ? extra + seconds : Math.Max(extra, seconds);
             }

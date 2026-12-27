@@ -11,6 +11,12 @@ internal sealed class TrainingBatches : IDisposable
     private readonly OrtValue[] _values;
     private int _currentCount;
 
+    // Targets are graph inputs when the objective needs them. A scalar objective
+    // computed from a single input is a valid training graph.
+    internal static bool ValidInputCount(TrainingJob job, int maximum) => job.ShardIndex == -1
+        ? job.Tensors.Length == 0 && job.Round.Workers.Count == job.ShardCount
+        : job.Tensors.Length > 0 && job.Tensors.Length <= maximum && job.Round.Workers.Count == 0;
+
     public TrainingBatches(string workspace, TrainingJob job, IReadOnlyList<string> modelNames,
         int samples, int maxBatchBytes)
     {
@@ -30,33 +36,18 @@ internal sealed class TrainingBatches : IDisposable
 
         try
         {
-            long batchBytes = 0;
-            var rows = job.BatchSize == 0 ? samples : Math.Min(samples, job.BatchSize);
+            VerifyBudget(job, samples, maxBatchBytes);
             for (var i = 0; i < modelNames.Count; ++i)
             {
                 if (!positions.TryGetValue(modelNames[i], out var index))
                     throw new InvalidDataException("The graph requires a named input that was not supplied.");
 
                 var spec = _tensors[i] = job.Tensors[index];
-                var dimensions = spec.Dimensions;
-                if (dimensions is not { Length: > 0 and <= 32 } || dimensions[0] != samples)
-                    throw new InvalidDataException("Training tensor does not match the shard.");
-
-                long rowBytes = GetElementSize((TensorElementType)spec.ElementType);
-                for (var axis = 1; axis < dimensions.Length; ++axis)
-                {
-                    if (dimensions[axis] < 1)
-                        throw new InvalidDataException("Empty tensor dimension.");
-                    rowBytes = checked(rowBytes * dimensions[axis]);
-                }
-                batchBytes = checked(batchBytes + rowBytes * rows);
-                if (batchBytes > maxBatchBytes)
-                    throw new InvalidOperationException("Training batch exceeds Training:MaxBatchBytes.");
-
+                long bytes = TensorBytes(spec);
                 var path = Path.Combine(workspace, TrainingFiles.Tensor(index));
                 _sources[i] = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                     bufferSize: 1, FileOptions.SequentialScan);
-                if (_sources[i].Length != checked(rowBytes * samples))
+                if (_sources[i].Length != bytes)
                     throw new InvalidDataException("Training data is truncated or contains extra rows.");
             }
         }
@@ -65,6 +56,37 @@ internal sealed class TrainingBatches : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    internal static void VerifyBudget(TrainingJob job, int samples, int maxBatchBytes)
+    {
+        if (samples < 1 || job.BatchSize < 0 || !job.Tensors.Any(t => t is { Shared: false }))
+            throw new InvalidDataException("A training batch requires examples.");
+        long batchBytes = 0;
+        int rows = job.BatchSize == 0 ? samples : Math.Min(samples, job.BatchSize);
+        foreach (var spec in job.Tensors)
+        {
+            long bytes = TensorBytes(spec);
+            if (!spec.Shared && spec.Dimensions[0] != samples)
+                throw new InvalidDataException("Training tensor does not match the shard.");
+            batchBytes = checked(batchBytes + (spec.Shared ? bytes : bytes / samples * rows));
+            if (batchBytes > maxBatchBytes)
+                throw new InvalidOperationException("Training batch exceeds Training:MaxBatchBytes.");
+        }
+    }
+
+    internal static long TensorBytes(TrainingTensor tensor)
+    {
+        if (tensor?.Dimensions is not { Length: <= 32 } shape || !tensor.Shared && shape.Length == 0)
+            throw new InvalidDataException("Invalid training tensor rank.");
+        long elements = 1;
+        foreach (long axis in shape)
+        {
+            if (axis < 1) throw new InvalidDataException("Invalid training tensor dimension.");
+            elements = checked(elements * axis);
+        }
+        if (elements > Array.MaxLength) throw new InvalidDataException("Training tensor is too large.");
+        return checked(elements * GetElementSize((TensorElementType)tensor.ElementType));
     }
 
     internal static int GetElementSize(TensorElementType type) => type switch
@@ -78,8 +100,8 @@ internal sealed class TrainingBatches : IDisposable
 
     internal void Rewind()
     {
-        foreach (var source in _sources)
-            source.Position = 0;
+        for (int i = 0; i < _sources.Length; ++i)
+            if (!_tensors[i].Shared) _sources[i].Position = 0;
     }
 
     internal IReadOnlyCollection<OrtValue> Read(int count)
@@ -88,17 +110,19 @@ internal sealed class TrainingBatches : IDisposable
         {
             for (var i = 0; i < _tensors.Length; ++i)
             {
-                _values[i]?.Dispose();
                 var tensor = _tensors[i];
+                if (tensor.Shared && _values[i] != null) continue;
+                _values[i]?.Dispose();
                 var shape = tensor.Dimensions.ToArray();
-                shape[0] = count;
+                if (!tensor.Shared) shape[0] = count;
                 _values[i] = OrtValue.CreateAllocatedTensorValue(OrtAllocator.DefaultInstance,
                     (TensorElementType)tensor.ElementType, shape);
+                if (tensor.Shared) _sources[i].ReadExactly(_values[i].GetTensorMutableRawData());
             }
             _currentCount = count;
         }
         for (var i = 0; i < _sources.Length; ++i)
-            _sources[i].ReadExactly(_values[i].GetTensorMutableRawData());
+            if (!_tensors[i].Shared) _sources[i].ReadExactly(_values[i].GetTensorMutableRawData());
         return _values;
     }
 

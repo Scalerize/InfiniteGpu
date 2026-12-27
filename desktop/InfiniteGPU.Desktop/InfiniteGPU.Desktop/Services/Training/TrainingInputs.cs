@@ -54,6 +54,13 @@ internal sealed class TrainingInputs
         _parts.Add(new Part(size, (output, token) => WriteRowsAsync(output, rows, token)));
     }
 
+    internal void AddGradients(IReadOnlyList<ReadOnlyMemory<float>> gradients, int elements) =>
+        _parts.Add(new Part(checked((long)elements * sizeof(float)), async (output, token) =>
+        {
+            foreach (var values in gradients)
+                await WriteRowsAsync(output, values, token).ConfigureAwait(false);
+        }));
+
     internal TrainingRequest Request(TrainingJob job, bool keepAlive, string? cachedBase)
     {
         var lengths = new long[_parts.Count];
@@ -93,7 +100,13 @@ internal sealed class TrainingInputs
             !SameDigest(report.SourceSha256, job.SourceSha256) || !SameDigest(report.GraphSha256, job.GraphSha256) ||
             !SameDigest(report.WorkloadSha256, job.WorkloadSha256))
             throw new InvalidDataException("Inconsistent training output.");
-        if (job.ShardIndex == -1)
+        if (job.Step != null)
+        {
+            TrainingBarrier.ValidateStep(job.Round, report);
+            if (report.MeanLoss != job.Step.Loss)
+                throw new InvalidDataException("A gradient update returned an unexpected loss.");
+        }
+        else if (job.ShardIndex == -1)
             TrainingBarrier.ValidateAggregate(job.Round, job.ShardCount, job.BatchSize, job.GradientAccumulationSteps, report);
         else TrainingBarrier.ValidateWorker(job.Round, job.ShardIndex, job.ShardCount,
             job.BatchSize, job.GradientAccumulationSteps, report);
@@ -112,6 +125,10 @@ internal sealed class TrainingInputs
         }
         if (!SameDigest(Convert.ToHexString(hash.GetHashAndReset()), report.CheckpointSha256))
             throw new InvalidDataException("Worker checkpoint digest mismatch.");
+        if (job.Step != null && report.Encoding == TrainingCheckpointEncoding.GlobalParameters &&
+            report.TrainableSha256 is { } digest &&
+            !SameDigest(Convert.ToHexString(SHA256.HashData(bytes.AsSpan(TrainingCheckpointEncoding.HeaderBytes))), digest))
+            throw new InvalidDataException("Worker trainable parameter digest mismatch.");
         return new TrainingCheckpoint(bytes, report);
     }
 

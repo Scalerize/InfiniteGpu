@@ -1,4 +1,4 @@
-using System.Numerics;
+using static InfiniteGPU.Compute.Execution.TensorReduction;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
@@ -13,7 +13,8 @@ public sealed partial class DecoderPipeline
     private const long TensorWaveBytes = 64L << 20;
 
     private static long TensorMessageBytes(TransformerShape model, Workload job) =>
-        checked(job.ChunkTokens * DecoderPayload.TensorRowBytes(model, job.LeaderMediaFileBytes > 0, job.ContextTokens));
+        Math.Max(checked(job.ChunkTokens * DecoderPayload.TensorRowBytes(model, job.LeaderMediaFileBytes > 0, job.ContextTokens)),
+            job.Training ? TensorTraining.TileBytes(model, job.AdapterRank) : 0);
 
     private static long TensorPeerBytes(long messageBytes) => checked(4 * messageBytes + (128L << 10));
 
@@ -31,7 +32,7 @@ public sealed partial class DecoderPipeline
     /// <summary>The group occupies one logical stage. Every peer keeps its own KV cache and
     /// computes both projections of its FFN. Only width-sized rows cross a peer link. The
     /// coordinator is the embedding provider, never the broker.</summary>
-    private sealed class TensorParallelStage : IDecoderStage
+    private sealed partial class TensorParallelStage : IDecoderStage
     {
         private readonly IDecoderStage[] _ranks;
         private readonly int _wave;
@@ -56,6 +57,7 @@ public sealed partial class DecoderPipeline
 
         public async ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken ct)
         {
+            if (Definition.Workload.Training) return await TrainAsync(request, ct).ConfigureAwait(false);
             if (request.Op == DecoderOp.Release)
             {
                 await Task.WhenAll(_ranks.Select(rank => CallAsync(rank, request, ct).AsTask())).ConfigureAwait(false);
@@ -186,14 +188,13 @@ public sealed partial class DecoderPipeline
             float[]? sum = null;
             // A narrow model can assign its entire attention block to one participant.
             // FFN-only ranks never allocate KV or receive a redundant attention message.
-            int ranks = phase.Op is DecoderOp.TensorAttention or DecoderOp.TensorCrossAttention ? _attentionRanks : _ranks.Length;
-            int elements = phase.Op switch
-            {
-                DecoderOp.TensorStateParameters => checked(input.Length / Definition.Config.HiddenSize *
-                    Definition.Config.StateSpace!.Projected),
-                DecoderOp.TensorStateStep => residual!.Length,
-                _ => input.Length
-            };
+            int ranks = phase.Op is DecoderOp.TensorAttention or DecoderOp.TensorCrossAttention or
+                DecoderOp.TensorTrainAttention or DecoderOp.TensorBackwardAttention ? _attentionRanks : _ranks.Length;
+            bool parameters = phase.Op is DecoderOp.TensorStateParameters or DecoderOp.TensorTrainStateParameters
+                or DecoderOp.TensorBackwardStateStep;
+            int elements = parameters ? checked(input.Length / Definition.Config.HiddenSize * Definition.Config.StateSpace!.Projected)
+                : phase.Op is DecoderOp.TensorStateStep or DecoderOp.TensorTrainStateStep or DecoderOp.TensorBackwardStateParameters
+                    ? residual!.Length : input.Length;
             if (index != null && index.SelectionCount(phase.Position, elements / Definition.Config.HiddenSize) > 0)
             {
                 // Once the index is active all heads must see the same winning groups.
@@ -233,22 +234,25 @@ public sealed partial class DecoderPipeline
                 }
                 finally { Array.Clear(pending, 0, count); }
             }
-            if (phase.Op == DecoderOp.TensorStateParameters) return sum!;
-            if (!_localResidual)
+            if (parameters) return sum!;
+            if (!_localResidual || TensorTraining.Phases.For(Definition.Config).Backward(phase.Op))
             {
                 Add(sum!, residual ?? input);
                 return sum!;
             }
             // BF16 rounding and a post-projection norm both belong after the complete sum.
-            var result = await CallAsync(_ranks[0], phase with { Op = DecoderOp.TensorResidual,
-                Activations = sum, LookupRows = null, RotaryPositions = null, ExtendedContext = false }, ct).ConfigureAwait(false);
+            var result = await CallAsync(_ranks[0], phase with
+            {
+                Op = Definition.Workload.Training ? DecoderOp.TensorTrainResidual : DecoderOp.TensorResidual,
+                Activations = sum, LookupRows = null, RotaryPositions = null, ExtendedContext = false, SequenceLengths = null
+            }, ct).ConfigureAwait(false);
             return Rows(result, terminalMix ? Definition.Config.HiddenSize : elements);
         }
 
         private static async ValueTask<DecoderReply> CallAsync(IDecoderStage rank, DecoderRequest request, CancellationToken ct)
         {
             var response = await rank.RunAsync(request, ct).ConfigureAwait(false);
-            if (response.Version != request.Version)
+            if (request.Op != DecoderOp.Abort && response.Version != request.Version + (request.Op == DecoderOp.Commit ? 1 : 0))
                 throw new InvalidDataException("Incompatible tensor participant version.");
             return response;
         }
@@ -259,21 +263,6 @@ public sealed partial class DecoderPipeline
                 lookups != (reply.LookupRows != null) || !grid && reply.RotaryPositions != null)
                 throw new InvalidDataException("Invalid tensor participant response.");
             return reply.Activations;
-        }
-
-        private static void Add(Span<float> sum, ReadOnlySpan<float> part)
-        {
-            int i = 0;
-            if (Vector.IsHardwareAccelerated)
-                for (; i <= sum.Length - Vector<float>.Count; i += Vector<float>.Count)
-                {
-                    var value = new Vector<float>(sum[i..]) + new Vector<float>(part[i..]);
-                    if (!Vector.AllWhereAllBitsSet(Vector.IsFinite(value))) throw InvalidSum();
-                    value.CopyTo(sum[i..]);
-                }
-            for (; i < sum.Length; ++i)
-                if (!float.IsFinite(sum[i] += part[i])) throw InvalidSum();
-            static ArithmeticException InvalidSum() => new("Non-finite tensor contribution.");
         }
 
         public async ValueTask DisposeAsync()

@@ -4,7 +4,9 @@ namespace InfiniteGPU.Backend.Features.Templates.Application;
 
 internal sealed record Blueprint(Guid Id, string Name, int Version, TemplateDefinition Definition);
 internal sealed record RunTicket(Guid TaskId, Guid? TemplateId, int? TemplateVersion, string? Digest,
-    State Status, decimal Maximum, decimal? Charged, DateTime CreatedAt, bool Synthetic);
+    State Status, decimal Maximum, decimal? Charged, DateTime CreatedAt, bool Synthetic,
+    [property: System.Text.Json.Serialization.JsonIgnore] bool Training,
+    [property: System.Text.Json.Serialization.JsonIgnore] bool Adapter);
 internal sealed record TemplateSignatureDto(Guid Id, string Name, int Version, string Source,
     IEnumerable<ModelField> Inputs, ModelField[] Outputs, int MaxItems);
 

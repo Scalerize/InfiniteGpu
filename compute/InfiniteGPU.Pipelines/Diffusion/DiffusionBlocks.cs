@@ -1,10 +1,12 @@
+using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Diffusion;
 
 /// <summary>Residual and attention blocks shared by the image and spatio-temporal UNets and VAEs.</summary>
-internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double epsilon, int frames, CancellationToken ct)
+internal sealed partial class DiffusionBlocks(ModelWeights weights, int groups, double epsilon, int frames, CancellationToken ct,
+    int maxRows = int.MaxValue)
 {
     internal Tensor Conv(Tensor input, string name, int stride = 1, int? padding = null)
     {
@@ -70,7 +72,7 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
         {
             string key = $"{root}.attentions.{i}";
             var x = Group(hidden, key + ".group_norm").flatten(2).transpose(1, 2);
-            var result = Attention(x, x, key, 1);
+            var result = Attention(x, x, key, 1, TemporalUnetLayout.QueryRows(maxRows, x.size(0), 1, x.size(1)));
             hidden = hidden + result.transpose(1, 2).reshape(hidden.shape);
             string block = $"{root}.resnets.{i + 1}";
             if (weights.Has(block + ".norm1.weight") || weights.Has(block + ".spatial_res_block.norm1.weight"))
@@ -96,16 +98,18 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
         return weights.Linear(pair[0] * pair[1].gelu(), path + ".net.2").MoveToOuterDisposeScope();
     }
 
-    internal Tensor Transformer(Tensor hidden, Tensor context, string root, int heads, int tile = int.MaxValue)
+    internal Tensor Transformer(Tensor hidden, Tensor? context, string root, int heads, int tile = int.MaxValue,
+        bool onlyCrossAttention = false)
     {
         using var scope = NewDisposeScope();
         if (weights.Has(root + ".norm_in.weight"))
             hidden = hidden + Gated(weights.Norm(hidden, root + ".norm_in", 1e-5), root + ".ff_in");
         using var norm = weights.Norm(hidden, root + ".norm1", 1e-5);
-        var x = Attention(norm, norm, root + ".attn1", heads, tile);
+        var source = onlyCrossAttention ? context ?? throw new InvalidDataException("Missing attention context.") : norm;
+        var x = Attention(norm, source, root + ".attn1", heads, tile);
         x.add_(hidden);
         using (var after = weights.Norm(x, root + ".norm2", 1e-5))
-        using (var cross = Attention(after, context, root + ".attn2", heads, tile))
+        using (var cross = Attention(after, context ?? after, root + ".attn2", heads, tile))
             x.add_(cross);
         for (long first = 0; first < x.size(1); first += tile)
         {
@@ -129,7 +133,9 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
         return encoding.MoveToOuterDisposeScope();
     }
 
-    internal Tensor Embed(Tensor x, string root) => weights.Linear(
+    internal Tensor Embed(Tensor x, string root) => Embed(weights, x, root);
+
+    internal static Tensor Embed(ModelWeights weights, Tensor x, string root) => weights.Linear(
         nn.functional.silu(weights.Linear(x, root + ".linear_1")), root + ".linear_2");
 
     internal Tensor Spatial(Tensor input, Tensor context, string root, int heads)
@@ -145,7 +151,8 @@ internal sealed class DiffusionBlocks(ModelWeights weights, int groups, double e
 
         for (int n = 0; weights.Has($"{root}.transformer_blocks.{n}.norm1.weight"); n++)
         {
-            x = Transformer(x, context, $"{root}.transformer_blocks.{n}", heads);
+            int rows = TemporalUnetLayout.QueryRows(maxRows, x.size(0), heads, Math.Max(x.size(1), context.size(1)));
+            x = Transformer(x, context, $"{root}.transformer_blocks.{n}", heads, rows);
             string temporal = $"{root}.temporal_transformer_blocks.{n}";
             if (!weights.Has(temporal + ".norm1.weight")) continue;
             var ids = arange(frames, dtype: ScalarType.Float32).repeat(b);

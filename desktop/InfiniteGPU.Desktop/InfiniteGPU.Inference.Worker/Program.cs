@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Diagnostics;
 using System.Text;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Inference;
@@ -17,6 +18,7 @@ internal static class Program
         using var input = new BinaryReader(new BufferedStream(Console.OpenStandardInput(), 65536), Encoding.UTF8);
         using var output = new BinaryWriter(new BufferedStream(Console.OpenStandardOutput(), 65536), Encoding.UTF8);
         WorkerDevice? selected = null;
+        bool? extended = null;
         WorkerStatus failure = WorkerStatus.IsolationFailed;
         long processLimit = 0;
         async Task<bool> RunGraphAsync()
@@ -26,7 +28,28 @@ internal static class Program
             if (selected is { } current && device != current) throw InferenceProtocol.Invalid();
             selected = device;
             var admission = new ExecutionAdmission(model, graphLimit, tensorLimit, default);
-            OrtEnv.Instance().DisableTelemetryEvents();
+            model = admission.Executable;
+            failure = WorkerStatus.UnavailableDevice;
+            if (admission.RequiresExtendedCpu)
+            {
+                if (device.Required) throw new NotSupportedException();
+                device = WorkerDevice.Cpu with { Threads = device.Threads };
+            }
+            if (extended is { } bound && bound != admission.RequiresExtendedCpu)
+            {
+                // A replacement may change ABI. No feeds have crossed the pipe for this graph.
+                output.Write((byte)WorkerStatus.ChangeRuntime);
+                output.Flush();
+                return false;
+            }
+            if (extended == null)
+            {
+                extended = admission.RequiresExtendedCpu;
+                RuntimeBinding.Initialize(extended.Value);
+            }
+            failure = WorkerStatus.InvalidModel;
+            var images = admission.Images == null ? null : new ImageDecoderInputs(admission.Images, graphLimit);
+            if (images != null) model = images.Executable;
             failure = WorkerStatus.UnavailableDevice;
             using var sessions = await SessionsAsync(model.Length, tensorLimit, device).ConfigureAwait(false);
             byte[] fingerprint = SHA256.HashData(model);
@@ -48,6 +71,14 @@ internal static class Program
                 var feeds = InferenceTensorsPipe.ReadInputs(input, tensorLimit);
                 failure = WorkerStatus.InvalidModel;
                 admission.Verify(feeds, default);
+                double decodeSeconds = 0;
+                if (images != null)
+                {
+                    failure = WorkerStatus.InvalidTensor;
+                    long started = Stopwatch.GetTimestamp();
+                    feeds = images.Prepare(feeds, admission);
+                    decodeSeconds = Stopwatch.GetElapsedTime(started).TotalSeconds;
+                }
                 failure = device.Required ? WorkerStatus.UnavailableDevice : WorkerStatus.Execution;
                 var result = await sessions.ExecuteAsync(model, feeds, default, scope,
                     device.Kind == DeviceKind.Gpu, fingerprint, device.Kind == DeviceKind.Npu, device.Required).ConfigureAwait(false);
@@ -55,7 +86,9 @@ internal static class Program
                     adapter => adapter.Luid == device.Luid && adapter.VendorId == device.Vendor)?.Info
                     is { BudgetGb: double budget, AvailableGb: double free } && budget > free)
                     result = result with { AcceleratorBytes = (long)((budget - free) * 1073741824d) };
+                if (decodeSeconds > 0) result = result with { ComputeSeconds = result.ComputeSeconds + decodeSeconds };
                 failure = WorkerStatus.InvalidTensor;
+                admission.VerifyOutputs(result.Outputs);
                 InferenceTensorsPipe.WriteResult(output, result, tensorLimit);
             }
         }

@@ -24,7 +24,7 @@ public static partial class PipelinePlanner
         model.Validate();
         job.Validate(model);
         int limit = Math.Min(model.Layers, maximum);
-        if (requested > model.Layers && requested <= maximum && !job.Training &&
+        if (requested > model.Layers && requested <= maximum && Cluster.TensorTraining.Supports(model, job) &&
             requested <= TensorSlice.MaximumRanks(model))
         {
             var pending = new StagePlacement[requested];

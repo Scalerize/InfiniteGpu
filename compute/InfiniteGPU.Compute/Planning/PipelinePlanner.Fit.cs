@@ -20,8 +20,8 @@ public static partial class PipelinePlanner
         if (automatic && result.Placement != null) result = RetainProjections(model, result, offers, options);
         if (options.AllowTensorSlices && requested != 1 && options.MaximumStages > 1 &&
             (result.Placement == null || result.Workload.StreamWeights || result.Workload.AttentionPageTokens > 0) &&
-            !initial.Training && !initial.PhaseWeights && TensorSlice.Supports(model) &&
-            offers.Count(o => o.SupportsTensorSlices) >= Math.Max(2, requested))
+            Cluster.TensorTraining.Supports(model, initial) && !initial.PhaseWeights && TensorSlice.Supports(model) &&
+            offers.Count(o => o.SupportsTensorWork(initial)) >= Math.Max(2, requested))
         {
             var split = FitTensors(model, initial, offers, requested, options, allowNativeBfloat16, ct);
             if (split != null)

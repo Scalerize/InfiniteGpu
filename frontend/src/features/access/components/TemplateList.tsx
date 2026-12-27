@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useState } from "react";
 import { RowActions } from "../../../shared/components/RowActions";
 import { Activity, KeyRound, Braces, CodeXml, Pause, Rocket } from "lucide-react";
@@ -34,7 +35,7 @@ export function TemplateList() {
       {templates.isLoading && <LoadingText className={card}>Loading templates…</LoadingText>}
       {templates.isError && !templates.data && <Message variant="danger">Unable to load templates.</Message>}
       {templates.data?.length === 0 && <EmptyState icon={Braces} title="Reuse a model from your code"
-        description="Choose an ONNX file or a Hugging Face model, define its inputs and set a cost limit. Drafts are free." />}
+        description={host.canCreate ? "Choose an ONNX file or a Hugging Face model, define its inputs and set a cost limit. Drafts are free." : "Create a template on your computer to manage it here."} />}
       {templates.data?.map(item => {
         const key = item.keyId ? map.get(item.keyId) : undefined;
         const live = item.state === "Published";

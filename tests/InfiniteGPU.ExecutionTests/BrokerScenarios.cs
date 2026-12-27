@@ -3,6 +3,7 @@ using InfiniteGPU.Backend.Features.Language.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.Compute.Models;
@@ -18,7 +19,7 @@ namespace InfiniteGPU.ExecutionTests;
 
 internal sealed partial class BrokerScenarios(TestDatabase database)
 {
-    private sealed record Group(ClusterJob Job, WorkerLease[] Leases);
+    private sealed record Group(ClusterJob Job, WorkerLease[] Leases, string Owner = "", RunTarget Target = RunTarget.Network);
     private sealed record State(TaskState Status, int Completed, int Pending, int Open, int Earnings, int Charges);
     private static readonly Func<AppDbContext, Guid, CancellationToken, Task<State?>> Status =
         EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken ct) =>
@@ -41,6 +42,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
     {
         await ReplacementAsync();
         await ReservationsAsync();
+        await ReaderReservationsAsync();
         await TensorBrokerAsync();
         await TransportAsync();
         await FailuresAsync();
@@ -98,7 +100,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
     }
 
     private async Task<Group> SeedAsync(int count, bool tied = false, int tokens = 1, int expiry = 120, int context = 64,
-        bool tensor = false)
+        bool tensor = false, bool training = false, RunTarget target = RunTarget.Network, bool zip64 = false)
     {
         await using var db = database.Open();
         var now = database.Clock.GetUtcNow().UtcDateTime;
@@ -114,37 +116,46 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
             TieWordEmbeddings = tied
         };
         var model = new HubRevision("synthetic/model", new string('b', 40), false, config);
-        var work = new Workload(context, 16, ReturnToEmbedding: tied);
+        if (zip64)
+            model = model with { Sources = [new PipelineFile("pytorch_model.bin", "pytorch_model.bin", 4L << 30, null)] };
+        var work = new Workload(context, 16, ReturnToEmbedding: tied, AdapterRank: training ? 4 : 0)
+            { TrainingOnly = training };
         var ranges = Enumerable.Range(0, count).Select(i => new LayerRange(i, 1)).ToArray();
         if (tensor)
         {
             var pending = PipelinePlanner.WaitingStages(config.Shape, work, [], count, 24);
             for (int i = 0; i < count; i++)
-                ranges[i] = pending[i].Layers with { Slice = pending[i].Layers.Slice! with
+                ranges[i] = training ? pending[i].Layers : pending[i].Layers with { Slice = pending[i].Layers.Slice! with
                 {
                     FirstToken = i * config.VocabSize / count,
                     TokenCount = (i + 1) * config.VocabSize / count - i * config.VocabSize / count
                 } };
         }
-        var job = new ClusterJob(id, model, work, ranges, tokens, 0, 0, 64, 1048576);
+        var job = new ClusterJob(id, model, work, ranges, training ? 0 : tokens, training ? 1 : 0,
+            training ? .01 : 0, 64, 1048576);
         var specs = ranges.Select((r, i) => new LanguageStageDto(model.Repository, model.Commit, i,
-            count, r.Start, 1, config.NumHiddenLayers, 1L << 28, 1L << 20, 0)).ToArray();
+            count, r.Start, 1, config.NumHiddenLayers, 1L << 28, 1L << 20, work.AdapterRank)).ToArray();
         var plan = new LanguagePlanDto(model.Repository, model.Commit, false, count, 64, 0, specs);
-        var task = await new LanguageStore(db, database.Clock).InsertAsync(owner,
-            new LanguageTaskRequest { TaskId = id, Model = model.Repository, Prompt = "private synthetic text" },
+        var scope = new RunContext { Target = target };
+        var task = await new LanguageStore(db, database.Clock, scope: scope).InsertAsync(owner,
+            new LanguageTaskRequest { TaskId = id, Model = model.Repository, Prompt = "private synthetic text",
+                Type = training ? TaskType.Train : TaskType.Inference, AdapterRank = work.AdapterRank },
             new PreparedJob(plan, job, new Guid?[count]), _ct);
         task.Status = TaskState.InProgress;
         var leases = new WorkerLease[count];
         for (int i = 0; i < count; i++)
         {
-            var name = $"worker-{id:N}-{i % 2}";
-            if (i < 2) db.Users.Add(new Entity.ApplicationUser { Id = name, UserName = name });
+            bool own = target == RunTarget.Personal || target == RunTarget.Mixed && i % 2 == 0;
+            var name = own ? owner : $"worker-{id:N}-{i % 2}";
+            if (i < 2 && !own) db.Users.Add(new Entity.ApplicationUser { Id = name, UserName = name });
             var device = new Entity.Device
             {
                 ProviderUserId = name, DeviceIdentifier = $"native-{id:N}-{i}", LastConnectionId = $"connection-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 14L << 30, AvailableDiskBytes = 8L << 30,
                 LanguageMemoryBytes = 2L << 30, LanguageCacheBytes = 4L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = tensor ? HardwareCapabilitiesDto.TensorProtocol :
+                SupportsLanguage = true, ProtocolVersion = zip64 ? DecoderPlacement.Zip64Protocol :
+                    training ? HardwareCapabilitiesDto.TensorTrainingProtocol :
+                    tensor ? HardwareCapabilitiesDto.TensorProtocol :
                     HardwareCapabilitiesDto.NativeDecoderProtocol,
                 IsConnected = true, CapabilitiesMeasuredAtUtc = now
             };
@@ -163,7 +174,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
             leases[i] = new WorkerLease(sub.Id, lease.Id, device.Id, name, device.LastConnectionId);
         }
         await db.SaveChangesAsync(_ct);
-        return new Group(job, leases);
+        return new Group(job, leases, owner, target);
     }
 
     private async Task<LanguageTicketDto> JoinAsync(ExecutionBroker broker, WorkerLease lease)
@@ -225,6 +236,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
             sql.Reset();
             sql.CaptureNextSelect = count == 24;
             Require(await store.ExpiryAsync(members, _ct) == expires && sql.Statements.Length == 1);
+            Require(!sql.Statements[0].Contains("[ExecutionSpecJson]") && !sql.Statements[0].Contains("[Params]"));
             if (count == 24) await sql.InspectPlanAsync("broker leases", db, _ct);
             await broker.StopAsync(_ct).WaitAsync(TimeSpan.FromSeconds(10), _ct);
             Require(await StateAsync(group) is { Open: 0, Completed: 0, Earnings: 0, Charges: 0 } state && state.Pending == count);

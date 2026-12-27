@@ -38,7 +38,9 @@ internal sealed partial class ClusterScenario
                     var take = _grants.Reader.ReadAsync(ct).AsTask();
                     if (await Task.WhenAny(take, exit).WaitAsync(TimeSpan.FromSeconds(110), ct) == exit)
                         throw new InvalidOperationException($"SDK exited before assignment {i + 1}.");
-                    workers.Add(await take);
+                    var assignment = await take;
+                    TestHost.ComputeLeaseProbe.Verify(assignment.Grant);
+                    workers.Add(assignment);
                 }
                 Guid job = workers.Select(x => x.Grant.Subtask.TaskId).Distinct().Single();
                 Check(seen.Add(job) && workers.Select(x => x.User).Distinct().Count() == 3, "one fresh group per SDK request");

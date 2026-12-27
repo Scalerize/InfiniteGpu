@@ -62,6 +62,8 @@ internal sealed partial class ModelWeights
 
     private Group? GroupFor(GroupName key)
     {
+        if (_deltas != null && (_deltas.ContainsKey(key.First) || _deltas.ContainsKey(key.Second) ||
+            key.Third != null && _deltas.ContainsKey(key.Third))) return null;
         if (_groups.TryGetValue(key, out var cached)) return cached;
         string[] names = key.Third == null ? [key.First, key.Second] : [key.First, key.Second, key.Third];
         var weights = names.Select(name => name + ".weight").ToArray();

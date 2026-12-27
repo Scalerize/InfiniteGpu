@@ -1,3 +1,5 @@
+import { suspensionNotices } from "../shared/services/DesktopBridge";
+import { host } from "../shared/host";
 import { useSharing } from "../features/provider/queries/useSharing";
 import { SharingControls } from "../features/provider/components/SharingControls";
 import { WorkspacePage } from "../shared/components/WorkspacePage";
@@ -5,7 +7,7 @@ import { WorkspacePage } from "../shared/components/WorkspacePage";
 export function SettingsPage() {
   const sharing = useSharing();
   const { status } = sharing;
-  return <WorkspacePage title="Settings" description="Manage resources and earning preferences for this PC.">
+  return <WorkspacePage title="Settings" description={`Manage resources and earning preferences for ${host.currentDeviceInline}.`}>
     <section className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 dark:border-slate-800 dark:bg-slate-900">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -14,10 +16,10 @@ export function SettingsPage() {
             {status && <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.enabled
               ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300"
               : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>{status.enabled
-                ? status.connected ? "Connected" : "Connecting" : "Off"}</span>}
+                ? status.suspensionReason ? "Paused" : status.connected ? "Connected" : "Connecting" : "Off"}</span>}
           </div>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{status?.enabled
-            ? "Sharing resumes on this PC when you sign back in." : "Share spare capacity to earn money on completed jobs."}</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{status?.suspensionReason ? suspensionNotices[status.suspensionReason] : status?.enabled
+            ? "Sharing resumes on " + host.currentDeviceInline + " when you sign back in." : "Share spare capacity to earn money on completed jobs."}</p>
         </div>
         <SharingControls sharing={sharing} />
       </header>

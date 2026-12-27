@@ -1,3 +1,4 @@
+using InfiniteGPU.Compute.Planning;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Pipelines.Diffusion;
@@ -5,33 +6,69 @@ namespace InfiniteGPU.Pipelines.Diffusion;
 /// <summary>Flow matching in sigma space. UniPC uses a second-order predictor and its endpoint correction.</summary>
 internal sealed class FlowSolver(FlowSettings settings, int steps)
 {
-    internal Tensor Solve(Tensor noise, Func<Tensor, int, Tensor> evaluate)
+    private readonly FlowClock _clock = settings.Clock();
+    private bool UniPc => _clock.UniPc;
+    private double Shift => _clock.Shift;
+    internal int Tick(int index) => (int)_clock.Time(steps, index);
+
+    internal Tensor Solve(Tensor noise, Func<Tensor, int, Tensor> evaluate) =>
+        Advance([noise], 0, steps, evaluate)[0];
+
+    // Pipelines supplying their own uniform sigma grid shift float32 levels
+    // before projecting the timestep. Rounding them to integer ticks changes
+    // the timestep features and the entire trajectory.
+    internal Tensor UniformEuler(Tensor noise, Func<Tensor, float, Tensor> evaluate) =>
+        Integrate([noise], 0, steps, (x, time) => evaluate(x, (float)time), true)[0];
+
+    internal Tensor[] Advance(ReadOnlySpan<Tensor> history, int first, int end, Func<Tensor, int, Tensor> evaluate) =>
+        Integrate(history, first, end, (x, time) => evaluate(x, (int)time), false);
+
+    internal FlowCheckpoint Split(double threshold)
     {
-        using var solve = NewDisposeScope();
-        bool unipc = settings.Scheduler == "UniPCMultistepScheduler";
-        if (!unipc && settings.Scheduler != "FlowMatchEulerDiscreteScheduler" ||
-            unipc && (settings.PredictionType != "flow_prediction" || settings.SolverOrder is not (1 or 2)))
+        Validate(false);
+        int left = _clock.Split(steps, threshold);
+        long shift = BitConverter.DoubleToInt64Bits(Shift), ratio = BitConverter.DoubleToInt64Bits(threshold);
+        return new(left, HistoryCount(left), [steps, left, settings.NumTrainTimesteps,
+            UniPc ? settings.SolverOrder : 0, settings.NativeFlow ? 1 : 0, (int)shift, (int)(shift >> 32),
+            (int)ratio, (int)(ratio >> 32)]);
+    }
+
+    private int HistoryCount(int offset) =>
+        !UniPc || offset == 0 || offset == steps ? 1 : offset == 1 || settings.SolverOrder == 1 ? 3 : 4;
+
+    private void Validate(bool uniform)
+    {
+        if (uniform && (UniPc || settings.NativeFlow) ||
+            !UniPc && settings.Scheduler != "FlowMatchEulerDiscreteScheduler" ||
+            UniPc && (settings.PredictionType != "flow_prediction" || settings.SolverOrder is not (1 or 2)))
             throw new NotSupportedException("Unsupported flow solver.");
-        double shift = unipc ? settings.FlowShift : settings.Shift;
-        if (!(shift > 0) || !double.IsFinite(shift) || settings.NumTrainTimesteps <= 1 || steps <= 0)
+        if (!(Shift > 0) || !double.IsFinite(Shift) || settings.NumTrainTimesteps <= 1 || steps <= 0)
             throw new InvalidDataException("Invalid flow schedule.");
+    }
 
-        double Sigma(int index)
-        {
-            if (index == steps) return 0;
-            double v = 1 - index * (1 - 1d / settings.NumTrainTimesteps) / (unipc ? steps : Math.Max(1, steps - 1));
-            return unipc && index == 0 ? 1 - 1e-6 : v * shift / (1 + (shift - 1) * v);
-        }
+    private double Grid(int index, bool uniform) => _clock.Grid(steps, index, uniform);
+    private double Time(int index, bool uniform) => _clock.Time(steps, index, uniform);
 
-        Tensor sample = noise.alias();
-        Tensor? previous = null, older = null, previousSample = null;
+    private Tensor[] Integrate(ReadOnlySpan<Tensor> history, int first, int end,
+        Func<Tensor, double, Tensor> evaluate, bool uniform)
+    {
+        Validate(uniform);
+        if (first < 0 || end < first || end > steps || history.Length != HistoryCount(first))
+            throw new InvalidDataException("Invalid flow integration interval.");
+        using var solve = NewDisposeScope();
+        double Sigma(int index) => settings.NativeFlow ? (float)Grid(index, uniform) : Grid(index, uniform);
+
+        Tensor sample = history[0].alias();
+        Tensor? previous = history.Length >= 3 ? history[1].alias() : null;
+        Tensor? previousSample = history.Length >= 3 ? history[2].alias() : null;
+        Tensor? older = history.Length == 4 ? history[3].alias() : null;
         static double LogOdds(double x) => Math.Log((1 - x) / x);
-        for (int i = 0; i < steps; i++)
+        for (int i = first; i < end; i++)
         {
             using var iteration = NewDisposeScope();
             double current = Sigma(i), next = Sigma(i + 1);
-            var velocity = evaluate(sample, (int)(current * settings.NumTrainTimesteps));
-            if (!unipc)
+            var velocity = evaluate(sample, Time(i, uniform));
+            if (!UniPc)
             {
                 sample.add_(velocity * (next - current));
                 continue;
@@ -68,6 +105,13 @@ internal sealed class FlowSolver(FlowSettings settings, int steps)
             older = previous;
             previous = clean.MoveToOuterDisposeScope();
         }
-        return sample.MoveToOuterDisposeScope();
+        return HistoryCount(end) switch
+        {
+            1 => [sample.MoveToOuterDisposeScope()],
+            3 => [sample.MoveToOuterDisposeScope(), previous!.MoveToOuterDisposeScope(),
+                previousSample!.MoveToOuterDisposeScope()],
+            _ => [sample.MoveToOuterDisposeScope(), previous!.MoveToOuterDisposeScope(),
+                previousSample!.MoveToOuterDisposeScope(), older!.MoveToOuterDisposeScope()]
+        };
     }
 }

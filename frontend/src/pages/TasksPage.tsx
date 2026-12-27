@@ -1,3 +1,4 @@
+import { host } from "../shared/host";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { detailLink } from "../features/provider/components/ProviderRow";
@@ -14,11 +15,12 @@ export function TasksPage() {
   const [source, setSource] = useState<TaskSource>("all");
   const scope = params.get("device") || "all";
   const pcs = devices.data ?? [];
+  const mixedDevices = host.mobile || pcs.some(pc => pc.deviceKind === "phone");
   const selected = scope === "this" ? local : pcs.find(pc => pc.id === scope);
   const selection = scope === "all" || scope === "this" ? scope : selected?.isCurrent ? "this" : selected?.id ?? "";
   const options = [
-    { value: "all", label: "All my PCs" },
-    { value: "this", label: local ? "This PC · " + deviceName(local) : "This PC" },
+    { value: "all", label: mixedDevices ? "All my devices" : "All my PCs" },
+    { value: "this", label: local ? host.currentDevice + " · " + deviceName(local) : host.currentDevice },
     ...pcs.filter(pc => !pc.isCurrent).map(pc => ({
       value: pc.id, label: deviceName(pc) + (pc.connected || pc.personalOnly ? "" : " · Offline"),
     })),
@@ -31,14 +33,14 @@ export function TasksPage() {
   </div>;
 
   return (
-    <WorkspacePage title="Provider Tasks" description="Work performed by your PCs, including devices that are now offline." actions={picker}>
+    <WorkspacePage title="Provider Tasks" description="Work performed by your devices, including devices that are now offline." actions={picker}>
       <div className="@container space-y-4">
         {devices.isError && <Message variant="warning" compact>
           Couldn’t refresh your devices.{" "}
           <button type="button" className="font-semibold underline" onClick={() => void devices.refetch()}>Retry</button>
         </Message>}
         {scope !== "all" && !selected && devices.isError ? (
-          <Link to="/tasks" className={detailLink}>View tasks on all my PCs</Link>
+          <Link to="/tasks" className={detailLink}>View tasks on all my {mixedDevices ? "devices" : "PCs"}</Link>
         ) : (
           <SubtaskList key={scope} devices={pcs} source={source} onSourceChange={setSource}
             deviceId={selected?.id} scope={scope} identified={identified} pending={devices.isPending} />

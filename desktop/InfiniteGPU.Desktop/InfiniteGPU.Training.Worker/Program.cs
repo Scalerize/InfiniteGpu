@@ -29,7 +29,7 @@ builder.Logging.AddConfiguration(builder.Configuration.GetSection("Logging")).Ad
 builder.Services.AddOptions<TrainingWorkerOptions>()
     .Bind(builder.Configuration.GetRequiredSection("Training"))
     .Validate(o => o.IntraOpThreads is >= 1 and <= 256, "Training:IntraOpThreads")
-    .Validate(o => o.MaxTensors is >= 2 and <= 4096, "Training:MaxTensors")
+    .Validate(o => o.MaxTensors is >= 1 and <= 4096, "Training:MaxTensors")
     .Validate(o => o.MaxBatchBytes > 0 && o.MaxBatchBytes <= Array.MaxLength, "Training:MaxBatchBytes")
     .Validate(o => o.MaxJobMinutes is >= 1 and <= 10_080, "Training:MaxJobMinutes")
     .Validate(o => o.MaxMessageCharacters is >= 1024 and <= 4_194_304, "Training:MaxMessageCharacters")

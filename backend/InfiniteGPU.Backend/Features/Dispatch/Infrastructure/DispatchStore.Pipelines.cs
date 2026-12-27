@@ -49,6 +49,8 @@ public sealed partial class DispatchStore
         var parameters = JsonSerializer.Deserialize<PipelineParameters>(work.Parameters, Json)
             ?? throw new InvalidDataException("Missing pipeline parameters.");
         if (parameters.Partition is not { } partition) return;
+        // A scope authorizes only this one interval. A later expert negotiates its own pair.
+        if (parameters.GuidanceSeat != null) parameters = parameters with { GuidanceSeat = null };
         var plan = work.GroupId!.Value;
         int nextIndex = partition.Index + 1;
         if (nextIndex == partition.Stages.Length && parameters.Passage == null) return;
@@ -142,6 +144,15 @@ public sealed partial class DispatchStore
         return parts;
     }
 
+    private static string StageSpecification(string original, PipelineParameters next)
+    {
+        bool direct = next.Partition is { } p && p.Stages[p.Index].Guidance is { Required: true };
+        if (direct == original.StartsWith(PipelineSpec.GuidancePrefix, StringComparison.Ordinal)) return original;
+        var spec = JsonSerializer.Deserialize<PipelineSpec>(original, Json)
+            ?? throw new InvalidDataException("A guidance pair requires an immutable pipeline.");
+        return JsonSerializer.Serialize(spec with { GuidanceRequired = direct }, Json);
+    }
+
     private Subtask AddPipelineJob(LeaseSnapshot work, NextStage successor, Guid? preferred, PipelineParameters next,
         int shard, int count, Guid? source = null)
     {
@@ -154,7 +165,7 @@ public sealed partial class DispatchStore
             OnnxModelBlobUri = successor.Model, RequiredRamBytes = successor.Memory,
             RequiredDiskBytes = checked(successor.Download + PipelineSchedule.ScratchDisk(limits)),
             PreferredDeviceId = preferred, ResourceSafetyFactor = PipelineSchedule.Safety,
-            ExecutionSpecJson = work.Spec, Params = JsonSerializer.Serialize(next, Json)
+            ExecutionSpecJson = StageSpecification(work.Spec, next), Params = JsonSerializer.Serialize(next, Json)
         };
         db.Subtasks.Add(job);
         return job;

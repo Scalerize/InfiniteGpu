@@ -9,31 +9,64 @@ using static InfiniteGPU.Installer.Infrastructure.MsiNative;
 
 internal static class RestrictedSessionChecks
 {
-    // This test uses only its own miniature MSI. A restricted handle cannot install a product.
+    // A restricted handle can perform prerequisite searches and costing without installing a product.
     private const uint IgnoreMachineState = 1;
     private const uint NoInstallerUi = 2;
 
-    internal static void Run(string fixture)
+    internal static void Run(string fixture, string? previous = null)
     {
         string[] conditions;
         string upgrade;
+        string[] features;
+        string[] components;
+        bool needsSystemRuntime;
+        string? existing = null;
+        if (previous != null)
+        {
+            using var prior = new MsiDatabase(previous);
+            existing = prior.Rows("Property", "Property", "Value").Single(r => r[0] == "ProductCode")[1];
+            if (!Guid.TryParse(existing, out _)) throw new InvalidDataException("Invalid previous product code.");
+        }
         using (var database = new MsiDatabase(fixture))
         {
             conditions = database.Rows("LaunchCondition", "Condition").Select(row => row[0]).ToArray();
+            needsSystemRuntime = database.Rows("AppSearch", "Property").Any(row => row[0] == "IG_MSVCP140");
+            features = database.Rows("Feature", "Feature").Select(row => row[0]).ToArray();
+            components = database.Rows("Component", "Component", "Condition").Select(row =>
+                row[1].Length == 0 ? row[0] : throw new InvalidDataException("A component has a separate launch condition.")).ToArray();
+            var owners = database.Rows("FeatureComponents", "Component_", "Feature_")
+                .ToDictionary(row => row[0], row => row[1], StringComparer.Ordinal);
+            if (features.Length == 0 || components.Length == 0 || owners.Count != components.Length ||
+                components.Any(name => !owners.TryGetValue(name, out string? feature) || !features.Contains(feature)))
+                throw new InvalidDataException("Each component must belong to exactly one selected feature.");
             upgrade = database.Rows("InstallExecuteSequence", "Action", "Condition")
                 .Single(row => row[0] == "RemoveExistingProducts")[1];
         }
 
         uint apartment = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA ? 2u : 0u;
+        const int installed = 5; // INSTALLSTATE_DEFAULT
+        bool registered = existing != null && MsiQueryProductState(existing) == installed;
         Marshal.ThrowExceptionForHR(CoInitializeEx(0, apartment));
         uint previousUi = MsiSetInternalUI(NoInstallerUi, 0);
         try
         {
             Check(MsiOpenPackageEx(fixture, IgnoreMachineState, out uint id), "Opening restricted session");
             using var session = new MsiHandle(id);
+            // MigrateFeatureStates needs the related-products search, even if the
+            // ProductCode has already been read from the previous MSI.
+            if (registered)
+                Check(MsiDoAction(id, "FindRelatedProducts"), "Discovering the registered version");
             Check(MsiDoAction(id, "AppSearch"), "Searching installed runtimes");
-            CheckRuntimes(id);
-            CheckConditions(id, conditions, upgrade);
+            CheckRuntimes(id, needsSystemRuntime);
+            if (registered)
+            {
+                if (!string.Equals(Get(id, "INFINITE_OLDER"), existing, StringComparison.OrdinalIgnoreCase) ||
+                    Get(id, "INFINITE_NEWER").Length != 0 || Get(id, "IG_PREVIOUS_NAME") != Product.Name ||
+                    Get(id, "IG_PREVIOUS_PUBLISHER") != Product.Manufacturer || MsiEvaluateCondition(id, upgrade) != 1)
+                    throw new InvalidDataException("The upgrade did not recognize the registered previous product.");
+                Check(MsiDoAction(id, "LaunchConditions"), "Checking registered upgrade requirements");
+            }
+            else CheckConditions(id, conditions, upgrade, needsSystemRuntime, existing);
             Check(MsiDoAction(id, "CostInitialize"), "Initializing file costing");
             Check(MsiDoAction(id, "FileCost"), "Calculating file sizes");
             Check(MsiDoAction(id, "CostFinalize"), "Resolving the installation folder");
@@ -41,23 +74,42 @@ internal static class RestrictedSessionChecks
             string actual = Path.TrimEndingDirectorySeparator(Get(id, Product.InstallFolder));
             if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The default installation folder changed.");
+            // Observe the actual default selection after costing. A restricted
+            // session has no execution transaction and can leave individual
+            // component actions unknown, so verify their owners and conditions.
+            if (registered)
+                Check(MsiDoAction(id, "MigrateFeatureStates"), "Checking upgrade feature selection");
+            else
+                Check(MsiSetInstallLevel(id, 0), "Evaluating the default install level");
+            CheckSelections(id, features);
         }
         finally
         {
             MsiSetInternalUI(previousUi, 0);
             CoUninitialize();
         }
-        Console.WriteLine("Passed restricted MSI runtime searches, launch and upgrade conditions, and folder resolution.");
+        string path = previous == null ? "fresh installation" : registered ? "registered upgrade" : "simulated upgrade";
+        Console.WriteLine($"Passed restricted MSI {path}, conditions, target folder, {features.Length} features and {components.Length} components.");
     }
 
-    private static void CheckRuntimes(uint id)
+    private static void CheckSelections(uint id, string[] features)
+    {
+        const int local = 3; // INSTALLSTATE_LOCAL
+        foreach (string feature in features)
+        {
+            Check(MsiGetFeatureState(id, feature, out _, out int action), "Reading feature state");
+            if (action != local) throw new InvalidDataException($"Feature {feature} would not be installed locally ({action}).");
+        }
+    }
+
+    private static void CheckRuntimes(uint id, bool needsSystemRuntime)
     {
         string system = Get(id, "System64Folder");
         if (!Path.IsPathFullyQualified(system)) throw new InvalidDataException("Missing x64 system directory.");
         foreach (string name in new[] { "msvcp140", "msvcp140_1", "vcruntime140", "vcruntime140_1" })
         {
             string file = Path.Combine(system, name + ".dll");
-            string expected = File.Exists(file) && new FileInfo(file).Length > 0 ? file : "";
+            string expected = needsSystemRuntime && File.Exists(file) && new FileInfo(file).Length > 0 ? file : "";
             string found = Get(id, "IG_" + name.ToUpperInvariant());
             if (!string.Equals(found, expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"AppSearch disagrees with the x64 system directory for {name}.");
@@ -72,7 +124,8 @@ internal static class RestrictedSessionChecks
         }
     }
 
-    private static void CheckConditions(uint id, string[] conditions, string upgrade)
+    private static void CheckConditions(uint id, string[] conditions, string upgrade, bool needsSystemRuntime,
+        string? existing)
     {
         // Set only in-memory session properties to model other machines and registered products.
         foreach (string name in new[] { "IG_MSVCP140", "IG_MSVCP140_1", "IG_VCRUNTIME140", "IG_VCRUNTIME140_1" })
@@ -87,9 +140,9 @@ internal static class RestrictedSessionChecks
         Expect("new installation", true);
         Check(MsiDoAction(id, "LaunchConditions"), "Checking installation requirements");
         Set("IG_VCRUNTIME140_1", "");
-        Expect("missing runtime", false);
+        Expect("missing system runtime", !needsSystemRuntime);
         Set("IG_VCRUNTIME140_1", "found");
-        const string older = "{FBC993A1-35E2-4C5D-AE55-D508DB205CAE}";
+        string older = existing ?? "{FBC993A1-35E2-4C5D-AE55-D508DB205CAE}";
         Set("INFINITE_OLDER", older);
         Expect("unidentified product", false);
         Set("IG_PREVIOUS_NAME", Product.Name);
@@ -115,6 +168,12 @@ internal static class RestrictedSessionChecks
         Set("INFINITE_OLDER", "");
         Set("INFINITE_NEWER", "");
         Set("IG_MSVCP140", "found");
+        if (existing != null)
+        {
+            Set("INFINITE_OLDER", existing);
+            Expect("approved upgrade", true, remove: true);
+            Check(MsiDoAction(id, "LaunchConditions"), "Checking upgrade requirements");
+        }
 
         void Set(string name, string value) => Check(MsiSetProperty(id, name, value), $"Setting test property {name}");
 
@@ -145,6 +204,11 @@ internal static class RestrictedSessionChecks
     private static extern void CoUninitialize();
     [DllImport("msi.dll")]
     private static extern uint MsiSetInternalUI(uint level, nint owner);
+    [DllImport("msi.dll")]
+    private static extern uint MsiSetInstallLevel(uint id, int level);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern int MsiQueryProductState(string productCode);
+
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     private static extern uint MsiOpenPackageEx(string path, uint flags, out uint id);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
@@ -155,4 +219,7 @@ internal static class RestrictedSessionChecks
     private static extern uint MsiSetProperty(uint id, string property, string value);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     private static extern int MsiEvaluateCondition(uint id, string condition);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiGetFeatureState(uint id, string feature, out int installed, out int action);
+
 }

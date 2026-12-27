@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using InfiniteGPU.Backend.Features.Artifacts.Application;
 using InfiniteGPU.Backend.Features.Artifacts.Domain;
+using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -111,7 +112,9 @@ internal sealed class SqlTrace : DbCommandInterceptor
                 .Select(a => a.Value).Distinct().Order().ToArray();
             Require(indexes.Length != 0 && plan.Descendants(ns + "RunTimeCountersPerThread").Any());
             var spills = plan.Descendants(ns + "SpillToTempDb").Count();
-            Console.WriteLine($"SQL actual plan {name}, spills {spills}, indexes {string.Join(", ", indexes)}");
+            var reads = plan.Descendants(ns + "RunTimeCountersPerThread").Attributes("ActualLogicalReads")
+                .Sum(attribute => (long)attribute);
+            Console.WriteLine($"SQL actual plan {name}, spills {spills}, logical reads {reads}, indexes {string.Join(", ", indexes)}");
             return;
         }
         throw new InvalidOperationException("SQL Server returned no statistics.");
@@ -168,10 +171,16 @@ internal sealed class TestDatabase : IAsyncDisposable
 
     public DbContextOptions<AppDbContext> DbOptions => _dbOptions;
     public AppDbContext Open() => new(_dbOptions);
+
+    // Keep a context's SQL measurements independent of concurrent reads by hosted services.
+    public AppDbContext Open(SqlTrace trace) =>
+        new(new DbContextOptionsBuilder<AppDbContext>(_dbOptions).AddInterceptors(trace).Options);
     public WorkerRegistry Registry(AppDbContext db) => new(db, new DispatchStore(db, Clock, Options, Sessions), Options);
     public TaskAssignmentService Service(AppDbContext db, IDistributedTrainingService? training = null,
-        IExecutionPlanService? plans = null, IProviderArtifactVerifier? artifacts = null) => new(
-            new DispatchStore(db, Clock, Options, Sessions), new DispatchWakeup(), plans ?? new ExecutionPlanService(db, Clock),
+        IExecutionPlanService? plans = null, IProviderArtifactVerifier? artifacts = null,
+        IOptions<InferenceOptions>? inference = null) => new(
+            new DispatchStore(db, Clock, Options, Sessions, inference: inference), new DispatchWakeup(),
+            plans ?? new ExecutionPlanService(db, Clock),
             training ?? new DistributedTrainingService(db), Options, NullLogger<TaskAssignmentService>.Instance,
             artifacts ?? new FixtureArtifacts(db));
 

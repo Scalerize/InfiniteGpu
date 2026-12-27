@@ -25,29 +25,38 @@ internal static partial class ShapeInference
         switch (node.OpType)
         {
             case "Identity": return a;
-            case "Abs" or "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atanh" or "Ceil"
-                or "Cos" or "Cosh" or "Exp" or "Floor" or "Log" or "Neg" or "Reciprocal" or "Round"
-                or "Sign" or "Sin" or "Sinh" or "Sqrt" or "Tan" or "Tanh" or "Relu" or "Gelu" or "Erf"
-                or "LeakyRelu" or "Elu" or "Selu" or "Sigmoid" or "HardSigmoid" or "HardSwish" or "Softmax"
-                or "LogSoftmax" or "Softplus" or "Softsign" or "Clip" or "Not" or "Trilu" or "ScatterND"
-                or "ScatterElements" or "InstanceNormalization" or "LRN":
+            case "Neg" or "Not" or "Abs":
+                return new(type, shape, UnaryIntegers(node.OpType, a));
+            case "Ceil" or "Relu" when shape.Length == 0 && a.Reals is [double x] && double.IsFinite(x):
+                return new(type, shape, Reals: [node.OpType == "Ceil" ? Math.Ceiling(x) : Math.Max(0, x)]);
+            case var name when ChangesValuesOnly(name):
                 return new(type, shape);
             case "Dropout": return new(index == 0 ? type : 9, shape);
             case "LayerNormalization" or "BatchNormalization" when index == 0:
                 return new(type, shape);
-            case "Cast":
-                int target = checked((int)Int(node, "to", 0));
-                return new(target, shape, target is 6 or 7 ? a.Integers : null);
-            case "CastLike": return new(Required(inputs, 1).ElementType, shape);
+            case "Cast": return CastShape(a, checked((int)Int(node, "to", 0)));
+            case "CastLike": return CastShape(a, Required(inputs, 1).ElementType);
+            case "SoftmaxCrossEntropyLoss" or "NegativeLogLikelihoodLoss":
+                return ClassificationLoss(node, inputs, index);
             case "IsInf" or "IsNaN": return new(9, shape);
             case "Add" or "Sub" or "Mul" or "Div" or "Mod" or "Pow" or "And" or "Or" or "Xor"
                 or "Equal" or "Greater" or "Less" or "GreaterOrEqual" or "LessOrEqual":
                 var b = Required(inputs, 1);
                 int resultType = node.OpType is "Equal" or "Greater" or "Less" or "GreaterOrEqual" or "LessOrEqual" ? 9 : type;
-                return new(resultType, Broadcast(shape, b.Dimensions), Arithmetic(node.OpType, a.Integers, b.Integers));
+                var dimensions = Broadcast(shape, b.Dimensions);
+                return new(resultType, dimensions, dimensions.Length <= 1 && type == b.ElementType
+                    ? Arithmetic(node, type, a.Integers, b.Integers) : null, ScalarValue(node.OpType, a, b))
+                    { Counter = IterationIndex.Shift(node.OpType, a, b) };
             case "Min" or "Max" or "Sum" or "Mean":
-                for (int i = 1; i < inputs.Length; i++) shape = Broadcast(shape, Required(inputs, i).Dimensions);
-                return new(type, shape);
+                var aggregate = a.Integers;
+                for (int i = 1; i < inputs.Length; ++i)
+                {
+                    var item = Required(inputs, i);
+                    shape = Broadcast(shape, item.Dimensions);
+                    aggregate = shape.Length <= 1 && type == item.ElementType
+                        ? Arithmetic(node, type, aggregate, item.Integers) : null;
+                }
+                return new(type, shape, aggregate);
             case "Where":
                 var values = Required(inputs, 1);
                 var other = Required(inputs, 2);
@@ -72,8 +81,18 @@ internal static partial class ShapeInference
             case "Size": return new(7, [], [TensorLayout.Elements(shape)]);
             case "Gather":
                 return Gather(a, Required(inputs, 1), Axis(Int(node, "axis", 0), shape.Length));
+            case "GatherND":
+                return GatherND(node, a, Required(inputs, 1));
             case "GatherElements":
-                return new(type, Required(inputs, 1).Dimensions);
+            {
+                var indices = Required(inputs, 1);
+                int axis = Axis(Int(node, "axis", 0), shape.Length);
+                if (indices.ElementType is not (6 or 7) || indices.Dimensions.Length != shape.Length)
+                    throw Invalid();
+                for (int i = 0; i < shape.Length; ++i)
+                    if (i != axis && indices.Dimensions[i] > shape[i]) throw Invalid();
+                return new(type, indices.Dimensions);
+            }
             case "Concat":
                 return Concat(inputs, Axis(Int(node, "axis", 0), shape.Length));
             case "Flatten":
@@ -84,10 +103,11 @@ internal static partial class ShapeInference
                 return new(type, Reshape(shape, targetShape, Int(node, "allowzero", 0) == 1), a.Integers);
             case "Expand":
                 if (Required(inputs, 1).Integers is not { } expand) throw Unknown(node);
-                return new(type, Broadcast(shape, expand));
+                var expanded = Broadcast(shape, expand);
+                return new(type, expanded, BroadcastVector(a.Integers, expanded), BroadcastVector(a.Reals, expanded));
             case "ConstantOfShape":
                 return ConstantShape(node, a);
-            case "Range": return IntegerRange(node, inputs);
+            case "Range": return NumericRange(node, inputs);
             case "Tile": return Tile(node, inputs);
             case "OneHot": return OneHot(node, inputs);
             case "Pad": return Pad(node, inputs);
@@ -101,11 +121,11 @@ internal static partial class ShapeInference
                     var axes = Normalize(rawAxes, rank);
                     var result = new long[rank];
                     for (int i = 0, j = 0; i < result.Length; i++) result[i] = axes.Contains(i) ? 1 : shape[j++];
-                    return new(type, result, a.Integers);
+                    return a with { Dimensions = result };
                 }
                 var squeeze = rawAxes == null ? null : Normalize(rawAxes, shape.Length);
                 if (squeeze?.Any(i => shape[i] != 1) == true) throw Invalid();
-                return new(type, shape.Where((n, i) => squeeze == null ? n != 1 : !squeeze.Contains(i)).ToArray(), a.Integers);
+                return a with { Dimensions = shape.Where((n, i) => squeeze == null ? n != 1 : !squeeze.Contains(i)).ToArray() };
             case "ReduceMean" or "ReduceSum" or "ReduceMax" or "ReduceMin" or "ReduceProd" or "ReduceL1"
                 or "ReduceL2" or "ReduceLogSum" or "ReduceLogSumExp" or "ReduceSumSquare" or "ArgMax" or "ArgMin":
                 bool arg = node.OpType is "ArgMax" or "ArgMin";
@@ -118,40 +138,52 @@ internal static partial class ShapeInference
                     : shape.Where((_, i) => reduce != null && !reduce.Contains(i)).ToArray();
                 return new(arg ? 7 : type, reduced);
             case "Slice":
-                if (inputs.Length < 3 || inputs[1]?.Integers == null || inputs[2]?.Integers == null)
-                    return declared ?? throw Unknown(node);
-                return Slice(a, inputs);
+                if (inputs.Length > 2 && (inputs[1]?.Counter != null || inputs[2]?.Counter != null))
+                    return MovingSlice(node, a, inputs);
+                var starts = inputs.Length > 1 ? inputs[1]?.Integers : Vector(node, "starts");
+                var ends = inputs.Length > 2 ? inputs[2]?.Integers : Vector(node, "ends");
+                if (starts == null || ends == null) return declared ?? throw Unknown(node);
+                return Slice(a, starts, ends, inputs.Length > 3 && inputs[3] != null ?
+                    inputs[3]?.Integers ?? throw Unknown(node) : Vector(node, "axes"),
+                    inputs.Length > 4 && inputs[4] != null ? inputs[4]?.Integers ?? throw Unknown(node) : null);
             case "Split":
                 var divided = (long[])shape.Clone();
                 int at = Axis(Int(node, "axis", 0), shape.Length);
+                long preceding = 0;
                 var lengths = inputs.Length > 1 ? inputs[1]?.Integers : Vector(node, "split");
                 if (lengths == null)
                 {
                     if (inputs.Length > 1 && inputs[1] != null) return declared ?? throw Unknown(node);
                     long width = checked(shape[at] + node.Output.Count - 1) / node.Output.Count;
-                    divided[at] = index + 1 == node.Output.Count ? shape[at] - checked(width * index) : width;
+                    preceding = checked(width * index);
+                    divided[at] = index + 1 == node.Output.Count ? shape[at] - preceding : width;
                 }
                 else
                 {
                     if (lengths.Length != node.Output.Count || lengths.Sum() != shape[at]) throw Invalid();
+                    for (int i = 0; i < index; ++i) preceding = checked(preceding + lengths[i]);
                     divided[at] = lengths[index];
                 }
+                if (preceding < 0 || divided[at] < 0 || preceding > shape[at] - divided[at]) throw Invalid();
+                if (shape.Length == 1 && a.Integers is { } vector)
+                    return new(type, divided, vector[(int)preceding..(int)(preceding + divided[at])]);
                 return new(type, divided);
             case "TopK":
-                if (Required(inputs, 1).Integers is not [long k]) return declared ?? throw Unknown(node);
+                long? k = inputs.Length > 1 ? inputs[1]?.Integers is [long size] ? size : null : Attribute(node, "k")?.I;
+                if (k == null) return declared ?? throw Unknown(node);
                 var top = (long[])shape.Clone();
-                top[Axis(Int(node, "axis", -1), shape.Length)] = k;
+                int topAxis = Axis(Int(node, "axis", -1), shape.Length);
+                if (k < 0 || k > top[topAxis]) throw Invalid();
+                top[topAxis] = k.Value;
                 return new(index == 0 ? type : 7, top);
             case "Conv" or "AveragePool" or "MaxPool":
                 return new(index == 0 ? type : 7, Spatial(node, shape, inputs));
             case "GlobalAveragePool" or "GlobalMaxPool":
-                return new(type, shape.Select((d, i) => i <= 1 ? d : 1).ToArray());
+                return new(type, GlobalPool(shape));
             case "DynamicQuantizeLinear":
                 return index == 0 ? new(2, shape) : new(index == 1 ? 1 : 2, []);
-            case "DequantizeLinear": return new(Required(inputs, 1).ElementType, shape);
-            case "QuantizeLinear":
-                return new(inputs.Length > 2 && inputs[2].HasValue ? inputs[2]!.Value.ElementType :
-                    (int)Int(node, "output_dtype", 2), shape);
+            case "DequantizeLinear" or "QuantizeLinear":
+                return new(QuantizationType(node, inputs), shape);
             default: return declared ?? throw Unknown(node);
         }
     }
@@ -167,6 +199,17 @@ internal static partial class ShapeInference
             return new(1, [floats.Floats.Count], Reals: floats.Floats.Count <= TensorLayout.MaxRank
                 ? floats.Floats.Select(x => (double)x).ToArray() : null);
         throw Unknown(node);
+    }
+
+    // Exporters often feed the result of expanding a shape vector directly to another shape operator.
+    // Evaluate only small vectors, never allocate the payload of an expanded activation.
+    private static T[]? BroadcastVector<T>(T[]? source, long[] dimensions)
+    {
+        if (source == null || dimensions.Length > 1) return null;
+        long length = dimensions.Length == 0 ? 1 : dimensions[0];
+        if (length is < 0 or > TensorLayout.MaxRank) return null;
+        if (length == source.Length) return source;
+        return source.Length == 1 ? Enumerable.Repeat(source[0], (int)length).ToArray() : null;
     }
 
     private static long[] Broadcast(ReadOnlySpan<long> a, ReadOnlySpan<long> b)
@@ -246,105 +289,40 @@ internal static partial class ShapeInference
         return new(first.ElementType, result, contents?.ToArray());
     }
 
-    private static TensorLayout Slice(TensorLayout input, TensorLayout?[] inputs)
+    private static TensorLayout Slice(TensorLayout input, long[] starts, long[] ends, long[]? axes, long[]? steps)
     {
-        var starts = Required(inputs, 1).Integers!;
-        var ends = Required(inputs, 2).Integers!;
-        var axes = inputs.Length > 3 && inputs[3] != null ? inputs[3]?.Integers ?? throw Invalid() : null;
-        var steps = inputs.Length > 4 && inputs[4] != null ? inputs[4]?.Integers ?? throw Invalid() : null;
         if (starts.Length != ends.Length || (axes != null && starts.Length != axes.Length)
             || (steps != null && starts.Length != steps.Length)) throw Invalid();
         var shape = (long[])input.Dimensions.Clone();
+        if (axes != null) _ = Normalize(axes, shape.Length);
         long[]? contents = input.Integers;
+        double[]? reals = input.Reals;
         for (int i = 0; i < starts.Length; ++i)
         {
             int axis = Axis(axes?[i] ?? i, shape.Length);
-            long size = shape[axis];
-            long step = steps?[i] ?? 1;
-            if (step <= 0) throw new NotSupportedException("Reverse slicing requires inferred ONNX shape metadata.");
-            long start = Math.Clamp(starts[i] < 0 ? starts[i] + size : starts[i], 0, size);
-            long end = Math.Clamp(ends[i] < 0 ? ends[i] + size : ends[i], 0, size);
-            shape[axis] = end <= start ? 0 : 1 + (end - start - 1) / step;
-            if (contents != null && shape.Length == 1)
-            {
-                var old = contents;
-                contents = new long[(int)shape[axis]];
-                for (int j = 0; j < contents.Length; j++) contents[j] = old[start + step * j];
-            }
-            else contents = null;
-        }
-        return new(input.ElementType, shape, contents);
-    }
+            long size = shape[axis], step = steps?[i] ?? 1;
+            if (step == 0) throw Invalid();
+            long start = starts[i] < 0 ? starts[i] + size : starts[i];
+            long end = ends[i] < 0 ? ends[i] + size : ends[i];
+            start = Math.Clamp(start, 0, step > 0 ? size : Math.Max(0, size - 1));
+            end = Math.Clamp(end, step > 0 ? 0 : -1, step > 0 ? size : size - 1);
+            long interval = step > 0 ? end - start : start - end;
+            long stride = step == long.MinValue ? long.MaxValue : Math.Abs(step);
+            shape[axis] = size == 0 || interval <= 0 ? 0 : 1 + (interval - 1) / stride;
+            contents = Take(contents);
+            reals = Take(reals);
 
-    private static long[] Spatial(NodeProto node, long[] input, TensorLayout?[] inputs)
-    {
-        bool convolution = node.OpType == "Conv";
-        var weights = convolution ? Required(inputs, 1).Dimensions : null;
-        int rank = input.Length - 2;
-        long[] kernel = Vector(node, "kernel_shape") ?? weights?[2..] ?? throw Invalid();
-        var strides = Vector(node, "strides");
-        var pads = Vector(node, "pads");
-        var dilation = Vector(node, "dilations");
-        string? padding = Attribute(node, "auto_pad")?.S.ToStringUtf8();
-        if (rank <= 0 || kernel.Length != rank || (strides != null && strides.Length != rank)
-            || (dilation != null && dilation.Length != rank) || (pads != null && pads.Length != 2 * rank))
-            throw Invalid();
-        var shape = (long[])input.Clone();
-        if (weights != null) shape[1] = weights[0];
-        checked
-        {
-            for (int i = 0; i < rank; i++)
+            T[]? Take<T>(T[]? prior)
             {
-                long stride = strides?[i] ?? 1;
-                long effective = (kernel[i] - 1) * (dilation?[i] ?? 1) + 1;
-                long extent = input[i + 2] + (pads?[i] ?? 0) + (pads?[i + rank] ?? 0) - effective;
-                if (stride <= 0 || effective <= 0) throw Invalid();
-                if (padding is "SAME_UPPER" or "SAME_LOWER") shape[i + 2] = (input[i + 2] + stride - 1) / stride;
-                else
-                {
-                    if (extent < 0) throw Invalid();
-                    bool ceil = Int(node, "ceil_mode", 0) == 1;
-                    long size = 1 + (extent + (ceil ? stride - 1 : 0)) / stride;
-                    if (ceil && (size - 1) * stride >= input[i + 2] + (pads?[i] ?? 0)) size--;
-                    shape[i + 2] = size;
-                }
+                if (prior == null || shape.Length != 1 || size != prior.LongLength) return null;
+                var values = new T[shape[axis]];
+                for (int j = 0; j < values.Length; j++) values[j] = prior[start + step * j];
+                return values;
             }
         }
-        return shape;
+        return new(input.ElementType, shape, contents, reals);
     }
 
-    private static long[]? Arithmetic(string operation, long[]? l, long[]? r)
-    {
-        if (l is null || r is null || (l.Length != r.Length && l.Length != 1 && r.Length != 1)
-            || operation is not ("Add" or "Mul" or "Sub" or "Div" or "Equal")) return null;
-        if (l.Length == 0 || r.Length == 0) return [];
-        var result = new long[Math.Max(l.Length, r.Length)];
-        for (int i = 0; i < result.Length; ++i)
-        {
-            long x = l[l.Length == 1 ? 0 : i], y = r[r.Length == 1 ? 0 : i];
-            result[i] = checked(operation switch
-            {
-                "Add" => x+y, "Mul" => x*y, "Sub" => x-y, "Equal" => x == y ? 1 : 0, _ => x/y
-            });
-        }
-        return result;
-    }
-
-    private static long[]? Select(long[]? condition, long[]? yes, long[]? no)
-    {
-        if (condition == null || yes == null || no == null) return null;
-        if (condition.Length == 0 || yes.Length == 0 || no.Length == 0) return [];
-        int length = Math.Max(condition.Length, Math.Max(yes.Length, no.Length));
-        if (length > TensorLayout.MaxRank || condition.Length != 1 && condition.Length != length ||
-            yes.Length != 1 && yes.Length != length || no.Length != 1 && no.Length != length) return null;
-        var result = new long[length];
-        for (int i = 0; i < length; ++i)
-        {
-            long[] source = condition[condition.Length == 1 ? 0 : i] != 0 ? yes : no;
-            result[i] = source[source.Length == 1 ? 0 : i];
-        }
-        return result;
-    }
 
     private static HashSet<int> Normalize(long[] raw, int rank)
     {

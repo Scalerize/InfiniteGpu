@@ -53,6 +53,9 @@ public sealed partial class TensorSchema
         var geometry = new SpeechEncoderGeometry(prefix, decoder, head.Labels > 0, head.Weighted, bands, decoding, classification)
             { Vocabulary = vocabulary };
         Resolved[SpeechEncoderGeometry.Property] = geometry.Write();
-        return Model("whisper", tasks.ToArray());
+        return Model("whisper", tasks.ToArray()) with
+        {
+            ComponentTasks = [new("audio-feature-extraction", CanReplayV1: true)]
+        };
     }
 }

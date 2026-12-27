@@ -89,6 +89,19 @@ public sealed class ActivationUploadTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public async Task TooManyActivationReferencesCannotStartALargeUpload()
+    {
+        using var api = new ArtifactLoopback();
+        var values = Tensors(300).Select(v => v with { Name = new string('/', 250) + v.Name }).ToArray();
+        values[0] = new("large", "int32", [16384], new int[16384]);
+        var outputs = values.Select(v => new { tensorName = v.Name, fileFormat = "igt" });
+        var json = JsonSerializer.Serialize(new { inference = new { outputs } });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            api.Outputs.ProcessOutputsAsync(Guid.NewGuid(), Guid.NewGuid(), json, values, Token, default));
+        Assert.Equal((0, 0), (api.TicketCount, api.AttemptCount));
+    }
+
+    [Fact]
     public async Task LargeTensorsSeparateSmallUploadGroups()
     {
         using var api = new ArtifactLoopback();

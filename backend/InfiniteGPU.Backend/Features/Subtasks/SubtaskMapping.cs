@@ -13,10 +13,13 @@ internal static class SubtaskMapping
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static SubtaskDto CreateDto(Subtask subtask, bool isRequestorView = false, bool compact = false, decimal? requesterDebit = null)
+    public static SubtaskDto CreateDto(Subtask subtask, bool isRequestorView = false, bool compact = false,
+        decimal? requesterDebit = null, bool allowIterationReuse = false)
     {
         var task = subtask.Task ?? throw new InvalidOperationException("Subtask.Task must be included");
-        var spec = ParseExecutionSpec(subtask.ExecutionSpecJson, subtask.OnnxModelBlobUri, compact);
+        var spec = ParseExecutionSpec(subtask.ExecutionSpecJson, subtask.OnnxModelBlobUri, compact,
+            !isRequestorView && allowIterationReuse,
+            !isRequestorView && KernelProfileDto.ReservesAccelerator(task.RequiresGpu, task.RequiresNpu, task.RequiredVideoMemoryBytes));
 
         return new SubtaskDto
         {
@@ -107,7 +110,8 @@ internal static class SubtaskMapping
             .ToArray();
     }
 
-    private static SubtaskDto.ExecutionSpecDto? ParseExecutionSpec(string? executionSpecJson, string? onnxModelBlobUri, bool compact)
+    private static SubtaskDto.ExecutionSpecDto? ParseExecutionSpec(string? executionSpecJson, string? onnxModelBlobUri,
+        bool compact, bool allowIterationReuse, bool compilerRequiresAccelerator)
     {
         ExecutionSpecModel? spec = null;
 
@@ -139,6 +143,8 @@ internal static class SubtaskMapping
             ExpectedModelSha256 = spec?.ExpectedModelSha256,
             InputTensorShape = spec?.InputTensorShape,
             OptimizerModelUrl = spec?.OptimizerModelUrl,
+            CapturedSgd = compact ? null : spec?.CapturedSgd,
+            SgdBatch = compact ? null : spec?.SgdBatch,
             CheckpointUrl = spec?.CheckpointUrl,
             EvalModelUrl = spec?.EvalModelUrl,
             CheckpointShardUrls = compact ? [] : spec?.CheckpointShardUrls ?? [],
@@ -163,8 +169,13 @@ internal static class SubtaskMapping
                 : null,
             Partitioning = spec?.Partitioning,
             Compilation = spec?.Compilation,
+            KernelProfile = spec?.KernelProfile,
             Partition = spec?.Partition,
             SliceInputNames = spec?.SliceInputNames ?? Array.Empty<string>(),
+            CanReplicateInputs = spec is { RunMode: "compile", Partitioning.Enabled: true } &&
+                (spec.Partitioning.MicroBatchCount > 1 || spec.Compilation?.CanChooseBatches == true),
+            AllowIterationReuse = allowIterationReuse && spec?.RunMode == "compile",
+            CompilerRequiresAccelerator = compilerRequiresAccelerator && spec?.RunMode == "compile",
             SliceInputs = spec?.SliceInputs ?? false
         };
     }
@@ -289,12 +300,15 @@ internal static class SubtaskMapping
 
         public TrainConfigModel? TrainConfig { get; set; }
         public TrainingRoundDto? TrainingRound { get; set; }
+        public CapturedSgdDto? CapturedSgd { get; set; }
+        public SgdMicroBatchDto? SgdBatch { get; set; }
         public IReadOnlyList<string>? SliceInputNames { get; set; }
 
         public ShardDescriptorModel? Shard { get; set; }
 
         public PartitioningOptionsDto? Partitioning { get; set; }
         public OnnxCompilationDto? Compilation { get; set; }
+        public KernelProfileDto? KernelProfile { get; set; }
         public SubtaskDto.PartitionDto? Partition { get; set; }
         public bool SliceInputs { get; set; }
 

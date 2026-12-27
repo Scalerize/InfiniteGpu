@@ -1,18 +1,47 @@
 import type { LanguageDraft, Mode, OnnxDraft, RequestDraft, TensorSource } from "./requestDraft.ts";
-import { distributed, partitioning } from "./requestDraft.ts";
+import { distributed, partitioning, trainingPartition } from "./requestDraft.ts";
 
 import { formatBytes } from "../../shared/utils/formatBytes.ts";
+import { encodedImage, imageFormats, imageInputFormats, imageLengthError,
+  numericFormats, validImageBytes } from "../../shared/encodedImage.ts";
 import type { TaskLimits } from "./taskLimits.ts";
 import { checkJsonLines } from "./dataset.ts";
 import { validJsonTensor } from "./jsonTensor.ts";
+import { layoutError, pipelineBasis } from "./adapterLayout.ts";
+import { validHubSelector } from "./hubSelector.ts";
+import { mediaError } from "./mediaProcessor.ts";
+import { textError } from "./textProcessor.ts";
+import { generationError } from "./generation.ts";
+import { frozenSourceError } from "./trainingWeights.ts";
+import { callError } from "./modelCall.ts";
 
 const number = (value: number) => value.toLocaleString("en-US");
 export const formats = {
-  training: ["npy", "npz", "json"],
-  image: ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif"],
+  training: numericFormats,
+  image: imageFormats,
   video: ["mp4", "m4v", "mov", "avi", "mkv", "webm", "wmv", "mpg", "mpeg", "gifv", "gif"],
 };
-export const inferenceFormats = [...formats.training, "txt", "apng", ...formats.image, ...formats.video];
+const stillImages = ["apng", ...formats.image];
+export const inferenceFormats = [...numericFormats, "txt", ...stillImages, ...formats.video];
+
+export function inputFormats(row: TensorSource) {
+  if (encodedImage(row)) return imageInputFormats;
+  const type = row.dataType?.trim().toLowerCase();
+  const shape = row.shape;
+  if (!type && !shape) return inferenceFormats;
+
+  // InputParsingService.Tokenize emits one int64 sequence including BOS and EOS.
+  const text = (!type || type === "int64" || type === "long") &&
+    (!shape || (shape.length === 2 && (shape[0] === -1 || shape[0] === 1) &&
+      (shape[1] === -1 || (shape[1] >= 2 && shape[1] <= 512))));
+
+  // MediaTensor.Decode emits NCHW float32. A video can have one or more RGB frames.
+  const media = (!type || type === "float32" || type === "float" || type === "single") &&
+    (!shape || (shape.length === 4 && !shape.includes(0)));
+  const image = media && (!shape || ((shape[0] === -1 || shape[0] === 1) && [-1, 1, 3, 4].includes(shape[1])));
+  const video = media && (!shape || shape[1] === -1 || shape[1] === 3);
+  return [...numericFormats, ...(text ? ["txt"] : []), ...(image ? stillImages : []), ...(video ? formats.video : [])];
+}
 
 export function extension(file: File, fallback = "") {
   return file.name.includes(".") ? file.name.split(".").at(-1)!.toLowerCase() : fallback;
@@ -30,10 +59,7 @@ const integer = (value: string, min: number, max: number) =>
 
 function validateModel(text: LanguageDraft) {
   const name = text.model.trim();
-  const [owner, model, ...folder] = name.split("/");
-  if (!owner || !model || ![owner, model].every(part => /^[a-z0-9][\w.-]{0,95}$/i.test(part)) ||
-      [owner, model].some(part => part.includes("..") || part.includes("--")) || /\.git$/i.test(model) ||
-      folder.some(part => !/^[\w.-]+$/.test(part) || part === "." || part === ".."))
+  if (!validHubSelector(name))
     return "Enter the Hugging Face model ID in owner/model format.";
   if (text.revision.trim() && !/^[\da-f]{40}$/i.test(text.revision.trim()))
     return "Enter a full 40-character commit hash, or leave the revision blank.";
@@ -80,6 +106,12 @@ function validateOnnxModel(onnx: OnnxDraft, mode: Mode, limits: TaskLimits["onnx
     return `Choose an ONNX model up to ${formatBytes(limits.maxModelMiB * 1048576)}.`;
   const fileError = checkFile(onnx.model, "model", ["onnx"]);
   if (fileError) return fileError;
+  if (mode === "training" && onnx.trainingSource) {
+    const maximum = Math.min(128, limits.maxModelMiB) * 1048576;
+    if (onnx.model && onnx.model.size > maximum)
+      return `Choose an ONNX file up to ${formatBytes(maximum)} or use prepared training files.`;
+    return;
+  }
   if (mode === "training") {
     return checkFile(onnx.optimizer, "optimizer", ["onnx"]) ||
       checkFile(onnx.checkpoint, "checkpoint") ||
@@ -88,6 +120,27 @@ function validateOnnxModel(onnx: OnnxDraft, mode: Mode, limits: TaskLimits["onnx
 }
 
 function validateTraining(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
+  if (onnx.trainingSource && !onnx.trainingSource.prepared)
+    return "Go back and prepare your training model.";
+  const staged = trainingPartition(onnx);
+  if (onnx.trainingSource?.frozen && !staged) return "Choose how to share the frozen model.";
+  if (staged) {
+    const tensor = onnx.trainingSource?.split === "tensor";
+    const minimum = staged.requestedStageCount === 1 && onnx.trainingSource?.split === "inputs" ? 2 : 1;
+    if (!integer(onnx.microBatches, minimum, limits.maxMicroBatches))
+      return `Choose between ${minimum} and ${number(limits.maxMicroBatches)} training microbatches.`;
+    const runs = ((staged.requestedStageCount || 2) + (tensor ? 1 : 0)) * staged.microBatchCount;
+    if (runs > limits.maxStageRuns)
+      return `Reduce the number of stages or microbatches to fit ${number(limits.maxStageRuns)} stage runs.`;
+    const max = tensor ? Math.min(4, limits.maxStages) : limits.maxStages;
+    if (!integer(onnx.stageCount, 0, max) || Number(onnx.stageCount) === 1)
+      return `Choose 2 to ${max} ${tensor ? "branches" : "stages"}, or leave it blank for automatic placement.`;
+    if (!integer(onnx.stageMiB, 0, Math.floor(Number.MAX_SAFE_INTEGER / 1048576)))
+      return "Enter a whole number of MiB or leave memory blank for automatic placement.";
+    if (Number(onnx.batchSize) !== 0 || Number(onnx.accumulation) !== 1 || Number(onnx.workerCount) !== 1 ||
+        !(Number(onnx.learningRate) >= 1e-10 && Number(onnx.learningRate) <= 1))
+      return "Use a full batch and a learning rate between 1e-10 and 1 for partitioned training.";
+  }
   if (!integer(onnx.epochs, 1, limits.maxEpochs)) return `Choose between 1 and ${number(limits.maxEpochs)} epochs.`;
   if (!integer(onnx.batchSize, 0, 2147483647)) return "Choose a whole number for the batch size.";
   if (!integer(onnx.workerCount, 1, limits.maxTrainingWorkers)) return `Choose between 1 and ${limits.maxTrainingWorkers} devices.`;
@@ -108,8 +161,11 @@ function validatePartition(onnx: OnnxDraft, limits: TaskLimits["onnx"]) {
   if (!integer(onnx.stageMiB, 0, Math.floor(Number.MAX_SAFE_INTEGER / 1048576)))
     return "Enter a whole number of MiB or leave memory blank for automatic placement.";
   if (!integer(onnx.stageCount, 0, limits.maxStages)) return `Choose up to ${limits.maxStages} stages, or leave the field blank for automatic placement.`;
+  if (onnx.tensorParallel && Number(onnx.stageCount) !== 0 && !integer(onnx.stageCount, 2, 4))
+    return "Choose between 2 and 4 parallel branches or leave the field blank.";
   if (!integer(onnx.microBatches, 1, limits.maxMicroBatches)) return `Choose between 1 and ${number(limits.maxMicroBatches)} microbatches.`;
-  if (Number(onnx.stageCount) * Number(onnx.microBatches) > limits.maxStageRuns)
+  const stages = onnx.tensorParallel ? (Number(onnx.stageCount) || 2) + 1 : Number(onnx.stageCount);
+  if (stages > limits.maxStages || stages * Number(onnx.microBatches) > limits.maxStageRuns)
     return `Reduce the number of stages or microbatches to fit ${number(limits.maxStageRuns)} stage runs.`;
 }
 
@@ -123,10 +179,15 @@ function validateNames(rows: { tensorName: string }[], maximum: number) {
 
 function validateSources(rows: TensorSource[], training: boolean, maxTextMiB: number, viaApi = false) {
   for (const row of rows) {
+    const allowed = training ? formats.training : inputFormats(row);
+    if (!training && row.payloadType === "Text" && !allowed.includes("txt"))
+      return `Choose File or JSON for ${row.tensorName}.`;
     if (viaApi && !row.fixed) continue;
     if (training || row.payloadType === "Binary") {
-      const fileError = checkFile(row.file, row.tensorName, training ? formats.training : inferenceFormats);
+      const fileError = checkFile(row.file, row.tensorName, allowed);
       if (fileError) return fileError;
+      const sizeError = !training && row.file && imageLengthError(row, extension(row.file), row.file.size);
+      if (sizeError) return sizeError;
       if (row.file && ["json", "txt"].includes(extension(row.file)) && row.file.size > maxTextMiB * 1048576)
         return `JSON and text files support up to ${maxTextMiB} MiB. Use NPY or NPZ for larger tensors.`;
     } else {
@@ -134,8 +195,11 @@ function validateSources(rows: TensorSource[], training: boolean, maxTextMiB: nu
       if (new TextEncoder().encode(row.payload).byteLength > maxTextMiB * 1048576) return "Use NPY or NPZ for large tensors.";
       if (row.payloadType === "Json") {
         try {
-          if (!validJsonTensor(JSON.parse(row.payload)))
+          const value = JSON.parse(row.payload);
+          if (!validJsonTensor(value))
             return `Check ${row.tensorName}. Use a number, a boolean or a rectangular tensor with matching dimensions.`;
+          if (!training && encodedImage(row) && !validImageBytes(row, value))
+            return `For ${row.tensorName}, enter a byte array with whole numbers from 0 to 255 and the required length.`;
         } catch {
           return `Enter valid JSON for ${row.tensorName}.`;
         }
@@ -149,12 +213,52 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
   const training = mode === "training";
   if (step === 1) {
     if (draft.name.length > 256) return "Shorten the name to 256 characters.";
+    if (source === "onnx" && training && onnx.trainingSource?.module) {
+      if (onnx.trainingSource.hub || onnx.trainingSource.kind !== "loss" || onnx.model)
+        return "Choose one training source.";
+      return frozenSourceError(onnx.trainingSource, draft.limits.onnx.maxExternalModelGiB);
+    }
+    if (source === "onnx" && mode === "training" && onnx.trainingSource?.hub) {
+      return validateModel(language) || frozenSourceError(onnx.trainingSource, draft.limits.onnx.maxExternalModelGiB) ||
+        callError(onnx.trainingSource.call, onnx.trainingSource);
+    }
+    if (source === "language" && draft.inference.capture && draft.inference.call?.trim()) {
+      const { processor, media, generation, programFile } = draft.inference;
+      if (processor?.text || processor?.textPair || processor?.maxNewTokens || media?.file || generation || programFile)
+        return "Choose a model signature or automatic preparation for this run.";
+      const issue = callError(draft.inference.call);
+      if (issue) return issue;
+    }
     if (source === "onnx" && !training && !onnx.model && draft.inference.storedModel && (onnx.fillBindingsViaApi || draft.inference.graphFile)) return;
+    if (source === "language" && draft.inference.capture && draft.inference.media?.file) {
+      const text = draft.inference.processor;
+      return validateModel(language) || mediaError(draft.inference.media.file) || (text && textError(text, true));
+    }
+    if (source === "language" && draft.inference.capture && draft.inference.processor)
+      return validateModel(language) || textError(draft.inference.processor);
+    if (source === "language" && draft.inference.capture && draft.inference.generation) {
+      return validateModel(language) ||
+        generationError(draft.inference.generation, onnx.fillBindingsViaApi, limits.onnx.maxInputMiB * 1048576);
+    }
+    if (source === "language" && draft.inference.adapter) {
+      const { baseModel, scale, layout } = draft.inference.adapter;
+      const [model, revision = "", excess] = baseModel.trim().split("@");
+      if (excess !== undefined || !revision && baseModel.trim().endsWith("@") || validateModel({ ...language, model, revision }))
+        return "Choose the base model in owner/model format, optionally followed by @ and its commit hash.";
+      if (!draft.inference.capture && (!layout || !language.revision || !pipelineBasis(baseModel)))
+        return "Choose a model folder or a complete SafeTensors or GGUF checkpoint.";
+      if (!scale.trim() || !Number.isFinite(Number(scale)) || Math.abs(Number(scale)) > 3.4e38)
+        return "Enter a valid adapter strength.";
+      const error = layout && layoutError(layout);
+      if (error) return error;
+    }
     return source === "language" ? validateModel(language) : validateOnnxModel(onnx, mode, limits.onnx);
   }
   if (source === "language") return validateLanguage(language, mode, limits.language);
   if (step === 2) {
     if (!training) {
+      if (onnx.kernelProfile?.cpuOnly && (onnx.requiresGpu || onnx.requiresNpu))
+        return "Choose CPU under Inference hardware to run this graph.";
       const provided = onnx.inputs.filter(row => !onnx.fillBindingsViaApi || row.fixed);
       const files = provided.filter(row => row.payloadType === "Binary");
       if (files.length > limits.inference.maxBinaryFiles)
@@ -171,6 +275,9 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
       (training ? validateTraining(onnx, limits.onnx) : validatePartition(onnx, limits.onnx));
   }
   if (!training) return validateNames(onnx.outputs, 1024);
+  if (onnx.trainingSource?.prepared?.objective.kind === "loss")
+    return onnx.targets.length ? "This model calculates its loss from its inputs." : undefined;
+  if (!onnx.trainingSource && !onnx.targets.length) return;
   const inputNames = new Set(onnx.inputs.map(row => row.tensorName));
   if (onnx.targets.some(row => inputNames.has(row.tensorName) || inputNames.has("target_" + row.tensorName)))
     return "Use different names for feature and target tensors.";

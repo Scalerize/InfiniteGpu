@@ -1,7 +1,9 @@
+import { host } from "../../../shared/host";
+import { DeviceIcon, deviceDescription } from "./DeviceIcon";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useHardwareMetrics } from "../queries/useHardwareMetrics";
-import { Activity, ArrowRight, BrainCircuit, Cpu, HardDrive, MemoryStick, Monitor, Wifi } from "lucide-react";
+import { Activity, ArrowRight, BrainCircuit, Cpu, HardDrive, MemoryStick, Wifi } from "lucide-react";
 import type { HardwareMetrics, SharingStatus } from "../../../shared/services/DesktopBridge";
 import { EmptyState } from "../../../shared/components/EmptyState";
 import { ListPanel } from "../../../shared/components/ListPanel";
@@ -59,6 +61,7 @@ function deviceState(pc?: ProviderDevice, sharing?: SharingStatus) {
   const connected = sharing ? sharing.connected : pc?.connected;
   if (connected && pc?.busy) return <ProviderStatus tone="active">Busy</ProviderStatus>;
   if (connected) return <ProviderStatus tone="online">Sharing</ProviderStatus>;
+  if (sharing?.suspensionReason) return <ProviderStatus tone="muted">Paused</ProviderStatus>;
   if (sharing?.enabled) return <ProviderStatus tone="active">{sharing.capacity.ready ? "Connecting" : "Waiting"}</ProviderStatus>;
   return <ProviderStatus tone="muted">{sharing ? "Sharing off" : pc ? "Offline" : "Unavailable"}</ProviderStatus>;
 }
@@ -82,10 +85,12 @@ function DeviceDetails({ pc, current, metrics, loading, failed }: {
     {failed || loading || hasMeasurements
       ? <MeasurementGrid items={measuredDevice(metrics, loading)} loading={loading} failed={failed} hasData={!!hasMeasurements} />
       : <EmptyState compact icon={Cpu} title="No hardware measurements yet"
-        description={current ? "Measurements will appear when the Windows app reports them."
+        description={current ? "Measurements will appear when the app reports them."
           : "This device hasn’t reported its hardware yet. Check again after it connects."} />}
     {hasMeasurements && <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-      {metrics.measured
+      {(pc ?? host).deviceKind === "phone"
+        ? metrics.calibratedAt ? <>Device calibration · <MeasurementTime value={metrics.calibratedAt} /></> : "Waiting for device calibration."
+        : metrics.measured
         ? <>
             <span title="384 × 384 matrix multiplication including transfers. Median of seven runs after two warm-ups.">
               FP32 matrix test
@@ -95,7 +100,7 @@ function DeviceDetails({ pc, current, metrics, loading, failed }: {
         : "Update the Windows app to measure compute speed and network transfers."}
     </p>}
     <Link to={current ? "/tasks?device=this" : `/tasks?device=${pc?.id}`} className={detailLink}>
-      <span className="min-w-0 [overflow-wrap:anywhere]">View tasks on {current ? "this PC" : deviceName(pc)}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">View tasks on {current ? host.currentDeviceInline : deviceName(pc)}</span>
       <ArrowRight size={15} className="shrink-0" aria-hidden />
     </Link>
   </>;
@@ -111,6 +116,7 @@ export function MyDevices({ roster, sharing }: {
   const others = devices.data?.filter(pc => !pc.isCurrent) ?? [];
 
   function row(current: boolean, pc?: ProviderDevice) {
+    const platform = pc ?? host;
     const key = current ? "this" : pc!.id;
     const metrics = current ? hardware.data : pc?.measurements;
     const graphics = metrics?.gpuName ?? metrics?.gpuVendor ?? "—";
@@ -123,12 +129,14 @@ export function MyDevices({ roster, sharing }: {
       onToggle={() => setExpanded(expanded === key ? undefined : key)}
       summary={<>
         <span className="flex min-w-0 items-center gap-2.5">
-          <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-600 @[340px]:grid dark:bg-indigo-950 dark:text-indigo-300">
-            <Monitor size={18} aria-hidden />
+          <span className="grid size-6 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-600 @[340px]:size-9 dark:bg-indigo-950 dark:text-indigo-300">
+            <DeviceIcon platform={platform} />
           </span>
           <span className="min-w-0">
             <span className="block truncate font-semibold" title={deviceName(pc)}>{deviceName(pc)}</span>
-            {current && pc && <span className="block text-xs text-slate-600 dark:text-slate-400">This PC</span>}
+            <span className="block text-xs text-slate-600 dark:text-slate-400">
+              {current && pc && <>{host.currentDevice} · </>}{deviceDescription(platform)}
+            </span>
             <span className="mt-0.5 block truncate text-xs text-slate-600 @2xl:hidden dark:text-slate-400" title={graphics}>{graphics}</span>
           </span>
         </span>
@@ -151,7 +159,7 @@ export function MyDevices({ roster, sharing }: {
       {" "}<button type="button" className="font-semibold underline" onClick={() => void devices.refetch()}>Retry</button>
     </Message>}
     {!devices.isPending && !identified && <Message variant="warning" compact>
-      Couldn’t identify this PC. It may also appear in your account list.
+      Couldn’t identify {host.currentDeviceInline}. It may also appear in your account list.
     </Message>}
     <ListPanel busy={devices.isPending}>
       <div aria-hidden className={`${rowHeading} ${columns}`}>

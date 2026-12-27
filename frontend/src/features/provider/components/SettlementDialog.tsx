@@ -66,7 +66,7 @@ export function SettlementDialog({ userId, summary, onClose, onRefresh }: Settle
 
   const setupError = step === 'country'
     ? 'Could not start Stripe setup. Check your country and payout eligibility, then try again.'
-    : 'Could not verify your account. Check your connection and update the desktop app if needed.';
+    : 'Could not verify your account. Check your connection and update the app if needed.';
   return (
     <FinanceDialog
       title="Withdraw your earnings" badge="New Settlement" icon={<Landmark className="h-5 w-5" />}

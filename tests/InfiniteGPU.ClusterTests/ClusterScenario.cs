@@ -108,7 +108,8 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             }
             var hardware = new HardwareCapabilitiesDto
             {
-                ProtocolVersion = fixture == null ? HardwareCapabilitiesDto.NativeDecoderProtocol : HardwareCapabilitiesDto.TensorProtocol,
+                ProtocolVersion = fixture == null ? HardwareCapabilitiesDto.NativeDecoderProtocol : HardwareCapabilitiesDto.TensorTrainingProtocol,
+                KernelRuntime = fixture == null ? null : KernelRuntimeDto.Current,
                 SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
                 TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = 1024 * MiB, MaxConcurrentTasks = 1,
                 LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = _cacheMiB * MiB, MemoryBandwidthGBps = 12,
@@ -311,6 +312,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         for (int i = 0; i < count; i++)
         {
             var work = await _grants.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(35), ct);
+            TestHost.ComputeLeaseProbe.Verify(work.Grant);
             Check(work.Grant.Subtask.TaskId == job.TaskId && work.Grant.Subtask.ExecutionSpec?.Language != null, "assignment");
             var stage = work.Grant.Subtask.ExecutionSpec!.Language!;
             if (job.WorkerCount == 0 && i == 0)

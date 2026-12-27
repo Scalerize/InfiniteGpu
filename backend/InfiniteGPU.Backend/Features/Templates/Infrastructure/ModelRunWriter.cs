@@ -26,8 +26,8 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
     public Definition Describe(Guid id, TemplateDefinition definition) => OnnxRuns.Describe(id, definition);
 
     public Task OnnxAsync(string owner, Guid id, string name, TemplateDefinition definition, Submission request,
-        long binaryBytes, FrozenPrice price, CancellationToken ct) =>
-        PersistAsync(() => onnx.CreateAsync(owner, name, definition, request, binaryBytes, price, ct, id));
+        OnnxWorkingSet memory, FrozenPrice price, CancellationToken ct) =>
+        PersistAsync(() => onnx.CreateAsync(owner, name, definition, request, memory, price, ct, id));
 
     public Task LanguageAsync(string owner, DecoderSubmission decoder, CancellationToken ct) =>
         // Studio uses the desktop progress channel. RunAdmission still records RequestHash for replay.
@@ -54,7 +54,7 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         var job = new Job
         {
             Id = id, UserId = owner, Name = name, Type = TaskType.Inference, CreatedAt = time.GetUtcNow().UtcDateTime,
-            OnnxModelBlobUri = $"https://huggingface.co/{signature.Model}/tree/{signature.Revision}#pipeline",
+            OnnxModelBlobUri = ComponentSelection.Uri(signature.Model, signature.Revision!, signature.ComponentPins, signature.Adapter),
             RequiredRamBytes = schedule.PeakBytes,
             RequiredDiskBytes = checked(schedule.Stages.Max(s => s.DownloadBytes) + data.MaxBinaryBytes +
                 PipelineSchedule.ScratchDisk(pipelines.Value))
@@ -63,8 +63,10 @@ internal sealed class ModelRunWriter(AppDbContext db, TimeProvider time, RunCont
         string? inputName = schedule.Decoder?.PromptField;
         var encoderInputs = EncoderInputs(schedule, signature.Inputs);
         var spec = new PipelineJob(def.Model, signature.Revision!, signature.Pipeline!, signature.ModelBytes,
-            encoderInputs, signature.Outputs, def.MaxNewTokens, PipelineBundle.Runtime, schedule.ExecutionLimits)
-            { ExtendedStreaming = schedule.ExtendedStreaming };
+            encoderInputs, signature.Outputs, def.MaxNewTokens,
+            signature.Runtime == PipelineBundle.ComponentRuntime ? PipelineBundle.ComponentRuntime : PipelineBundle.Runtime,
+            schedule.ExecutionLimits)
+            { ExtendedStreaming = schedule.ExtendedStreaming, ComponentPins = signature.ComponentPins };
         // Without live offers, the preview minimizes the peak by splitting at legal
         // block boundaries. Do not start a cheap first block before fitting its successors.
         bool awaiting = schedule.Deferred != null && (schedule.Distributed || schedule.RequiresTensorProtocol);

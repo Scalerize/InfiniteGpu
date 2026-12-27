@@ -112,21 +112,25 @@ public sealed partial class TaskAssignmentService(
             {
                 var work = await store.GetLeaseAsync(lease, token);
                 if (work is null || work.Cooperative) return null;
+                var stored = work.StageId.HasValue && work.Type == TaskType.Inference && !work.Pipeline
+                    ? ResultVocabulary.Bind(json, work.Spec) : json;
                 if (work.Status == SubtaskStatus.Completed && work.Released.HasValue &&
-                    string.Equals(work.PreviousResult, json, StringComparison.Ordinal))
+                    string.Equals(work.PreviousResult, stored, StringComparison.Ordinal))
                     return await store.ReceiptAsync(lease.SubtaskId, true, token);
 
                 var receipt = CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now);
                 if (receipt == null) return null;
                 if (work.ActivationOfferJson is { } offered)
                     receipt = ActivationOffer.Read(offered).PublishedResult();
+                else if (!ReferenceEquals(stored, json))
+                    receipt = receipt with { Json = stored };
                 if (!await store.StartCompletionAsync(lease, work, receipt, token)) return null;
 
                 if (work.Pipeline && work.StageId.HasValue)
                     await store.ReleasePipelineAsync(work, receipt, token);
                 else if (receipt.Compiler || work.StageId.HasValue)
                     await executionPlans.ReleaseReadySuccessorsAsync(lease.SubtaskId, token);
-                if (work.Type == TaskType.Train && work.GroupId.HasValue)
+                if (work.Type == TaskType.Train && work.GroupId.HasValue && !work.StageId.HasValue && !receipt.Compiler)
                     await training.CreateAggregatorIfReadyAsync(lease.SubtaskId, token);
 
                 return await store.FinishCompletionAsync(lease.SubtaskId, work.TaskId, token, work.Pipeline ? work.GroupId : null);

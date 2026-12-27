@@ -23,6 +23,14 @@ public sealed partial class TensorCache
         if (bundle.Network?.Gated is { VisionConfig: null } && bundle.Supports("image-text-to-text"))
             path = "text-generation/";
         if (bundle.Network?.SpeechCacheKey(range) is { } task) path = task + "/";
+        // Text generation omits the VAE encoder held by the reference-image stage.
+        // The compact archive otherwise has the same placeholder name and unknown length.
+        if (range.Start == 0 && bundle.Network is { Family: PipelineFamily.Diffusion })
+            path = bundle.Network.TextConditionOnly ? "text-only/" : "conditioned/";
+        // A resumed solver inserts one block before the decoder. A legacy lease can
+        // ask for the same range and filenames while requiring different weights.
+        if (bundle.Network?.Denoising is { ExpertPartitionVersion: int version } route && range.End > route.Denoise)
+            path += FormattableString.Invariant($"experts/{version}/");
         // A final normalization and a classifier can occupy the same interval.
         // Earlier ranges are identical and should still share their cached files.
         if (bundle.Network?.PatchVideo is { Classes: 0, NoOutputNorm: false } video &&
@@ -38,6 +46,11 @@ public sealed partial class TensorCache
         }
         if (range.Section is { } s)
             path += FormattableString.Invariant($"section/{s.Attention}/{s.First}/{s.Count}/{s.Total}/");
+        foreach (var pin in bundle.ComponentPins.OrderBy(p => p.Key, StringComparer.Ordinal))
+            path += $"base/{pin.Key}={pin.Value}/";
+        if (bundle.Adapter != null)
+            path += $"adapter/{ComponentSelection.Key(bundle.ComponentPins, bundle.Adapter)}/";
+        if (PipelineFile.RequiresZip64Reader(bundle.Files)) path += WideTorchVersion + "/";
         var key = $"{PipelineBundle.Runtime}/{bundle.Repository}@{bundle.Revision}/{path}{range.Start}+{range.Count}/" +
             string.Join('/', files.Select(f => $"{f.Name}={f.Bytes}:{f.Digest}"));
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));

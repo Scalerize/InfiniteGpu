@@ -5,6 +5,7 @@ import { maximumItems, type Prepared } from "../../modelRequest";
 import type { RequestDraft } from "../../requestDraft";
 import { Field } from "./Fields";
 import { MaximumCharge } from "./MaximumCharge";
+import { GuidanceQuote } from "./GuidancePair";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
 
 export function ModelReview({ draft, prepared, quote, editing, studio, onChange }: {
@@ -22,8 +23,10 @@ export function ModelReview({ draft, prepared, quote, editing, studio, onChange 
         <h3 className={labelStyle}>{model.source === "onnx" ? draft.onnx.model?.name ?? "Saved ONNX graph" : model.model}</h3>
         <p className={hintStyle}>{model.pipeline ?? "ONNX inference"}
           {model.revision && " · " + model.revision.slice(0, 10)}
-          {model.partitioning && ` · ${model.partitioning.requestedStageCount || "Automatic"} stages · ${model.partitioning.microBatchCount} microbatches`}
+          {model.source === "onnx" && model.partitioning && ` · ${model.partitioning.requestedStageCount || "Automatic"} ${model.partitioning.tensorParallel ? "parallel branches" : "stages"} · ${model.partitioning.microBatchCount} microbatches`}
           {model.source === "onnx" && (model.resources?.requiresGpu ? " · GPU" : model.resources?.requiresNpu ? " · NPU" : " · CPU")}
+          {model.partitioning?.guidance === 1 && " · Two PCs when faster"}
+          {model.partitioning?.guidance === 2 && " · Two PCs required for prompt guidance"}
         </p>
       </div>
       <div className={splitGrid}>
@@ -48,5 +51,6 @@ export function ModelReview({ draft, prepared, quote, editing, studio, onChange 
         `${quote.units.toLocaleString()} ${quote.unit}${quote.units === 1 ? "" : "s"} · ${quote.profile.toUpperCase()}.`}
       {draft.target === "network" && " Uploads and downloads are free. Only useful computation is charged."}
     </MaximumCharge>}
+    {model.partitioning?.guidance && quote?.guidance && <GuidanceQuote guidance={quote.guidance} />}
   </div>;
 }

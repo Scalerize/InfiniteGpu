@@ -20,8 +20,11 @@ public readonly record struct TensorLayer(int Index, int Cycle = 0)
 public readonly record struct TensorCalls(long Leader, long Generated, long Chunks, long Releases,
     long Sources, int Layers, bool Conditional, bool Selective)
 {
+    public static bool NormalizedResidual(TransformerShape shape) =>
+        shape.Residuals != null || shape.Gated != null || shape.Hybrid?.Geometry.SandwichNorm == true;
+
     public static bool LocalResidual(TransformerShape shape, Workload job) =>
-        shape.Residuals != null || shape.Gated != null || shape.Hybrid?.Geometry.SandwichNorm == true ||
+        NormalizedResidual(shape) ||
         shape.Latent?.Loop != null || shape.Delta?.Streams != null ||
         job.WeightBytes == 2 && shape.StateSpace?.FloatResidual != true ||
         shape.CrossAttention is { Relative: null, PreNorm: false };

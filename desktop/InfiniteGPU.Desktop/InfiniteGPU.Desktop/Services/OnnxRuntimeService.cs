@@ -73,17 +73,23 @@ namespace InfiniteGPU.Desktop.Services
             // The portable non-Windows test host has no production worker. Still require the same admission checks.
             long budget = memoryBudgetBytes > 0 ? memoryBudgetBytes :
                 (3L * settings.MaxArtifactMiB + 3L * settings.MaxInputMiB) * WindowsWorkerJob.MiB;
-            new Partitioning.ExecutionAdmission(model, budget, checked(settings.MaxInputMiB * 1048576), cancellationToken)
-                .Verify(inputs, cancellationToken);
-            return await _sessions.ExecuteAsync(model, inputs, cancellationToken, taskId,
-                    !allowNpu && allowGpu && IsGpuReady, verifiedHash, allowNpu && IsNpuReady, requireAccelerator)
+            var admission = new Partitioning.ExecutionAdmission(model, budget,
+                checked(settings.MaxInputMiB * 1048576), cancellationToken);
+            admission.Verify(inputs, cancellationToken);
+            if (!ReferenceEquals(model, admission.Executable)) verifiedHash = null;
+            var result = await _sessions.ExecuteAsync(admission.Executable, inputs, cancellationToken, taskId,
+                !allowNpu && allowGpu && IsGpuReady, verifiedHash, allowNpu && IsNpuReady, requireAccelerator)
                 .ConfigureAwait(false);
+            admission.VerifyOutputs(result.Outputs);
+            return result;
 #endif
         }
 
         private readonly Training.TrainingWorkerPool _trainingPool = new(
             TimeSpan.FromSeconds(settings.SessionIdleSeconds), (long)settings.MaxSessionModelMiB * 1048576,
             TimeSpan.FromSeconds(settings.TransferSeconds), settings.MaxArtifactMiB * WindowsWorkerJob.MiB, () => settings.SharingMemoryBytes);
+
+        internal (int Trainers, int Reducers, int Steps) TrainingStatistics => _trainingPool.Completed;
 
         public void ReleaseCachedSession()
         {
@@ -133,6 +139,16 @@ namespace InfiniteGPU.Desktop.Services
             }) { ComputeSeconds = result.ComputeSeconds, WorkingBytes = result.WorkingBytes };
         }
 
+        internal Task<Training.TrainingCheckpoint> ApplyGradientStepAsync(byte[] trainingModel, byte[] optimizerModel,
+            byte[] checkpoint, byte[] basis, TrainingRoundDto round, decimal rate, string parameterSha256, double loss,
+            IReadOnlyList<(string Name, long[] Dimensions, float[] Values)> gradients,
+            Func<int, CancellationToken, Task>? progress, CancellationToken cancellationToken)
+        {
+            _sessions.Release();
+            return Training.TrainingWorkerClient.ApplyStepAsync(trainingModel, optimizerModel, checkpoint,
+                basis, round, rate, parameterSha256, loss, gradients, progress, cancellationToken, _trainingPool);
+        }
+
         public Task<Training.TrainingCheckpoint> AggregateTrainingCheckpointsAsync(
             byte[] trainingModel, byte[] optimizerModel, SubtaskDto.ExecutionSpecDto spec,
             Func<string, CancellationToken, Task<byte[]>> download,
@@ -145,8 +161,9 @@ namespace InfiniteGPU.Desktop.Services
         }
 
         public IReadOnlyList<NamedOnnxValue> SliceInferenceInputs(
-            IReadOnlyList<NamedOnnxValue> inputs, int shardIndex, int shardCount) =>
-            InferenceTensors.Slice(inputs, shardIndex, shardCount);
+            IReadOnlyList<NamedOnnxValue> inputs, int shardIndex, int shardCount,
+            IReadOnlyList<string>? names = null) =>
+            InferenceTensors.Slice(inputs, shardIndex, shardCount, names);
 
         public async Task<bool> InitializeOnnxRuntimeAsync()
         {

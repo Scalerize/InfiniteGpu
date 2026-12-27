@@ -107,6 +107,29 @@ public sealed partial class DevicePlanner
         }
     }
 
+    /// <summary>Fit an already isolated interval to a smaller peer's reservation.
+    /// This changes the matrix read threshold only. The caller must negotiate
+    /// any requested extended streaming before distributing the resulting plan.</summary>
+    public DeviceStage? FitProjectionBudget(DeviceStage placement, long capacity)
+    {
+        if (capacity <= 0) return null;
+        var original = placement.Stage;
+        if (original.MemoryBytes <= capacity) return placement with { MemoryLimit = capacity };
+        var range = original.Range;
+        if (range.Section != null) return null;
+        long minimum = layout.Projections.Where(p => p.In(range, layout.Network))
+            .Select(p => p.Bytes).DefaultIfEmpty().Min();
+        if (minimum <= 0) return null;
+
+        var reduced = ReduceProjections(minimum, out var scratch);
+        var planner = new DevicePlanner(reduced, runtime, scratch, devices, scratchDisk, inputDisk);
+        var streamed = planner.Measure(range.Start, range.End);
+        if (streamed.MemoryBytes > capacity) return null;
+        if (streamed.DownloadBytes != original.DownloadBytes)
+            throw new InvalidDataException("A streamed interval must preserve the weight transfer.");
+        return RestoreProjections(new(streamed, placement.PreferredDevice, capacity), minimum);
+    }
+
     private PipelineLayout ReduceProjections(long minimum, out long[] scratch)
     {
         var blocks = layout.Blocks.ToArray();

@@ -117,6 +117,8 @@ public sealed partial class GgufHeader
         var field = (Field)await reader.IntegerAsync(4);
         int width = ElementBytes(field);
         int count = await reader.CountAsync(8, width);
+        bool originalShape = key.StartsWith(GgmlRows.ShapeKey, StringComparison.Ordinal);
+        if (originalShape && (field is not (Field.I32 or Field.U32) || count is < 1 or > 5)) throw Invalid();
         if (key.EndsWith(".attention.sliding_window_pattern", StringComparison.Ordinal))
         {
             if (field is not (Field.Bool or Field.U8 or Field.I8 or Field.U32 or Field.I32)) throw Invalid();
@@ -165,7 +167,7 @@ public sealed partial class GgufHeader
             }
             return values;
         }
-        if (field is Field.I32 or Field.U32 && (key.EndsWith(".dimension_sections", StringComparison.Ordinal) ||
+        if (field is Field.I32 or Field.U32 && (originalShape || key.EndsWith(".dimension_sections", StringComparison.Ordinal) ||
             key.EndsWith(".head_count_kv", StringComparison.Ordinal) || tokenizer && key == "tokenizer.ggml.token_type"))
         {
             var values = new int[count];

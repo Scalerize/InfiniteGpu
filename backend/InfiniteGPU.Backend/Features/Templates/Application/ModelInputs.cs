@@ -117,8 +117,9 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
     }
 
     private static bool Binary(ModelField field) => field.Kind is "binary" or "image" or "audio";
-    private static bool Allowed(ModelField field, string extension) => string.IsNullOrEmpty(field.Format) ||
-        field.Format.Split(',').Contains(extension, StringComparer.OrdinalIgnoreCase);
+    private static bool Allowed(ModelField field, string extension) =>
+        (!field.EncodedImage || OnnxImageInput.IsAccepted(extension.ToLowerInvariant())) &&
+        (string.IsNullOrEmpty(field.Format) || field.Format.Split(',').Contains(extension, StringComparer.OrdinalIgnoreCase));
 
     internal TemplateDefinition ValidatePresets(TemplateDefinition definition)
     {
@@ -140,6 +141,8 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
             field.Kind == "text" && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())) ||
             Encoding.UTF8.GetByteCount(field.Kind == "text" ? value.GetString()! : value.GetRawText()) > max)
             throw new AdmissionException(422, $"Invalid value or size for {field.Name}.");
+        if (field is { EncodedImage: true, Shape: [var length] } && !ImageBytes(value, length))
+            throw new AdmissionException(422, $"Provide a uint8 byte vector of the declared length for {field.Name}.");
         if (field.Name == "labels" && pipeline &&
             (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 || value.GetArrayLength() > pipelines.Value.MaxLabels ||
              value.EnumerateArray().Any(label => label.ValueKind != JsonValueKind.String ||
@@ -150,6 +153,26 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
              value.EnumerateArray().Any(item => !ValidWordBox(item))))
             throw new AdmissionException(422,
                 $"Provide 1 to {pipelines.Value.MaxWordBoxes} [word, [left, top, right, bottom]] pairs with integer coordinates from 0 to 1000.");
+    }
+
+    private static bool ImageBytes(JsonElement value, long length)
+    {
+        int? declared = null;
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            if (value.TryGetProperty("dtype", out var type) && (type.ValueKind != JsonValueKind.String ||
+                !string.Equals(type.GetString(), "uint8", StringComparison.OrdinalIgnoreCase))) return false;
+            if (value.TryGetProperty("shape", out var shape))
+            {
+                if (shape.ValueKind != JsonValueKind.Array || shape.GetArrayLength() != 1 ||
+                    shape[0].ValueKind != JsonValueKind.Number || !shape[0].TryGetInt32(out int size)) return false;
+                declared = size;
+            }
+            if (!value.TryGetProperty("data", out value)) return false;
+        }
+        return value.ValueKind == JsonValueKind.Array && (declared == null || declared == value.GetArrayLength()) &&
+            (length < 0 || length == value.GetArrayLength()) &&
+            value.EnumerateArray().All(b => b.ValueKind == JsonValueKind.Number && b.TryGetByte(out _));
     }
 
     private bool ValidWordBox(JsonElement item)
@@ -269,6 +292,9 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
         {
             var slot = binaries[n];
             var info = measurements[positions[n]];
+            if (slot.Field is { EncodedImage: true, Shape: [> 0 and var length] } &&
+                OnnxImageInput.IsImageFile(files[positions[n]].Address.FileExtension.ToLowerInvariant()) && length != info.Bytes)
+                throw new AdmissionException(422, "The image file length does not match the expected uint8 tensor.");
             totals[slot.Index] = checked(totals[slot.Index] + info.Bytes);
             if (slot.Field.Name == "audio")
             {

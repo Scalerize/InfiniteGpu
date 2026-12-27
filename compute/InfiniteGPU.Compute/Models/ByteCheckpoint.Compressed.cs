@@ -5,10 +5,10 @@ namespace InfiniteGPU.Compute.Models;
 
 internal sealed partial class ByteCheckpoint
 {
-    private GroupedPacking Compressed(WeightSlice item, string prefix)
+    private JsonElement CompressionGroup(string module, bool modelOpt)
     {
-        string module = item.PackingModule ?? prefix[..^1];
-        if (Matches(_settings, "ignore", module) || Text(_settings, "quantization_status") is not (null or "compressed") ||
+        if (Matches(_settings, "ignore", module, wildcard: modelOpt) ||
+            Text(_settings, "quantization_status") is not (null or "compressed") ||
             !_settings.TryGetProperty("config_groups", out var groups) || groups.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("The quantized projection is missing its compression group.");
         JsonElement? selected = null;
@@ -23,7 +23,13 @@ internal sealed partial class ByteCheckpoint
             weights.ValueKind != JsonValueKind.Object || !Empty(config, "output_activations") ||
             !weights.TryGetProperty("dynamic", out var dynamic) || dynamic.ValueKind != JsonValueKind.False)
             throw new NotSupportedException("Expected frozen byte weights without output quantization.");
+        return config;
+    }
 
+    private GroupedPacking Compressed(WeightSlice item, string prefix)
+    {
+        var config = CompressionGroup(Module(item, prefix), false);
+        var weights = config.GetProperty("weights");
         var kind = Precision(weights);
         bool integer = kind == ActivationPrecision.Int8;
         var format = Text(config, "format") ?? Text(_settings, "format");
@@ -76,7 +82,7 @@ internal sealed partial class ByteCheckpoint
         };
     }
 
-    private static bool Matches(JsonElement obj, string key, string module, bool linear = false)
+    private static bool Matches(JsonElement obj, string key, string module, bool linear = false, bool wildcard = false)
     {
         if (Empty(obj, key)) return false;
         var targets = obj.GetProperty(key);
@@ -86,6 +92,12 @@ internal sealed partial class ByteCheckpoint
             if (target.ValueKind != JsonValueKind.String) throw new InvalidDataException(TensorProgram.Incomplete);
             string pattern = target.GetString()!;
             if (pattern == module || linear && pattern == "Linear") return true;
+            if (wildcard && pattern.Contains('*'))
+            {
+                if (pattern.IndexOf('*') != pattern.Length - 1)
+                    throw new NotSupportedException("Unsupported ModelOpt ignore pattern.");
+                if (module.AsSpan().StartsWith(pattern.AsSpan(0, pattern.Length - 1), StringComparison.Ordinal)) return true;
+            }
             if (pattern.StartsWith("re:", StringComparison.Ordinal) &&
                 Regex.IsMatch(module, "^(?:" + pattern[3..] + ")", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
                     TimeSpan.FromMilliseconds(100))) return true;

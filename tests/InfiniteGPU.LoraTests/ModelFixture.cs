@@ -13,11 +13,12 @@ internal sealed class ModelFixture : IWeights, IDisposable
     private readonly string _file = Path.GetTempFileName();
 
     internal ModelFixture(bool tied, int vocabulary = 47, bool adjacent = false, int layers = 4, bool absolute = false,
-        SelectiveStateGeometry? state = null)
+        SelectiveStateGeometry? state = null, bool normalized = false, int hidden = 24, bool adaptive = false,
+        bool gated = false, bool hybrid = false)
     {
         Config = new DecoderConfig
         {
-            ModelType = "llama", NumHiddenLayers = layers, HiddenSize = 24, IntermediateSize = 32,
+            ModelType = "llama", NumHiddenLayers = layers, HiddenSize = hidden, IntermediateSize = 32,
             NumAttentionHeads = 3, NumKeyValueHeads = 1, MaxPositionEmbeddings = 1024, VocabSize = vocabulary,
             TieWordEmbeddings = tied
         };
@@ -27,12 +28,62 @@ internal sealed class ModelFixture : IWeights, IDisposable
                 ModelType = "gpt2", NumKeyValueHeads = Config.NumAttentionHeads,
                 AttentionBias = true, MlpBias = true, Absolute = new("stack.", "gelu_new")
             };
+        if (normalized)
+            Config = Config with
+            {
+                ModelType = ResidualNormalization.Implementation, HiddenAct = "gelu", SlidingWindow = 5,
+                LayerTypes = Enumerable.Range(0, layers).Select(i =>
+                    i % 2 == 0 ? "full_attention" : "sliding_attention").ToArray(),
+                Residuals = new(true, "gelu", 1.75, .85, 2048, null, true, 5, 6)
+            };
+        if (adaptive)
+            Config = Config with
+            {
+                OriginalMaxPositionEmbeddings = 4, PartialRotaryFactor = .75,
+                RopeScaling = System.Text.Json.JsonSerializer.SerializeToElement(new
+                {
+                    type = "longrope", short_factor = new double[] { 1, 1.1, 1.2 }, long_factor = new double[] { 1.5, 2, 2.1 }
+                })
+            };
         if (state != null)
             Config = Config with
             {
                 ModelType = SelectiveStateGeometry.Implementation, NumAttentionHeads = 0, NumKeyValueHeads = 0,
                 HeadDim = 0, StateSpace = state
             };
+        if (gated)
+        {
+            const ProjectionStorage f = ProjectionStorage.Float;
+            var layer = new GatedLayerStorage(f, f, f, f, f, f, f, f);
+            var text = new GatedTextGeometry(2, 64, 128, 4, 2, 16, 48, 128, 5,
+                ["full_attention", "sliding_attention"], [10000, 20000], 1e-5, 1e-5, 1, 1, 1,
+                "silu", false, false, 1, null);
+            Config = Config with
+            {
+                ModelType = GatedDecoderGeometry.Implementation, NumHiddenLayers = text.NumHiddenLayers,
+                HiddenSize = text.HiddenSize, IntermediateSize = text.IntermediateSize, NumAttentionHeads = text.NumAttentionHeads,
+                NumKeyValueHeads = text.NumKeyValueHeads, VocabSize = text.VocabSize, MaxPositionEmbeddings = text.MaxPositionEmbeddings,
+                LayerTypes = text.LayerTypes, SlidingWindow = text.SlidingWindow, RmsNormEps = text.RmsNormEps,
+                Gated = text, ProjectionStorage = new(f, f, [layer, layer], "F32")
+            };
+        }
+        if (hybrid)
+        {
+            const string prefix = "model.language_model.";
+            var geometry = new HybridGeometry(hidden, Config.IntermediateSize, 3, 1, 6, Config.MaxPositionEmbeddings,
+                "cs", 3, 5, 1e-5, 10000, 5000, 1, 1, true, true, true, false, 1) { ChannelsLast = tied };
+            int count = Enumerable.Range(0, geometry.Layers).Sum(i =>
+                WeightLayout.HybridBlock(geometry, prefix + $"layers.{i}.", i).Count());
+            string codes = new((char)('A' + (int)ProjectionStorage.Float), count + (tied ? 2 : 3));
+            var text = new HybridTextGeometry(geometry, prefix, prefix + (tied ? "embed_tokens.weight" : "lm_head.weight"),
+                vocabulary, codes);
+            Config = Config with
+            {
+                ModelType = HybridTextGeometry.Implementation, NumHiddenLayers = geometry.Layers,
+                NumAttentionHeads = geometry.Heads, NumKeyValueHeads = geometry.KeyValueHeads, HeadDim = geometry.HeadWidth,
+                SlidingWindow = geometry.Window, RmsNormEps = geometry.Epsilon, RopeTheta = geometry.Theta, Hybrid = text
+            };
+        }
         var rng = new Random(836);
         using var stream = File.OpenWrite(_file);
         using var writer = new BinaryWriter(stream);
@@ -60,6 +111,7 @@ internal sealed class ModelFixture : IWeights, IDisposable
                     writer.Write(shape.Dimensions.Length == 1 ? 1f : (rng.NextSingle() - .5f) * .32f);
         }
         if (state != null) Config = Config.BindWeights(_slices.Values);
+        if (gated) Config = DecoderConfig.FromGated(Config.Gated!, _slices.Values);
     }
 
     public WeightSlice Resolve(string name) => _slices[name];

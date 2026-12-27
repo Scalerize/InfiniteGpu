@@ -81,19 +81,7 @@ internal sealed record GgufEncoder(CheckpointBinding Binding, WeightSlice[] Weig
                 !item.Dimensions.AsSpan().SequenceEqual(expected) &&
                 !(key == "cls.output.weight" && item.Dimensions is [var vector] && vector == width))
                 throw new InvalidDataException(TensorProgram.Incomplete);
-            string dtype = item.Type switch
-            {
-                GgmlType.F32 => "F32", GgmlType.F16 => "F16", GgmlType.Bf16 => "BF16",
-                _ when expected.Length == 2 && GgmlBlock.IsQuantized(item.Type) => "U8",
-                _ => throw new NotSupportedException(TensorProgram.Incomplete)
-            };
-            var slice = new WeightSlice(name, item.Volume, item.Offset, item.Length, dtype, expected);
-            if (dtype == "U8")
-            {
-                long stride = GgmlBlock.For(item.Type).RowBytes(expected[1]);
-                slice = slice with { Dimensions = [expected[0], stride], Ggml = item.Type };
-            }
-            physical.Add(slice);
+            physical.Add(GgmlRows.Physical(item, name, expected));
         }
     }
 }

@@ -2,16 +2,27 @@ using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Operators;
 using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Backend.Features.Templates.Application;
 
 internal sealed record InspectModel(string Model, string? Revision = null, string? Pipeline = null,
-    string? Source = null, ModelField[]? Inputs = null, ModelField[]? Outputs = null, bool Studio = false);
+    string? Source = null, ModelField[]? Inputs = null, ModelField[]? Outputs = null, bool Studio = false,
+    IReadOnlyDictionary<string, string>? ComponentPins = null, PipelineAdapter? Adapter = null);
 
 internal interface IModelCatalogReader
 {
     Task<PipelineBundle> ReadAsync(string model, string? revision, CancellationToken ct);
+    Task<PipelineAdapter> PinAdapterAsync(PipelineAdapter adapter, CancellationToken ct) =>
+        throw new NotSupportedException("Choose a base model and its full commit hash.");
+    async Task<PipelineBundle> ReadSelectedAsync(string model, string? revision,
+        IReadOnlyDictionary<string, string>? pins, CancellationToken ct, PipelineAdapter? adapter = null)
+    {
+        var bundle = await ReadAsync(model, revision, ct);
+        ComponentSelection.Check(pins, bundle.ComponentPins, adapter, bundle.Adapter);
+        return bundle;
+    }
 }
 
 internal sealed record PipelineSelection(ModelSignature Signature, PipelineBundle Bundle)
@@ -28,10 +39,14 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
 {
     internal async Task<PipelineSelection> SelectAsync(TemplateDefinition definition, BoundInputs inputs, CancellationToken ct)
     {
-        var request = new InspectModel(definition.Model, definition.Revision, definition.Pipeline, "pipeline");
+        var request = new InspectModel(definition.Model, definition.Revision, definition.Pipeline, "pipeline",
+            ComponentPins: definition.ComponentPins, Adapter: definition.Adapter);
         var bundle = await InspectCheckpointAsync(request, ct);
+        if (scope is { TemplateId: not null } && definition.Pipeline is { } stored && definition.Revision is { } pin)
+            bundle = bundle.ForSavedOperation(stored, pin);
         var signature = Describe(request, bundle);
-        return new(bundle.Supports("text-generation") ? ForInputs(signature, inputs) : signature, bundle);
+        if (bundle.Supports("text-generation")) signature = ForInputs(signature, inputs);
+        return new(signature, bundle.ForOperation(signature.Pipeline!));
     }
 
     internal async Task<PipelineSchedule> PlanAsync(string owner, Guid task, TemplateDefinition definition, PipelineSelection model,
@@ -42,7 +57,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
         var selected = bundle.ForTask(signature.Pipeline ?? bundle.Tag, definition.MaxNewTokens);
         var (policy, budget) = MediaPlanning.Prepare(definition, selected, inputs, options.Value);
         var rates = estimateRates(policy);
-        var snapshot = await capacity.ReadAsync(owner, scope.Target, rates.Standard, bundle.CacheKey, ct);
+        var snapshot = await capacity.ReadAsync(owner, scope.Target, rates.Standard, bundle.CacheKey, ct,
+            selected.RequiresComponentRuntime);
         var plan = await PlaceAsync(owner, task, definition, inputs, selected, policy, budget, snapshot, rates, scope.Target, ct);
         if (budget == null || plan.Deferred is not { } deferred) return plan;
         var media = new DeferredMedia(definition.ContextTokens, definition.WorkerCount, definition.Precision,
@@ -71,7 +87,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
         PipelineRates rates, RunTarget target, CancellationToken ct)
     {
         Func<decimal, long, MediaDecoder?>? placeMedia = null;
-        return await snapshot.PlanAsync(rates, Place);
+        return await snapshot.PlanAsync(rates, Place,
+            definition.Partitioning is { Enabled: true } partition ? partition.Guidance : GuidancePreference.Serial);
 
         async Task<PipelineSchedule> Place(PipelineDevice[] offers, decimal hourly, long ceiling)
         {
@@ -116,7 +133,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
     {
         if (request.Source == "onnx")
         {
-            if (!ArtifactReference.TryParse(request.Model, out var address) || address.FileType != TaskUploadFileType.Model ||
+            if (request.Adapter != null || request.ComponentPins != null ||
+                !ArtifactReference.TryParse(request.Model, out var address) || address.FileType != TaskUploadFileType.Model ||
                 address.InputName != "model" || !address.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Upload an ONNX file first.");
             // The desktop's bounded protobuf reader extracts tensor types, shape and dynamic axes locally.
@@ -124,18 +142,45 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             await resources.EstimateAsync(owner, TaskType.Inference, [request.Model], null, ct);
             var signature = new ModelSignature("onnx", request.Model, request.Inputs ?? [], request.Outputs ?? [],
                 Runtime: "onnx", Distributed: true);
-            ValidateFields(signature.Inputs, signature.Outputs);
+            ValidateFields(signature.Inputs, signature.Outputs, onnx: true);
             return signature;
         }
-        return Describe(request, await InspectCheckpointAsync(request, ct));
+        var bundle = await InspectCheckpointAsync(request, ct, allowPin: true);
+        var selected = Describe(request, bundle);
+        if (bundle.Program is not { Tasks.Length: > 1 } program) return selected;
+        var choices = new List<ModelOperation>(program.Tasks.Length);
+        foreach (string task in program.Tasks.Distinct(StringComparer.Ordinal))
+        {
+            if (task == "automatic-speech-recognition" && bundle.Network?.Waveform?.MissingCtcVocabulary == true)
+                continue;
+            var signature = task == selected.Pipeline ? selected : Describe(request with { Pipeline = task }, bundle);
+            choices.Add(new(signature.Source, signature.Pipeline!, signature.Inputs, signature.Outputs,
+                signature.Runtime!, signature.Distributed) { SupportsGuidancePair = signature.SupportsGuidancePair });
+        }
+        return choices.Count > 1 ? selected with { Operations = choices.ToArray() } : selected;
     }
 
-    private Task<PipelineBundle> InspectCheckpointAsync(InspectModel request, CancellationToken ct)
+    private async Task<PipelineBundle> InspectCheckpointAsync(InspectModel request, CancellationToken ct, bool allowPin = false)
     {
         if (request.Source is not (null or "huggingface" or "language" or "pipeline") ||
             !HubLocation.Valid(request.Model) || request.Revision != null && !HubRevision.ValidCommit(request.Revision) ||
             request.Pipeline?.Length > 80) throw new ArgumentException("Use owner/model and an optional full commit.");
-        return catalog.ReadAsync(request.Model, request.Revision, ct);
+        var adapter = request.Adapter;
+        if (adapter != null)
+        {
+            if (!adapter.CanInspect() || request.Revision == null || request.Source == "language" ||
+                !adapter.IsValid() && !allowPin)
+                throw new AdmissionException(422, "Choose a pinned model, a complete base and a valid adapter coefficient.");
+            if (!adapter.IsValid())
+            {
+                // A dependency prompt can be answered much later. Never resolve a newer
+                // base at that point, even when the original selector had no revision.
+                adapter = request.ComponentPins == null ? await catalog.PinAdapterAsync(adapter, ct)
+                    : adapter.AtRevision(request.ComponentPins.GetValueOrDefault(adapter.Basis))
+                        ?? throw new AdmissionException(422, "Choose components for the same base model revision.");
+            }
+        }
+        return await catalog.ReadSelectedAsync(request.Model, request.Revision, request.ComponentPins, ct, adapter);
     }
 
     private ModelSignature Describe(InspectModel request, PipelineBundle bundle)
@@ -152,17 +197,25 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             "ner" => "token-classification",
             "sentiment-analysis" => "text-classification",
             "audio-classification" when bundle.Supports("zero-shot-audio-classification") && !bundle.Supports("audio-classification") => "zero-shot-audio-classification",
-            "image-to-text" or "image-text-to-text" => "image-text-to-text",
+            "image-to-text" when !bundle.Supports("image-to-text") && bundle.Supports("image-text-to-text") => "image-text-to-text",
             "translation" or "summarization" => "text2text-generation",
             var other => other
         };
         if (request.Pipeline == null && !bundle.Supports(task) && bundle.Program is { Tasks.Length: > 0 } verified)
             task = verified.Tasks[0];
         bool distributed = task == "text-generation" && bundle.Decoder != null;
-        if (task == "automatic-speech-recognition" && bundle.Network?.Waveform?.MissingCtcVocabulary == true)
-            throw new NotSupportedException(Compute.Models.CtcVocabulary.Missing);
         if (!bundle.Supports(task))
-            throw new NotSupportedException(Compute.Models.TensorProgram.WrongTask);
+            throw new NotSupportedException(task switch
+            {
+                "automatic-speech-recognition" when bundle.Network?.Waveform?.MissingCtcVocabulary == true =>
+                    Compute.Models.CtcVocabulary.Missing,
+                "automatic-speech-recognition" when bundle.Network is { SpeechEncoder.Decoder: true } or
+                    { Acoustic.Decoder: true } or { Zipformer.Vocabulary: > 0 } => Compute.Models.TensorProgram.MissingTokenizer,
+                "zero-shot-classification" when bundle.Supports("text-classification") =>
+                    Compute.Models.TensorProgram.MissingLabelRoles,
+                "fill-mask" => Compute.Models.TensorProgram.MissingMask,
+                _ => Compute.Models.TensorProgram.WrongTask
+            });
         ModelField text = new("text", "text");
         ModelField prompt = new("prompt", "text");
         ModelField image = new("image", "image", "png,jpg,jpeg,webp");
@@ -194,6 +247,7 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             "zero-shot-video-classification" => ([video, labels], json),
             "zero-shot-audio-classification" => ([audio, labels], json),
             "text-to-audio" => ([text], new ModelField("audio", "audio", "wav")),
+            "image-to-text" => ([image], text),
             "image-text-to-text" => ([image with { Optional = bundle.Network?.Hybrid == null && bundle.Supports("text-generation") },
                 prompt with { Optional = true }], text),
             "image-classification" or "image-feature-extraction" or "object-detection" => ([image], json),
@@ -205,14 +259,20 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             "zero-shot-image-classification" or "zero-shot-object-detection" => ([image, labels], json),
             "zero-shot-classification" => ([text, labels], json),
             "sentence-similarity" => ([text, text with { Name = "other" }], json),
-            _ => ([text], json)
+            "text-classification" or "token-classification" or "feature-extraction" or "fill-mask" => ([text], json),
+            _ => throw new NotSupportedException(Compute.Models.TensorProgram.WrongTask)
         };
         return new ModelSignature(distributed ? "language" : "pipeline", bundle.Repository,
             mapping.inputs.Select(field => distributed
                 ? field with { MaxBytes = language.Value.MaxPromptBytes }
                 : options.Value.Apply(task, field)).ToArray(), [mapping.output],
             bundle.Revision, task, bundle.Bytes, bundle.License, bundle.Architecture,
-            distributed ? "native" : PipelineBundle.Runtime, distributed || bundle.Layout is { Blocks.Length: > 1 });
+            distributed ? "native" : bundle.ForOperation(task).RequiredRuntime, distributed || bundle.Layout is { Blocks.Length: > 1 })
+        {
+            SupportsGuidancePair = bundle.RequiresComponentRuntime && bundle.Layout?.Diffusion?.SupportsPairedGuidance(task) == true,
+            Adapter = bundle.Adapter,
+            ComponentPins = bundle.ComponentPins.Count > 0 ? bundle.ComponentPins : null
+        };
     }
 
     // Resolve the operation from the entire bound batch. Keep the public signature,
@@ -228,15 +288,22 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
         return signature with { Pipeline = "text-generation", Inputs = [prompt with { Optional = false }] };
     }
 
-    internal static void ValidateFields(ModelField[]? inputs, ModelField[]? outputs)
+    internal static void ValidateFields(ModelField[]? inputs, ModelField[]? outputs, bool onnx = false)
     {
         foreach (var list in new[] { inputs, outputs })
             if (list is not { Length: > 0 and <= 128 } || list.Any(f => f == null ||
                 f.Name is not { Length: > 0 and <= 256 } || string.IsNullOrWhiteSpace(f.Name) || f.Name.Any(char.IsControl) ||
                 f.Kind is not ("json" or "text" or "binary" or "audio" or "image") ||
+                f.EncodedImage && (!onnx || list == outputs || f.Kind is not ("binary" or "json") ||
+                    !OnnxImageInput.IsVector(f.DataType, f.Shape) ||
+                    f.Format is { Length: > 0 and <= 50 } formats &&
+                        formats.Split(',').Any(extension => !OnnxImageInput.IsAccepted(extension.ToLowerInvariant()))) ||
                 f.Format?.Length > 50 || f.Format?.Any(char.IsControl) == true || f.DataType?.Length > 50 ||
                 f.Shape?.Length > 16 || f.Shape?.Any(d => d < -1) == true || f.MaxBytes is < 1 or > int.MaxValue) ||
                 list.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() != list.Length)
                 throw new AdmissionException(422, "Each model field needs a unique name and a valid type.");
+        if (onnx && (inputs!.Any(f => !TensorPorts.CanDescribe(f.DataType)) ||
+                     outputs!.Any(f => !TensorPorts.CanDescribe(f.DataType))))
+            throw new AdmissionException(422, TensorPorts.Guidance);
     }
 }

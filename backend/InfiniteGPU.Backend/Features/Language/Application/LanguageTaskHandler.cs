@@ -5,6 +5,7 @@ using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Tasks.Infrastructure;
 using InfiniteGPU.Backend.Shared.Hubs;
 using InfiniteGPU.Compute.Cluster;
@@ -48,21 +49,21 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             || string.IsNullOrEmpty(request.QuoteId))
             throw new ArgumentException("Supply the accepted training limit, price and quote.");
         // Reissuing an identical quote must not create another training run.
-        var fingerprint = System.Security.Cryptography.SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(request with { QuoteId = null }, LanguageStore.Json));
-        return (await AdmitAsync(request, owner, Convert.ToHexString(fingerprint), ct)).Job;
+        var pricedBody = JsonSerializer.SerializeToUtf8Bytes(request with { QuoteId = null }, LanguageStore.Json);
+        var fingerprint = System.Security.Cryptography.SHA256.HashData(pricedBody);
+        return (await AdmitAsync(request, owner, Convert.ToHexString(fingerprint), ct, pricedBody: pricedBody)).Job;
     }
 
     internal async Task<(TaskDto Job, bool Replayed)> AdmitAsync(LanguageTaskRequest request, string owner,
-        string? submissionSha256, CancellationToken ct, PipelineDecoder? pipeline = null)
+        string? submissionSha256, CancellationToken ct, PipelineDecoder? pipeline = null, byte[]? pricedBody = null)
     {
         if (request.TaskId == Guid.Empty) throw new ArgumentException("Task ID is required.");
         var account = await TaskAccounts.Submission(db, owner, request.TaskId, ct) ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest != null)
         {
-            if (account.ExistingDigest != (submissionSha256 ?? "")) throw new LanguageReplayConflict();
+            var accepted = ReplayDigest(account.ExistingDigest);
             var existing = await store.FindAsync(request.TaskId, owner, ct) ?? throw new LanguageReplayConflict();
-            return (Replay(request, existing, submissionSha256), true);
+            return (Replay(request, existing, accepted), true);
         }
         if (!store.Personal && account.Balance <= 0) throw new InsufficientFundsException();
         var prepared = await PrepareAsync(request, owner, pipeline, ct);
@@ -89,7 +90,15 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         {
             db.ChangeTracker.Clear();
             if (await store.FindAsync(request.TaskId, owner, ct) is { } found)
-                return (Replay(request, found, submissionSha256), true);
+                return (Replay(request, found, ReplayDigest(found.SubmissionSha256)), true);
+            throw new LanguageReplayConflict();
+        }
+
+        string? ReplayDigest(string? stored)
+        {
+            if (stored == submissionSha256 || stored == "" && submissionSha256 == null) return submissionSha256;
+            if (pricedBody != null && MaximumCostIdentity.MatchesOtherScale(stored, pricedBody, "maxCostUsd"u8))
+                return stored;
             throw new LanguageReplayConflict();
         }
     }
@@ -114,13 +123,15 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             request.Type == TaskType.Inference && request.MaxNewTokens != spec.Job.MaxNewTokens)
             throw new LanguageReplayConflict();
         return new TaskDto { Id = saved.Id, Name = saved.Name, ModelUrl = saved.Model!, Type = saved.Type,
-            CreatedAt = saved.CreatedAt, Status = saved.Status, SubtasksCount = saved.Count, Personal = saved.Personal, Mixed = saved.Mixed };
+            EstimatedCost = saved.EstimatedCost, CreatedAt = saved.CreatedAt, Status = saved.Status,
+            SubtasksCount = saved.Count, Personal = saved.Personal, Mixed = saved.Mixed };
     }
 
-    private async Task<WorkerOffer[]> OffersAsync(HubRevision model, string owner, decimal? hourly, CancellationToken ct)
+    private async Task<WorkerOffer[]> OffersAsync(HubRevision model, string owner, decimal? hourly, bool training, CancellationToken ct)
     {
         var prefix = LanguageStageDto.CacheRoot(model.Repository, model.Commit);
-        var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct, hourly);
+        var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct,
+            hourly, training: training);
         return profiles.Select(p => p.ToOffer(prefix, model.Config.NumHiddenLayers))
             .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
     }
@@ -216,7 +227,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
                 training && saved.Job.Workload.AdapterRank != rank)
                 throw new ArgumentException("The adapter and base model revision or rank differ.");
             rank = saved.Job.Workload.AdapterRank;
-            spoolAdapter = !training && AdapterStorage.NeedsSpool(history);
+            spoolAdapter = AdapterStorage.NeedsSpool(history, saved.Job.TensorParallel);
             if (request.Precision == "auto") weightBytes = saved.Job.Workload.WeightBytes;
         }
         var context = request.ContextTokens == 0
@@ -226,16 +237,22 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         // For inference MaxNewTokens is an upper bound. The leader stops each sequence at
         // its true context limit after tokenization, even when the request omitted a token cap.
         if (context > shape.Context || request.WorkerCount > shape.Layers &&
-            (training || !model.HasTensorRanges || request.WorkerCount > TensorSlice.MaximumRanks(shape)))
+            (!model.HasTensorRanges || request.WorkerCount > TensorSlice.MaximumRanks(shape)))
             throw new ArgumentException("The model cannot support that context or layer count.");
         int concurrency = training ? Math.Min(request.SequencesPerStep, _limits.TrainingConcurrency)
             : Math.Min(sequenceCount, _limits.InferenceConcurrency);
         var work = DecoderWorkload.Create(model, _limits, context, concurrency, weightBytes,
             training ? request.Epochs : request.MaxNewTokens, rank, training, TrainingText.ScratchBytes(request.DatasetBytes));
         if (spoolAdapter) work = work with { SpoolAdapter = true };
-        if (request.WorkerCount > shape.Layers) work = work with { MatrixWorkspaceBytes = 0 };
-        var offers = await OffersAsync(model, owner, null, ct);
-        int online = shape.RequiresTensorProtocol ? offers.Count(o => o.SupportsTensorSlices) : offers.Length;
+        bool requireTensor = request.WorkerCount > shape.Layers;
+        if (requireTensor)
+        {
+            if (!TensorTraining.Supports(shape, work))
+                throw new ArgumentException("This training objective cannot be split across attention heads.");
+            work = work with { MatrixWorkspaceBytes = 0, ConcurrentSequences = training ? 1 : work.ConcurrentSequences };
+        }
+        var offers = await OffersAsync(model, owner, null, training, ct);
+        int online = DecoderPlacement.Online(shape, work, offers, requireTensor, model.RequiresZip64Reader);
         // Tokenization remains on the leader. This approximation affects ordering only, never admission or billing.
         var sourceBytes = request.DatasetBytes > 0 ? request.DatasetBytes : inputBytes;
         var inputTokens = (int)Math.Clamp((sourceBytes + 2L) / 3, 1, training ? int.MaxValue : context);
