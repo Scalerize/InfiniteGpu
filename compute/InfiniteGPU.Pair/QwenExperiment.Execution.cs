@@ -15,6 +15,7 @@ internal static partial class QwenExperiment
     private sealed class Borrowed(DecoderStage local) : IDecoderStage
     {
         public StageDefinition Definition => local.Definition;
+        public DecoderTrainingProfile TrainingProfile => local.TrainingProfile;
         public ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken ct) => local.RunAsync(request, ct);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

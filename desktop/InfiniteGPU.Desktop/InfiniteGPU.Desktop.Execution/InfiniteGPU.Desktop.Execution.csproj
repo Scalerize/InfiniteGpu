@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Delegation/InfiniteGPU.Runtime.Delegation.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Dxgi/InfiniteGPU.Runtime.Dxgi.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.1" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Windows" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Workers" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Models" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.IsolationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PeerTests" />
+  </ItemGroup>
+</Project>

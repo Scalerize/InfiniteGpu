@@ -169,7 +169,8 @@ public sealed partial class ExecutionPlanService(AppDbContext db, TimeProvider? 
         var group = stage.Terminal && plan.Training is { } owner && plan.Batches > 1
             ? BatchContract(plan, owner, stage, batch, prior) : null;
         var mode = plan.Training == null ? "inference" : training != null ? "training-step" : "training-stage";
-        var kernelProfile = plan.Compilation.KernelProfile;
+        var kernelProfile = KernelProfileDto.WithWork(plan.Compilation.KernelProfile,
+            plan.Training == null ? plan.Compilation.StageWork?[stage.Index] : null);
         // A plan acknowledged before V5 has no source profile. Require local
         // accelerator validation on every newly issued stage and replica.
         if (KernelProfileDto.ReservesAccelerator(plan.Gpu, plan.Npu, plan.VideoReservation))
@@ -189,7 +190,7 @@ public sealed partial class ExecutionPlanService(AppDbContext db, TimeProvider? 
             {
                 compilation = plan.Package == null ? null : new OnnxCompilationDto(stage.Size, 1, plan.Package, stage.Size),
                 runMode = mode, onnxModelUrl = stage.Uri, expectedModelSha256 = stage.Digest, partition,
-                trainingProtocol = plan.Training?.TrainingProtocol,
+
                 kernelProfile,
                 tensorParallel = plan.TensorParallel,
                 iterationReuse = repeats,

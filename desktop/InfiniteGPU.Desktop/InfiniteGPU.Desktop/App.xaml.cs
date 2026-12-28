@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using InfiniteGPU.ClientBridge;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Updates;
@@ -107,11 +108,15 @@ namespace InfiniteGPU.Desktop
         private static IServiceProvider ConfigureServices()
         {
             var services = new ServiceCollection();
-            services.AddSingleton(ExecutionSettings.Load());
+            var settings = ExecutionSettings.Load();
+#if INFINITEGPU_LOCAL_PREVIEW
+            settings.PreviewRoot = Constants.Constants.PreviewRoot;
+#endif
+            services.AddSingleton(settings);
             services.AddSingleton<ArtifactClient>();
             services.AddSingleton<LanguageNodeClient>();
 
-            services.AddSingleton<TelemetryService>();
+            services.AddSingleton<IProviderTelemetry, TelemetryService>();
             services.AddSingleton(_ => CreateHttpClient());
             services.AddSingleton<ModelCacheService>();
             services.AddSingleton<OnnxRuntimeService>();
@@ -125,6 +130,8 @@ namespace InfiniteGPU.Desktop
             services.AddSingleton<WebViewCommunicationService>();
             services.AddSingleton<InputParsingService>();
             services.AddSingleton<OutputParsingService>();
+            services.AddSingleton<IProviderIdentity>(sp => sp.GetRequiredService<DeviceIdentifierService>());
+            services.AddSingleton<IProviderHardware>(sp => sp.GetRequiredService<HardwareMetricsService>());
             services.AddSingleton<BackgroundWorkService>();
             services.AddSingleton<TokenizerService>();
             services.AddSingleton<MainWindow>();

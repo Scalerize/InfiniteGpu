@@ -43,7 +43,7 @@ internal sealed partial class DispatchScenarios
         await using var db = database.Open();
         var pc = await ConnectAsync(db, "offline-encoder", hardware: ActivationHardware() with
         {
-            ProtocolVersion = HardwareCapabilitiesDto.TensorProtocol, AvailableRamBytes = 4 * GiB
+            AvailableRamBytes = 4 * GiB
         });
         LiveWorkers.Register(pc);
         try
@@ -134,8 +134,8 @@ internal sealed partial class DispatchScenarios
         Require(redistributed.Length == 1024 && redistributed.All(r => r.Batch != null && r.Batch == redistributed[0].Batch));
         Console.WriteLine("PASS 1024 queued inputs, full-size provider lost before the first lease, smaller stages fitted.");
 
-        // A legacy template may already have many ordinary shards totalling
-        // 10 GiB, as above. Only a pinned, individually wide .bin changes its runtime.
+        // A template can have many ordinary shards totalling 10 GiB, as above.
+        // Only a pinned, individually wide .bin changes its runtime.
         var archiveId = await Enqueue(2);
         var original = await PipelineRows(db, archiveId).ToArrayAsync(_ct);
         var archived = bundle with
@@ -150,9 +150,10 @@ internal sealed partial class DispatchScenarios
             r.Spec.Contains(PipelineSpec.ComponentMarker, StringComparison.Ordinal) && r.Price == original[r.Position].Price &&
             r.Parameters == original[r.Position].Parameters.Replace(PipelineBundle.Runtime, PipelineBundle.ComponentRuntime,
                 StringComparison.Ordinal)));
+        Require(LiveWorkers.Remove(pc));
         Require(await archives.RefitAsync(Guid.Empty, _ct) == (original[0].Id, false));
         var capable = await ConnectAsync(db, "archive-encoder", hardware: ActivationHardware() with
-            { ProtocolVersion = 5, KernelRuntime = KernelRuntimeDto.Current, AvailableRamBytes = 4 * GiB });
+            { AvailableRamBytes = 4 * GiB });
         LiveWorkers.Register(capable);
         try
         {
@@ -160,10 +161,15 @@ internal sealed partial class DispatchScenarios
             var placed = await PipelineRows(db, archiveId).ToArrayAsync(_ct);
             Require(placed.Length == 2 && placed.All(r => r.Stage != null && r.Price == original[r.Position].Price &&
                 r.Spec.Contains(PipelineSpec.ComponentMarker, StringComparison.Ordinal)));
-            Require(await database.Service(db).AcceptSubtaskAsync(placed[0].Id, pc.ProviderId, pc.Id, _ct) == null);
+            var excluded = await ConnectAsync(db, "archive-no-pipeline", hardware: Hardware());
+            Require(await database.Service(db).AcceptSubtaskAsync(placed[0].Id, excluded.ProviderId, excluded.Id, _ct) == null);
         }
-        finally { LiveWorkers.Remove(capable); }
-        Console.WriteLine("PASS pinned ZIP64 queue promotion, V5 refit only, preserved inputs, identities and price.");
+        finally
+        {
+            LiveWorkers.Remove(capable);
+            LiveWorkers.Register(pc);
+        }
+        Console.WriteLine("PASS pinned ZIP64 queue promotion, V6 refit, preserved inputs, identities and price.");
 
         var guarded = await Enqueue(2);
         var initial = await PipelineRows(db, guarded).ToArrayAsync(_ct);

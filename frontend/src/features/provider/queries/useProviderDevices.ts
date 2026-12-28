@@ -1,4 +1,4 @@
-import { host } from "../../../shared/host";
+import { host, type Platform } from "../../../shared/host";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/authStore";
 import { fetchProviderDevices } from "../api";
@@ -25,4 +25,10 @@ export function useProviderDevices() {
 export function deviceName(device?: ProviderDevice) {
   const prefix = device?.deviceKind === "phone" ? "Phone " : "PC ";
   return device?.displayName?.trim() || (device?.id ? prefix + device.id.slice(0, 6).toUpperCase() : host.currentDevice);
+}
+
+const osNames = { windows: "Windows", android: "Android", ios: "iOS" } as const;
+
+export function deviceDescription(platform: Platform, current = false) {
+  return osNames[platform.operatingSystem] + (current ? "" : platform.deviceKind === "phone" ? " phone" : " PC");
 }

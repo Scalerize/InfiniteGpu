@@ -86,9 +86,8 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
                      p.MicroBatchCount < 1 || p.MicroBatchCount > policy.MaxMicroBatches ||
                      (long)p.RequestedStageCount * p.MicroBatchCount > policy.MaxStageRuns ||
                      p.WarmReplicaCount is < 0 or > 16 || definition.MaxItems != 1) ||
-                definition.Resources is { } r && (!r.CanPlaceInference(r.KernelProfile) ||
-                    r.RamBytes is < 0 or > (1L << 42)
-                    || r.VideoMemoryBytes is < 0 or > (1L << 40) || r.DiskBytes is < 0 or > (1L << 43) ||
+                definition.Resources is { } r && (r.KernelProfile?.IsValid() == false ||
+                    r.RamBytes is < 0 or > (1L << 42) || r.DiskBytes is < 0 or > (1L << 43) ||
                     r.MinimumComputeTops is < 0 or > 1000000 || r.MinimumNetworkMbps is < 0 or > 100000))
                 throw new AdmissionException(422, "Invalid ONNX model, resource limits or partitioning.");
             var estimate = await resources.EstimateAsync(owner, TaskType.Inference,

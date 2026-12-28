@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/ProcessIo.cs" Link="Measurements/ProcessIo.cs" />
+    <ProjectReference Include="../InfiniteGPU.RegionFixtures/InfiniteGPU.RegionFixtures.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+    <ProjectReference Include="../../tools/InfiniteGPU.OperatorInventory/InfiniteGPU.OperatorInventory.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Delegation/InfiniteGPU.Runtime.Delegation.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+  </ItemGroup>
+</Project>

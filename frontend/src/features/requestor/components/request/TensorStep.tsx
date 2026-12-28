@@ -4,12 +4,14 @@ import { CirclePlus, Trash2 } from "lucide-react";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
 import { newOutput, newTensor, renameTensor, type Mode, type OnnxDraft, type TensorOutput, type TensorSource } from "../../requestDraft";
 import { formats, inputFormats } from "../../requestValidation";
+import { acceptsJson } from "../../pythonSession";
 import { encodedImage } from "../../../../shared/encodedImage";
 import { Field, FileField } from "./Fields";
 import { hintStyle, inputStyle, labelStyle, textButton } from "./formStyles";
 import { ExecutionSettings } from "./ExecutionSettings";
 
 interface TensorStepProps {
+  moduleInputs?: boolean;
   step: 2 | 3;
   limits: TaskLimits["onnx"];
   mode: Mode;
@@ -20,13 +22,13 @@ interface TensorStepProps {
 const outputFormats = ["npy", "npz", "png", "jpg", "webp", "bmp", "tiff"];
 const accept = (values: string[]) => values.map(value => "." + value).join(",");
 
-export function TensorStep({ limits, step, mode, value, onChange }: TensorStepProps) {
+export function TensorStep({ limits, step, mode, value, onChange, moduleInputs }: TensorStepProps) {
   const training = mode === "training";
   const inputs = step === 2;
   const viaApi = !training && value.fillBindingsViaApi;
   const key = inputs ? "inputs" : training ? "targets" : "outputs";
   const rows = value[key];
-  const prepared = training && !!value.trainingSource?.prepared;
+  const prepared = !!moduleInputs || (training && !!value.trainingSource?.prepared);
   const title = inputs ? "Input" : training ? "Target" : "Output";
   const max = training && !inputs ? 124 : 128;
   const add = () => {
@@ -47,13 +49,13 @@ export function TensorStep({ limits, step, mode, value, onChange }: TensorStepPr
       </p>}
       {rows.map((row, i) => (
         <TensorRow key={row.id} index={i} title={title} row={row}
-          training={training} viaApi={viaApi} prepared={prepared}
+          training={training} viaApi={viaApi} prepared={prepared} moduleInputs={moduleInputs}
           remove={!prepared && rows.length > 1 ? () => onChange({ ...value, [key]: rows.filter(item => item !== row) }) : undefined}
           update={patch => onChange({ ...value, [key]: rows.map(item => item === row ? { ...item, ...patch } : item) })}
         />
       ))}
       {!prepared && rows.length < max && (
-        <button type="button" className={textButton} onClick={add}>
+        <button type="button" className={training && !inputs ? `${textButton} me-4` : textButton} onClick={add}>
           <CirclePlus className="h-4 w-4" /> Add {title.toLowerCase()}
         </button>
       )}
@@ -64,12 +66,13 @@ export function TensorStep({ limits, step, mode, value, onChange }: TensorStepPr
           Use all tensors as inputs
         </button>
       )}
-      {inputs && !training && <ExecutionSettings limits={limits} mode={mode} value={value} onChange={onChange} />}
+      {inputs && !training && !moduleInputs && <ExecutionSettings limits={limits} mode={mode} value={value} onChange={onChange} />}
     </section>
   );
 }
 
 interface RowProps {
+  moduleInputs?: boolean;
   index: number;
   title: string;
   row: TensorSource | TensorOutput;
@@ -80,12 +83,12 @@ interface RowProps {
   update: (patch: Partial<TensorSource & TensorOutput>) => void;
 }
 
-function TensorRow({ index, title, row, training, viaApi, prepared, remove, update }: RowProps) {
+function TensorRow({ index, title, row, training, viaApi, prepared, remove, update, moduleInputs }: RowProps) {
   const kindId = useId();
   const fieldId = useId();
   const label = `${title} ${index + 1}`;
   const image = !training && "file" in row && encodedImage(row);
-  const allowed = !training && "file" in row ? inputFormats(row) : undefined;
+  const allowed = moduleInputs ? ["npy"] : !training && "file" in row ? inputFormats(row) : undefined;
   return (
     <fieldset className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
       <legend className="sr-only">{label}</legend>
@@ -102,7 +105,7 @@ function TensorRow({ index, title, row, training, viaApi, prepared, remove, upda
               <SelectDropdown<TensorSource["payloadType"]> id={kindId} value={row.payloadType}
                 onValueChange={payloadType => update({ payloadType, fixed: false })}
                 options={[
-                  { value: "Json", label: "JSON" },
+                  ...(!moduleInputs || acceptsJson(row.dataType ?? "") ? [{ value: "Json" as const, label: "JSON" }] : []),
                   ...(!allowed || allowed.includes("txt") ? [{ value: "Text" as const, label: "Text" }] : []),
                   { value: "Binary", label: "File" },
                 ]} />

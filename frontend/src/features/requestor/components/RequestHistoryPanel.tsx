@@ -1,3 +1,4 @@
+import { PythonSessions } from "./PythonSessions";
 import { host } from "../../../shared/host";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -245,6 +246,7 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
     </dl>
     {partial && <p className="text-xs text-slate-600 dark:text-slate-400">Totals cover loaded requests only.</p>}
 
+    {host.pythonDelegation && account && <PythonSessions key={account} account={account} />}
     <ListPanel busy={history.isFetching}>
       {history.isLoading ? <LoadingText className="p-5">Loading requests…</LoadingText> :
         history.isError && !data ? <Message variant="danger" className="m-4">Unable to load request history.</Message> :

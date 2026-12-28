@@ -61,6 +61,19 @@ internal static class NoticeChecks
             !File.ReadAllText(Path.Combine(notices, "Index.txt")).Contains("Inference.Dependency/2.0.0", StringComparison.Ordinal))
             throw new InvalidDataException("An isolated inference dependency was omitted.");
         Directory.Move(notices, Path.Combine(root, "saved-worker-notices"));
+        string python = Path.Combine(Directory.CreateDirectory(Path.Combine(publish, "Python")).FullName,
+            "InfiniteGPU.Python.Worker");
+        File.WriteAllText(python + ".exe", "Test-only name");
+        try
+        {
+            ThirdPartyNotices.Collect(publish, cache);
+            throw new InvalidDataException("A Python worker without a dependency manifest was ignored.");
+        }
+        catch (FileNotFoundException) when (!Directory.Exists(notices)) { }
+        File.Copy(inference + ".deps.json", python + ".deps.json");
+        if (ThirdPartyNotices.Collect(publish, cache) != 2)
+            throw new InvalidDataException("The same dependency was counted twice across workers.");
+        Directory.Move(notices, Path.Combine(root, "saved-python-notices"));
         File.WriteAllText(application, """{"libraries":{"../outside/1.2.3":{"type":"package"}}}""");
         try { ThirdPartyNotices.Collect(publish, cache); }
         catch (InvalidDataException) when (!Directory.Exists(notices)) { return; }

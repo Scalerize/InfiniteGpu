@@ -21,15 +21,17 @@ internal static class ThirdPartyNotices
             foreach (string file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Notices")))
                 File.Copy(file, Path.Combine(work, Path.GetFileName(file)));
 
-            string desktop = File.Exists(Path.Combine(publish, Product.Executable)) ? Product.Executable : Product.LegacyExecutable;
             List<string> manifests =
             [
-                Path.ChangeExtension(desktop, ".deps.json"),
+                Path.ChangeExtension(Product.Executable, ".deps.json"),
                 @"Training\InfiniteGPU.Training.Worker.deps.json",
                 @"Language\InfiniteGPU.Node.deps.json"
             ];
-            // The multi-file MSI shares the desktop dependencies. Older publications had no
-            // separate inference process. A self-extracting desktop puts the worker in Inference.
+            const string python = @"Python\InfiniteGPU.Python.Worker";
+            if (File.Exists(Path.Combine(publish, python + ".exe")) ||
+                File.Exists(Path.Combine(publish, python + ".deps.json")))
+                manifests.Add(python + ".deps.json");
+            // The MSI shares a folder with the desktop. A self-extracting bundle uses Inference.
             foreach (string folder in new[] { "", "Inference" })
             {
                 string worker = Path.Combine(folder, "InfiniteGPU.Inference.Worker");

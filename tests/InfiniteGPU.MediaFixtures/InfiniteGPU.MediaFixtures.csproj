@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Media/InfiniteGPU.Formats.Media.csproj" />
+    <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
+    <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,5 @@
 import { host } from '../../../shared/host';
+import { appQueryClient } from '../../../shared/providers/queryClient';
 import { create } from 'zustand';
 import { DesktopBridge } from '../../../shared/services/DesktopBridge';
 
@@ -30,8 +31,7 @@ const FALLBACK_STATE: Pick<AuthState, 'user' | 'token'> = {
   token: null
 };
 
-const isBrowserEnvironment =
-  typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+const isBrowserEnvironment = typeof window !== 'undefined';
 
 const readStoredAuth = (): Pick<AuthState, 'user' | 'token'> => {
   if (!isBrowserEnvironment) {
@@ -101,7 +101,7 @@ const persistAuth = (user: AuthUser | null, token: string | null) => {
 
 const clearPersistedAuth = () => {
   pushTokenToDesktop(null);
-  if (!isBrowserEnvironment) {
+  if (host.mobile || !isBrowserEnvironment) {
     return;
   }
 
@@ -112,6 +112,24 @@ const clearPersistedAuth = () => {
     // Ignore storage clearing issues silently
   }
 };
+
+// On a phone the identity must be verified and persisted by the native vault before opening the workspace.
+export async function signIn(user: AuthUser, token: string) {
+  if (!host.mobile) {
+    useAuthStore.getState().setAuth(user, token);
+    return;
+  }
+  const revision = ++tokenRevision;
+  try {
+    const accepted = await DesktopBridge.invoke<boolean>('auth:setToken', { user, token, revision });
+    if (revision !== tokenRevision || !accepted) throw new Error('Could not confirm your sign-in.');
+    if (getAuthUser()?.id && getAuthUser()?.id !== user.id) appQueryClient.clear();
+    useAuthStore.setState({ user, token });
+  } catch (reason) {
+    if (revision === tokenRevision) useAuthStore.getState().clearAuth();
+    throw reason;
+  }
+}
 
 export async function restoreSession() {
   if (host.mobile) {
@@ -137,6 +155,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   clearAuth: () =>
     set(() => {
       clearPersistedAuth();
+      if (host.mobile) appQueryClient.clear();
       return { ...FALLBACK_STATE };
     })
 }));

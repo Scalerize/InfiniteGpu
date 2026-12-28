@@ -1,4 +1,4 @@
-using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Compute.Models;
 
@@ -17,11 +17,16 @@ internal sealed class StageArchive : IAsyncDisposable
         Bytes = bytes;
     }
 
+    internal const int ConversionTile = PipelinePlanner.ConversionBufferBytes / 2;
+
+    internal static bool NeedsScratch(WeightSlice weight) =>
+        weight.SourceLayout?.Kernel == true && weight.Dimensions.Length > 2 && weight.Length > ConversionTile;
+
     internal static async Task<StageArchive> CreateAsync(string directory, IReadOnlyList<WeightSlice> weights,
         long memory, CancellationToken ct, Action<long>? reserve = null, bool phase = false)
     {
         ct.ThrowIfCancellationRequested();
-        var header = HubClient.CompactHeader(weights);
+        var header = SafeTensorWriter.Header(weights);
         if (header.Length > memory) throw new InvalidDataException("Stage header exceeds the worker memory budget.");
         var offsets = new Dictionary<string, long>(weights.Count, StringComparer.Ordinal);
         long total = header.Length;
@@ -36,7 +41,7 @@ internal sealed class StageArchive : IAsyncDisposable
             new FileStreamOptions
         {
             Mode = FileMode.CreateNew, Share = FileShare.None, PreallocationSize = total,
-            Access = weights.Any(TensorTransfer.NeedsScratch) ? FileAccess.ReadWrite : FileAccess.Write,
+            Access = weights.Any(NeedsScratch) ? FileAccess.ReadWrite : FileAccess.Write,
             BufferSize = 1, Options = FileOptions.Asynchronous
         });
         var archive = new StageArchive(file, offsets, total);

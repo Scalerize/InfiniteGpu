@@ -1,3 +1,6 @@
+import { host } from "../host";
+import { DesktopBridge } from "../services/DesktopBridge";
+import { appQueryClient } from "../providers/queryClient";
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Menu, X } from "lucide-react";
@@ -91,6 +94,14 @@ export const ProtectedAppShell = () => {
   // SignalR: invalidate queries when tasks/subtasks change state on the server
   useSignalRRefresh();
 
+  useEffect(() => {
+    if (!host.mobile) return;
+    // The native worker owns its lease. This signal only refreshes visible UI queries.
+    return DesktopBridge.on("app:resume", () => {
+      void appQueryClient.invalidateQueries({ type: "active" }, { cancelRefetch: false });
+    });
+  }, []);
+
   const derivedNameParts = useMemo(() => deriveNameParts(user), [user]);
 
   useEffect(() => {
@@ -135,7 +146,7 @@ export const ProtectedAppShell = () => {
           <button
             type="button"
             onClick={() => setMobileNavOpen((prev) => !prev)}
-            className="inline-flex rounded-md items-center justify-center p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="inline-flex rounded-md items-center justify-center p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             aria-label="Toggle navigation menu"
             aria-expanded={mobileNavOpen}
             aria-controls="app-navigation"

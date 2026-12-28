@@ -11,13 +11,13 @@ public sealed partial record TensorProgram(string Implementation, string[] Tasks
 {
     internal OperatorKey BlockOperator => new("infinitegpu.native", Implementation, 1);
     public bool Supports(string task) => Array.IndexOf(Tasks, task) >= 0;
-    public const string MissingTokenizer = "The model needs a tokenizer. Choose a repository with the tokenizer files.";
+    public const string MissingTokenizer = CheckpointMessages.MissingTokenizer;
     public const string MissingMask = "Word prediction needs a masked-language head and its mask token in the tokenizer.";
     public const string MissingLabelRoles = "For zero-shot classification, choose a sequence classifier with identifiable entailment and contradiction labels.";
     public const string UnsupportedActivation = "The text encoder declares an unsupported activation. Import its original graph to supply that operation.";
-    public const string Missing = "This repository contains weights without a model description. Choose a model with a configuration or an ONNX graph.";
+    public const string Missing = CheckpointMessages.Missing;
     public const string Unknown = "This model describes operations the C# worker cannot execute yet.";
-    public const string Incomplete = "The model description and its weights do not match. Choose a complete checkpoint.";
+    public const string Incomplete = CheckpointMessages.Incomplete;
     public const string Graph = "This model includes an ONNX graph. Import the graph to use its tensor inputs.";
     public const string WrongTask = "The selected task requires output weights this model does not provide.";
 }

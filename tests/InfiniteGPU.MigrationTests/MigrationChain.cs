@@ -13,10 +13,15 @@ internal static partial class MigrationChain
     internal const string Acquisition = "20261223093557_AcquisitionAttribution";
     internal const string Personal = "20261223155537_PersonalExecution";
     internal const string Decoder = "20261224220354_CooperativeMediaDecoder";
-    internal const string Release = "20261225201726_StudioConversations";
+    internal const string Studio = "20261225201726_StudioConversations";
+    internal const string Regions = "20261227101649_RegionSessions";
+    internal const string Review = "20261227132249_ReviewInbox";
+    internal const string Cleanup = "20261227132921_RequesterCleanup";
+    internal const string Budget = "20261227183217_RegionOperationBudget";
+    internal const string Release = "20261228085731_RegistrationChallenges";
     internal const string Direct = "20261225105432_DirectPipelineActivations";
     internal const string Mixed = "20261225192049_MixedExecution";
-    internal const int ReleaseCount = 21;
+    internal const int ReleaseCount = 26;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -27,9 +32,42 @@ internal static partial class MigrationChain
         var ids = assembly.Migrations.Keys.ToArray();
         Require(ids.Length == ReleaseCount && ids[8] == Deployed && ids[11] == August &&
             ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition &&
-            ids[16] == Personal && ids[17] == Decoder && ids[18] == Direct && ids[19] == Mixed && ids[20] == Release);
-        var changes = ids.Skip(9).Select(id =>
+            ids[16] == Personal && ids[17] == Decoder && ids[18] == Direct && ids[19] == Mixed &&
+            ids[20] == Studio && ids[21] == Regions && ids[22] == Review && ids[23] == Cleanup &&
+            ids[24] == Budget && ids[25] == Release);
+        var allChanges = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
+        Require(allChanges[^1].UpOperations is [
+            CreateTableOperation { Name: "RegistrationChallenges", PrimaryKey.Columns: ["AddressHash"], Columns: [
+                { Name: "AddressHash", ColumnType: "binary(32)", IsNullable: false },
+                { Name: "Id", ColumnType: "uniqueidentifier", IsNullable: false },
+                { Name: "ProtectedCode", ColumnType: "varbinary(512)", MaxLength: 512, IsNullable: false },
+                { Name: "AttemptsLeft", ColumnType: "int", IsNullable: false },
+                { Name: "ResendUtc", ColumnType: "datetime2", IsNullable: false },
+                { Name: "ExpiresUtc", ColumnType: "datetime2", IsNullable: false }] },
+            CreateIndexOperation { Table: "RegistrationChallenges", Name: "IX_RegistrationChallenges_ExpiresUtc",
+                Columns: ["ExpiresUtc"], IsUnique: false } ]);
+        Require(allChanges[^1].DownOperations is [DropTableOperation { Name: "RegistrationChallenges" }]);
+        Require(allChanges[^2].UpOperations is [
+            AddColumnOperation { Table: "RegionSessions", Name: "RemainingOperations", IsNullable: false, DefaultValue: 0 } ]);
+        Require(allChanges[^3].UpOperations is [
+            AddColumnOperation { Table: "ReviewRequests", Name: "ApprovedAtUtc", IsNullable: true },
+            AddColumnOperation { Table: "ReviewRequests", Name: "DrainStartedAtUtc", IsNullable: true },
+            AddColumnOperation { Table: "ReviewRequests", Name: "NextAttemptUtc", IsNullable: true },
+            CreateIndexOperation { Table: "ReviewRequests", Columns: ["NextAttemptUtc", "Id"],
+                Filter: "[ResolvedAtUtc] IS NULL AND [ApprovedAtUtc] IS NOT NULL AND [Kind] = 1" } ]);
+        Require(allChanges[^4].UpOperations is [
+            CreateTableOperation { Name: "ReviewRequests" },
+            CreateIndexOperation { Columns: ["RequestedAtUtc", "Id"], Filter: "[ResolvedAtUtc] IS NULL" },
+            CreateIndexOperation { Columns: ["UserId", "Kind", "TaskId"], IsUnique: true, Filter: "[ResolvedAtUtc] IS NULL" } ]);
+        Require(allChanges[^5].UpOperations is [
+            AddColumnOperation { Table: "Tasks", Name: "RegionExpiresAtUtc", IsNullable: true },
+            AddColumnOperation { Table: "Tasks", Name: "RegionMaxOutputBytes", IsNullable: true },
+            CreateTableOperation { Name: "RegionSessions" },
+            CreateIndexOperation { Columns: ["ExpiresAtUtc", "Id"] },
+            CreateIndexOperation { Columns: ["LastTaskId"], IsUnique: true },
+            CreateIndexOperation { Columns: ["UserId", "ExpiresAtUtc"] } ]);
+        var changes = allChanges[..^5];
         Require(changes[^1].UpOperations is [
             AddColumnOperation { Table: "RequestTemplates", Name: "Kind", DefaultValue: 0 },
             CreateTableOperation { Name: "StudioConversations" }, CreateTableOperation { Name: "StudioTurns" },
@@ -56,7 +94,7 @@ internal static partial class MigrationChain
             AddColumnOperation { Table: "Devices", Name: "PersonalOnly", DefaultValue: false, IsNullable: false },
             AddColumnOperation { Table: "Tasks", Name: "Personal", DefaultValue: false, IsNullable: false },
             AddCheckConstraintOperation { Table: "Tasks", Name: "CK_Tasks_Personal" }]);
-        foreach (var migration in changes)
+        foreach (var migration in allChanges)
             foreach (var operation in migration.UpOperations)
                 Require(operation is AddColumnOperation or CreateTableOperation or CreateIndexOperation or
                     AddForeignKeyOperation or DropIndexOperation or SqlOperation { SuppressTransaction: false } ||
@@ -96,7 +134,7 @@ internal static partial class MigrationChain
         Require(!DestructiveDml().IsMatch(script));
         Require(script.Contains("THROW 51001") && script.Contains("THROW 51004"));
         foreach (var (from, to) in new[]
-            { (Release, Mixed), (Direct, Decoder), (Decoder, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
+            { (Budget, Cleanup), (Cleanup, Review), (Review, Regions), (Regions, Studio), (Studio, Mixed), (Direct, Decoder), (Decoder, Personal), (Personal, Acquisition), (Acquisition, Newsletter), (Newsletter, Templates), (Templates, August) })
         {
             try
             {
@@ -106,11 +144,11 @@ internal static partial class MigrationChain
             catch (NotSupportedException ex) when (ex.Message.Contains("downgrade", StringComparison.Ordinal)) { }
         }
 
-        Console.WriteLine("OK offline model, reviewed upgrade operations, forward-only policy and zero pending model changes.");
+        Console.WriteLine("OK offline model, reviewed upgrade and downgrade operations and zero pending model changes.");
         // Execute separate DDL batches within a single SQL command. Even a client that continues
         // after errors cannot run a later batch after a guard fails. Only EF-generated text is used.
         var commands = BatchBoundary().Split(script).Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
-        Require(commands.Length == changes.Length);
+        Require(commands.Length == allChanges.Length);
         var sql = string.Join("\n", commands.Select(s => $"EXEC sys.sp_executesql N'{s.Trim().Replace("'", "''")}';"));
         var known = string.Join(",\n", ids.Select((id, i) => $"({i + 1}, N'{id.Replace("'", "''")}')"));
         return $"""

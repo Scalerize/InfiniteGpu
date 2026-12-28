@@ -1,5 +1,6 @@
 using InfiniteGPU.DispatchTests;
 
+if (args is ["--delegation-session"]) { DelegationSessionChecks.Run(); return; }
 if (args is ["--flax-headers"]) { CheckpointHeaderChecks.Run(); return; }
 if (args is ["--media-envelope"]) { MediaEnvelopeChecks.Run(); return; }
 if (args is ["--operation-evidence"]) { await OperationEvidenceChecks.RunAsync(); return; }
@@ -19,7 +20,13 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(
 await using var database = new TestDatabase(settings, timeout.Token);
 await database.CreateAsync();
 var scenarios = new DispatchScenarios(database);
+if (args is ["--authentication"]) { await scenarios.AuthenticationAsync(); return; }
+if (args is ["--recaptcha"]) { await scenarios.RecaptchaAsync(); return; }
+if (args is ["--requester-cleanup", var cleanupBlob]) { await scenarios.RequesterCleanupAsync(cleanupBlob); return; }
+if (args is ["--phone-sharing"]) { await scenarios.PhoneSharingAsync(); return; }
 if (args is ["--device-profiles"]) { await scenarios.DeviceProfilesAsync(); return; }
+if (args is ["--automatic-onnx"]) { await scenarios.AutomaticOnnxAsync(); return; }
+if (args is ["--region-sessions"]) { await scenarios.RegionSessionsAsync(); return; }
 if (args is ["--engine-v2"]) { await scenarios.EngineV2Async(); return; }
 if (args is ["--catalog-v2", var directory]) { await scenarios.ReplayCatalogAsync(directory); return; }
 if (args is ["--catalog-v2", var catalog, "--export-ui", var destination])
@@ -106,5 +113,6 @@ if (args is ["--host"])
     await scenarios.RunHostAsync();
     return;
 }
+if (args.Length != 0) throw new ArgumentException("Unknown dispatch scenario.");
 await scenarios.RunAsync();
 Console.WriteLine("All dispatch scenarios passed.");

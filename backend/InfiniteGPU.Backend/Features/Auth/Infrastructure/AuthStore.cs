@@ -4,6 +4,7 @@ using InfiniteGPU.Backend.Features.Auth.Commands;
 using InfiniteGPU.Backend.Features.Auth.Domain;
 using InfiniteGPU.Backend.Features.Auth.Models;
 using InfiniteGPU.Backend.Features.Newsletter.Infrastructure;
+using InfiniteGPU.Backend.Shared.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -15,11 +16,11 @@ namespace InfiniteGPU.Backend.Features.Auth.Infrastructure;
 
 internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> users,
     SignInManager<ApplicationUser> signIn, UnknownAccountCheck unknown, TimeProvider time,
-    IOptions<NewsletterOptions> newsletter)
+    IOptions<NewsletterOptions> newsletter, RegistrationCodes codes)
 {
     internal async Task<AuthIdentity?> LoginAsync(LoginCommand command, CancellationToken ct)
     {
-        var email = users.NormalizeEmail(command.Email.Trim());
+        var email = users.NormalizeEmail(EmailAddressPolicy.ForLookup(command.Email));
         var user = email is null ? null : await AuthQueries.Credential(db, email, ct);
         if (user is null || user.TwoFactorEnabled || user.LockoutEnabled && user.LockoutEnd > time.GetUtcNow())
         {
@@ -31,8 +32,9 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
         return result.Succeeded ? new AuthIdentity(user.Id, user.UserName, user.Email, user.SecurityStamp) : null;
     }
 
-    internal Task<AuthIdentity?> RegisterAsync(RegisterCommand command, CancellationToken ct)
+    internal Task<AuthIdentity?> RegisterAsync(ConfirmRegistration request, CancellationToken ct)
     {
+        var command = request.Account;
         var userId = Guid.NewGuid().ToString("D");
         var retry = false;
         return db.Database.CreateExecutionStrategy().ExecuteAsync(async token =>
@@ -43,9 +45,17 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
             try
             {
+                if (!await codes.ConsumeAsync(request, token) ||
+                    users.NormalizeEmail(command.Email) is not { } email || await AuthQueries.EmailTaken(db, email, token))
+                {
+                    // Persist the failed attempt or consume the code for an already-used address.
+                    await tx.CommitAsync(token);
+                    return null;
+                }
                 var user = new ApplicationUser
                 {
-                    Id = userId, Email = command.Email.Trim(), UserName = command.UserName.Trim(), IsActive = true
+                    Id = userId, Email = command.Email, EmailConfirmed = true,
+                    UserName = command.UserName.Trim(), IsActive = true
                 };
                 if (newsletter.Value.Enabled)
                 {
@@ -59,7 +69,11 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
                 }
                 // Programmatic credentials are created explicitly after the user signs in.
                 var result = await users.CreateAsync(user, command.Password);
-                if (!result.Succeeded) return null;
+                if (!result.Succeeded)
+                {
+                    await tx.CommitAsync(token);
+                    return null;
+                }
                 await Acquisition.AcquisitionSession.BindAsync(db, command.AcquisitionCode, user.Id,
                     time.GetUtcNow().UtcDateTime, token);
                 await tx.CommitAsync(token);
@@ -75,7 +89,7 @@ internal sealed class AuthStore(AppDbContext db, UserManager<ApplicationUser> us
 
     internal async Task<string?> ResetAsync(ResetPasswordCommand command, CancellationToken ct)
     {
-        var email = users.NormalizeEmail(command.Email.Trim());
+        var email = users.NormalizeEmail(EmailAddressPolicy.ForLookup(command.Email));
         var user = email is null ? null : await AuthQueries.Credential(db, email, ct);
         if (user is null) return null;
         ct.ThrowIfCancellationRequested();

@@ -4,7 +4,32 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="../../compute/InfiniteGPU.Operators/InfiniteGPU.Operators.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Checkpoints/InfiniteGPU.Formats.Checkpoints.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Media/InfiniteGPU.Formats.Media.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Onnx.Training/InfiniteGPU.Formats.Onnx.Training.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Tokenizers/InfiniteGPU.Formats.Tokenizers.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Dxgi/InfiniteGPU.Runtime.Dxgi.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Tokenizers/InfiniteGPU.Runtime.Tokenizers.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Media/InfiniteGPU.Runtime.Media.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Isolation.PyTorch/InfiniteGPU.Isolation.PyTorch.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+  <Project Path="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
   <Project Path="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+  <Project Path="../../compute/InfiniteGPU.PythonBridge/InfiniteGPU.PythonBridge.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Runtime.Delegation/InfiniteGPU.Runtime.Delegation.csproj" />
+  <Project Path="../../compute/InfiniteGPU.Pipelines/InfiniteGPU.Pipelines.csproj" />
   <Project Path="../../compute/InfiniteGPU.DirectX/InfiniteGPU.DirectX.csproj" />
   <Project Path="../../compute/InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
   <Project Path="../../compute/InfiniteGPU.Node/InfiniteGPU.Node.csproj" />
@@ -18,6 +43,12 @@
     <Platform Solution="*|x86" Project="x86" />
   </Project>
   <Project Path="InfiniteGPU.Inference.Worker/InfiniteGPU.Inference.Worker.csproj" />
+  <Project Path="InfiniteGPU.Python.Worker/InfiniteGPU.Python.Worker.csproj" />
   <Project Path="InfiniteGPU.Training.Worker/InfiniteGPU.Training.Worker.csproj" />
+  <Project Path="InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+  <Project Path="InfiniteGPU.Desktop.Models/InfiniteGPU.Desktop.Models.csproj" />
+  <Project Path="InfiniteGPU.Desktop.Windows/InfiniteGPU.Desktop.Windows.csproj" />
+  <Project Path="InfiniteGPU.Desktop.Workers/InfiniteGPU.Desktop.Workers.csproj" />
+  <Project Path="InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
   <Project Path="InfiniteGPU.Updater/InfiniteGPU.Updater.csproj" />
 </Solution>

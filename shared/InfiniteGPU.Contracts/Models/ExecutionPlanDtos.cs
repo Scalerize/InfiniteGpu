@@ -34,51 +34,6 @@ public sealed class PartitioningOptionsDto
     public int WarmReplicaCount { get; init; }
 }
 
-/// <summary>A public Hub graph at an immutable revision. No authorization data or URL is accepted.</summary>
-public sealed record OnnxPackageDto(string Repository, string Revision, string File, long GraphBytes,
-    string? Digest, long WeightBytes)
-{
-    /// <summary>The graph was captured locally. All its external parameters must bind by name to public SafeTensors.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    public bool Captured { get; init; }
-    /// <summary>Optional pinned owner/repo@commit/file references for the generated adapter slots, in order.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string[]? WeightOrigins { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public TokenDecoder? TextDecoder { get; init; }
-    public const string DecoderMarker = "\"textDecoder\":{";
-    public const string CaptureMarker = "\"captured\":true";
-    public const string MetadataKey = "onnxpackage";
-    public const int MaxGraphBytes = 128 << 20;
-}
-
-/// <summary>Limits for a disk-backed compiler or a worker assembling a pinned stage.</summary>
-public sealed record OnnxCompilationDto(long MaxStageModelBytes, int MaxStages,
-    OnnxPackageDto? Package = null, long MaxTransferBytes = 0)
-{
-    /// <summary>Wire limit for one mean loss and all trainable gradients. Only set for a distributed SGD barrier.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public int? MaxGradientContributionBytes { get; init; }
-
-    // Supplied by the server only for an implicit, single-request compilation.
-    // Missing limits preserve the exact batch count of every older contract.
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public int? MaxAutoMicroBatches { get; init; }
-
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public int? MaxStageRuns { get; init; }
-
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool CanChooseBatches => MaxAutoMicroBatches is >= 2 and <= 1024 && MaxStageRuns is >= 2 and <= 4096;
-
-    public static int BatchWindow(int batches, int roots)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batches);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(roots);
-        return Math.Min(batches, Math.Clamp(32 / roots, 1, 8));
-    }
-}
-
 public sealed class DistributedTrainingOptionsDto
 {
     public bool Enabled { get; init; }
@@ -109,6 +64,8 @@ public sealed class ExecutionPlanSubmissionDto
 
 public sealed class ExecutionStageSubmissionDto
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GraphWorkloadDto? Work { get; init; }
     public int Index { get; init; }
     public int TopologyLevel { get; init; }
     public string ModelBlobUri { get; init; } = string.Empty;

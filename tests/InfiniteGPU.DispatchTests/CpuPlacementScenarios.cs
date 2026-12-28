@@ -11,12 +11,12 @@ internal sealed partial class DispatchScenarios
     {
         await SeedAsync();
         await using var db = database.Open();
-        await LegacyAcceleratorPlansAsync(db);
+        await AcceleratorPlansAsync(db);
         var plans = new ExecutionPlanService(db, database.Clock, dispatch: database.Options);
         var service = database.Service(db, plans: plans);
-        var compilerPc = await ConnectAsync(db, "cpu-probe", Provider, Hardware(protocol: 5));
-        var legacy = await ConnectAsync(db, "cpu-legacy", Other, Hardware(protocol: 4));
-        var modern = Hardware(protocol: 5, execution: "gpu");
+        var compilerPc = await ConnectAsync(db, "cpu-probe", Provider, Hardware());
+        var decoderOnly = await ConnectAsync(db, "cpu-decoder", Other, DecoderOnly());
+        var modern = Hardware(execution: "gpu");
         var executor = await ConnectAsync(db, "cpu-stage", Other, modern);
         var source = new KernelProfileDto(KernelProfileDto.Revision, KernelProfileDto.SpecializedShapes, 1 << 1)
             { CpuOnly = true };
@@ -64,6 +64,15 @@ internal sealed partial class DispatchScenarios
 
             var proof = target == "ordinary" ? null : target == "video" ? requested : source;
             var plan = Plan(compiler, lease, proof);
+            if (target == "ordinary")
+            {
+                var decoder = await ConnectAsync(db, "cpu-probe", Provider, ProfiledHardware());
+                Require(decoder.Id == compilerPc.Id);
+                await ThrowsAsync<UnauthorizedAccessException>(() => plans.SubmitAsync(Provider, plan, _ct));
+                Require(await TestQueries.State(db, compiler.Id, _ct) is { LiveLeases: 1, Earnings: 0, Debits: 0 });
+                compilerPc = await ConnectAsync(db, "cpu-probe", Provider, Hardware());
+                lease = lease with { ConnectionId = compilerPc.ConnectionId };
+            }
             database.Sql.Reset();
             Require((await plans.SubmitAsync(Provider, plan, _ct)).Status == ExecutionPlanStatus.Ready);
             var selected = Selects();
@@ -97,10 +106,8 @@ internal sealed partial class DispatchScenarios
                         Require(await service.FailSubtaskAsync(original, _ct) is { WasReassigned: true });
                     }
                 }
-                if (proof != null)
-                    Require(await service.AcceptSubtaskAsync(item.Id, Other, legacy.Id, _ct) == null);
-                var worker = proof == null ? legacy : executor;
-                var running = await AcceptAsync(service, item, worker);
+                Require(await service.AcceptSubtaskAsync(item.Id, Other, decoderOnly.Id, _ct) == null);
+                var running = await AcceptAsync(service, item, executor);
                 Advance(10);
                 SubmitResultDto Report(WorkerLease current, string device) => stage.IsTerminal
                     ? Result(current, device: device)
@@ -113,9 +120,9 @@ internal sealed partial class DispatchScenarios
                 {
                     if (proof.CpuOnly)
                         Require(await service.CompleteSubtaskAsync(running, Report(running, "gpu"), _ct) == null);
-                    // Reuse the same device identity and current connection, but withdraw its V5 capability.
-                    var down = await ConnectAsync(db, "cpu-stage", Other, modern with { KernelRuntime = null });
-                    Require(down.Id == executor.Id && down.Capabilities?.ProtocolVersion == 4);
+                    // Reuse the same device identity and current connection, but withdraw its ONNX capability.
+                    var down = await ConnectAsync(db, "cpu-stage", Other, DecoderOnly());
+                    Require(down.Id == executor.Id && down.Capabilities?.Engines?.OnnxInference == false);
                     var stale = running with { ConnectionId = down.ConnectionId };
                     await CheckCpuArtifactAccessAsync(db, item, false);
                     database.Sql.Reset();
@@ -150,8 +157,8 @@ internal sealed partial class DispatchScenarios
         await SaveAsync(db);
         var active = await AcceptAsync(service, direct, executor);
         await CheckCpuArtifactAccessAsync(db, direct, true);
-        var previous = await ConnectAsync(db, "cpu-stage", Other, modern with { KernelRuntime = null });
-        Require(previous.Id == executor.Id && previous.Capabilities?.ProtocolVersion == 4);
+        var previous = await ConnectAsync(db, "cpu-stage", Other, DecoderOnly());
+        Require(previous.Id == executor.Id && previous.Capabilities?.Engines?.OnnxInference == false);
         await CheckCpuArtifactAccessAsync(db, direct, false);
         var restored = await ConnectAsync(db, "cpu-stage", Other, modern);
         await CheckCpuArtifactAccessAsync(db, direct, true);
@@ -165,7 +172,7 @@ internal sealed partial class DispatchScenarios
         db.Tasks.Add(lost);
         await SaveAsync(db);
         var live = await AcceptAsync(service, orphan, restored);
-        var downgraded = await ConnectAsync(db, "cpu-stage", Other, modern with { KernelRuntime = null });
+        var downgraded = await ConnectAsync(db, "cpu-stage", Other, DecoderOnly());
         var withdrawn = live with { ConnectionId = downgraded.ConnectionId };
         Require(await service.FailSubtaskAsync(withdrawn, _ct) == null);
         Advance(_limits.LeaseSeconds + 1);
@@ -173,16 +180,16 @@ internal sealed partial class DispatchScenarios
         Require(recovered.Count == 1 && recovered.Single().WasReassigned);
         Require(await TestQueries.State(db, orphan.Id, _ct) is
             { LiveLeases: 0, Earnings: 0, Debits: 0, Retry: true, Status: SubtaskStatus.Pending });
-        var replacement = await ConnectAsync(db, "cpu-replacement", Provider, Hardware(protocol: 5));
+        var replacement = await ConnectAsync(db, "cpu-replacement", Provider, Hardware());
         var retry = await AcceptAsync(service, orphan, replacement);
         Advance(10);
         Require(await service.CompleteSubtaskAsync(withdrawn, Result(withdrawn), _ct) == null);
         Require(await service.CompleteSubtaskAsync(retry, Result(retry), _ct) is { TaskCompleted: true });
         Require(await TestQueries.State(db, orphan.Id, _ct) is { LiveLeases: 0, Earnings: 1, Debits: 1 });
         Console.WriteLine("PASS revoked capability expires and reassigns without a duplicate receipt or debit.");
-        Console.WriteLine("PASS V5/V4/V5 model and stage authorization, owner reads, stale upload refused before storage.");
-        Console.WriteLine($"PASS CPU placement, missing and weakened declarations, legacy CPU, GPU/NPU/VRAM, " +
-            $"V5 downgrade and restore, one debit per stage, selects per plan={reads}, replay={reads}.");
+        Console.WriteLine("PASS V6 model and stage authorization, owner reads, stale upload refused before storage.");
+        Console.WriteLine($"PASS CPU placement, missing and weakened declarations, decoder refused, GPU/NPU/VRAM, " +
+            $"V6 revoke and restore, one debit per stage, selects per plan={reads}, replay={reads}.");
 
         int Selects() => database.Sql.Statements.Count(sql => sql.StartsWith("SELECT", StringComparison.Ordinal));
     }

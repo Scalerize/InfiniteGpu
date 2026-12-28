@@ -24,31 +24,32 @@ internal sealed partial class DispatchScenarios
         });
         var work = new Workload(128, 16, 2, Frames: 3, ReturnToEmbedding: true, SourceWeightBytes: 4);
         var fleet = new List<WorkerConnection>();
-        var modern = Hardware(language: true, protocol: HardwareCapabilitiesDto.TensorProtocol) with
+        var modern = Hardware(language: true) with
             { LanguageMemoryBytes = 2 * GiB };
         var first = await ConnectAsync(db, "rank-a", hardware: modern);
         var second = await ConnectAsync(db, "rank-b", hardware: modern);
         try
         {
             // Never together in a rotating page. Both also sort behind the
-            // older workers in the ordinary memory-ordered offer window.
+            // workers without a language engine in the ordinary memory-ordered offer window.
             for (int i = 0; i < 2 * window; ++i)
             {
                 if (i == 0) fleet.Add(first);
                 else if (i == window) fleet.Add(second);
                 else
                 {
-                    var old = new WorkerConnection(Guid.NewGuid(), Provider, $"legacy-{i}", Now)
-                        { Capabilities = Hardware(language: true) };
+                    var idle = new WorkerConnection(Guid.NewGuid(), Provider, $"onnx-{i}", Now)
+                        { Capabilities = Hardware() };
                     db.Devices.Add(new Entity.Device
                     {
-                        Id = old.Id, ProviderUserId = Provider, DeviceIdentifier = old.ConnectionId,
-                        LastConnectionId = old.ConnectionId, IsConnected = true, MaxConcurrentTasks = 1,
-                        ProtocolVersion = HardwareCapabilitiesDto.NativeDecoderProtocol, SupportsLanguage = true,
-                        CapabilitiesMeasuredAtUtc = Now, LanguageMemoryBytes = 16 * GiB, LanguageCacheBytes = 30 * GiB,
+                        Id = idle.Id, ProviderUserId = Provider, DeviceIdentifier = idle.ConnectionId,
+                        LastConnectionId = idle.ConnectionId, IsConnected = true, MaxConcurrentTasks = 1,
+                        ProtocolVersion = HardwareCapabilitiesDto.ProfileProtocol, SupportsLanguage = false,
+                        HardwareCapabilitiesJson = JsonSerializer.Serialize(idle.Capabilities, JsonSerializerOptions.Web),
+                        CapabilitiesMeasuredAtUtc = Now,
                         AvailableRamBytes = 16 * GiB, AvailableDiskBytes = 32 * GiB, ExecutionProvider = "cpu"
                     });
-                    fleet.Add(old);
+                    fleet.Add(idle);
                 }
                 LiveWorkers.Register(fleet[^1]);
             }
@@ -125,7 +126,7 @@ internal sealed partial class DispatchScenarios
                 JsonSerializer.Deserialize<LanguageSpec>(r.Spec, LanguageStore.Json)?.Job.TensorParallel == true));
             // Adding ordinary work must still yield all eligible PCs beside the deferred ranks.
             await MeasureCandidatesAsync(await OneAsync(db));
-            Console.WriteLine($"PASS {fleet.Count} PCs, two v4 on opposite pages, {window + 1} older jobs, " +
+            Console.WriteLine($"PASS {fleet.Count} PCs, two V6 decoders on opposite pages, {window + 1} older jobs, " +
                 "one waiting query and one offer query per pass, two leases.");
         }
         finally

@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="WindowsAppSDKSelfContained">
+  <PropertyGroup>
+    <TargetFrameworks>net11.0</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net11.0;net11.0-windows10.0.19041.0</TargetFrameworks>
+    <RuntimeIdentifiers Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">win-x64;win-x86;win-arm64</RuntimeIdentifiers>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Each executable owns its Windows App SDK payload and initialization. A global publish
+         switch would also copy the ML component's native files from this library. -->
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>false</WindowsAppSdkUndockedRegFreeWinRTInitialize>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Desktop.Models/InfiniteGPU.Desktop.Models.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Dxgi/InfiniteGPU.Runtime.Dxgi.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
+    <PackageReference Include="TypedSignalR.Client" Version="3.6.0" PrivateAssets="all" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.TrainingTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.IsolationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Graph" />
+    <Using Include="InfiniteGPU.Runtime.OnnxRuntime.Admission" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- The portable test hosts also launch the Windows worker on this OS.
+       Their imports set compiler flags on the executable only. -->
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <DefineConstants>$(DefineConstants);ISOLATE_ONNX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="!$([MSBuild]::IsOSPlatform('Windows')) and '$(TargetFramework)' == 'net11.0'">
+    <Compile Remove="Isolation/**/*.cs" />
+  </ItemGroup>
+</Project>

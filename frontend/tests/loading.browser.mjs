@@ -3,7 +3,7 @@ import { origin } from "./desktopHarness.mjs";
 
 // Use computed, composited colors, including CSS transitions, translucent backgrounds
 // and the opacity of disabled controls. Canvas resolves Tailwind's OKLCH colors to sRGB.
-async function contrast(scope, name, theme) {
+export async function contrast(scope, name, theme) {
   const rows = await scope.evaluate(root => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const rgba = color => {
@@ -53,7 +53,7 @@ async function contrast(scope, name, theme) {
   return Math.min(...rows.map(row => row.ratio));
 }
 
-export async function checkLoadingThemes({ page, state, shot }) {
+export async function checkLoadingThemes({ page, state, shot, restoreViewport = { width: 1400, height: 900 } }) {
   const now = new Date().toISOString();
   const keyId = crypto.randomUUID();
   const templateId = crypto.randomUUID();
@@ -104,7 +104,7 @@ export async function checkLoadingThemes({ page, state, shot }) {
     await check(options, name);
     await page.keyboard.press("Escape");
   }
-  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.setViewportSize(restoreViewport);
   await hold("/api/tasks/" + run.taskId, () => row.click(), "Loading run…", "activity-run", dialog);
   await dialog.getByText("Layers 1–15").waitFor();
   await page.keyboard.press("Escape");

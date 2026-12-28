@@ -160,6 +160,9 @@ public sealed class StageTransferTests
     {
         string uri = ArtifactReference.Create(Guid.NewGuid(), Guid.NewGuid(), TaskUploadFileType.Output, name, "igt");
         var output = TensorFileResult.Create(name, uri, new string('f', 64), "Binary", "igt");
+        var legacy = new { tensorName = name, fileUrl = uri, sha256 = new string('f', 64),
+            payloadType = "Binary", format = "igt", fileFormat = "igt" };
+        Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(legacy), JsonSerializer.SerializeToUtf8Bytes(output));
         Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(output).Length + 1, TensorFileResult.ActivationBytes(name));
     }
 

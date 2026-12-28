@@ -34,13 +34,14 @@ internal sealed partial class DispatchScenarios
         await using (var disabled = await StartHostAsync(gateway, false))
         {
             using var client = HostClient(disabled);
-            using var response = await client.PostAsJsonAsync(SubscribePath, new { email = "off@example.invalid" }, _ct);
+            using var response = await client.PostAsJsonAsync(SubscribePath, new { email = "off@fixtures.scalerize.fr" }, _ct);
             Require(response.StatusCode == HttpStatusCode.ServiceUnavailable);
-            using var account = await client.PostAsJsonAsync("/api/auth/register",
-                new { email = "off@example.invalid", password = NewPassword(), userName = "disabled" }, _ct);
+            var mailbox = (Mailbox)disabled.Services.GetRequiredService<IEmailSender>();
+            using var account = await RegisterMailboxAsync(client, mailbox, "off@fixtures.scalerize.fr",
+                new { email = "off@fixtures.scalerize.fr", password = NewPassword(), userName = "disabled" });
             Require(account.IsSuccessStatusCode);
             await using var db = database.Open();
-            Require(await Registration(db, "off@example.invalid", _ct) == null);
+            Require(await Registration(db, "off@fixtures.scalerize.fr", _ct) == null);
             await disabled.StopAsync(_ct);
         }
 
@@ -83,8 +84,8 @@ internal sealed partial class DispatchScenarios
             Require(!cors.Headers.Contains("Access-Control-Allow-Credentials"));
         }
 
-        await Post("private@example.invalid", HttpStatusCode.Forbidden, Untrusted);
-        foreach (var invalid in new[] { "bad", "a@b", "abc@bad..com", "a@x.org,b@x.org", "Name <a@example.org>", "a\nb@x.org" })
+        await Post("private@fixtures.scalerize.fr", HttpStatusCode.Forbidden, Untrusted);
+        foreach (var invalid in new[] { "person@example.com", "test@sub.Example.NET", "a@invalid.test", "bad", "a@b", "abc@bad..com", "a@x.org,b@x.org", "Name <a@example.org>", "a\nb@x.org" })
             await Post(invalid, HttpStatusCode.BadRequest);
         using (var extra = await http.PostAsJsonAsync(SubscribePath, new { email = "a@x.org", unsubscribed = false }, _ct))
             Require(extra.StatusCode == HttpStatusCode.BadRequest);
@@ -92,7 +93,7 @@ internal sealed partial class DispatchScenarios
             Require(large.StatusCode == HttpStatusCode.RequestEntityTooLarge);
         Require(resend.Calls.IsEmpty);
 
-        const string address = "private+landing@example.invalid";
+        const string address = "private+landing@fixtures.scalerize.fr";
         await Task.WhenAll(Post("  " + address + "  "), Post(address));
         Require(resend.People.TryGetValue(address, out var first) && !first.Unsubscribed);
         Require(resend.Calls.Count(c => c == "create") == 1 && resend.Calls.Count(c => c == "add") == 1);
@@ -100,20 +101,22 @@ internal sealed partial class DispatchScenarios
         await Post(address);
         Require(resend.People[address].Unsubscribed && resend.Calls.Last() == "get");
 
-        await Post("error@example.invalid", HttpStatusCode.ServiceUnavailable);
-        await Post("limit@example.invalid", HttpStatusCode.TooManyRequests);
-        await Post("reject@example.invalid", HttpStatusCode.BadRequest);
-        await Post("timeout@example.invalid", HttpStatusCode.ServiceUnavailable);
-        await Post("broken@example.invalid", HttpStatusCode.ServiceUnavailable);
-        await Post("wrong404@example.invalid", HttpStatusCode.ServiceUnavailable);
-        await Post("disconnected@example.invalid", HttpStatusCode.ServiceUnavailable);
+        await Post("error@fixtures.scalerize.fr", HttpStatusCode.ServiceUnavailable);
+        await Post("limit@fixtures.scalerize.fr", HttpStatusCode.TooManyRequests);
+        await Post("reject@fixtures.scalerize.fr", HttpStatusCode.BadRequest);
+        await Post("timeout@fixtures.scalerize.fr", HttpStatusCode.ServiceUnavailable);
+        await Post("broken@fixtures.scalerize.fr", HttpStatusCode.ServiceUnavailable);
+        await Post("wrong404@fixtures.scalerize.fr", HttpStatusCode.ServiceUnavailable);
+        await Post("disconnected@fixtures.scalerize.fr", HttpStatusCode.ServiceUnavailable);
         Require(resend.People.Count == 1);
 
+        var mailboxOn = (Mailbox)app.Services.GetRequiredService<IEmailSender>();
         var password = NewPassword();
         async Task Register(string name, bool optIn, bool accepted = true)
         {
-            using var response = await http.PostAsJsonAsync("/api/auth/register",
-                new { email = name + "@example.invalid", password, userName = name, subscribeToNewsletter = optIn }, _ct);
+            var email = name + "@fixtures.scalerize.fr";
+            using var response = await RegisterMailboxAsync(http, mailboxOn, email,
+                new { email, password, userName = name, subscribeToNewsletter = optIn });
             if (!accepted) Require(response.StatusCode == HttpStatusCode.BadRequest);
             else Require(response.IsSuccessStatusCode && (await FieldAsync(response, "token")).Length > 16);
         }
@@ -123,7 +126,7 @@ internal sealed partial class DispatchScenarios
             await using var db = database.Open();
             for (var i = 0; i < 200; i++)
             {
-                var current = await Registration(db, name + "@example.invalid", _ct);
+                var current = await Registration(db, name + "@fixtures.scalerize.fr", _ct);
                 if (current != null && predicate(current)) return current;
                 await Task.Delay(50, _ct);
             }
@@ -140,11 +143,11 @@ internal sealed partial class DispatchScenarios
         Require(retry.Completed == null && retry.Initial == null);
         var sent = await WaitFor("queued", r => r.Completed != null);
         Require(sent is { Consent: not null, Due: null, Initial: null, Lease: null, Attempts: 2 });
-        Require(!resend.People["queued@example.invalid"].Unsubscribed);
+        Require(!resend.People["queued@fixtures.scalerize.fr"].Unsubscribed);
 
         await Register("passive", false);
         var inactive = await WaitFor("passive", r => r.Completed != null);
-        const string passive = "passive@example.invalid";
+        const string passive = "passive@fixtures.scalerize.fr";
         Require(inactive is { Consent: null, Due: null, Initial: not null, Attempts: 1 });
         Require(inactive.Initial == resend.People[passive].Id && resend.People[passive].Unsubscribed);
         var count = resend.Calls.Count;
@@ -160,10 +163,10 @@ internal sealed partial class DispatchScenarios
         await Post(passive);
         Require(resend.People[passive].Unsubscribed && resend.Calls.Count(c => c == "patch") == 1);
 
-        resend.Unsubscribe("former@example.invalid");
+        resend.Unsubscribe("former@fixtures.scalerize.fr");
         await Register("former", true);
         var former = await WaitFor("former", r => r.Completed != null);
-        Require(former.Initial == null && resend.People["former@example.invalid"].Unsubscribed);
+        Require(former.Initial == null && resend.People["former@fixtures.scalerize.fr"].Unsubscribed);
 
         var sql = database.Sql.Statements;
         var due = sql.First(statement => statement.Contains("TOP(1)") && statement.Contains("NewsletterRegistrations"));
@@ -185,7 +188,7 @@ internal sealed partial class DispatchScenarios
         await app.StopAsync(_ct);
         Require(log.Entries.Any(e => e.Id == 4610 && e.Message.Contains("Timeout")) &&
             log.Entries.Any(e => e.Id == 7382 && e.Level == LogLevel.Warning) && log.Entries.Any(e => e.Id == 7381));
-        Require(!log.Entries.Any(e => e.Message.Contains("@example.invalid") || e.Message.Contains("%40example.invalid") ||
+        Require(!log.Entries.Any(e => e.Message.Contains("@fixtures.scalerize.fr") || e.Message.Contains("%40fixtures.scalerize.fr") ||
             e.Message.Contains(SimulatedKey) || e.Message.Contains(password) || e.Message.Contains("api.resend.com/contacts")));
         Console.WriteLine("PASS Resend landing, origin/body/quota, registration + SQL retries, opt-in, unsubscribe, no PII in logs.");
     }
@@ -232,7 +235,7 @@ internal sealed partial class DispatchScenarios
                     case "timeout": await Task.Delay(Timeout.InfiniteTimeSpan, ct); break;
                     case "broken": return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { id = Guid.NewGuid() }) };
                     case "wrong404": return new(HttpStatusCode.NotFound) { Content = JsonContent.Create(new { name = "other" }) };
-                    case "disconnected": throw new HttpRequestException("private-failure@example.invalid");
+                    case "disconnected": throw new HttpRequestException("private-failure@fixtures.scalerize.fr");
                     case "queued" when InFlight.TrySetResult():
                         await Release.Task.WaitAsync(ct);
                         return new(HttpStatusCode.BadGateway);

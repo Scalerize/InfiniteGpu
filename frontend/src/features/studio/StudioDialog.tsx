@@ -116,7 +116,7 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
           <Dialog.Content
             aria-describedby={undefined}
             onInteractOutside={(event) => event.preventDefault()}
-            className="fixed inset-x-4 bottom-4 top-[var(--dialog-top)] z-50 flex flex-col overflow-hidden rounded-2xl outline-none border border-slate-200 bg-white text-slate-900 shadow-xl dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="ig-studio fixed inset-x-4 bottom-4 top-[var(--dialog-top)] z-50 flex flex-col overflow-hidden rounded-2xl outline-none border border-slate-200 bg-white text-slate-900 shadow-xl dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             <header className="flex shrink-0 items-center gap-2 border-b border-slate-200 py-4 pr-4 pl-3 [@media(max-height:480px)]:py-2 dark:border-slate-800">
               <button

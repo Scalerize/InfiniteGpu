@@ -40,7 +40,7 @@ internal sealed partial class DispatchScenarios
         {
             client.On<ExecutionRequestedDto>("OnExecutionRequested", work => { grants.Writer.TryWrite((client, work)); });
             await client.StartAsync(_ct);
-            await client.InvokeAsync("JoinAvailableTasks", Requester, "Provider",
+            await client.InvokeAsync("JoinProfiledTasks",
                 GuidanceHardware() with { PersonalOnly = true, AvailableRamBytes = client == a ? 16 * GiB : 3 * GiB }, _ct);
         }
 

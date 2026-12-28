@@ -8,8 +8,9 @@ using Microsoft.Web.WebView2.Core;
 
 namespace InfiniteGPU.WebViewTests;
 
-internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof)
+internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof) : IDisposable
 {
+    private readonly PythonFixture _python = new();
     internal TaskCompletionSource Aborted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal async Task InstallAsync()
@@ -31,9 +32,8 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof)
             var client = PublishedClient.Read(proof.ClientPath);
             proof.Desktop = client.Version.ToString();
             proof.ClientSha256 = client.Digest;
-            var target = Version.Parse(current);
-            if (client.Version > target) throw new SmokeFailure("The supplied client is newer than the bundle.");
-            if (client.Version < target) proof.UpdateTarget = current;
+            if (client.Version != Version.Parse(current))
+                throw new SmokeFailure("The supplied client does not match the current version.");
             bridge = client.Bridge;
         }
         else
@@ -51,6 +51,8 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof)
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             $"if (window === window.top && location.origin === '{OfflineSite.Origin}') {{\n{bridge}\n{Read("Offline.js")}\n}}");
     }
+
+    public void Dispose() => core.WebMessageReceived -= Receive;
 
     private void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
@@ -77,10 +79,15 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof)
             object payload = name switch
             {
                 "device:getIdentifier" => new { identifier = "local-desktop" },
-                "app:getVersion" => new { version = proof.Desktop, nativeUpdates = true, nativeFileSave = true, backgroundUpdates = true },
+                "app:getVersion" => new
+                {
+                    version = proof.Desktop, nativeUpdates = true, nativeFileSave = true, backgroundUpdates = true,
+                    deviceKind = "desktop", operatingSystem = "windows", bridgeVersion = 1, pythonDelegationVersion = 2
+                },
+                "runtime:pythonSessions" => new { version = 1, sessions = Array.Empty<object>() },
+                "runtime:preparePython" or "runtime:quotePython" or "runtime:cancelPython" =>
+                    _python.Handle(name, call.GetProperty("payload"), args.AdditionalObjects),
                 "updates:status" => new { phase = "idle", sequence = 0 },
-                "updates:start" when proof.UpdateTarget is { } target && !proof.Methods.Contains(name) =>
-                    new { phase = "ready", sequence = 1, version = target },
                 "auth:setToken" when call.GetProperty("payload").GetProperty("token").GetString() == "offline-selector" => true,
                 "provider:getSharing" => new
                 {
@@ -91,6 +98,7 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof)
                 "hardware:getMetrics" => new { metricsVersion = 2, timestamp = DateTime.UtcNow, cpuCores = 8, memoryTotalGb = 16 },
                 _ => throw new SmokeFailure("Unexpected desktop method.")
             };
+            if (name == "runtime:preparePython") proof.PythonDestinations.Add(_python.Target!);
             proof.Methods.Add(name);
             core.PostWebMessageAsJson(JsonSerializer.Serialize(new
             {

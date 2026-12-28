@@ -1,7 +1,8 @@
 {
   "Frontend": {
     "AllowedOrigins": [
-      "https://ui.example.invalid"
+      "https://ui.example.invalid",
+      "https://appassets.androidplatform.net"
     ],
     "NetworkStatsOrigins": [
       "https://metrics.example.invalid"

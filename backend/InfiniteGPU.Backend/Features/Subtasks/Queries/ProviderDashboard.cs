@@ -8,4 +8,4 @@ public sealed record ProviderDevicesPage(IReadOnlyList<ProviderDevice> Items, Gu
 
 public sealed record ProviderHistoryItem(Guid Id, Guid TaskId, TaskType TaskType, Guid DeviceId, bool Personal,
     SubtaskStatus Status, int Progress, DateTime CreatedAtUtc, DateTime? StartedAtUtc, DateTime? CompletedAtUtc,
-    DateTime? FailedAtUtc, double? DurationSeconds, decimal? CostUsd, TaskResourceRequirementsDto ResourceRequirements);
+    DateTime? FailedAtUtc, double? DurationSeconds, decimal? CostUsd, AssignedResourcesDto ResourceRequirements);

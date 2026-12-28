@@ -2,6 +2,7 @@ using Google.Protobuf;
 using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Partitioning;
+using InfiniteGPU.Formats.Onnx;
 using Microsoft.ML.OnnxRuntime;
 using Onnx;
 using Xunit;
@@ -147,6 +148,9 @@ public sealed class PortableFloat4Tests
     public void EachBlockUsesItsOwnScaleAndTheFinalOneStopsAtTheTrueWidth(int width)
     {
         var model = Blocked(width);
+        var range = InfiniteGPU.Compute.Operators.OperatorSchemas.Standard.Resolve(new("", "Range", 11));
+        Assert.False(range.CanPrepare);
+        Assert.Equal(InfiniteGPU.Compute.Operators.OperatorEffects.None, range.Effects);
         float[] input = Enumerable.Repeat(64f, width * 2).ToArray();
         float[] expected = Enumerable.Range(0, width * 2)
             .Select(i => 6f * (1 << (i / width * 2 + i % width / 3))).ToArray();

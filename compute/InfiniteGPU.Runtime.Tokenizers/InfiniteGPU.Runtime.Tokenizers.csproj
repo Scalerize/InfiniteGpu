@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Formats.Tokenizers/InfiniteGPU.Formats.Tokenizers.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Tokenizers.HuggingFace" Version="3.23.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.Pipelines" />
+    <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+  </ItemGroup>
+</Project>

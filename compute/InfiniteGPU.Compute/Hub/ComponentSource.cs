@@ -50,7 +50,7 @@ public sealed record ComponentSource(string Repository, string Revision, string 
     {
         result = null;
         if (value == null || value.Split('@') is not [var id, var path] || !HubRevision.ValidName(id) ||
-            path.IndexOf('/') != 40 || !HubRevision.ValidCommit(path[..40]) || !HubClient.IsRepositoryPath(path[41..]) ||
+            path.IndexOf('/') != 40 || !HubRevision.ValidCommit(path[..40]) || !InfiniteGPU.Contracts.Models.HubReference.Relative(path[41..]) ||
             (configuration ? path[41..] != "config.json" : !path.EndsWith(".safetensors", StringComparison.Ordinal))) return false;
         result = new(id, path[..40].ToLowerInvariant(), path[41..]);
         return true;

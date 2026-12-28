@@ -33,7 +33,7 @@ public sealed partial record PipelineLayout
                 terminal ? ValueRole.Output : ValueRole.Intermediate,
                 PublicOutput: terminal, CanTransfer: terminal || size.HasValue);
             values[state + 1] = result;
-            steps[i] = new(kernel, [previous, values[1], values[state]], [result]);
+            steps[i] = new(kernel, [previous, values[1], values[state]], [result]) { SourceIndex = i };
             previous = result;
         }
         return ProgramSchedule.Analyze(steps, values, values.Length, ct);

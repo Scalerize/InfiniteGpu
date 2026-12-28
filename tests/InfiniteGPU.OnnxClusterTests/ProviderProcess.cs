@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using InfiniteGPU.ClientBridge;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Compute.Hub;
 using InfiniteGPU.PartitionTests;
 using InfiniteGPU.Contracts.Models;
-using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -18,11 +18,11 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
     internal static readonly Func<AppDbContext, bool, CancellationToken, Task<int>> Connected =
         EF.CompileAsyncQuery((AppDbContext db, bool personal, CancellationToken ct) =>
             db.Devices.AsNoTracking().Count(d => d.IsConnected &&
-                d.ProtocolVersion >= HardwareCapabilitiesDto.KernelProtocol &&
+                d.ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol &&
                 d.MaxConcurrentTasks == 1 && d.PersonalOnly == personal));
 
     private sealed record Boot(Uri Api, int StoragePort, string Device, string Token, bool Personal,
-        bool Constrained, bool Profile, string? Frozen);
+        bool Constrained, bool Profile, string? Frozen, bool ExpectRelease, RestartProbe? Restart);
     internal sealed record Summary(int Id, int Executions, long Received, long Sent,
         int Starts, int Replacements, int Reuses, long IsolatedBytes,
         int Trainers, int Reducers, int Steps);
@@ -43,7 +43,7 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
 
     public static async Task<ProviderProcess> StartAsync(Uri host, int storagePort, string user,
         string token, bool personal, bool constrained, bool profile, CancellationToken ct, string? frozen = null,
-        bool computeOnly = false)
+        bool computeOnly = false, bool expectRelease = false, RestartProbe? restart = null)
     {
         var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable.");
         var info = new ProcessStartInfo(exe)
@@ -56,14 +56,14 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
         if (computeOnly) info.ArgumentList.Add("--compute-only");
         info.ArgumentList.Add("--provider");
         ConfigureNativeProcess(info);
-        info.Environment["DOTNET_PROCESSOR_COUNT"] = "2";
+        info.Environment["DOTNET_PROCESSOR_COUNT"] = restart == null ? "2" : "1";
         info.Environment["DOTNET_GCConserveMemory"] = "9";
         var child = Process.Start(info) ?? throw new InvalidOperationException("Cannot start the provider.");
         var provider = new ProviderProcess(child, user);
         try
         {
             await child.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new Boot(host, storagePort, provider.Device, token,
-                personal, constrained, profile, frozen)));
+                personal, constrained, profile, frozen, expectRelease, restart)));
             var ready = await child.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
             if (ready != "READY") throw new InvalidOperationException("Could not start the desktop worker.");
             return provider;
@@ -110,7 +110,8 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
     public static async Task<int> RunAsync(CancellationToken ct)
     {
         var boot = JsonSerializer.Deserialize<Boot>(await Console.In.ReadLineAsync(ct) ?? string.Empty)!;
-        Constants.BackendBaseUri = boot.Api;
+        if (boot.Api is not { Scheme: "http", Host: "127.0.0.1", IsLoopback: true })
+            throw new InvalidOperationException("This test only accepts a loopback host.");
         // The heartbeat interval is also the deadline for a SignalR acknowledgement. A shorter
         // test-only interval can cancel valid work during a cold LocalDB or native worker start.
         var desktop = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
@@ -121,12 +122,13 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
         {
             LocalStoragePort = boot.StoragePort, StorageHost = "unused.invalid", TransferSeconds = 30,
             RetrySeconds = 2, HeartbeatSeconds = heartbeat, MaxArtifactMiB = 128, MaxInputMiB = 16,
-            MaxCacheMiB = 192, MaxSessionModelMiB = 96, SessionIdleSeconds = 15,
+            MaxCacheMiB = 192, MaxSessionModelMiB = 96, SessionIdleSeconds = boot.ExpectRelease ? 180 : 15,
             Language = new() { MemoryMiB = 4096, CacheMiB = 8192, Threads = 2 }
         };
         var cacheFolder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"worker-{Guid.NewGuid():N}"));
         try
         {
+            if (boot.Restart != null) settings.PreviewRoot = RestartDirectory(boot.Restart.Profile).FullName;
             using var transport = new LocalHttp(boot.Api.Port, boot.StoragePort, provider: true);
             using var http = new HttpClient(transport, disposeHandler: false) { BaseAddress = boot.Api };
             using var runtime = new OnnxRuntimeService(settings);
@@ -134,7 +136,7 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
             var artifacts = new ArtifactClient(http, settings, transfers);
             var tokenizer = new TokenizerService();
             var parser = new OnnxParsingService();
-            var partitioner = new OnnxPartitionerService(parser, new OnnxSizeService());
+            var partitioner = new OnnxPartitionerService(parser, new OnnxSizeService(ExecutionAdmission.InstalledKernels));
             await using var worker = new BackgroundWorkService(new DeviceIdentifierService(boot.Device),
                 settings, runtime, artifacts, new LanguageNodeClient(http, settings, transfers), http,
                 new InputParsingService(artifacts, tokenizer, settings),
@@ -147,7 +149,8 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
                     : static () => new HubClient()
             };
             await worker.UpdateAuthTokenAsync(boot.Token);
-            if (boot.Personal)
+            if (boot.Restart != null) await CheckBootAsync(worker, boot.Restart.Step);
+            else if (boot.Personal)
             {
                 if (worker.IsSharingEnabled) throw new InvalidOperationException("Public sharing must be off.");
             }
@@ -167,6 +170,16 @@ internal sealed partial class ProviderProcess : IAsyncDisposable
                 if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(heartbeat))
                     throw new TimeoutException($"Only {worker.SharingStatus.LastHour} of {dispatched} isolated jobs acknowledged.");
                 await Task.Delay(20, ct);
+            }
+            if (boot.ExpectRelease)
+            {
+                long close = Stopwatch.GetTimestamp();
+                while ((isolation = runtime.InferenceStatistics).ResidentBytes != 0)
+                {
+                    if (Stopwatch.GetElapsedTime(close) > TimeSpan.FromSeconds(5))
+                        throw new TimeoutException("Region close retained a native worker.");
+                    await Task.Delay(25, ct);
+                }
             }
             var summary = new Summary(Environment.ProcessId, worker.SharingStatus.LastHour, transport.Received, transport.Sent,
                 isolation.Starts, isolation.Replacements, isolation.Reuses, isolation.ResidentBytes,

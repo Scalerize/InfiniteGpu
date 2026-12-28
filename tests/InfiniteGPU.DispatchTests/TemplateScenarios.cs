@@ -8,6 +8,12 @@ namespace InfiniteGPU.DispatchTests;
 
 internal sealed partial class DispatchScenarios
 {
+    private static readonly Func<AppDbContext, Guid, CancellationToken, Task<bool>> AutomaticTemplate =
+        EF.CompileAsyncQuery((AppDbContext context, Guid id, CancellationToken ct) =>
+            context.Tasks.Any(t => t.Id == id && !t.RequiresGpu && !t.RequiresNpu &&
+                t.RequiredVideoMemoryBytes == 0 && t.Subtasks.Any() && t.Subtasks.All(s =>
+                    !s.RequiresGpu && !s.RequiresNpu && s.RequiredVideoMemoryBytes == 0)));
+
     internal async Task TemplatesAsync(bool liveMetadata)
     {
         await SeedAsync();
@@ -134,8 +140,52 @@ internal sealed partial class DispatchScenarios
                 var task = await Send(user, $"/api/tasks/{taskId}", 200);
                 Require(task.GetProperty(target == RunTarget.Personal ? "personal" : "mixed").GetBoolean());
                 await Send(other, $"/v1/runs/{taskId}/cancel", 200, new { });
+
+                var room = TemplateStore.ConvertLegacy(legacy, null);
+                room.Id = Guid.NewGuid();
+                room.LegacyTaskId = null;
+                room.Kind = Entity.TemplateKind.Studio;
+                var roomVersion = room.Versions.Single();
+                roomVersion.TemplateId = room.Id;
+                roomVersion.DefinitionJson = version.DefinitionJson;
+                db.RequestTemplates.Add(room);
+                await SaveAsync(db);
+                var sessions = $"/api/studios/{room.Id}/conversations";
+                var started = await Send(user, sessions, 200, new { title = "Configured destination" });
+                var session = sessions + "/" + started.GetProperty("id").GetGuid();
+                var prompt = new { requestId = Guid.NewGuid(), position = 0, payload.inputs };
+                var roomQuote = await Send(user, session + "/quote", 200, prompt);
+                Require(roomQuote.GetProperty("maximumUsd").GetString() == maximum);
+                var turn = await Send(user, session + "/turns", 200, new
+                {
+                    prompt.inputs, prompt.position, prompt.requestId, quoteId = roomQuote.GetProperty("quoteId")
+                });
+                var turnId = turn.GetProperty("taskId").GetGuid();
+                var answer = await Send(user, $"/api/tasks/{turnId}", 200);
+                Require(answer.GetProperty(target == RunTarget.Personal ? "personal" : "mixed").GetBoolean());
+                await Send(user, session + "/turns/" + turnId + "/cancel", 200, new { });
             }
-            Console.WriteLine("PASS personal and mixed template quotes and destination.");
+            Console.WriteLine("PASS personal and mixed template and Studio quotes and destinations.");
+            // Turning a task into a template must not import its worker-specific VRAM reservation.
+            legacy.Id = Guid.NewGuid();
+            legacy.RequiredVideoMemoryBytes = 1;
+            var video = TemplateStore.ConvertLegacy(legacy, b.GetProperty("id").GetGuid());
+            legacy.RequiredVideoMemoryBytes = 0;
+            db.RequestTemplates.Add(video);
+            await SaveAsync(db);
+            var published = $"/v1/templates/{video.Id}";
+            var videoQuote = await Send(other, published + "/quotes", 200, payload);
+            Require(videoQuote.GetProperty("profile").GetString() == "cpu" &&
+                videoQuote.GetProperty("maximumUsd").GetString() == quote.GetProperty("maximumUsd").GetString());
+            var videoRun = await Send(other, published + "/runs", 202, new { payload.inputs, quoteId = videoQuote.GetProperty("quoteId") });
+            var videoTask = videoRun.GetProperty("taskId").GetGuid();
+            database.Sql.Reset();
+            database.Sql.CaptureNextSelect = true;
+            Require(await AutomaticTemplate(db, videoTask, _ct));
+            Require(database.Sql.Statements.Length == 1);
+            await database.Sql.InspectPlanAsync("Automatic ONNX template", db, _ct);
+            await Send(other, $"/v1/runs/{videoTask}/cancel", 200, new { });
+            Console.WriteLine("PASS ONNX template, automatic placement and unchanged quote without inherited VRAM.");
             var studio = TemplateStore.ConvertLegacy(legacy, null);
             studio.Kind = Entity.TemplateKind.Studio;
             studio.LegacyTaskId = null;

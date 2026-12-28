@@ -54,6 +54,7 @@ internal static class Program
                     AllowSingleSignOnUsingOSPrimaryAccount = false,
                     AdditionalBrowserArguments = "--disable-background-networking --disable-component-update " +
                         "--disable-renderer-backgrounding --disable-background-timer-throttling --disable-gpu " +
+                        "--disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion " +
                         "--host-resolver-rules=\"MAP * ~NOTFOUND\""
                 });
             if (!Path.GetFullPath(environment.UserDataFolder).Equals(profile.FullName, StringComparison.OrdinalIgnoreCase))
@@ -67,6 +68,7 @@ internal static class Program
             try
             {
                 controller.Bounds = owner.ClientRectangle;
+                controller.IsVisible = true;
                 var core = controller.CoreWebView2;
                 if (!core.Profile.IsInPrivateModeEnabled || owner.Visible)
                     throw new SmokeFailure("Expected a hidden in-private test host.");
@@ -90,8 +92,17 @@ internal static class Program
             }
             finally
             {
+                var shutdown = System.Diagnostics.Stopwatch.StartNew();
                 controller.Close();
-                await exited.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                try
+                {
+                    await exited.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                    Console.WriteLine($"WebView2 browser exited after {shutdown.ElapsedMilliseconds} ms.");
+                }
+                catch (TimeoutException)
+                {
+                    throw new SmokeFailure("The isolated WebView2 browser did not exit after closing its controller.");
+                }
             }
         }
         catch (Exception error)

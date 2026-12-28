@@ -24,7 +24,7 @@ public sealed partial class DispatchStore
         await LockParentsAsync([work.TaskId], Now, ct);
         var now = Now;
         receipt = await CommitGuidanceAsync(work, receipt, now, ct);
-        await ReleaseAsync(lease, now, ct);
+        await ReleaseAsync(lease, now, ct, work.TrainingRegion);
         await WriteCompletionAsync(lease, work.TaskId, work.Version, work.Acquired, receipt, now, ct);
         if (legacy != null) await SettleAsync(lease, work, receipt, legacy, now, ct);
         await db.SaveChangesAsync(ct);
@@ -37,8 +37,10 @@ public sealed partial class DispatchStore
         Expect(await CurrentSubtask(lease)
             .Where(s => !s.Cooperative && s.PendingActivationId == null && s.RowVersion == version && s.TaskId == taskId &&
                 !s.Earnings.Any() && !s.Withdrawals.Any())
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(s => s.ResultsJson, receipt.Json)
+            .ExecuteUpdateAsync(setters =>
+            {
+                if (receipt.RegionSpec is { } spec) setters.SetProperty(s => s.ExecutionSpecJson, spec);
+                setters.SetProperty(s => s.ResultsJson, receipt.Json)
                 .SetProperty(s => s.ActivationOfferJson, (string?)null)
                 .SetProperty(s => s.Status, SubtaskStatus.Completed)
                 .SetProperty(s => s.CompletedAt, now)
@@ -51,7 +53,8 @@ public sealed partial class DispatchStore
                 .SetProperty(s => s.DurationSeconds, receipt.Seconds)
                 .SetProperty(s => s.MeterJson, receipt.MeterJson)
                 .SetProperty(s => s.CostUsd, receipt.MeterJson == null ? receipt.ProviderAmount : (decimal?)null)
-                .SetProperty(s => s.ExecutionStateJson, """{"phase":"completed","onnxModelReady":true}"""), ct));
+                .SetProperty(s => s.ExecutionStateJson, """{"phase":"completed","onnxModelReady":true}""");
+            }, ct));
 
         Append(lease.SubtaskId, "completion", "Worker completed the subtask", now);
     }

@@ -20,35 +20,35 @@ try {
     $buildScript = Join-Path (Split-Path -Parent $desktop) 'build-installer.ps1'
     Copy-Item -LiteralPath (Join-Path $repository 'update-version.ps1') -Destination $versionScript
     Copy-Item -LiteralPath (Join-Path $repository 'desktop\InfiniteGPU.Desktop\build-installer.ps1') -Destination $buildScript
-    $xml = '<Project><PropertyGroup><Version>1.0.16.0</Version><FileVersion>1.0.16.0</FileVersion><AssemblyVersion>1.0.16.0</AssemblyVersion></PropertyGroup></Project>'
-    $original = '{"name":"example","version":"1.0.16","requiredDesktopVersion":"1.0.16.0","note":"café 東京"}'
-    $lockJson = '{"version":"1.0.16","packages":{"":{"name":"example","version":"1.0.16"},"node_modules/demo":{"version":"1.0.16"}}}'
-    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-1.0.16.0-x64.msi">Download</a> <p>東京 1.0.16.0</p><span itemprop="softwareVersion">1.0.16.0</span>'
+    $xml = '<Project><PropertyGroup><Version>2.0.0.0</Version><FileVersion>2.0.0.0</FileVersion><AssemblyVersion>2.0.0.0</AssemblyVersion></PropertyGroup></Project>'
+    $original = '{"name":"example","version":"2.0.0","requiredDesktopVersion":"2.0.0.0","note":"café 東京"}'
+    $lockJson = '{"version":"2.0.0","packages":{"":{"name":"example","version":"2.0.0"},"node_modules/demo":{"version":"2.0.0"}}}'
+    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.msi">Download</a> <p>東京 2.0.0.0</p><span itemprop="softwareVersion">2.0.0.0</span>'
     [System.IO.File]::WriteAllText($csproj, $xml)
     [System.IO.File]::WriteAllText($package, $original, [System.Text.UTF8Encoding]::new($true))
     [System.IO.File]::WriteAllText($lock, $lockJson)
     [System.IO.File]::WriteAllText($landing, $html)
-    $campaignLink = '<a href="/releases/stable/InfiniteGPU.Desktop-1.0.16.0-x64.msi">Download for Windows</a>'
+    $campaignLink = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.msi">Download for Windows</a>'
     foreach ($page in $campaigns) { [System.IO.File]::WriteAllText($page, $campaignLink) }
-    & $versionScript 1.1.0 -WhatIf
-    if ((& $versionScript -Check) -ne '1.0.16.0') { throw 'WhatIf modified a version.' }
+    & $versionScript 2.0.1 -WhatIf
+    if ((& $versionScript -Check) -ne '2.0.0.0') { throw 'WhatIf modified a version.' }
 
     # Refuse the landing page and verify that all three successful replacements were rolled back.
     [System.IO.File]::SetAttributes($landing, [System.IO.FileAttributes]::ReadOnly)
     try {
         try {
-            & $versionScript 1.1.0
+            & $versionScript 2.0.1
             throw 'An update bypassed the read-only fixture.'
         } catch {
             if ($_.Exception.Message -like 'An update bypassed*') { throw }
         }
     } finally { [System.IO.File]::SetAttributes($landing, [System.IO.FileAttributes]::Normal) }
-    if ((& $versionScript -Check) -ne '1.0.16.0') { throw 'Version changes were partially applied.' }
-    & $versionScript 1.1.0 | Out-Null
-    if ((& $versionScript -Check) -ne '1.1.0.0') { throw 'Metadata is out of sync.' }
-    $current = $html.Replace('Desktop-1.0.16.0-x64', 'Desktop-1.1.0.0-x64').Replace('>1.0.16.0</span>', '>1.1.0.0</span>')
+    if ((& $versionScript -Check) -ne '2.0.0.0') { throw 'Version changes were partially applied.' }
+    & $versionScript 2.0.1 | Out-Null
+    if ((& $versionScript -Check) -ne '2.0.1.0') { throw 'Metadata is out of sync.' }
+    $current = $html.Replace('Desktop-2.0.0.0-x64', 'Desktop-2.0.1.0-x64').Replace('>2.0.0.0</span>', '>2.0.1.0</span>')
     if ([System.IO.File]::ReadAllText($landing) -cne $current) { throw 'Unexpected landing change.' }
-    $currentLink = $campaignLink.Replace('1.0.16.0', '1.1.0.0')
+    $currentLink = $campaignLink.Replace('2.0.0.0', '2.0.1.0')
     foreach ($page in $campaigns) {
         if ([System.IO.File]::ReadAllText($page) -cne $currentLink) { throw "Unexpected change in $page." }
         foreach ($broken in $campaignLink, ($currentLink + $currentLink), "<!-- $currentLink -->") {
@@ -73,7 +73,7 @@ try {
         $current.Replace('href=', 'data-href='),
         $current.Replace('/stable/', '/preview/'),
         $current.Replace('softwareVersion', 'unrelated'),
-        $current.Replace('>1.1.0.0</span>', '>1.0.16.0</span>'),
+        $current.Replace('>2.0.1.0</span>', '>2.0.0.0</span>'),
         '<p>Missing download link</p>'
     )) {
         [System.IO.File]::WriteAllText($landing, $broken)
@@ -85,14 +85,14 @@ try {
         }
     }
     [System.IO.File]::WriteAllText($landing, $current)
-    if ([System.IO.File]::ReadAllText($package) -cne $original.Replace('1.0.16','1.1.0') -or
+    if ([System.IO.File]::ReadAllText($package) -cne $original.Replace('2.0.0','2.0.1') -or
         [System.IO.File]::ReadAllBytes($package)[0] -ne 239) { throw 'Encoding or metadata changed.' }
     $updated = [System.IO.File]::ReadAllText($lock) | ConvertFrom-Json -AsHashtable
-    if ($updated.packages['node_modules/demo'].version -ne '1.0.16' -or
-        $updated.packages[''].version -ne '1.1.0' -or $updated.version -ne '1.1.0') {
+    if ($updated.packages['node_modules/demo'].version -ne '2.0.0' -or
+        $updated.packages[''].version -ne '2.0.1' -or $updated.version -ne '2.0.1') {
         throw 'Unexpected lockfile version change.'
     }
-    foreach ($invalid in '1.1.0.1','1.0.16.0','256.0.0.0') {
+    foreach ($invalid in '2.0.1.1','2.0.0.0','256.0.0.0') {
         try {
             & $versionScript -Version $invalid -WhatIf
             throw "Accepted an invalid version $invalid."

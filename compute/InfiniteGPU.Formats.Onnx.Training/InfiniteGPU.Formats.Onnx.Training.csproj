@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+    <PackageReference Include="Google.FlatBuffers" Version="25.2.10" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Graph" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Models" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.GraphFixtures" />
+    <InternalsVisibleTo Include="InfiniteGPU.TrainingTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+  </ItemGroup>
+</Project>

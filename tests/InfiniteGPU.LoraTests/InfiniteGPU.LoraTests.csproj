@@ -8,7 +8,7 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture.cs;../InfiniteGPU.NativeTests/RepositoryFixture.Snapshots.cs" Link="Hub/%(Filename)%(Extension)" />
+    <ProjectReference Include="../InfiniteGPU.ModelFixtures/InfiniteGPU.ModelFixtures.csproj" />
     <ProjectReference Include="../../compute/InfiniteGPU.Node/InfiniteGPU.Node.csproj" />
   </ItemGroup>
 </Project>

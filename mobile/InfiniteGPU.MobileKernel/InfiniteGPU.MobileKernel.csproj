@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A library loaded directly by Android's native service. No .NET Android application, Java
+       wrappers, credentials, HTTP client, WebView or mobile transport belong in this process. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <NativeLib>Shared</NativeLib>
+    <AssemblyName>ig_region_kernel</AssemblyName>
+    <PublishAot>true</PublishAot>
+    <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
+    <!-- The Windows NDK supplies a Bionic cross-linker. Scope the SDK's cross-OS exception
+         strictly to this shared library and the two ABIs exercised by the package checks. -->
+    <DisableUnsupportedError Condition="'$(OS)' == 'Windows_NT' and ('$(RuntimeIdentifier)' == 'linux-bionic-arm64' or '$(RuntimeIdentifier)' == 'linux-bionic-x64')">true</DisableUnsupportedError>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <StripSymbols>true</StripSymbols>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcSingleThreaded>true</IlcSingleThreaded>
+    <EventSourceSupport>false</EventSourceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Without a soname, the NDK's Windows linker records the absolute output path in .gnu.version_d. -->
+    <LinkerArg Include="-Wl,-soname,libig_region_kernel.so" />
+    <ProjectReference Include="../../shared/InfiniteGPU.PhoneKernel/InfiniteGPU.PhoneKernel.csproj" />
+    <ProjectReference Include="../InfiniteGPU.MobileHardware/InfiniteGPU.MobileHardware.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.LiteRT/InfiniteGPU.Runtime.LiteRT.csproj" />
+  </ItemGroup>
+  <Target Name="ValidateKernelArchitecture" BeforeTargets="PrepareForPublish">
+    <Error Condition="'$(RuntimeIdentifier)' != 'linux-bionic-arm64' and '$(RuntimeIdentifier)' != 'linux-bionic-x64'"
+           Text="The isolated Android kernel requires a supported 64-bit Bionic ABI." />
+  </Target>
+  <Target Name="PublishKernelNotices" AfterTargets="Publish">
+    <ItemGroup>
+      <_KernelRuntime Include="@(ResolvedRuntimePack)"
+                      Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+    </ItemGroup>
+    <Error Condition="'@(_KernelRuntime->Count())' != '1'" Text="Expected one Bionic runtime pack." />
+    <Copy SourceFiles="@(_KernelRuntime->'%(PackageDirectory)/LICENSE.TXT');@(_KernelRuntime->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

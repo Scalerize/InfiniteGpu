@@ -8,6 +8,18 @@ namespace InfiniteGPU.Backend.Features.Auth.Infrastructure;
 
 internal static class AuthQueries
 {
+    internal static readonly Func<AppDbContext, byte[], CancellationToken, Task<Guid?>> Reservation =
+        EF.CompileAsyncQuery((AppDbContext db, byte[] hash, CancellationToken ct) =>
+            db.RegistrationChallenges.Where(r => r.AddressHash == hash).Select(r => (Guid?)r.Id).SingleOrDefault());
+
+    internal static readonly Func<AppDbContext, byte[], CancellationToken, Task<byte[]?>> ChallengeCode =
+        EF.CompileAsyncQuery((AppDbContext db, byte[] hash, CancellationToken ct) =>
+            db.RegistrationChallenges.Where(r => r.AddressHash == hash).Select(r => r.ProtectedCode).SingleOrDefault());
+
+    internal static readonly Func<AppDbContext, string, CancellationToken, Task<bool>> EmailTaken =
+        EF.CompileAsyncQuery((AppDbContext db, string email, CancellationToken ct) =>
+            db.Users.Any(u => u.NormalizedEmail == email));
+
     // SignInManager and UserManager may update lockout, password hashes, stamps and other Identity
     // state. Pass a fully tracked user to their EF store. Never attach a partial user for writing.
     internal static readonly Func<AppDbContext, string, CancellationToken, Task<ApplicationUser?>> Credential =

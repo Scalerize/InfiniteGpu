@@ -88,9 +88,6 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
                     t.Outputs.All(x => x != null && (ValidAddress(c, x.FileUrl, TaskUploadFileType.Input, "target_" + x.TensorName)
                         || ValidAddress(c, x.FileUrl, TaskUploadFileType.Input, x.TensorName))))
                 .WithMessage("Training tensors must use files uploaded for this task.");
-            RuleFor(c => c.Resources)
-                .Must(r => r is not { RequiresGpu: true } and not { RequiresNpu: true })
-                .WithMessage("ONNX training requires a CPU worker.");
         });
 
         RuleFor(c => c.EvalModelUrl)
@@ -116,23 +113,13 @@ public class CreateTaskCommandValidator : AbstractValidator<CreateTaskCommand>
         When(command => command.Resources is not null, () =>
         {
             RuleFor(command => command.Resources!.RamBytes).GreaterThanOrEqualTo(0);
-            RuleFor(command => command.Resources!.VideoMemoryBytes).GreaterThanOrEqualTo(0);
             RuleFor(command => command.Resources!.DiskBytes).GreaterThanOrEqualTo(0);
             RuleFor(command => command.Resources!.MinimumComputeTops).Must(v => double.IsFinite(v) && v >= 0);
             RuleFor(command => command.Resources!.MinimumNetworkMbps).Must(v => double.IsFinite(v) && v >= 0);
             RuleFor(command => command.Resources!.SafetyFactor).InclusiveBetween(0.50m, 0.80m);
             RuleFor(command => command.Resources!.KernelProfile)
-                .Must((command, profile) => profile == null || command.Type == TaskType.Inference &&
-                    command.Resources!.CanPlaceInference(profile))
+                .Must((command, profile) => profile == null || command.Type == TaskType.Inference && profile.IsValid())
                 .WithMessage("Unsupported graph runtime requirements.");
-            RuleFor(command => command.Resources)
-                .Must(resources => resources is null || !(resources.RequiresGpu && resources.RequiresNpu))
-                .WithMessage("A task cannot require both GPU and NPU simultaneously.");
-            RuleFor(command => command.Resources)
-                .Must((command, resources) => resources == null ||
-                    (!resources.RequiresNpu || resources.VideoMemoryBytes == 0) &&
-                    (command.Type != TaskType.Train || !resources.ReservesAccelerator()))
-                .WithMessage("ONNX training runs on CPU. NPU inference cannot reserve GPU memory.");
         });
 
         RuleFor(command => command).Must(c => c.Partitioning is not { TensorParallel: true } p ||

@@ -25,11 +25,10 @@ internal sealed class PlanScenarios(TestDatabase database)
             new Entity.ApplicationUser { Id = Provider, Balance = 10m });
         await db.SaveChangesAsync(_ct);
         db.ChangeTracker.Clear();
-        var hardware = new HardwareCapabilitiesDto
+        var hardware = TestWorker.Onnx(12 * GiB, 32 * GiB) with
         {
-            ProtocolVersion = 2, ExecutionProvider = "cpu", CpuEstimatedTops = 5, MaxConcurrentTasks = 2,
-            AvailableDiskBytes = 20 * GiB, TotalDiskBytes = 32 * GiB,
-            TotalRamBytes = 12 * GiB, AvailableRamBytes = 10 * GiB,
+            CpuEstimatedTops = 5, MaxConcurrentTasks = 2,
+            AvailableDiskBytes = 20 * GiB, AvailableRamBytes = 10 * GiB,
             NetworkDownloadMbps = 40, NetworkUploadMbps = 20, NetworkLatencyMs = 10
         };
         var worker = Present(await database.Registry(db).JoinAsync(Provider, "plan-worker", "plan-socket", hardware, _ct));

@@ -11,12 +11,12 @@ internal sealed class Evidence
     public string? Desktop { get; set; }
     internal string? ClientPath { get; init; }
     internal List<WanExchange>? Runs { get; init; }
-    public string? UpdateTarget { get; set; }
+    public List<string> PythonDestinations { get; } = [];
     public string? ClientSha256 { get; set; }
     public bool ProfileRemoved { get; set; }
     public string? Failure { get; private set; }
     public SortedDictionary<string, string> Sha256 { get; } = new(StringComparer.Ordinal);
-    public SortedSet<string> Methods { get; } = new();
+    public List<string> Methods { get; } = [];
     public SortedSet<string> Routes { get; } = new();
     public List<string> Inspections { get; } = [];
     public List<CatalogResult> Catalog { get; } = [];

@@ -1,4 +1,5 @@
 import { PageActions } from "../../../shared/components/PageActions";
+import { host } from "../../../shared/host";
 import { Message } from "../../../shared/components/Message";
 import { LoadingText } from "../../../shared/components/LoadingText";
 import type { FinanceNotice } from "./FinanceDialog";
@@ -134,8 +135,8 @@ function AccountPanel({ userId }: { userId: string }) {
         </section>
       </div>
 
-      {dialog === 'topup' && <TopUpDialog userId={userId} onClose={close} />}
-      {dialog === 'settlement' && (
+      {!host.mobile && dialog === 'topup' && <TopUpDialog userId={userId} onClose={close} />}
+      {!host.mobile && dialog === 'settlement' && (
         <SettlementDialog userId={userId} summary={financeSummary} onClose={close} onRefresh={refresh} />
       )}
     </>

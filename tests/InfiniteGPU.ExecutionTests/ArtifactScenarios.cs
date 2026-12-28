@@ -168,9 +168,11 @@ internal static class ArtifactScenarios
             await ThrowsAsync<UnauthorizedAccessException>(() => Write(Owner, TaskUploadFileType.Input, "new", "npy", 9));
             await ThrowsAsync<UnauthorizedAccessException>(() => Write(Provider, TaskUploadFileType.Output, "result", "npy", 8));
             var worker = Present(await database.Registry(db).JoinAsync(Provider, "blob-worker", "blob-connection",
-                new HardwareCapabilitiesDto { ProtocolVersion = 2, ExecutionProvider = "cpu", CpuEstimatedTops = 5,
-                    TotalRamBytes = 16 * GiB, AvailableRamBytes = 12 * GiB, MaxConcurrentTasks = 1,
-                    TotalDiskBytes = 32 * GiB, AvailableDiskBytes = 16 * GiB, NetworkDownloadMbps = 50, NetworkUploadMbps = 8 }, ct));
+                TestWorker.Onnx(16 * GiB, 32 * GiB) with
+                {
+                    CpuEstimatedTops = 5, AvailableRamBytes = 12 * GiB, AvailableDiskBytes = 16 * GiB,
+                    NetworkDownloadMbps = 50, NetworkUploadMbps = 8
+                }, ct));
             var verifier = new Observe(db, new ProviderArtifactVerifier(storage, options));
             var dispatcher = database.Service(db, artifacts: verifier);
             var assigned = Present(await dispatcher.AcceptSubtaskAsync(step, Provider, worker.Id, ct));

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Operators/InfiniteGPU.Operators.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
+    <PackageReference Include="Google.Protobuf" Version="3.33.2" />
+    <PackageReference Include="Grpc.Tools" Version="2.76.0" PrivateAssets="all" />
+    <Protobuf Include="Proto/onnx.proto3" GrpcServices="None" />
+    <InternalsVisibleTo Include="InfiniteGPU.Formats.Onnx.Training" />
+    <InternalsVisibleTo Include="InfiniteGPU.Formats.Onnx.Graph" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+  </ItemGroup>
+</Project>

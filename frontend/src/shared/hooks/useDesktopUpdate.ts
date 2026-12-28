@@ -24,9 +24,9 @@ export function useDesktopRelease(recovery: boolean) {
     let active = true;
     void DesktopBridge.invoke<DesktopRelease>("app:getVersion").then(info => {
       if (!active || !isVersion(info?.version)) return;
-      if (newerThan(info.version, requiredDesktopVersion) ||
-          (info.nativeUpdates === true && info.backgroundUpdates === true)) setRelease(info);
-    }).catch(() => { /* An unknown shell must not be offered an arbitrary fallback. */ });
+      if (info.nativeUpdates === true &&
+          (newerThan(info.version, requiredDesktopVersion) || info.backgroundUpdates === true)) setRelease(info);
+    }).catch(() => { /* Keep the native updater idle when the version cannot be read. */ });
     return () => { active = false; };
   }, [release, recovery]);
   return release;

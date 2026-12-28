@@ -13,38 +13,47 @@ internal sealed record DecoderPreference(int Stages, long MemoryBytes);
 /// relay. A missing route sample never invalidates an otherwise feasible placement.</summary>
 internal static class DecoderPlacement
 {
-    // Both sliced stages and whole-layer tensor keys are subject to the same
-    // version check at grant time, even when reusing an existing layer cache.
-    internal const int Zip64Protocol = HardwareCapabilitiesDto.KernelProtocol;
-    internal static int MinimumProtocol(TransformerShape shape, Workload job, bool tensor, bool zip64 = false) =>
-        zip64 ? Zip64Protocol : !tensor && !shape.RequiresTensorProtocol ? HardwareCapabilitiesDto.NativeDecoderProtocol :
-        job.Training ? HardwareCapabilitiesDto.TensorTrainingProtocol : HardwareCapabilitiesDto.TensorProtocol;
-
-    // The existing offer flags represent the negotiated V4 and V5 levels.
-    // A wide torch.save archive needs the V5 reader even on a single CPU.
-    private static bool Supports(WorkerOffer pc, int minimum) =>
-        minimum <= HardwareCapabilitiesDto.NativeDecoderProtocol ||
-        pc.SupportsTensorSlices && (minimum <= HardwareCapabilitiesDto.TensorProtocol || pc.SupportsTensorTraining);
-
-    internal static int Online(TransformerShape shape, Workload job, WorkerOffer[] offers, bool tensor, bool zip64 = false)
-    {
-        int minimum = MinimumProtocol(shape, job, tensor, zip64);
-        return minimum == HardwareCapabilitiesDto.NativeDecoderProtocol
-            ? offers.Length : offers.Count(o => Supports(o, minimum));
-    }
+    // The complete reader ships with every current worker. Only the capabilities
+    // of the selected engine can restrict tensor partitioning or LoRA training.
+    internal static int Online(TransformerShape shape, Workload job, WorkerOffer[] offers, bool tensor) =>
+        tensor || shape.RequiresTensorProtocol ? offers.Count(o => o.SupportsTensorWork(job)) : offers.Length;
 
     internal static PlacementAttempt Fit(HubRevision revision, Workload job, WorkerOffer[] offers, int requested,
         PlacementOptions routing, bool allowBfloat16, LanguageOptions policy, Func<string, string, bool>? direct,
         CancellationToken ct, DecoderPreference? preference = null)
     {
+        var first = Search(revision, job, offers, requested, routing, allowBfloat16, policy, direct, ct, preference);
+        if (first.Placement is not { Stages: var stages } || first.Workload.StreamWeights ||
+            !offers.Any(o => o.ProjectionTimings != null && o.CanProject(first.Workload.RuntimeBytes) &&
+                stages.Any(s => s.Worker == o.Id && !o.CanProject(s.PeakBytes)))) return first;
+
+        // Only the chosen partition has a concrete peak. Repeat the bounded search once,
+        // keeping CPU timings, memory, prices and permissions intact. An unchanged single
+        // stage has the same footprint on every host. For a repartitioned group only
+        // retain acceleration guaranteed to fit even its largest possible stage.
+        ct.ThrowIfCancellationRequested();
+        bool fixedPeak = requested == 1 && stages.Count == 1 && first.Workload == job && !job.CheckpointActivations;
+        var safe = Array.ConvertAll(offers, o => o.ProjectionTimings == null ||
+            o.CanProject(fixedPeak ? stages[0].PeakBytes : o.MemoryBytes)
+                ? o : o with { ProjectionStageLimit = 0 });
+        return Search(revision, job, safe, requested, routing, allowBfloat16, policy, direct, ct, preference);
+    }
+
+    private static PlacementAttempt Search(HubRevision revision, Workload job, WorkerOffer[] offers, int requested,
+        PlacementOptions routing, bool allowBfloat16, LanguageOptions policy, Func<string, string, bool>? direct,
+        CancellationToken ct, DecoderPreference? preference = null)
+    {
         var shape = revision.Config.Shape;
-        int minimum = MinimumProtocol(shape, job, requested > shape.Layers, revision.RequiresZip64Reader);
-        if (minimum > HardwareCapabilitiesDto.NativeDecoderProtocol)
-            offers = Array.FindAll(offers, o => Supports(o, minimum));
+        if (requested > shape.Layers || shape.RequiresTensorProtocol)
+            offers = Array.FindAll(offers, o => o.SupportsTensorWork(job));
         if (preference != null)
         {
             if (preference.MemoryBytes > 0)
-                offers = Array.ConvertAll(offers, o => o with { MemoryBytes = Math.Min(o.MemoryBytes, preference.MemoryBytes) });
+                offers = Array.ConvertAll(offers, o => o with
+                {
+                    MemoryBytes = Math.Min(o.MemoryBytes, preference.MemoryBytes),
+                    ProjectionStageLimit = o.CanProject(1) ? Math.Min(o.ProjectionStageLimit, preference.MemoryBytes) : 0
+                });
             if (preference.Stages > 0)
             {
                 int ranks = preference.Stages > shape.Layers && revision.HasTensorRanges
@@ -52,7 +61,7 @@ internal static class DecoderPlacement
                 int count = Math.Min(Math.Min(preference.Stages, offers.Length), Math.Min(routing.MaximumStages, ranks));
                 if (count > 0)
                 {
-                    var preferred = Fit(revision, job, offers, count, routing, allowBfloat16, policy, direct, ct);
+                    var preferred = Search(revision, job, offers, count, routing, allowBfloat16, policy, direct, ct);
                     if (preferred.Placement != null) return preferred;
                 }
             }
@@ -63,14 +72,14 @@ internal static class DecoderPlacement
             policy.OfferLimit > 0 && requested > policy.OfferLimit) return new(job, null);
         if (policy.OfferLimit > 0 && offers.Length > policy.OfferLimit)
         {
-            var standard = Fit(revision, job, offers[..policy.OfferLimit], requested, routing,
+            var standard = Search(revision, job, offers[..policy.OfferLimit], requested, routing,
                 allowBfloat16, policy, direct, ct);
             if (!revision.HasTensorRanges || requested == 1 ||
                 standard.Placement != null && !standard.Workload.StreamWeights && standard.Workload.AttentionPageTokens == 0)
                 return standard;
             var current = offers.Where(o => o.SupportsTensorWork(job)).Take(policy.OfferLimit).ToArray();
             if (current.Length < Math.Max(2, requested)) return standard;
-            var other = Fit(revision, job, current, requested, routing, allowBfloat16, policy, direct, ct);
+            var other = Search(revision, job, current, requested, routing, allowBfloat16, policy, direct, ct);
             return other.Placement != null && (standard.Placement == null ||
                 PipelinePlanner.PreferTensorPlan(shape, standard, other, offers, routing)) ? other : standard;
         }

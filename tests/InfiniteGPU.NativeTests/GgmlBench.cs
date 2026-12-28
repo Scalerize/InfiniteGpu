@@ -95,18 +95,25 @@ internal static partial class GgmlBench
         }
     }
 
-    internal static double[] MedianMilliseconds(List<Action> variants, int repeats)
+    internal static double[][] SampleMilliseconds(List<Action> variants, int repeats, int warmups,
+        Action? beforeMeasurements = null)
     {
         var times = variants.Select(_ => new double[repeats]).ToArray();
-        for (int trial = -2; trial < repeats; trial++)
+        for (int trial = -warmups; trial < repeats; trial++)
         for (int k = 0; k < variants.Count; k++)
         {
-            int index = (trial + 2 + k) % variants.Count;
+            int index = (trial + warmups + k) % variants.Count;
+            if (trial == 0 && k == 0) beforeMeasurements?.Invoke();
             long time = Stopwatch.GetTimestamp();
             variants[index]();
             if (trial >= 0) times[index][trial] = Stopwatch.GetElapsedTime(time).TotalMilliseconds;
         }
-        return times.Select(values =>
+        return times;
+    }
+
+    internal static double[] MedianMilliseconds(List<Action> variants, int repeats)
+    {
+        return SampleMilliseconds(variants, repeats, 2).Select(values =>
         {
             Array.Sort(values);
             return (values[(repeats - 1) / 2] + values[repeats / 2]) * .5;

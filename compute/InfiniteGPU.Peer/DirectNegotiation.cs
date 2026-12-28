@@ -13,7 +13,7 @@ public static class DirectNegotiation
     private sealed record Description(string? Sdp);
     private sealed record Agreement(bool Connected);
     private const int SdpLimit = 65536;
-    internal const string Label = "infinitegpu-stage-v1";
+    internal const string Label = DirectPacket.Label;
 
     public static async Task<IMessageChannel> NegotiateAsync(IMessageChannel channel, Guid job, int index, int target,
         bool direct, IReadOnlyList<string> stun, TimeSpan timeout, TimeSpan idle, int maximum, CancellationToken ct)
@@ -90,23 +90,7 @@ public static class DirectNegotiation
     private static bool MayFallBack(Exception error, CancellationToken ct) =>
         !ct.IsCancellationRequested && error is not OutOfMemoryException;
 
-    internal static bool Valid(string? sdp)
-    {
-        if (sdp is not { Length: >= 20 and <= 32768 } || !sdp.StartsWith("v=0", StringComparison.Ordinal) ||
-            !sdp.Contains("a=fingerprint:sha-256 ", StringComparison.OrdinalIgnoreCase)) return false;
-        int media = 0;
-        foreach (var line in sdp.AsSpan().EnumerateLines())
-        {
-            if (line.Length > 1024) return false;
-            if (line.StartsWith("m="))
-            {
-                if (!line.StartsWith("m=application ") || !line.Contains("UDP/DTLS/SCTP", StringComparison.Ordinal))
-                    return false;
-                media++;
-            }
-        }
-        return media == 1;
-    }
+    internal static bool Valid(string? sdp) => DirectPacket.ValidDescription(sdp);
 
     internal sealed class Connection : IDisposable
     {
@@ -115,16 +99,23 @@ public static class DirectNegotiation
         private readonly TaskCompletionSource<DirectChannel> _available = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly int _maximum;
         private readonly TimeSpan _timeout;
+        private readonly PublicRegionRoute? _route;
         private DirectChannel? _transport;
         private int _closed;
-        public Connection(IReadOnlyList<string> servers, int maximum, TimeSpan operationTimeout)
+        public Connection(IReadOnlyList<string> servers, int maximum, TimeSpan operationTimeout,
+            PublicRegionRoute? route = null)
         {
             _maximum = maximum;
             _timeout = operationTimeout;
-            _peer = new RtcPeerConnection(new RtcPeerConfiguration
+            _route = route;
+            if (route != null && servers.Count != 0)
+                throw new InvalidOperationException("Public-only transfers require host candidates.");
+            var configuration = new RtcPeerConfiguration
             {
                 IceServers = servers.ToArray(), EnableIceTcp = false, MaxMessageSize = DirectChannel.PacketLimit
-            });
+            };
+            if (route != null) configuration.BindAddress = route.BindAddress;
+            _peer = new RtcPeerConnection(configuration);
             _peer.OnGatheringStateChange += (_, state) =>
             {
                 if (state == rtcGatheringState.RTC_GATHERING_COMPLETE) _gathered.TrySetResult();
@@ -148,13 +139,24 @@ public static class DirectNegotiation
 
         public async Task<string> AnswerAsync(string sdp, TimeSpan timeout, CancellationToken ct)
         {
+            if (_route != null) sdp = _route.FilterOffer(sdp);
             _peer.SetRemoteDescription(new RtcDescription { Sdp = sdp, Type = RtcDescriptionType.Offer });
             await _gathered.Task.WaitAsync(timeout, ct);
-            return _peer.LocalDescription ?? throw new InvalidDataException("Local SDP unavailable.");
+            var answer = _peer.LocalDescription ?? throw new InvalidDataException("Local SDP unavailable.");
+            return _route?.FilterAnswer(answer) ?? answer;
         }
 
         public void Accept(string sdp) => _peer.SetRemoteDescription(new RtcDescription { Sdp = sdp, Type = RtcDescriptionType.Answer });
-        public Task<DirectChannel> OpenAsync(TimeSpan timeout, CancellationToken ct) => _available.Task.WaitAsync(timeout, ct);
+        public async Task<DirectChannel> OpenAsync(TimeSpan timeout, CancellationToken ct)
+        {
+            var channel = await _available.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+            if (_route != null && !_route.Matches(_peer.LocalAddress, _peer.RemoteAddress))
+            {
+                Dispose();
+                throw new InvalidDataException("No permitted public route.");
+            }
+            return channel;
+        }
 
         private void Attach(IRtcDataChannel data)
         {

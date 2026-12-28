@@ -1,10 +1,9 @@
 import type { OnnxModelParseResult, OnnxPort } from "../../shared/services/DesktopBridge";
 import { isKernelProfile } from "../../shared/kernelProfile.ts";
 
-export type ModuleMode = "export" | "run";
 export type ModuleResult =
   | { status: "ready"; model: File; signature: OnnxModelParseResult }
-  | { status: "saved" | "canceled" }
+  | { status: "canceled" }
   | { status: "error"; message: string };
 
 const maxBytes = 8 * 1024 * 1024;
@@ -15,7 +14,6 @@ const errors = new Map([
   ["failed", failed],
   ["timeout", "This model took too long to prepare. Try a smaller example."],
   ["busy", "Finish the open desktop dialog and try again."],
-  ["exists", "That file already exists. Choose a new name when saving."],
   ["unsupported", "The model could not run in the installed Python environment."],
 ]);
 
@@ -32,16 +30,14 @@ function validPorts(ports: unknown, names: Set<string>): ports is OnnxPort[] {
 }
 
 /** Only an explicitly requested, validated export can become a file in the request form. */
-export async function readModuleResult(mode: ModuleMode, value: unknown): Promise<ModuleResult> {
+export async function readModuleResult(value: unknown): Promise<ModuleResult> {
   const reply = value as { status?: unknown; graph?: unknown; signature?: Partial<OnnxModelParseResult>; sha256?: unknown } | null;
   const error = (message = failed): ModuleResult => ({ status: "error", message });
   if (typeof reply?.status !== "string") return error();
   if (reply.status === "canceled") return { status: "canceled" };
-  if (mode === "run" && reply.status === "saved" && reply.graph == null && reply.signature == null)
-    return { status: "saved" };
-  if (reply.status === "unsupported" && mode === "export")
-    return error("Could not export a self-contained inference model. To save results on this PC, choose Run locally.");
-  if (mode !== "export" || reply.status !== "ready") return error(errors.get(reply.status));
+  if (reply.status === "unsupported")
+    return error("This model can’t be prepared for this request.");
+  if (reply.status !== "ready") return error(errors.get(reply.status));
   const names = new Set<string>();
   const { graph, sha256, signature } = reply;
   if (typeof graph !== "string" || graph.length === 0 || graph.length > 4 * Math.ceil(maxBytes / 3) ||

@@ -34,11 +34,11 @@ internal sealed partial class BrokerScenarios
             Require(await store.ExpiryAsync(members, _ct) == expires && sql.Statements.Length == 1);
             var stale = db.Devices.Where(d => d.Id == owner.DeviceId);
             Require(await stale.ExecuteUpdateAsync(b =>
-                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.NativeDecoderProtocol), _ct) == 1);
+                b.SetProperty(d => d.ProtocolVersion, 3), _ct) == 1);
             await ThrowsAsync<UnauthorizedAccessException>(() =>
                 store.AuthorizeAsync(new(owner.SubtaskId, owner.LeaseId), owner.ProviderId, _ct));
             Require(await stale.ExecuteUpdateAsync(b =>
-                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.TensorProtocol), _ct) == 1);
+                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.ProfileProtocol), _ct) == 1);
 
             var broker = app.Services.GetRequiredService<ExecutionBroker>();
             if (count == 24)
@@ -111,12 +111,12 @@ internal sealed partial class BrokerScenarios
                 Require(CompletionPolicy.Validate(item, item.Lease.SubtaskId, report.Metrics, json, now) == null);
             }
             Require(await db.Devices.Where(d => d.Id == lease.DeviceId).ExecuteUpdateAsync(b =>
-                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.TensorProtocol), _ct) == 1);
+                b.SetProperty(d => d.ProtocolVersion, 4), _ct) == 1);
             await ThrowsAsync<UnauthorizedAccessException>(() => store.AuthorizeAsync(ticket, lease.ProviderId, _ct));
             await ThrowsAsync<UnauthorizedAccessException>(() => store.ActiveAsync(authorized, Limits(), _ct));
             var after = await DispatchQueries.Group(db, leaseIds).ToArrayAsync(_ct);
             Require(after.Length == count - 1);
-            Console.WriteLine($"PASS {target}: {count} v5 training leases, v4 downgrade excludes authorization, cohort and payment.");
+            Console.WriteLine($"PASS {target}: {count} v6 training leases, stale protocol excludes authorization, cohort and payment.");
         }
     }
 
@@ -148,30 +148,27 @@ internal sealed partial class BrokerScenarios
             Require(sql.Statements is [var read] && read.Contains("Dispatch.Offers") && read.Contains("ProtocolVersion"));
             sql.Reset();
             var admitted = await Pairs(ids[..size]);
-            Require(admitted.Length == size && admitted.All(c => c.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol));
+            Require(admitted.Length == size && admitted.All(c => c.ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol));
             Require(sql.Statements is [var candidates] && candidates.Contains("TOP(") && candidates.Contains("ORDER BY"));
         }
-        int downgraded = group.Job.Workload.Training ? HardwareCapabilitiesDto.TensorProtocol :
-            HardwareCapabilitiesDto.NativeDecoderProtocol;
+        const int downgraded = HardwareCapabilitiesDto.ProfileProtocol - 1;
         Require(await db.Devices.Where(d => d.Id == ids[0]).ExecuteUpdateAsync(b =>
             b.SetProperty(d => d.ProtocolVersion, downgraded), _ct) == 1);
         sql.Reset();
         var filtered = await Pairs(ids);
         Require(filtered.Length == ids.Length - 1 && filtered.All(c => c.DeviceId != ids[0]));
         var devices = await WorkerOffers.ReadAsync(db, now.AddMinutes(-5), [], profile, _ct, ids).ToArrayAsync(_ct);
-        Require(sql.Statements.Length == 2 && devices.Length == ids.Length);
+        Require(sql.Statements.Length == 2 && devices.Length == ids.Length - 1);
         var shape = group.Job.Model.Config.Shape;
         var profiles = devices.Select(d => d.LanguageProfile().ToOffer("", shape.Layers)).ToArray();
-        int minimum = DecoderPlacement.MinimumProtocol(shape, group.Job.Workload, group.Job.TensorParallel);
-        var resumed = devices.Where(d => d.ProtocolVersion >= minimum).Select(d => d.Id).ToHashSet();
-        Require(minimum == downgraded + 1 && resumed.SetEquals(filtered.Select(c => c.DeviceId)));
+        Require(devices.Select(d => d.Id).ToHashSet().SetEquals(filtered.Select(c => c.DeviceId)));
         Require(DecoderPlacement.Online(shape, group.Job.Workload, profiles, group.Job.TensorParallel) == filtered.Length);
         Require(Fit(profiles, ids.Length).Placement == null);
         if (group.Job.Workload.Training)
         {
             Require(devices.Count(d => d.LanguageProfile().SupportsTensorTraining) == ids.Length - 1);
             Require(await db.Devices.Where(d => d.Id == ids[0]).ExecuteUpdateAsync(b =>
-                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.TensorTrainingProtocol), _ct) == 1);
+                b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.ProfileProtocol), _ct) == 1);
             int expectedOwn = group.Target switch
             {
                 RunTarget.Personal => ids.Length,

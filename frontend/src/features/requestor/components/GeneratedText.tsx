@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DesktopBridge, DesktopUpdateRequired } from "../../../shared/services/DesktopBridge";
+import { host } from "../../../shared/host";
+import { DesktopBridge } from "../../../shared/services/DesktopBridge";
 import { desktopImport } from "../importGraph";
 import { requestKeys } from "../queries/pages";
 import type { TaskResultFile } from "../taskResults";
@@ -34,7 +35,8 @@ export function GeneratedText({ taskId, owner, file, files }: Props) {
   });
   if (!request) return null;
   if (!DesktopBridge.isAvailable()) return <p className={hintStyle}>Open these results in the desktop app to read the generated text.</p>;
-  if (decoded.error instanceof DesktopUpdateRequired) return <p role="status" className={hintStyle}>{decoded.error.message}</p>;
+  if (host.mobile && !host.acceptsMethod("runtime:decodeText"))
+    return <p className={hintStyle}>Download the token IDs to read the result on a compatible device.</p>;
   if (decoded.isSuccess) return <Payload label="Generated text" text={decoded.data} expanded />;
   if (decoded.isFetching) return <div className="flex flex-wrap items-center gap-2">
     <p role="status" className={hintStyle}>Reading text with the model’s vocabulary…</p>
@@ -45,7 +47,7 @@ export function GeneratedText({ taskId, owner, file, files }: Props) {
       {decoded.isError ? "Try reading text again" : "Read generated text"}
     </button>
     <p className={hintStyle} role={decoded.isError ? "status" : undefined}>{decoded.isError ?
-      "This PC couldn’t decode the text. You can still download the token IDs." :
-      "This PC downloads the matching vocabulary and reads the tokens locally."}</p>
+      host.currentDevice + " couldn’t decode the text. You can still download the token IDs." :
+      host.currentDevice + " downloads the matching vocabulary and reads the tokens locally."}</p>
   </div>;
 }

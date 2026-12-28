@@ -64,7 +64,10 @@ public static class SessionAuthentication
                         var path = context.Request.Path;
                         if (!await IsCurrentAsync(context.HttpContext.RequestServices, context.Principal,
                                 context.HttpContext.RequestAborted, path.StartsWithSegments("/api/finance") ||
-                                path.StartsWithSegments("/api/auth/api-key"))) context.Fail("Session expired.");
+                                path.StartsWithSegments("/api/auth/api-key") ||
+                                path.StartsWithSegments("/api/keys") ||
+                                path.StartsWithSegments("/api/account/deletion-requests") ||
+                                path.StartsWithSegments("/api/studios"))) context.Fail("Session expired.");
                     }
                 };
             });

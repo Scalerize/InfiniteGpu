@@ -7,6 +7,7 @@ using Google.Protobuf;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Isolation;
+using InfiniteGPU.Runtime.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using Onnx;
@@ -41,8 +42,39 @@ internal static partial class Program
         RequireCleanStart();
         VerifyContractDeployment();
         VerifyFileHandles();
+        if (args is ["--extended-oracle"])
+        {
+            VerifyExtendedOracle();
+            return;
+        }
         if (args.Contains("--launch-only")) return;
+        if (args is ["--standalone-limit"])
+        {
+            // This process exits immediately. Its job must not satisfy the stronger
+            // AppContainer worker handshake or affect the controlling test runner.
+            const long limit = 1024L * WindowsWorkerJob.MiB;
+            using var job = WindowsWorkerJob.LimitCurrentProcess(limit);
+            using var current = Process.GetCurrentProcess();
+            var allocation = new byte[1024 * 1024];
+            allocation.AsSpan().Fill(1);
+            Check(current.MaxWorkingSet.ToInt64() == limit, "Incorrect standalone working-set limit.");
+            Check(WindowsWorkerJob.PeakCommit(job) > 0, "Standalone Windows job is inactive.");
+            GC.KeepAlive(allocation);
+            await Reject<InvalidOperationException>(() => Task.FromResult(WindowsWorkerJob.ReadCurrentLimit()));
+            Console.WriteLine("PASS standalone Windows job, working set and isolated worker handshake separation.");
+            return;
+        }
         OrtEnv.Instance().DisableTelemetryEvents();
+        if (args.Contains("--region-reuse"))
+        {
+            await VerifyRegionReuseAsync();
+            return;
+        }
+        if (args.Contains("--automatic-onnx"))
+        {
+            await VerifyAutomaticOnnxAsync();
+            return;
+        }
         if (args is ["--image-decoder", var directory, ..] && args.Length <= 3)
         {
             await VerifyImageDecoders(directory, args.ElementAtOrDefault(2));
@@ -58,17 +90,28 @@ internal static partial class Program
             await VerifyRuntimeSwitch();
             return;
         }
+        if (args.Contains("--npu-policy"))
+        {
+            await VerifyAccelerator(false);
+            await VerifyNpuReservation();
+            await VerifyNpuCatalog();
+            await VerifyNpuHardware();
+            return;
+        }
         if (args.Contains("--sandbox-smoke"))
         {
             await VerifyAccelerator(false);
+            await VerifyNpuReservation();
             if (args.Contains("--gpu")) await VerifyAccelerator(true);
             return;
         }
         await VerifyLifecycle();
         await VerifyTermination();
         await VerifyAdmission();
+        await VerifyAutomaticOnnxAsync();
         await VerifyRuntimeSwitch();
         await VerifyAccelerator(false);
+        await VerifyNpuReservation();
         if (args.Contains("--gpu")) await VerifyAccelerator(true);
         if (args.Contains("--bert")) await VerifyBert(args.Contains("--gpu"));
         Console.WriteLine("PASS bounded Windows ONNX host.");
@@ -110,9 +153,10 @@ internal static partial class Program
         {
             Environment.SetEnvironmentVariable(setting, "002");
             string[] folders = ["SystemRoot", "WINDIR", "TMP", "TEMP", "ProgramFiles", "ProgramFiles(x86)"];
-            string[] allowed = [.. folders, "DOTNET_EnableDiagnostics"];
+            string[] allowed = [.. folders, "DOTNET_EnableDiagnostics", "ORT_DISABLE_TELEMETRY"];
             var launch = InferenceProcess.StartInfo();
             Check(launch.Environment.Keys.All(allowed.Contains) && launch.Environment["DOTNET_EnableDiagnostics"] == "0" &&
+                launch.Environment["ORT_DISABLE_TELEMETRY"] == "1" &&
                 launch.ArgumentList.SequenceEqual(["--pipe"]) && launch.RedirectStandardInput && launch.RedirectStandardOutput &&
                 launch.RedirectStandardError && !launch.UseShellExecute && launch.CreateNoWindow, "Host state leaked to worker.");
             var training = new ProcessStartInfo();
@@ -120,6 +164,7 @@ internal static partial class Program
             string[] limits = [setting, "INFINITEGPU_Training__MaxTensors", "INFINITEGPU_Training__MaxBatchBytes",
                 "INFINITEGPU_Training__MaxJobMinutes"];
             Check(training.Environment.Keys.All(key => allowed.Contains(key) || limits.Contains(key)) &&
+                training.Environment["ORT_DISABLE_TELEMETRY"] == "1" &&
                 training.Environment[setting] == "2" && training.Environment["TEMP"] == Path.GetTempPath(),
                 "Unexpected training environment.");
             Environment.SetEnvironmentVariable(setting, "test-only-marker");
@@ -293,6 +338,69 @@ internal static partial class Program
         Console.WriteLine("PASS reservation, external data rejection, unsupported operator and clean restart.");
     }
 
+    private static async Task VerifyNpuReservation()
+    {
+        using var pool = new InferenceWorkerPool(Settings());
+        var task = Guid.NewGuid();
+        var model = InferenceDevices.ProbeModel();
+        NamedOnnxValue[] feeds = [Feed("x", new float[] { 1, 2, 3, 4 }, 2, 2)];
+        var absent = new WorkerDevice(DeviceKind.Npu, Vendor: 0x8086, Hardware: uint.MaxValue,
+            Provider: "OpenVINOExecutionProvider");
+        Task<OnnxInferenceResult> Run(bool required) =>
+            pool.ExecuteAsync(model, feeds, task, null, absent with { Required = required }, 65536, default);
+        var optional = await Run(false);
+        Check(optional.Device == "cpu" && ((float[])optional.Outputs.Single().Data!).SequenceEqual([7f, 10, 15, 22]),
+            "Unavailable optional NPU did not use CPU.");
+        Check((await Run(false)).Device == "cpu" && pool.Reuses == 1, "Optional worker could not be reused.");
+        await Reject<NotSupportedException>(() => Run(true));
+        Check(pool.Starts == 2 && pool.Reuses == 1 && pool.ActiveId == null,
+            "Required NPU reused an optional worker or retained a failed session.");
+        Console.WriteLine("PASS absent NPU: optional CPU fallback, strict reservation rejected in a fresh AppContainer.");
+    }
+
+    private static async Task VerifyNpuHardware()
+    {
+        var settings = Settings();
+        using var runtime = new OnnxRuntimeService(settings);
+        var inventory = AcceleratorSelection.For(settings, settings.DirectMlAdapterIndex);
+        await inventory.InitializeAsync();
+        await runtime.InitializeOnnxRuntimeAsync();
+        if (inventory.NpuMetrics() is not { } npu)
+        {
+            await Reject<NotSupportedException>(() => runtime.ExecuteOnnxModelAsync(InferenceDevices.ProbeModel(),
+                [Feed("x", new float[] { 1, 2, 3, 4 }, 2, 2)], allowGpu: false, allowNpu: true,
+                requireAccelerator: true, memoryBudgetBytes: 65536));
+            Check(runtime.InferenceStatistics.Starts == 0, "A CPU worker was started for a missing NPU.");
+            Console.WriteLine("PASS strict NPU request rejected by inventory. SKIP physical NPU: no verified device.");
+            return;
+        }
+
+        Check(!runtime.IsNpuReady, "A host-only NPU became available before isolated verification.");
+        var verified = await runtime.VerifyNpuAsync(npu, settings.SharingMemoryBytes, default)
+            ?? throw new InvalidOperationException("The selected NPU is inaccessible in the worker.");
+        Check(runtime.IsNpuReady, "A verified device was not available.");
+        bool quantized = !verified.Gflops.HasValue;
+        for (int sample = 0; sample < 2; sample++)
+        {
+            var result = await runtime.ExecuteOnnxModelAsync(NpuCalibration.Model(quantized),
+                [NpuCalibration.Input(quantized, sample)], allowGpu: false, allowNpu: true,
+                requireAccelerator: true, memoryBudgetBytes: 32L << 20);
+            Check(result.Device == "npu" && result.Outputs is [var output] &&
+                NpuCalibration.Correct(output, quantized, sample), "NPU isolated result mismatch.");
+        }
+        Console.WriteLine($"PASS isolated NPU placement and {(quantized ? "INT8" : "FP32")} MatMul on {verified.Provider}.");
+        if (quantized)
+        {
+            Console.WriteLine("SKIP FP32 region on NPU: only INT8 calibration succeeded.");
+            return;
+        }
+        var target = inventory.ActiveNpu ?? throw new InvalidOperationException("The selected NPU disappeared.");
+        var device = OrtEnv.Instance().GetEpDevices().Single(ep =>
+            ep.EpName == target.Info.Provider && ep.HardwareDevice.Type == OrtHardwareDeviceType.NPU &&
+            ep.HardwareDevice.VendorId == target.VendorId && ep.HardwareDevice.DeviceId == target.DeviceId);
+        await VerifyPortableRegion(runtime, OrtRegionBackend.Npu(device));
+    }
+
     private static async Task VerifyAccelerator(bool require)
     {
         var settings = Settings();
@@ -308,6 +416,9 @@ internal static partial class Program
             await Reject<NotSupportedException>(() => runtime.ExecuteOnnxModelAsync(model, feeds, taskId: task,
                 allowNpu: true, requireAccelerator: true));
         Console.WriteLine($"PASS AppContainer ONNX on {result.Device}, reservation and MatMul verified.");
+        var backend = require ? OrtRegionBackend.DirectML(runtime.SelectedGpuIndex ??
+            throw new InvalidOperationException("The selected GPU disappeared.")) : OrtRegionBackend.Cpu(1);
+        await VerifyPortableRegion(runtime, backend);
     }
 
     private static async Task VerifyBert(bool gpu)

@@ -1,5 +1,5 @@
 using System.Net.Http.Headers;
-using System.Net.Mail;
+using InfiniteGPU.Backend.Shared.Services;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using InfiniteGPU.Backend.Features.Newsletter.Application;
@@ -82,10 +82,7 @@ internal static class NewsletterEndpoints
             && (origin.Count != 1 || !frontend.Value.NetworkStatsOrigins.Contains(origin[0], StringComparer.OrdinalIgnoreCase)))
             return TypedResults.StatusCode(StatusCodes.Status403Forbidden);
 
-        var email = request.Email?.Trim();
-        if (string.IsNullOrEmpty(email) || email.Length > 254 || email.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))
-            || !MailAddress.TryCreate(email, out var address) || address.Address != email || address.User.Length > 64
-            || !address.Host.Contains('.') || Uri.CheckHostName(address.Host) != UriHostNameType.Dns)
+        if (!EmailAddressPolicy.TryNormalize(request.Email, out var email))
             return TypedResults.BadRequest(new NewsletterError("invalid_email"));
 
         return await subscribe.HandleAsync(email, ct) switch

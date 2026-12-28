@@ -1,6 +1,7 @@
 using Google.Protobuf;
 using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Partitioning;
+using InfiniteGPU.Formats.Onnx;
 using Microsoft.ML.OnnxRuntime;
 using Onnx;
 using Xunit;

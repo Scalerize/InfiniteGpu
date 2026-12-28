@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace InfiniteGPU.OnnxClusterTests;
 
-/// <summary>Track only method timings and error counts. Never retain arguments, results or connection metadata.</summary>
+/// <summary>Track only method timings and failure categories. Never retain arguments, results or connection metadata.</summary>
 internal sealed class LeaseTimings : IHubFilter
 {
     private readonly Lock _sync = new();
@@ -27,9 +27,19 @@ internal sealed class LeaseTimings : IHubFilter
             }
         long started = Stopwatch.GetTimestamp();
         try { return await next(call); }
-        catch
+        catch (Exception failure)
         {
             Interlocked.Increment(ref _errors);
+            // Never print exception text, locations, hub arguments, account or lease identifiers.
+            string reason = failure.GetBaseException() switch
+            {
+                HubException { Message: "The result or the worker lease was rejected." } => "result-rejected",
+                HubException { Message: "The worker lease is no longer active." } => "lease-ended",
+                Microsoft.Data.SqlClient.SqlException sql => $"SQL {sql.Number}",
+                OperationCanceledException => "cancelled",
+                var cause => cause.GetType().Name
+            };
+            Console.Error.WriteLine($"Lease {(progress ? "progress" : "submission")} failed ({reason}).");
             throw;
         }
         finally

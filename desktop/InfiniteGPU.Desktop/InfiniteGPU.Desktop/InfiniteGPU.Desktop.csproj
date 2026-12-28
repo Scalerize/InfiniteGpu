@@ -17,15 +17,18 @@
 		<UseWinUI>true</UseWinUI>
 		<DefineConstants Condition="'$(InfiniteGpuLocalPreview)' == 'true'">$(DefineConstants);INFINITEGPU_LOCAL_PREVIEW</DefineConstants>
 		<Nullable>enable</Nullable>
-		<Version>1.2.12.0</Version>
-		<AssemblyVersion>1.2.12.0</AssemblyVersion>
-		<FileVersion>1.2.12.0</FileVersion>
+		<Version>2.0.0.0</Version>
+		<AssemblyVersion>2.0.0.0</AssemblyVersion>
+		<FileVersion>2.0.0.0</FileVersion>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<Manifest Include="$(ApplicationManifest)" />
-		<Compile Include="../../InfiniteGPU.Installer/Domain/Package.cs" Link="Installer/Package.cs" />
-		<EmbeddedResource Include="../../InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
+		<ProjectReference Include="../InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+		<ProjectReference Include="../InfiniteGPU.Desktop.Windows/InfiniteGPU.Desktop.Windows.csproj" />
+		<ProjectReference Include="../InfiniteGPU.Desktop.Workers/InfiniteGPU.Desktop.Workers.csproj" />
+		<ProjectReference Include="../InfiniteGPU.Desktop.Models/InfiniteGPU.Desktop.Models.csproj" />
+		<ProjectReference Include="../InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -41,18 +44,24 @@
 		<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7463" />
 		<PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.251106002" />
 		<PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
-		<PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
+		<ProjectReference Include="../../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
 		<PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
 		<PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" />
-		<PackageReference Include="System.Management" Version="11.0.1" />
-		<PackageReference Include="TypedSignalR.Client" Version="3.6.0">
-		  <PrivateAssets>all</PrivateAssets>
-		  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-		</PackageReference>
+
 	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx.Training/InfiniteGPU.Formats.Onnx.Training.csproj" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+		<Using Include="InfiniteGPU.Formats.Onnx.Graph" />
+		<Using Include="InfiniteGPU.Formats.Onnx.Training" />
+		<Using Include="InfiniteGPU.Runtime.OnnxRuntime.Admission" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Delegation/InfiniteGPU.Runtime.Delegation.csproj" />
+		<ProjectReference Include="../../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -71,6 +80,7 @@
 	<ItemGroup>
 	  <ProjectReference Include="..\..\..\shared\InfiniteGPU.Contracts\InfiniteGPU.Contracts.csproj" />
 	  <ProjectReference Include="..\..\..\compute\InfiniteGPU.Compute\InfiniteGPU.Compute.csproj" />
+	  <ProjectReference Include="..\..\..\compute\InfiniteGPU.Formats.HuggingFace\InfiniteGPU.Formats.HuggingFace.csproj" />
 	  <ProjectReference Include="..\..\..\compute\InfiniteGPU.Peer\InfiniteGPU.Peer.csproj" />
 	</ItemGroup>
 
@@ -81,8 +91,13 @@
 	</PropertyGroup>
 	<Import Project="..\InfiniteGPU.Inference.Worker\InferenceWorker.targets" />
 	<Import Project="..\InfiniteGPU.Training.Worker\TrainingWorker.targets" />
+	<Import Project="..\InfiniteGPU.Python.Worker\PythonWorker.targets" />
 	<Import Project="..\..\..\compute\InfiniteGPU.Node\LanguageWorker.targets" />
   <ItemGroup>
-    <Compile Include="../../../shared/Media/Mp4Frames.cs" Link="Media/Mp4Frames.cs" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.PyTorch/InfiniteGPU.Isolation.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Media/InfiniteGPU.Runtime.Media.csproj" />
   </ItemGroup>
 </Project>

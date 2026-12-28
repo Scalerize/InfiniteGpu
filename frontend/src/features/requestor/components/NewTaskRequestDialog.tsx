@@ -1,6 +1,9 @@
+import { acceptsJson, PythonSessionError, pythonSessionsKey, sessionMessage } from "../pythonSession";
+import { usePythonModel } from "../usePythonModel";
+import { readModuleResult } from "../localModule";
 import { host } from "../../../shared/host";
 import { Message } from "../../../shared/components/Message";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, NotebookPen } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -8,7 +11,7 @@ import { saveTemplate } from "../../access/api";
 import { accessKey, modelInspection } from "../../access/queries";
 import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
-import { importGraph, LibraryIssue, LibrarySelection } from "../importGraph";
+import { desktopImport, importGraph, LibraryIssue, LibrarySelection } from "../importGraph";
 import { inspectedAdapter, pipelineAdapter } from "../adapterLayout";
 import { editCapture, readAlternatives } from "../modelSelection";
 import { ImportChoices, type ModelProblem } from "./request/ModelAlternatives";
@@ -25,7 +28,7 @@ import { dispatchRequest, putFile, submit } from "../dispatchRequest";
 import { isTemplate, maximumItems, prepareModel, templateDraft, universal, validateModelStep } from "../modelRequest";
 import { inspectedGuidance, validateGuidance } from "../pipelinePartition";
 import { invalidateMyTasksQueryKey } from "../queries/useMyTasksQuery";
-import { initialDraft, inferTensors, languageRequest, type Mode, type RequestDraft } from "../requestDraft";
+import { changeModelSource, initialDraft, inferTensors, languageRequest, newTensor, type Mode, type RequestDraft } from "../requestDraft";
 import { extension } from "../requestValidation";
 import { ExpiredTrainingQuote, trainingBudget, trainingSize, type TrainingReview } from "../trainingQuote";
 import { prepareTraining } from "../trainingImport";
@@ -38,7 +41,8 @@ import { DeliveryStep, ModelStep } from "./request/ModelStep";
 import { RunTargetStep } from "./request/RunTargetStep";
 import { ModelFields } from "./request/ModelFields";
 import { LibraryReview } from "./request/LibraryReview";
-import { ModelReview } from "./request/ModelReview";
+import { ModelReview, ModuleReview } from "./request/ModelReview";
+import { SignatureFields } from "../../access/components/SignatureFields";
 import { TrainingCharge } from "./request/MaximumCharge";
 import { ExecutionSettings } from "./request/ExecutionSettings";
 import { TensorStep } from "./request/TensorStep";
@@ -78,10 +82,20 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   const chooseDelivery = !initialTemplate && !adapter;
   const [step, setStep] = useState<"delivery" | 0 | 1 | 2 | 3>(chooseDelivery ? "delivery" : 0);
   const [busy, setBusy] = useState("");
+  const [pythonSource, setPython] = useState(false);
   const [error, setError] = useState("");
+  const returnToModel = useCallback(() => {
+    setDraft(old => old.onnx.trainingSource?.module ? { ...old, onnx: { ...old.onnx, inputs: [] } } : old);
+    setStep(1);
+  }, []);
+  const module = usePythonModel(draft.name, draft.target, setError, returnToModel);
+  const liveTraining = module.model?.mode === "training" && draft.mode === "training" && !!draft.onnx.trainingSource?.module;
+  const python = (pythonSource || liveTraining) && host.pythonDelegation && !isTemplate(draft);
   const [problem, setProblem] = useState<ModelProblem>();
   const [expiredQuote, setExpiredQuote] = useState<TrainingReview>();
   function edit(next: RequestDraft) {
+    if (python && (next.name !== draft.name || next.target !== draft.target || next.mode !== draft.mode))
+      module.reset();
     setError("");
     setProblem(undefined);
     if (step === 1 || step === 2) {
@@ -103,10 +117,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   const heading = useRef<HTMLDivElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const queries = useQueryClient();
-  const language = draft.source === "language";
+  const language = !python && draft.source === "language";
   const training = draft.mode === "training";
   const renewing = step === 3 && training && !!expiredQuote;
-  const shared = universal(draft);
+  const shared = !python && universal(draft);
   const template = isTemplate(draft);
   const submitLabel = studio ? (editing ? "Save version" : "Create studio") : template ? (editing ? "Save version" : "Save draft") :
     personal ? "Run on my PCs" : "Request execution";
@@ -114,7 +128,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   const samples = useTrainingSamples(draft);
   const steps = [
     ...(adapter ? [] : ["Request"]), "Run on",
-    "Model", shared ? "Inputs" : training ? language ? "Corpus" : "Data" : "Prompt",
+    "Model", shared || (python && !training) ? "Inputs" : training ? language ? "Corpus" : "Data" : "Prompt",
     studio ? "Studio" : template ? "Template" : "Review",
   ];
   const currentStep = step === "delivery" ? 1 : step + (adapter ? 1 : 2);
@@ -178,6 +192,15 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   const shownQuote = expiredQuote ?? trainingReview.data;
   const create = useMutation({
     mutationFn: async (signal: AbortSignal) => {
+      if (python) {
+        signal.throwIfAborted();
+        try {
+          if (!await module.submit()) throw new PythonSessionError("Request canceled.");
+        } finally {
+          if (account) void queries.invalidateQueries({ queryKey: pythonSessionsKey(account) });
+        }
+        return;
+      }
       if (!shared) {
         await dispatchRequest({ draft, taskId, preview: preview.data?.plan, digest: preview.data?.digest,
           trainingReview: trainingReview.data,
@@ -208,6 +231,43 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
   useEffect(() => { heading.current?.focus(); }, [step]);
   useEffect(() => { if (error) feedback.current?.focus(); }, [error]);
 
+  // Saved requests need a portable graph. Only interactive inference owns a live Python session.
+  async function browsePython() {
+    if (pending.current) return;
+    if (python) {
+      const selected = await module.browse();
+      if (!selected) return;
+      setManualNames(false);
+      const inputs = selected.inputs.map(({ name, dtype, shape }) => ({
+        ...newTensor(name, !acceptsJson(dtype) || shape.reduce((n, size) => n * size, 1) > 1024),
+        dataType: dtype, shape,
+      }));
+      setDraft({ ...draft, onnx: { ...draft.onnx, inputs } });
+      return;
+    }
+    const controller = new AbortController();
+    pending.current = controller;
+    const empty = changeModelSource(draft, "onnx");
+    edit(empty);
+    setBusy("Preparing model…");
+    try {
+      const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+      const reply = await desktopImport("runtime:localModule", { taskId: crypto.randomUUID() }, deadline);
+      const result = await readModuleResult(reply);
+      if (controller.signal.aborted || result.status === "canceled") return;
+      if (result.status === "error") setError(result.message);
+      if (result.status === "ready") {
+        setManualNames(false);
+        edit({ ...empty, onnx: { ...empty.onnx, model: result.model, ...inferTensors("inference", result.signature) } });
+      }
+    } catch {
+      if (!controller.signal.aborted) setError("Couldn’t prepare this model. Check the files and try again.");
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy("");
+    }
+  }
+
   const prepareTensors = async (signal: AbortSignal) => {
     if (draft.onnx.inputs.length) return;
     if (training && draft.onnx.trainingSource) {
@@ -215,7 +275,12 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       const prepared = await prepareTraining(draft, taskId, queries, signal);
       signal.throwIfAborted();
       setManualNames(false);
-      setDraft(prepared);
+      if ("live" in prepared) {
+        module.attach(prepared.live);
+        const inputs = prepared.live.inputs.map(({ name, dtype, shape }) =>
+          ({ ...newTensor(name, true), dataType: dtype, shape }));
+        setDraft({ ...draft, onnx: { ...draft.onnx, inputs, learningRate: draft.onnx.learningRate || "0.001" } });
+      } else setDraft(prepared);
       return;
     }
     if (!draft.onnx.model) return;
@@ -236,12 +301,13 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
 
   const advance = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending.current || samples.loading || loading) return;
+    if (pending.current || samples.loading || loading || module.reading) return;
     if (step === "delivery" || step === 0) {
       setStep(step === "delivery" ? 0 : 1);
       return;
     }
-    const message = validateModelStep(draft, step);
+    const missingModule = pythonSource && (python ? !module.model : !draft.onnx.model);
+    const message = missingModule ? "Choose your PyTorch files." : python ? "" : validateModelStep(draft, step);
     if (message) {
       setError(message);
       feedback.current?.focus();
@@ -252,7 +318,14 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
     setError("");
     setProblem(undefined);
     try {
-      if (step === 1) {
+      if (python && step !== 3) {
+        if (step === 1) setStep(2);
+        else {
+          setBusy("Checking inputs…");
+          const settings = liveTraining ? { epochs: Number(draft.onnx.epochs), learningRate: Number(draft.onnx.learningRate) } : undefined;
+          if (await module.bind(draft.onnx.inputs, controller.signal, settings)) setStep(3);
+        }
+      } else if (step === 1) {
         if (!language) await prepareTensors(controller.signal);
         if (language && shared && draft.inference.pipeline === "onnx" && DesktopBridge.isAvailable()) {
           setBusy(draft.inference.capture ? "Converting the model on this PC…" : "Importing ONNX model…");
@@ -325,7 +398,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
         if (step === 3 && training && !renewing && (reason instanceof ExpiredTrainingQuote ||
             (reason instanceof ApiRequestError && reason.status === 409 && /quote/i.test(reason.message))))
           setExpiredQuote(trainingReview.data);
-        setError(displayMessage(reason, step === 3 && !renewing
+        if (python) {
+          if (step !== 2) returnToModel();
+          setError(sessionMessage(reason));
+        } else setError(displayMessage(reason, step === 3 && !renewing
           ? personal ? "Couldn’t create the personal request. Check your connection and retry."
             : "Couldn’t create the request. Check your connection and account balance, then retry."
           : "Couldn’t prepare this model. Check the model, settings and connection, then retry."));
@@ -341,7 +417,7 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       closeLabel="Close new task request dialog"
       badgeIcon={<NotebookPen className="h-3.5 w-3.5" />} badgeLabel={studio ? "Studio" : template ? "Request template" : "New task request"}
       title={step === "delivery" ? "New task request" : step === 0 ? "Where to run" : studio ? editing ? "Edit studio" : "New studio"
-        : template ? editing ? "Edit request template" : "New request template" : modelTitle(draft, !!adapter)}
+        : template ? editing ? "Edit request template" : "New request template" : pythonSource ? "Run a PyTorch model" : modelTitle(draft, !!adapter)}
       containerClassName="!overflow-y-auto overscroll-contain scroll-pb-24 [&>div]:contents"
       contentWrapperClassName="pb-0 max-sm:space-y-5 max-sm:px-4 max-sm:pt-4">
       <form noValidate onSubmit={advance} className="space-y-5" aria-busy={!!busy}>
@@ -363,17 +439,30 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
             trainingReview.reset();
             edit({ ...draft, target });
           }} />}
-          {step === 1 && <ModelStep studio={studio} draft={draft} editing={!!editing} onChange={edit} />}
+          {step === 1 && <ModelStep studio={studio} draft={draft} editing={!!editing} onChange={edit}
+            python={pythonSource} selectPython={selected => {
+              if (!selected) module.reset();
+              setPython(selected);
+              setError("");
+              setProblem(undefined);
+            }}
+            onBrowse={() => void browsePython()} readingModule={module.reading}
+            selectedModule={python ? module.model && `model.py · ${module.model.fileCount} files`
+              : draft.onnx.model ? "model.py" : undefined} />}
           {step === 2 && !language && <LibraryReview inference={draft.inference} template={template}>
             {manualNames && <p className={hintStyle}>Enter the tensor names exactly as they appear in your graph.</p>}
-            <TensorStep limits={limits.onnx} step={2} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
-            <TensorStep limits={limits.onnx} step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />
-            {training && <ExecutionSettings limits={limits.onnx} mode={draft.mode} value={draft.onnx} samples={samples}
+            <TensorStep limits={limits.onnx} step={2} mode={python ? "inference" : draft.mode} value={draft.onnx} moduleInputs={python}
+              onChange={onnx => edit({ ...draft, onnx })} />
+            {python && module.model
+              ? <SignatureFields title="Outputs" fields={module.model.outputs.map(name => ({ name, kind: "binary", format: "NPY" }))} />
+              : <TensorStep limits={limits.onnx} step={3} mode={draft.mode} value={draft.onnx} onChange={onnx => edit({ ...draft, onnx })} />}
+            {training && <ExecutionSettings limits={limits.onnx} mode={draft.mode} value={draft.onnx} samples={samples} delegated={liveTraining}
               onChange={onnx => edit({ ...draft, onnx })} />}
           </LibraryReview>}
           {step === 2 && language && shared && <ModelFields draft={draft} onChange={edit} />}
           {step === 2 && language && !shared && <LanguageStep limits={limits.language} mode={draft.mode} value={draft.language}
             onChange={language => edit({ ...draft, language })} />}
+          {step === 3 && python && module.quote && <ModuleReview name={draft.name} quote={module.quote} />}
           {step === 3 && training && shownQuote && <TrainingCharge review={shownQuote} expired={renewing} />}
           {step === 3 && language && preview.data && !template && (
             <LanguagePreview plan={preview.data.plan} draft={draft.language} mode={draft.mode}
@@ -404,15 +493,23 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
             {(step !== "delivery" && (step !== 0 || chooseDelivery)) && (
               <button type="button" className={secondaryButton} disabled={!!busy}
                 onClick={() => {
+                  if (step === 2 && liveTraining) {
+                    module.reset();
+                    edit({ ...draft, onnx: { ...draft.onnx, inputs: [] } });
+                  }
+                  if (step === 1 && pythonSource) {
+                    module.reset();
+                    edit(changeModelSource(draft, "onnx"));
+                  }
                   setError("");
                   setExpiredQuote(undefined);
-                  if (step === 2 && (draft.inference.generation || draft.inference.processor || draft.inference.media)) edit(editCapture(draft));
+                  if (!python && step === 2 && (draft.inference.generation || draft.inference.processor || draft.inference.media)) edit(editCapture(draft));
                   setStep(step === 3 ? 2 : step === 2 ? 1 : step === 1 ? 0 : "delivery");
                 }}>
                 Previous
               </button>
             )}
-            <button type="submit" className={primaryButton} disabled={!!busy || samples.loading || loading}>
+            <button type="submit" className={primaryButton} disabled={!!busy || samples.loading || loading || module.reading}>
               {action}
             </button>
           </div>

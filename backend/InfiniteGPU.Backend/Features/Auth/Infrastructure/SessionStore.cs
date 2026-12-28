@@ -35,7 +35,7 @@ public sealed class SessionStore(IOptions<JwtOptions> options, SocketSessions? s
         sockets?.Invalidate(userId);
     }
 
-    // Payment mutations and API key disclosure must not rely on a cached account or stamp.
+    // Account reviews, private Studio data, payments and keys require the current account and stamp.
     internal ValueTask<bool> FreshAsync(AppDbContext db, string id, string? version, CancellationToken ct)
     {
         if (id.Length is < 1 or > 450 || version == null && !options.Value.AcceptLegacySessions)

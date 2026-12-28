@@ -245,7 +245,6 @@ internal sealed partial class DispatchScenarios
             {
                 DirectActivations = direct || fallback || tensorBert, DeclineLink = fallback, HasSpare = spare
             };
-            if (tensorBert || tensorDecoder != null || mediaCase != null) api.PipelineProtocol = HardwareCapabilitiesDto.TensorProtocol;
             if (mediaCase != null || tensorDecoder != null)
                 api.DecoderLimitMiB = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_MEDIA_WORKER_MIB"),
                     out int memory) ? memory : 768;

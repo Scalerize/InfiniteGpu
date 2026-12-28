@@ -48,7 +48,7 @@ internal sealed partial class DispatchScenarios
 
     internal async Task PublicTasksAsync(string? azurite)
     {
-        CheckMaximumHistory();
+        CheckMaximumIdentity();
         await SeedAsync();
         var reads = new SqlTrace();
         await using var db = database.Open(reads);
@@ -199,10 +199,10 @@ internal sealed partial class DispatchScenarios
             var mixedTraining = Payload("onnx", train);
             mixedTraining["inference"] = prediction["inference"]!.DeepClone();
             await RejectAsync(direct, create, mixedTraining, HttpStatusCode.BadRequest);
-            var oldGraph = new CreateTaskCommand(Requester, train.TaskId, null, train.ModelUrl,
+            var normalizedGraph = new CreateTaskCommand(Requester, train.TaskId, null, train.ModelUrl,
                 train.OptimizerModelUrl, train.CheckpointUrl, null, train.Type, false, train.InitialSubtaskId,
-                null, train.Training with { QuoteId = null }, null, null);
-            await CreateAsync(Payload("onnx", train), train.TaskId, TaskType.Train, JsonSerializer.SerializeToUtf8Bytes(oldGraph));
+                null, train.Training with { QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(train.Training.MaxCostUsd) }, null, null);
+            await CreateAsync(Payload("onnx", train), train.TaskId, TaskType.Train, JsonSerializer.SerializeToUtf8Bytes(normalizedGraph));
             await RejectAsync(direct, upload, slot, HttpStatusCode.Forbidden);
 
             using var preview = await HostRequestAsync(http, plan, direct, generation);
@@ -211,12 +211,15 @@ internal sealed partial class DispatchScenarios
             await CreateAsync(generation, text.TaskId, TaskType.Inference);
             var loraId = Guid.NewGuid();
             var loraPrice = await QuoteAsync(new TrainingQuoteRequest(loraId, "huggingface", 2));
-            // Legacy LoRA submissions can have a longer scale than their retries.
+            // Decimal JSON permits different scales for the same accepted ceiling.
             var lora = text with { TaskId = loraId, Type = TaskType.Train, MaxTrainingSteps = 2,
                 AdapterRank = 2, QuoteId = loraPrice.QuoteId,
                 MaxCostUsd = decimal.Parse(loraPrice.MaximumUsd, CultureInfo.InvariantCulture) * 1.000m };
             await CreateAsync(Payload("huggingface", lora), lora.TaskId, TaskType.Train,
-                JsonSerializer.SerializeToUtf8Bytes(lora with { QuoteId = null }, LanguageStore.Json));
+                JsonSerializer.SerializeToUtf8Bytes(lora with
+                {
+                    QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(lora.MaxCostUsd)
+                }, LanguageStore.Json));
             Console.WriteLine("PASS unified task creation, source validation, direct keys only, monthly quota, ONNX and Hugging Face inference, ONNX and LoRA training, replay and key isolation.");
 
             const string repository = "fixture/vits";
@@ -286,7 +289,7 @@ internal sealed partial class DispatchScenarios
                 return result;
             }
 
-            async Task CreateAsync(JsonObject payload, Guid id, TaskType type, byte[]? legacyBody = null)
+            async Task CreateAsync(JsonObject payload, Guid id, TaskType type, byte[]? normalizedBody = null)
             {
                 database.Sql.Reset();
                 var path = $"/v1/runs/{id}";
@@ -303,9 +306,9 @@ internal sealed partial class DispatchScenarios
                     maximum ??= created.EstimatedCost;
                     Require(created.EstimatedCost > 0 && created.EstimatedCost == maximum);
                 }
-                if (legacyBody != null)
+                if (normalizedBody != null)
                 {
-                    var expected = Convert.ToHexString(SHA256.HashData(legacyBody));
+                    var expected = Convert.ToHexString(SHA256.HashData(normalizedBody));
                     Require(await PublicSubmissionDigest(db, id, _ct) == expected);
                     var retry = payload.DeepClone().AsObject();
                     var fields = retry["training"]?.AsObject() ?? retry;
@@ -351,18 +354,16 @@ internal sealed partial class DispatchScenarios
         }
     }
 
-    private static void CheckMaximumHistory()
+    private static void CheckMaximumIdentity()
     {
-        // A zero personal budget and the smallest representable USD differences
-        // must survive both reserialization and the migration from older clients.
-        static byte[] Body(decimal amount) => JsonSerializer.SerializeToUtf8Bytes(
-            new { Prompt = "maxCostUsd", maxCostUsd = amount, epochs = 3 });
-        static string Digest(decimal amount) => Convert.ToHexString(SHA256.HashData(Body(amount)));
+        // Only the typed spending ceiling is normalized. Different amounts and prompt text stay distinct.
+        static string Digest(decimal? amount, string prompt = "maxCostUsd") =>
+            Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                new { prompt, maxCostUsd = MaximumCostIdentity.Normalize(amount), epochs = 3 })));
 
-        Require(MaximumCostIdentity.MatchesOtherScale(Digest(0.000m), Body(0m), "maxCostUsd"u8));
-        Require(MaximumCostIdentity.MatchesOtherScale(Digest(1.0000000000000000000000000000m), Body(1m), "maxCostUsd"u8));
-        Require(MaximumCostIdentity.MatchesOtherScale(Digest(1m), Body(1.0000000000000000000000000000m), "maxCostUsd"u8));
-        Require(!MaximumCostIdentity.MatchesOtherScale(Digest(1m), Body(1.0000000000000000000000000001m), "maxCostUsd"u8));
-        Require(!MaximumCostIdentity.MatchesOtherScale(Digest(1m), Body(1.00m), "maxCostUsd"u8, "training"u8));
+        Require(Digest(0.000m) == Digest(0m) && Digest(null) != Digest(0m));
+        Require(Digest(1.0000000000000000000000000000m) == Digest(1m));
+        Require(Digest(1.0000000000000000000000000001m) != Digest(1m));
+        Require(Digest(1.00m) != Digest(1m, "maxCostUsd=1"));
     }
 }

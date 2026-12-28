@@ -7,19 +7,15 @@
     <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../InfiniteGPU.ModelFixtures/InfiniteGPU.ModelFixtures.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
-    <Compile Include="$(Desktop)/Services/Hardware/WindowsAdapter.cs;$(Desktop)/Services/Hardware/AcceleratorMetrics.cs" Link="Services/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Dxgi/InfiniteGPU.Runtime.Dxgi.csproj" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
-    <Compile Include="../InfiniteGPU.DispatchTests/LoopbackHost.cs" Link="TestHost/LoopbackHost.cs" />
-    <Compile Include="../Shared/ComputeLeaseProbe.cs" Link="TestHost/ComputeLeaseProbe.cs" />
-    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture.cs;../InfiniteGPU.NativeTests/RepositoryFixture.Snapshots.cs"
-             Link="TestHost/%(Filename)%(Extension)" />
-    <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackIdentity.cs" Link="TestHost/LoopbackIdentity.cs" />
-    <Compile Include="../InfiniteGPU.TrainingTests/Integration/LoopbackStorage.cs" Link="TestHost/LoopbackStorage.cs" />
-    <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />
-    <Compile Include="$(Desktop)/Services/WorkerEnvironment.cs" Link="Desktop/WorkerEnvironment.cs" />
-    <Compile Include="$(Desktop)/Services/Language/LanguageNodeClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs" Link="Desktop/%(Filename)%(Extension)" />
+    <ProjectReference Include="../InfiniteGPU.ServerFixtures/InfiniteGPU.ServerFixtures.csproj" />
+
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
     <None Include="../../backend/InfiniteGPU.Backend/appsettings.json" Link="TestHost/limits.json" CopyToOutputDirectory="PreserveNewest"/>
     <None Update="openai_client.py" CopyToOutputDirectory="PreserveNewest"/>
   </ItemGroup>

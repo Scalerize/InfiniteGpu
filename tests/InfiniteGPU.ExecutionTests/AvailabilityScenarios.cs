@@ -51,19 +51,11 @@ internal static class AvailabilityScenarios
             using var request = new HttpRequestMessage(head ? HttpMethod.Head : HttpMethod.Get, path);
             using var response = await client.SendAsync(request, ct);
             Require(response.StatusCode == expected && response.Headers.CacheControl?.NoStore == true);
-            CheckProtocol("Tensor", HardwareCapabilitiesDto.TensorProtocol);
-            CheckProtocol("Pipeline", HardwareCapabilitiesDto.ComponentProtocol);
-            CheckProtocol("Tensor-Training", HardwareCapabilitiesDto.TensorTrainingProtocol);
-            CheckProtocol("Capture", HardwareCapabilitiesDto.CaptureProtocol);
-            CheckProtocol("Kernel", HardwareCapabilitiesDto.KernelProtocol);
-            void CheckProtocol(string name, int version)
-            {
-                string header = $"X-InfiniteGPU-{name}-Protocol";
-                if (expected == HttpStatusCode.NoContent)
-                    Require(response.Headers.GetValues(header).Single() ==
-                        version.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                else Require(!response.Headers.Contains(header));
-            }
+            const string header = "X-InfiniteGPU-Worker-Protocol";
+            if (expected == HttpStatusCode.NoContent)
+                Require(response.Headers.GetValues(header).Single() ==
+                    HardwareCapabilitiesDto.ProfileProtocol.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            else Require(!response.Headers.Contains(header));
             if (response.Headers.TryGetValues("X-InfiniteGPU-Build", out var releases))
             {
                 string release = releases.Single();

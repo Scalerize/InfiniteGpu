@@ -14,7 +14,7 @@ internal sealed partial class DispatchScenarios
     private static readonly ActivationFile GuidedOutput = new("not read", 4096, new string('A', 64));
 
     private static HardwareCapabilitiesDto GuidanceHardware(bool direct = true) =>
-        Hardware(protocol: HardwareCapabilitiesDto.ComponentProtocol, language: true) with
+        Hardware(language: true) with
         {
             SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = direct
         };
@@ -49,7 +49,7 @@ internal sealed partial class DispatchScenarios
         Require(next.ExecutionSpecJson.StartsWith(PipelineSpec.GuidancePrefix, StringComparison.Ordinal) == required);
         if (required)
         {
-            // A V5 worker with the right role and capacity must still be
+            // A V6 worker with the right role and capacity must still be
             // excluded before TOP if direct predictions are disabled.
             LiveWorkers.Register(worker with { Capabilities = GuidanceHardware(false) });
             try

@@ -11,6 +11,11 @@
     <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ProcessIo.cs" Link="Measurements/ProcessIo.cs" />
+    <ProjectReference Include="../InfiniteGPU.GraphFixtures/InfiniteGPU.GraphFixtures.csproj" />
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Models/InfiniteGPU.Desktop.Models.csproj" />
+    <ProjectReference Include="../InfiniteGPU.ModelFixtures/InfiniteGPU.ModelFixtures.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
@@ -22,27 +27,43 @@
     <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.1" />
     <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
     <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
     <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
-    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture*.cs" Link="%(Filename)%(Extension)" />
-    <Compile Include="../InfiniteGPU.TrainingTests/SgdFixture.cs" Link="Training/SgdFixture.cs" />
-    <Compile Include="$(Desktop)/Services/Sandbox/CaptureDiagnostic.cs" Link="Services/Sandbox/CaptureDiagnostic.cs" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
   </ItemGroup>
   <Import Project="$(Desktop)/../InfiniteGPU.Inference.Worker/CpuRuntime.props" Condition="'$(EnableDirectML)' == 'true'" />
   <ItemGroup Condition="'$(EnableDirectML)' == 'true'">
-    <Compile Include="$(Desktop)/../InfiniteGPU.Inference.Worker/RuntimeBinding.cs" Link="RuntimeBinding.cs" />
-    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
-    <Compile Include="$(Desktop)/Services/Hardware/*.cs"
-             Exclude="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Hardware/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
-    <Compile Include="$(Desktop)/Services/Isolation/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/Hardware/TransferMetrics.cs" Link="Services/TransferMetrics.cs" />
-    <Compile Include="$(Desktop)/Services/Inference/**/*.cs;$(Desktop)/Services/ArtifactClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs;$(Desktop)/Services/TokenizerService.cs;$(Desktop)/Services/InputParsingService.cs;$(Desktop)/Services/OutputParsingService.cs" Link="Services/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/OnnxParsingService.cs;$(Desktop)/Services/OnnxModelCompilerService.cs;$(Desktop)/Services/OnnxPartitionerService.cs;$(Desktop)/Services/OnnxSizeService.cs;$(Desktop)/Services/Partitioning/**/*.cs" Link="Services/%(RecursiveDir)%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx.Training/InfiniteGPU.Formats.Onnx.Training.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Graph" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Training" />
+    <Using Include="InfiniteGPU.Runtime.OnnxRuntime.Admission" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="../../shared/Media/Mp4Frames.cs" Link="Media/Mp4Frames.cs" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Media/InfiniteGPU.Runtime.Media.csproj" />
   </ItemGroup>
+  <!-- Opt-in Windows x64 smoke tests use the desktop Capture folder.
+       Build the isolated worker without a desktop or WebView build. -->
+  <ItemGroup Condition="'$(TestInputCapture)' == ''">
+    <Compile Remove="ModuleWorkerTests.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(TestInputCapture)' != ''">
+    <TestPythonRegions>true</TestPythonRegions>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TestInputCapture)' != ''">
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.PyTorch/InfiniteGPU.Isolation.PyTorch.csproj" />
+    <ProjectReference Include="../InfiniteGPU.RegionFixtures/InfiniteGPU.RegionFixtures.csproj" />
+  </ItemGroup>
+  <Import Project="$(Desktop)/../InfiniteGPU.Python.Worker/PythonWorker.targets" Condition="'$(TestInputCapture)' != ''" />
+  <Import Project="../Shared/Capture.targets" Condition="'$(TestInputCapture)' != ''" />
 </Project>

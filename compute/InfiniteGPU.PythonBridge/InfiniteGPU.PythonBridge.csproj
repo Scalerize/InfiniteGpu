@@ -7,7 +7,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/Sandbox/AppContainerToken.cs" Link="Isolation/AppContainerToken.cs" />
+    <ProjectReference Include="../InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
     <InternalsVisibleTo Include="InfiniteGPU.PythonBridgeTests" />
   </ItemGroup>
 </Project>

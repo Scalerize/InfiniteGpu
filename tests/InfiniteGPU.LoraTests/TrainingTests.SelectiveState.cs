@@ -1,5 +1,6 @@
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Storage;
 using InfiniteGPU.Node;
 
 namespace InfiniteGPU.LoraTests;
@@ -43,10 +44,11 @@ internal static partial class TrainingTests
                 try
                 {
                     string path = Path.Combine(directory.FullName, "checkpoint");
+                    string hash = (await WeightCatalog.BuildAsync(fixture, fixture.Config.Shape, ct)).BaseSha256();
                     await AdapterFiles.SaveAsync(path, fixture.Config, source.Stages[0].Definition.Workload,
-                        source.Stages, split.Version, "fixture", ct);
+                        source.Stages, split.Version, "fixture", hash, ct);
                     int restored = await AdapterFiles.RestoreAsync(path, fixture.Config, inference,
-                        target.Stages, 8192, "fixture", ct);
+                        target.Stages, 8192, "fixture", hash, ct);
                     Require(restored == split.Version);
                 }
                 finally { directory.Delete(recursive: true); }

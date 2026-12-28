@@ -1,6 +1,6 @@
 using Google.Protobuf;
+using InfiniteGPU.Compute.Operators;
 using InfiniteGPU.Desktop.Services.Inference;
-using InfiniteGPU.Desktop.Services.Partitioning;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using Onnx;
@@ -62,7 +62,9 @@ internal sealed class ImageDecoderInputs
         {
             var source = ((DenseTensor<byte>)original[binding.Source].Value).Buffer.Span;
             var size = ImageBounds.Encoded(source);
-            byte[] data = size.Empty ? [] : ImageDecoderRuntime.Decode(source, size, binding.Format);
+            byte[] data = size.Empty ? [] :
+                ImageBounds.TryReadPixels(source, size, binding.Format, out var decoded) ? decoded :
+                ImageDecoderRuntime.Decode(source, size, binding.Format);
             if (!size.Empty && data.Length == 0)
             {
                 // A valid header need not have decodable contents. A zero-sized

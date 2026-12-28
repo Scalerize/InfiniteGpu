@@ -53,6 +53,7 @@ internal static class AcquisitionScenarios
             o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = 403; return Task.CompletedTask; };
         });
         builder.Services.AddScoped<AuthStore>();
+        builder.Services.AddScoped<RegistrationCodes>();
         builder.Services.AddSingleton<UnknownAccountCheck>();
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddAuthorization();
@@ -82,8 +83,11 @@ internal static class AcquisitionScenarios
         {
             await using var scope = app.Services.CreateAsyncScope();
             var userName = Guid.NewGuid().ToString("N");
-            var request = new RegisterCommand(userName, userName + "@example.test", "OnlyForTests1!", false, code);
-            return Present(await scope.ServiceProvider.GetRequiredService<AuthStore>().RegisterAsync(request, ct)).Id;
+            var request = new RegisterCommand(userName, userName + "@fixtures.scalerize.fr", "OnlyForTests1!", false, code);
+            var codes = scope.ServiceProvider.GetRequiredService<RegistrationCodes>();
+            var ticket = Present(await codes.ReserveAsync(request, ct));
+            var proof = new ConfirmRegistration(request, ticket.Id, ticket.Code);
+            return Present(await scope.ServiceProvider.GetRequiredService<AuthStore>().RegisterAsync(proof, ct)).Id;
         }
         await using var db = database.Open();
         var sessions = db.AcquisitionSessions.AsNoTracking();

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Services;
 
 internal static class CaptureCheck
@@ -41,7 +43,7 @@ internal static class CaptureCheck
             VerifyProcessor(program, source, media);
             Console.WriteLine($"Captured {program.Graph.Length} graph bytes with verified private inputs after {elapsed.Elapsed.TotalSeconds:F2}s.");
             if (processor.TryGetProperty("generation", out _))
-                await VerifyDecoderAsync(source, program, elapsed);
+                await VerifyDecoderAsync(source, program.Manifest, program.Processor!.Value, elapsed);
             return;
         }
         if (request.RootElement.TryGetProperty("training", out _))
@@ -117,41 +119,65 @@ internal static class CaptureCheck
         }
     }
 
-    private static async Task VerifyDecoderAsync(string source, CapturedProgram program, Stopwatch elapsed)
+    internal static async Task VerifyVocabulariesAsync(string root)
+    {
+        foreach (string model in new[] { "causal", "seq2seq", "image", "audio" })
+        {
+            string source = Path.Combine(Path.GetFullPath(root), "generation-" + model);
+            using var report = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(source, "reply.json")));
+            await VerifyDecoderAsync(source, File.ReadAllBytes(Path.Combine(source, "out", "manifest.json")),
+                report.RootElement.GetProperty("processor"), Stopwatch.StartNew(), tamper: model == "causal");
+        }
+        Console.WriteLine("PASS isolated C# decoder with four pinned vocabularies, cancellation and rejected tampering.");
+    }
+
+    private static async Task VerifyDecoderAsync(string source, byte[] proof, JsonElement processor, Stopwatch elapsed,
+        bool tamper = false)
     {
         using var oracle = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(source, "expected.json")));
         using var expected = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(source, "expected-text.json")));
-        using var manifest = JsonDocument.Parse(program.Manifest);
+        using var manifest = JsonDocument.Parse(proof);
         var generation = manifest.RootElement.GetProperty("capture").GetProperty("generation");
         using var decoder = generation.TryGetProperty("encoderInput", out _)
             ? JsonDocument.Parse(File.ReadAllBytes(Path.Combine(source, "decoder.json"))) : null;
-        var report = decoder?.RootElement ?? program.Processor!.Value;
+        var report = decoder?.RootElement ?? processor;
         if (decoder != null && report.GetProperty("className").GetString() != generation.GetProperty("tokenizerClass").GetString())
             throw new InvalidDataException("A different tokenizer was captured.");
         var count = oracle.RootElement.GetProperty("generated_length").GetProperty("values")[0].GetInt32();
         var ids = oracle.RootElement.GetProperty("generated_ids").GetProperty("values")[0].EnumerateArray()
             .Take(count).Select(i => i.GetInt32()).ToArray();
         var config = File.ReadAllBytes(Path.Combine(source, "snapshot", "config.json"));
-        var control = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            version = 1, decode = new
-            {
-                className = report.GetProperty("className").GetString(),
-                sha256 = report.GetProperty("sha256").GetString(),
-                configSha256 = Convert.ToHexStringLower(SHA256.HashData(config)), tokenIds = ids
-            }
-        });
+        var reference = new TokenDecoder(report.GetProperty("className").GetString()!,
+            report.GetProperty("sha256").GetString()!, Convert.ToHexStringLower(SHA256.HashData(config)),
+            generation.GetProperty("vocabSize").GetInt32(), generation.GetProperty("maxNewTokens").GetInt32());
+        var files = Directory.EnumerateFiles(Path.Combine(source, "processor"))
+            .Where(file => ProcessorSnapshot.Accepts(Path.GetFileName(file), InputProcessor.Text))
+            .ToDictionary(file => Path.GetFileName(file), File.ReadAllBytes, StringComparer.Ordinal);
+        var vocabulary = new TextDecoding(reference, new ProcessorSnapshot(files, InputProcessor.Text), config);
         var before = elapsed.Elapsed;
-        var text = await CaptureWorker.DecodeAsync(folder =>
+        if (tamper)
         {
-            Directory.CreateDirectory(Path.Combine(folder, "processor"));
-            Directory.CreateDirectory(Path.Combine(folder, "snapshot"));
-            foreach (var file in Directory.EnumerateFiles(Path.Combine(source, "processor")))
-                if (Path.GetFileName(file) is not ("preprocessor_config.json" or "processor_config.json"))
-                    File.Copy(file, Path.Combine(folder, "processor", Path.GetFileName(file)));
-            File.WriteAllBytes(Path.Combine(folder, "snapshot", "config.json"), config);
-            File.WriteAllBytes(Path.Combine(folder, "request.json"), control);
-        }, default);
+            using var stopped = new CancellationTokenSource();
+            stopped.Cancel();
+            try
+            {
+                await VocabularyWorker.DecodeAsync(_ => throw new InvalidOperationException("Staged after cancellation."),
+                    stopped.Token);
+                throw new InvalidOperationException("Expected cancellation.");
+            }
+            catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
+            try
+            {
+                await VocabularyWorker.DecodeAsync(folder =>
+                {
+                    vocabulary.Write(folder, ids, default);
+                    File.AppendAllText(Path.Combine(folder, "processor", "tokenizer.json"), " ");
+                }, default);
+                throw new InvalidOperationException("Accepted changed vocabulary bytes.");
+            }
+            catch (InvalidDataException) { }
+        }
+        var text = await VocabularyWorker.DecodeAsync(folder => vocabulary.Write(folder, ids, default), default);
         if (text != expected.RootElement.GetProperty("text").GetString())
             throw new InvalidDataException("Text decoding differs from the original vocabulary.");
         Console.WriteLine($"Decoded {ids.Length} token IDs without model weights in {(elapsed.Elapsed - before).TotalSeconds:F2}s.");

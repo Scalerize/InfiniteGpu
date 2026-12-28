@@ -23,17 +23,13 @@ internal sealed partial class PlanStore(AppDbContext db, TimeProvider time, Disp
         EF.CompileAsyncQuery((AppDbContext d, Guid job, Guid sub, Guid lease, string user, DateTime now, CancellationToken ct) =>
             d.ExecutionLeases.Where(DispatchQueries.SupportsGraph)
                 .Where(l => l.Id == lease && l.SubtaskId == sub && l.Subtask.TaskId == job &&
+                !l.Subtask.Cooperative && !l.Subtask.Pipeline &&
                 l.ProviderUserId == user && l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
                 l.Device.IsConnected && l.Device.ProviderUserId == user && l.Device.Provider.IsActive &&
                 l.Subtask.DeviceId == l.DeviceId && l.Subtask.AssignedProviderId == user &&
                 (l.Subtask.Status == SubtaskStatus.Assigned || l.Subtask.Status == SubtaskStatus.Executing) &&
-                (l.Subtask.Task.Type == TaskType.Inference &&
-                    (l.Device.ProtocolVersion >= HardwareCapabilitiesDto.CaptureProtocol ||
-                     !l.Subtask.ExecutionSpecJson.Contains(PartitioningOptionsDto.TensorMarker) &&
-                     !l.Subtask.ExecutionSpecJson.Contains(KernelProfileDto.Marker) &&
-                     !l.Subtask.ExecutionSpecJson.Contains(OnnxPackageDto.CaptureMarker)) || l.Subtask.Task.Type == TaskType.Train &&
-                    l.Subtask.ExecutionSpecJson.Contains(CapturedProgramPlan.Marker) &&
-                    l.Device.ProtocolVersion >= HardwareCapabilitiesDto.CaptureProtocol) && l.Subtask.ExecutionStageId == null)
+                (l.Subtask.Task.Type == TaskType.Inference || l.Subtask.Task.Type == TaskType.Train &&
+                    l.Subtask.ExecutionSpecJson.Contains(CapturedProgramPlan.Marker)) && l.Subtask.ExecutionStageId == null)
              .Select(l => new CompilerSpec(l.Subtask.ExecutionSpecJson, l.Subtask.Params, l.Subtask.Task.Type,
                  l.Device.ProtocolVersion, l.Subtask.ShardCount, new IterationRequirements(l.Subtask.Task.UserId,
                      l.Subtask.Task.Personal, l.Subtask.Task.Mixed, l.Subtask.Task.ReferenceHourly,
@@ -108,13 +104,8 @@ internal sealed partial class PlanStore(AppDbContext db, TimeProvider time, Disp
                     time.GetUtcNow().UtcDateTime, token) ?? throw new UnauthorizedAccessException();
                 var target = compiler.Requirements;
                 var existing = await Existing(db, plan.CompilerSubtaskId, token);
-                // An acknowledged V4 plan never had a source profile. A lost
-                // response can be replayed only by the authenticated, live
-                // lease, byte-for-byte, without accepting a new unproved plan.
-                bool legacyReplay = existing?.Lease == plan.LeaseId && existing.Hash == digest &&
-                    plan.SourceKernelProfile == null && !compiler.Specification.Contains(KernelProfileDto.Marker, StringComparison.Ordinal);
                 PlanGraph.ValidateContract(plan, compiler.Specification, compiler.Parameters, compiler.Protocol, compiler.Examples,
-                    !legacyReplay && KernelProfileDto.ReservesAccelerator(target.Gpu, target.Npu, target.VideoBytes));
+                    KernelProfileDto.ReservesAccelerator(target.Gpu, target.Npu, target.VideoBytes));
                 var training = compiler.Type == TaskType.Train
                     ? CapturedProgramPlan.Read(compiler.Specification).BindWorkload(plan) : null;
                 if (existing?.Lease == plan.LeaseId)
@@ -138,7 +129,7 @@ internal sealed partial class PlanStore(AppDbContext db, TimeProvider time, Disp
                 // stage can be released. A replay has already returned above.
                 string? bound = training switch
                 {
-                    null => PlanGraph.BindSlices(compiler.Specification, plan.SliceInputNames, plan.SourceKernelProfile),
+                    null => PlanGraph.BindSlices(compiler.Specification, plan.SliceInputNames, plan.SourceKernelProfile, plan.Stages),
                     { TrainingRound.Index: 0 } => JsonSerializer.Serialize(training, PlanGraph.Json),
                     _ => null
                 };

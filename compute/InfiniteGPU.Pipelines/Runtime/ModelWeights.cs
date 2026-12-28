@@ -30,10 +30,12 @@ internal sealed partial class ModelWeights(SafeTensorArchive archive, Cancellati
     internal IWeights Source => archive;
     internal WeightSlice Describe(string name) => archive.Resolve(prefix + name);
     private bool Sequential { get; init; }
+    internal IFrozenLinearDevice? Projection { get; init; }
     internal Action<WeightSlice>? ObserveRead { get; init; }
     internal ModelWeights Component(string name, bool sequential = false) =>
         new(archive, cancellation, prefix + name + ".", matrix, streamFromBytes, Compressed, extendedStreaming)
-            { Sequential = sequential, ObserveRead = ObserveRead, _filters = _filters };
+            { Sequential = sequential, ObserveRead = ObserveRead, _filters = _filters,
+                Projection = sequential ? null : Projection };
     // Keep absolute names for operators shared with the one-stage implementation. Timing
     // decisions are safe to reuse, but the groups themselves own views of the current layer.
     internal ModelWeights Section(Predicate<string> include) =>
@@ -118,6 +120,23 @@ internal sealed partial class ModelWeights(SafeTensorArchive archive, Cancellati
 
     internal Tensor Linear(Tensor input, Tensor weight, Tensor? bias = null) =>
         matrix?.Linear(input, weight, bias) ?? nn.functional.linear(input, weight, bias);
+
+    // Only the stage's immutable matrices may be retained by the accelerator. Row views,
+    // streaming sections and temporary combinations keep their independent lifetimes.
+    private Tensor ProjectResident(Tensor input, Tensor weight, Tensor? bias)
+    {
+        if (Projection == null || input.dim() < 2 || weight.dim() != 2 || weight.size(1) <= 0 ||
+            input.size(-1) != weight.size(1) || !input.is_contiguous() ||
+            bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0) || bias.dtype != input.dtype))
+            return Linear(input, weight, bias);
+        if (input.dim() == 2) return FrozenLinear.Project(input, weight, bias, Projection);
+        using var scope = NewDisposeScope();
+        var flat = input.view(-1, weight.size(1));
+        var output = FrozenLinear.Project(flat, weight, bias, Projection);
+        var shape = input.shape;
+        shape[^1] = weight.size(0);
+        return output.view(shape).MoveToOuterDisposeScope();
+    }
 
     public Tensor Norm(Tensor input, string prefix, double epsilon)
     {

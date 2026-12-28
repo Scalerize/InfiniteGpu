@@ -2,7 +2,7 @@ using InfiniteGPU.Compute.Planning;
 
 namespace InfiniteGPU.Compute.Models;
 
-public sealed record TensorShape(string Name, long[] Dimensions)
+public sealed record TensorShape(string Name, long[] Dimensions) : IStorageShape
 {
     public string? StorageType { get; init; }
     public GgmlType? Encoding { get; init; }

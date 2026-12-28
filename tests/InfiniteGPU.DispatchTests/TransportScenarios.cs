@@ -59,12 +59,12 @@ internal sealed partial class DispatchScenarios
         owner.On<TaskDto>("TaskCompleted", task => { completed.Writer.TryWrite(task); });
         owner.On<SubtaskProgressUpdateDto>("OnProgressUpdate", update => { progress.Writer.TryWrite(update); });
         await Task.WhenAll(owner.StartAsync(_ct), browser.StartAsync(_ct), left.StartAsync(_ct), right.StartAsync(_ct));
-        await ThrowsAsync<HubException>(() => left.InvokeAsync("JoinAvailableTasks", Other, "Provider", Hardware(), _ct));
-        await ThrowsAsync<HubException>(() => left.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(protocol: 1), _ct));
-        await browser.InvokeAsync("JoinAvailableTasks", Provider, "Provider", (HardwareCapabilitiesDto?)null, _ct);
-        await left.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct);
-        await right.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct);
-        await owner.InvokeAsync("JoinPersonalTasks", Hardware(), _ct);
+        await ThrowsAsync<HubException>(() => left.InvokeAsync("PausePublicSharing", _ct));
+        await ThrowsAsync<HubException>(() => left.InvokeAsync("JoinProfiledTasks", Hardware(protocol: 1), _ct));
+        await browser.InvokeAsync("ObserveAvailableTasks", _ct);
+        await left.InvokeAsync("JoinProfiledTasks", Hardware(), _ct);
+        await right.InvokeAsync("JoinProfiledTasks", Hardware(), _ct);
+        await owner.InvokeAsync("JoinProfiledTasks", Hardware() with { PersonalOnly = true }, _ct);
         Require(TaskHub.GetConnectedNodesCount() == 2 && TaskHub.GetConnectedProvidersCount() == 1);
         Require(TaskHub.GetConnectionStats() == (2, 1, 2));
 
@@ -82,11 +82,17 @@ internal sealed partial class DispatchScenarios
         Require(redacted.SubtaskId == job.Id && redacted.Subtask.ParametersJson == "{}" &&
             redacted.Subtask.ExecutionSpec == null && redacted.CreatedByUserId == null);
         var bystander = worker == left ? right : left;
+        var before = await TestQueries.State(db, job.Id, _ct);
+        Require(before is { Status: SubtaskStatus.Assigned, LiveLeases: 1 });
         await ThrowsAsync<HubException>(() => bystander.InvokeAsync("ReportLeaseProgress", job.Id, work.LeaseId, 20, _ct));
+        await ThrowsAsync<HubException>(() => worker.InvokeAsync("ReportLeaseProgress", job.Id, Guid.Empty, 20, _ct));
         await ThrowsAsync<HubException>(() => worker.InvokeAsync("ReportProgress", job.Id, 80, _ct));
+        await ThrowsAsync<HubException>(() => worker.InvokeAsync("AcknowledgeExecutionStart", job.Id, _ct));
+        Require(await TestQueries.State(db, job.Id, _ct) == before);
         await worker.InvokeAsync("ReportLeaseProgress", job.Id, work.LeaseId, 35, _ct);
         var tick = await progress.Reader.ReadAsync(timeout.Token);
         Require(tick.Progress == 35 && tick.Subtask.Id == job.Id);
+        Console.WriteLine("OK SignalR rejects ReportProgress, AcknowledgeExecutionStart and empty or foreign leases without any state change.");
 
         var lease = new WorkerLease(job.Id, work.LeaseId, work.Subtask.DeviceId!.Value, Provider, worker.ConnectionId);
         using (var rejected = await http.PostAsJsonAsync($"/api/subtasks/{job.Id}/environment", new
@@ -100,7 +106,8 @@ internal sealed partial class DispatchScenarios
         }, _ct)) Require(accepted.StatusCode == HttpStatusCode.OK);
 
         Advance(10);
-        var dto = Result(lease);
+        // The size of one real 128-output grant exceeds the global SignalR default (32 KiB).
+        var dto = Result(lease, outputs: new[] { new { tensorName = "token", payloadType = "Text", payload = new string('x', 44 * 1024) } });
         await ThrowsAsync<HubException>(() => bystander.InvokeAsync("SubmitResult", dto, _ct));
         await worker.InvokeAsync("SubmitResult", dto, _ct);
         var notification = await completed.Reader.ReadAsync(timeout.Token);
@@ -119,6 +126,24 @@ internal sealed partial class DispatchScenarios
             new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } }, _ct));
         Require(history.Single().Id == job.Id && history.Single().Status == SubtaskStatus.Completed);
         await VerifyPersonalLeaseAsync(db, owner, left, offers.Reader, completed.Reader, status.Reader);
+        await VerifyCompletionEnvelopeAsync(app.BaseAddress, lease);
         Console.WriteLine("OK isolated HTTP and SignalR, authenticated owner, redacted browser and private delivery to exactly one of two same-account devices.");
+    }
+
+    private async Task VerifyCompletionEnvelopeAsync(Uri host, WorkerLease lease)
+    {
+        await using var probe = CreateClient(host, Provider, "envelope");
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        probe.Closed += _ => { closed.TrySetResult(); return Task.CompletedTask; };
+        await probe.StartAsync(_ct);
+        // A full-size bounded message reaches authorization but cannot impersonate the worker.
+        var bounded = Result(lease, outputs: new string('x', TensorFileResult.OutputBudget));
+        await ThrowsAsync<HubException>(() => probe.InvokeAsync("SubmitResult", bounded, _ct));
+        await probe.InvokeAsync("ObserveAvailableTasks", _ct);
+        // Larger than the maximum result and all allowed SignalR framing, rejected before dispatch.
+        var oversized = Result(lease, outputs: new string('x', _limits.MaxResultBytes + 1024));
+        await probe.SendAsync("SubmitResult", oversized, _ct);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(10), _ct);
+        Console.WriteLine("OK SignalR accepts a 44 KiB completion, preserves lease checks at 252 KiB and disconnects oversized senders.");
     }
 }

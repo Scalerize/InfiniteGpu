@@ -15,6 +15,7 @@ interface Props {
 export function SharingControls({ sharing, dashboard = false }: Props) {
   const { status, notice, retry, checking, change } = sharing;
   const [dialog, setDialog] = useState<"edit" | "start">();
+  if (host.mobile && !sharing.available) return null;
   if (!status || !status.signedIn) {
     if (dashboard && !retry) return null;
     return <div className="flex flex-wrap items-center gap-3">
@@ -44,7 +45,8 @@ export function SharingControls({ sharing, dashboard = false }: Props) {
           ? "rounded-lg bg-white px-4 py-2 text-sm font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-70"
           : enabled ? secondaryButton : primaryButton}`}>
         {enabled ? <Pause size={15} /> : <Play size={15} />}
-        {!status.configured ? "Reconnecting…" : change.isPending ? "Please wait…" : enabled ? "Pause sharing" : "Share " + host.currentDeviceInline}
+        {!status.configured ? "Reconnecting…" : change.isPending ? "Please wait…" : enabled
+          ? host.mobile ? "Stop sharing" : "Pause sharing" : "Share " + host.currentDeviceInline}
       </button>
       {!dashboard && <button type="button" disabled={busy} onClick={() => open("edit")}
         aria-label="Edit sharing limits" className={secondaryButton}>Edit limits</button>}

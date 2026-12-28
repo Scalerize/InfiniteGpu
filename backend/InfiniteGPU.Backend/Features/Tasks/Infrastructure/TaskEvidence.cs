@@ -18,10 +18,12 @@ internal sealed partial class TaskEvidence(AppDbContext db, RunContext scope)
         Guid? Group, int Shard, int Shards, int Attempt, int? Stage, int? Level, string? Parents,
         string Spec, double? Duration, decimal Debit);
     private sealed record Amount(Guid SubtaskId, string? Receipt, string? Metrics, decimal Debit, decimal Credit, bool OwnDevice);
-    private readonly record struct Position(string Phase, int Level, int? First, int? Last, int? Round, DecoderNodeDto? Decoder = null);
+    private readonly record struct Position(string Phase, int Level, int? First, int? Last, int? Round,
+        DecoderNodeDto? Decoder = null, string? RegionPhase = null);
 
     // Discard the model, dataset and placement hints when reading a stored execution spec.
-    private sealed record Description(string? RunMode, LayerInfo? Language, DecoderJob? Job, Round? TrainingRound);
+    private sealed record Description(string? RunMode, LayerInfo? Language, DecoderJob? Job, Round? TrainingRound,
+        string? RegionPhase);
     private sealed record Round(int? Index);
     private sealed record LayerInfo(int FirstLayer, int LayerCount);
     private sealed record DecoderJob(Weights? Workload, LayerRange[]? Layers);
@@ -82,7 +84,8 @@ internal sealed partial class TaskEvidence(AppDbContext db, RunContext scope)
             var measured = r.Metrics == null ? null : JsonSerializer.Deserialize<Meter>(r.Metrics);
             return new ReceiptLineDto(r.SubtaskId, measured?.Engine, measured?.Phase, measured?.Input, measured?.Output,
                 measured?.RamBytes, measured?.VideoBytes, measured?.ActiveSeconds, details?.NormalizedSeconds,
-                details?.Speed, details?.Factor, details?.Weight, FrozenPrice.Usd(r.Debit), FrozenPrice.Usd(r.Credit), r.OwnDevice);
+                details?.Speed, details?.Factor, details?.Weight, FrozenPrice.Usd(r.Debit), FrozenPrice.Usd(r.Credit), r.OwnDevice)
+                { PortableProfile = measured?.PortableProfile, RegionPhase = measured?.RegionPhase };
         }).ToArray();
         return new TaskReceiptDto(id, task.Status, task.TemplateId, task.Version, task.Synthetic, price?.Unit,
             price?.Profile, price?.Rates.Version, Math.Max(1, task.Items), FrozenPrice.Usd(task.Maximum),
@@ -119,7 +122,8 @@ internal sealed partial class TaskEvidence(AppDbContext db, RunContext scope)
                     null, Decoder(spec.Job, row.Shard, layer));
             if (spec?.TrainingRound?.Index is int index)
                 return new Position(phase, 2 * index + (row.Shard < 0 ? 1 : 0), null, null, index);
-            return new Position(phase, row.Level.HasValue ? row.Level.Value + 1 : 0, null, null, null);
+            return new Position(phase, row.Level.HasValue ? row.Level.Value + 1 : 0, null, null, null,
+                RegionPhase: spec?.RegionPhase);
         }
         catch (JsonException)
         {
@@ -221,7 +225,7 @@ internal sealed partial class TaskEvidence(AppDbContext db, RunContext scope)
             return new ExecutionNodeDto(row.Id, row.Device is Guid device ? pcs[device] : null, row.Status,
                 row.Progress, pos.Phase, pos.Level, pos.First, pos.Last, pos.Round, row.Stage, row.Shard, row.Shards,
                 row.Next, row.Attempt + 1, Parents(row, pos).Distinct().ToArray(), row.Duration,
-                FrozenPrice.Usd(row.Debit), incident, pos.Decoder);
+                FrozenPrice.Usd(row.Debit), incident, pos.Decoder, pos.RegionPhase);
         }).ToArray();
         return new TaskTopologyDto(id, task.Status, task.Synthetic, pcs.Count, nodes);
     }

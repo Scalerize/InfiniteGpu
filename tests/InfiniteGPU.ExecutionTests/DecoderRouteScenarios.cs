@@ -68,15 +68,16 @@ internal static class DecoderRouteScenarios
                 ProviderUserId = Provider, DeviceIdentifier = connection, LastConnectionId = connection,
                 TotalRamBytes = 16 * GiB, AvailableRamBytes = free * 3 / 4, AvailableDiskBytes = disk * GiB,
                 LanguageMemoryBytes = 3 * GiB, LanguageCacheBytes = Math.Max(1, disk - 8) * GiB, MaxConcurrentTasks = 1,
-                ProtocolVersion = HardwareCapabilitiesDto.TensorProtocol, IsConnected = true, NetworkMbps = 20,
+                IsConnected = true, NetworkMbps = 20,
                 SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, SupportsLanguage = true,
                 CapabilitiesMeasuredAtUtc = database.Clock.GetUtcNow().UtcDateTime
             };
+            TestWorker.RecordLanguage(device);
             db.Devices.Add(device);
             await db.SaveChangesAsync(ct);
             var worker = new WorkerConnection(device.Id, Provider, connection)
             {
-                Capabilities = new HardwareCapabilitiesDto { SupportsLanguage = true, ProtocolVersion = device.ProtocolVersion }
+                Capabilities = TestWorker.Language(device)
             };
             LiveWorkers.Register(worker);
             try

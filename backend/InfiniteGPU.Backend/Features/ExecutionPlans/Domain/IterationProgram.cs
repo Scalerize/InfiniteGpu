@@ -33,6 +33,7 @@ internal static class IterationProgram
         {
             var next = stages[rank];
             if (next.ModelBlobUri != first.ModelBlobUri || next.ModelSha256 != first.ModelSha256 ||
+                next.Work != first.Work ||
                 next.ModelSizeBytes != first.ModelSizeBytes || next.EstimatedPeakMemoryBytes != first.EstimatedPeakMemoryBytes ||
                 !next.OutputNames.SequenceEqual(first.OutputNames, StringComparer.Ordinal) ||
                 !next.InputNames.SequenceEqual(first.OutputNames.Concat(invariants), StringComparer.Ordinal) ||

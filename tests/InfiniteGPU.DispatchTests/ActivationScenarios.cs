@@ -130,7 +130,7 @@ internal sealed partial class DispatchScenarios
         {
             client.On<ExecutionRequestedDto>("OnExecutionRequested", work => { grants.Writer.TryWrite((client, work)); });
             await client.StartAsync(_ct);
-            await client.InvokeAsync("JoinAvailableTasks", client == a ? left : right, "Provider",
+            await client.InvokeAsync("JoinProfiledTasks",
                 ActivationHardware() with { PersonalOnly = personal }, _ct);
         }
 

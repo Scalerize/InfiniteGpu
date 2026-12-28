@@ -2,6 +2,7 @@ using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
 using Microsoft.Extensions.Options;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Shared.Services;
@@ -16,7 +17,8 @@ public interface ITaskResourceEstimator
         CancellationToken cancellationToken);
 }
 
-public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<InferenceOptions>? options = null) : ITaskResourceEstimator
+public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<InferenceOptions>? options = null,
+    RunContext? run = null) : ITaskResourceEstimator
 {
     private const long Mebibyte = 1024L * 1024L;
     private const long Gibibyte = 1024L * Mebibyte;
@@ -28,10 +30,12 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         TaskResourceRequirementsDto? requested,
         CancellationToken cancellationToken)
     {
-        var profile = taskType == TaskType.Inference ? requested?.InferenceProfile() : requested?.KernelProfile;
-        if (requested != null && (taskType == TaskType.Inference
-            ? !requested.CanPlaceInference(profile)
-            : profile != null || taskType == TaskType.Train && requested.ReservesAccelerator()))
+        if (requested != null && (requested.RamBytes < 0 || requested.DiskBytes < 0 ||
+            !double.IsFinite(requested.MinimumComputeTops) || requested.MinimumComputeTops < 0 ||
+            !double.IsFinite(requested.MinimumNetworkMbps) || requested.MinimumNetworkMbps < 0))
+            throw new ArgumentException("Invalid resource requirements.");
+        var profile = requested?.KernelProfile;
+        if (profile != null && (taskType != TaskType.Inference || !profile.IsValid()))
             throw new ArgumentException("Unsupported graph runtime requirements.");
         var keys = artifactUris.Where(u => !string.IsNullOrWhiteSpace(u)).Distinct(StringComparer.Ordinal)
             .Select(u => ArtifactReference.TryParse(u, out var key) ? key :
@@ -39,11 +43,15 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         if (keys.Length == 0 || keys.Length > 256)
             throw new ArgumentException("Invalid artifact count.");
         var sources = new TaskArtifactStorage.Source[keys.Length];
+        var region = run?.Region;
         // Limit outstanding storage requests even for models with hundreds of inputs.
         await Parallel.ForEachAsync(Enumerable.Range(0, keys.Length),
             new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 4 },
             async (index, token) =>
-                sources[index] = await storage.DescribeAsync(keys[index], ownerId, token));
+                sources[index] = region?.Workload?.Reuse?.Includes(index) == true
+                    ? await region.PreviousSourceAsync(storage, keys[index], index, ownerId, token)
+                    : await storage.DescribeAsync(keys[index], ownerId, token));
+        region?.CaptureSources(keys, sources);
 
         var package = sources[0].Package;
         if (sources.Skip(1).Any(source => source.Package != null) || package != null &&
@@ -79,25 +87,19 @@ public sealed class TaskResourceEstimator(TaskArtifactStorage storage, IOptions<
         var safetyFactor = requested?.SafetyFactor is > 0m
             ? Math.Clamp(requested.SafetyFactor, 0.50m, 0.80m)
             : 0.80m;
-        var requiresGpu = requested?.RequiresGpu == true;
-
         return new TaskResourceRequirementsDto
         {
             WorkloadRamBytes = estimatedRam,
+            SourceBytes = resolvedBytes,
             InputBytes = inputBytes,
             TrainingProgramBytes = taskType != TaskType.Train ? 0 : sources.Where((_, i) =>
                 keys[i].FileType == TaskUploadFileType.Model && keys[i].InputName == "program").Sum(s => s.Bytes),
             OnnxPackage = package,
             KernelProfile = package?.Captured == true ? KernelProfileDto.ForCapture(profile) : profile,
             RamBytes = Math.Max(estimatedRam, requested?.RamBytes ?? 0),
-            VideoMemoryBytes = requiresGpu
-                ? Math.Max(estimatedRam, requested?.VideoMemoryBytes ?? 0)
-                : Math.Max(0, requested?.VideoMemoryBytes ?? 0),
             DiskBytes = Math.Max(estimatedDisk, requested?.DiskBytes ?? 0),
             MinimumComputeTops = Math.Max(0, requested?.MinimumComputeTops ?? 0),
             MinimumNetworkMbps = Math.Max(0, requested?.MinimumNetworkMbps ?? 0),
-            RequiresGpu = requiresGpu,
-            RequiresNpu = requested?.RequiresNpu == true,
             SafetyFactor = safetyFactor
         };
     }

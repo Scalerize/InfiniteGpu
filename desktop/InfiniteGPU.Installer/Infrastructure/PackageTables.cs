@@ -34,7 +34,7 @@ internal static class PackageTables
         property.Add("ARPPRODUCTICON", Product.IconId);
         property.Add("LIMITUI", "1");
         // A client update must never reboot the user's PC. MSI reports a pending reboot to the caller.
-        if (package.Version >= new Version(1, 1, 2, 0)) property.Add("REBOOT", "ReallySuppress");
+        property.Add("REBOOT", "ReallySuppress");
         property.Add("Manufacturer", Product.Manufacturer);
         property.Add("ProductCode", package.ProductCode);
         property.Add("ProductLanguage", Product.Locale);
@@ -119,7 +119,7 @@ internal static class PackageTables
         registry.Add("LaunchAtLogon", 2, @"Software\Microsoft\Windows\CurrentVersion\Run",
             Product.Name, "\"[#MainExe]\"", "MainExeComponent");
         return [property, directory, feature, components, links, file, hashes, media, icon, shortcuts,
-            registry, upgrade, .. Requirements(package.Version), Actions()];
+            registry, upgrade, .. Requirements(), Actions()];
 
         void Shortcut(string id, string folder) =>
             shortcuts.Add(id, folder, "INFGPU~1|InfiniteGpu", "MainExeComponent", Product.Feature, null,
@@ -127,7 +127,7 @@ internal static class PackageTables
                 null, null, null, null);
     }
 
-    internal static Table[] Requirements(Version version)
+    internal static Table[] Requirements()
     {
         var launch = new Table("LaunchCondition", "Condition", "Condition:s255 Description:l255");
         launch.Add("Installed OR VersionNT64", "This application requires a 64-bit Windows installation.");
@@ -140,7 +140,6 @@ internal static class PackageTables
         // registry lookup. An absent table aborts the installation with MSI error 2228.
         var signatures = new Table("Signature", "Signature", "Signature:s72 FileName:s255 MinVersion:S20 " +
             "MaxVersion:S20 MinSize:I4 MaxSize:I4 MinDate:I4 MaxDate:I4 Languages:S255");
-        Table[] legacy = VisualCppRuntime.Required(version) ? [] : [SystemRuntime(search, launch, signatures)];
 
         // Type 2 returns the raw value from the 32-bit registry view. Windows redirects HKLM
         // to WOW6432Node. The per-user WebView2 Runtime is registered under HKCU.
@@ -165,25 +164,7 @@ internal static class PackageTables
         launch.Add("Installed OR NOT INFINITE_OLDER OR " + PriorIdentity,
             "Setup could not identify a single older InfiniteGpu installation by Scalerize. " +
             "No product was removed. Check Installed apps or contact support for a manual upgrade.");
-        return [signatures, .. legacy, registry, search, launch];
-    }
-
-    // Keep the 1.1.0 and 1.1.1 tables byte-for-byte compatible with their published releases.
-    private static Table SystemRuntime(Table search, Table launch, Table signatures)
-    {
-        var folders = new Table("DrLocator", "Signature_,Parent,Path", "Signature_:s72 Parent:S72 Path:S255 Depth:I2");
-        string[] runtime = ["msvcp140", "msvcp140_1", "vcruntime140", "vcruntime140_1"];
-        foreach (string name in runtime)
-        {
-            string signature = "Find_" + name;
-            signatures.Add(signature, name + ".dll", null, null, 1, null, null, null, null);
-            folders.Add(signature, null, "[System64Folder]", 0);
-            search.Add("IG_" + name.ToUpperInvariant(), signature);
-        }
-        string required = string.Join(" AND ", runtime.Select(name => "IG_" + name.ToUpperInvariant()));
-        launch.Add($"Installed OR ({required})", "Install the Microsoft Visual C++ x64 Redistributable from " +
-            "https://aka.ms/vc14/vc_redist.x64.exe and run this installer again.");
-        return folders;
+        return [signatures, registry, search, launch];
     }
 
     private static Table Actions()

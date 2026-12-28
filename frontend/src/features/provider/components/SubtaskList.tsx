@@ -10,6 +10,7 @@ import { PageActions } from "../../../shared/components/PageActions";
 import { ProgressBar } from "../../../shared/components/ProgressBar";
 import { formatDuration, taskCost } from "../../../shared/utils/taskDisplay";
 import { formatUtcToLocal, formatUtcToLocalFull } from "../../../shared/utils/dateTime";
+import { useSharing } from "../queries/useSharing";
 import { useDeviceSubtasksQuery } from "../queries/useDeviceSubtasksQuery";
 import { deviceName } from "../queries/useProviderDevices";
 import type { ProviderDevice, ProviderSubtaskDto, ResourceSpecification, TaskSource } from "../types";
@@ -33,6 +34,7 @@ interface SubtaskListProps {
 
 export function SubtaskList({ devices, scope, deviceId, pending, identified, source, onSourceChange }: SubtaskListProps) {
   const [opened, setOpened] = useState<string>();
+  const sharing = useSharing();
   const all = scope === "all";
   const resolved = all || !!deviceId;
   const query = useDeviceSubtasksQuery({ deviceId, source }, resolved);
@@ -68,8 +70,8 @@ export function SubtaskList({ devices, scope, deviceId, pending, identified, sou
           <button type="button" className={detailLink} onClick={() => onSourceChange("all")}>Show all tasks</button>
         </EmptyState> : <EmptyState icon={ClipboardList}
           title={all ? "No subtasks yet" : "No subtasks on this device yet"}
-          description="When a PC you share receives work, you’ll see its progress and earnings here.">
-          <Link to="/" className={detailLink}>Manage sharing on the Dashboard</Link>
+          description="You’ll see progress and earnings here when your devices receive work.">
+          {sharing.visible && <Link to="/" className={detailLink}>Manage sharing on the Dashboard</Link>}
         </EmptyState>}
       </ListPanel> :
       <ListPanel>

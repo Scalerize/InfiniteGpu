@@ -1,0 +1,45 @@
+<Project>
+  <!-- Only native binaries are used. Build-time downloads come from Google Maven and are hash pinned. -->
+  <PropertyGroup>
+    <_LiteRtVersion>2.5.0</_LiteRtVersion>
+    <_LiteRtRoot>$(BaseIntermediateOutputPath)litert/$(_LiteRtVersion)</_LiteRtRoot>
+    <LiteRtArchives Condition="'$(LiteRtArchives)' == ''">$(_LiteRtRoot)/archives</LiteRtArchives>
+    <_LiteRtMaven>https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert</_LiteRtMaven>
+  </PropertyGroup>
+  <ItemGroup>
+    <_LiteRt Include="litert" Sha256="C78466C9DA615542E4CC81E785F3F89392F464BD9093E94F8E2D66F6BE8A96A8" />
+    <_LiteRt Include="litert-gpu" Sha256="9556FB717C5B250BE58EC49DDFC7F8E50B987EBC085CCAA11EE0A05B57A77CD6" />
+    <_LiteRt Include="litert-npu-runtime-google-tensor" Sha256="59D8D5CA02987F7B593085F4796626ED3FB3DFF72FFF93322B928ECA937C519C" />
+    <_LiteRt Include="litert-npu-runtime-mediatek" Sha256="C448BF7296BE1F1C227F2366171442C014FB9C33AF41C4E48729C33C481CE3DF" />
+    <_LiteRt Include="litert-npu-runtime-qualcomm" Sha256="F7901259AD8889111FBEB62DC3ED5157345139EEF66221F89AFB2607EF7ACDC2" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert/jni/arm64-v8a/libLiteRt.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-gpu/jni/arm64-v8a/libLiteRtClGlAccelerator.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-google-tensor/jni/arm64-v8a/libLiteRtCompilerPlugin_google_tensor.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-google-tensor/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-mediatek/jni/arm64-v8a/libLiteRtCompilerPlugin_MediaTek.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-mediatek/jni/arm64-v8a/libLiteRtDispatch_MediaTek.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-qualcomm/jni/arm64-v8a/libLiteRtCompilerPlugin_Qualcomm.so" />
+    <AndroidNativeLibrary Include="$(_LiteRtRoot)/litert-npu-runtime-qualcomm/jni/arm64-v8a/libLiteRtDispatch_Qualcomm.so" />
+    <AndroidManifestOverlay Include="LiteRT/Runtime.xml" />
+    <!-- Treat the vendor manifests as dependencies, keeping their optional uses-native-library entries. -->
+    <ExtractedManifestDocuments Include="$(_LiteRtRoot)/litert-npu-runtime-google-tensor/AndroidManifest.xml" />
+    <ExtractedManifestDocuments Include="$(_LiteRtRoot)/litert-npu-runtime-mediatek/AndroidManifest.xml" />
+    <ExtractedManifestDocuments Include="$(_LiteRtRoot)/litert-npu-runtime-qualcomm/AndroidManifest.xml" />
+    <!-- Each archive has an identical LICENSE. The core and GPU archives also have identical third-party notices. -->
+    <AndroidAsset Include="$(_LiteRtRoot)/litert/LICENSE" LogicalName="licenses/LiteRT.txt" />
+    <AndroidAsset Include="$(_LiteRtRoot)/litert/THIRD_PARTY_NOTICE.txt" LogicalName="licenses/LiteRT-third-party.txt" />
+    <AndroidAsset Include="$(_LiteRtRoot)/litert-npu-runtime-google-tensor/THIRD_PARTY_NOTICE.txt" LogicalName="licenses/LiteRT-GoogleTensor.txt" />
+    <AndroidAsset Include="$(_LiteRtRoot)/litert-npu-runtime-mediatek/THIRD_PARTY_NOTICE.txt" LogicalName="licenses/LiteRT-MediaTek.txt" />
+    <AndroidAsset Include="$(_LiteRtRoot)/litert-npu-runtime-qualcomm/THIRD_PARTY_NOTICE.txt" LogicalName="licenses/LiteRT-Qualcomm.txt" />
+    <PackageReference Include="Google.FlatBuffers" Version="25.2.10" GeneratePathProperty="true" />
+    <AndroidAsset Include="$(PkgGoogle_FlatBuffers)/LICENSE" LogicalName="licenses/Google.FlatBuffers.txt" />
+  </ItemGroup>
+  <Target Name="PrepareLiteRt" BeforeTargets="PrepareForBuild;_ManifestMerger" Condition="'$(DesignTimeBuild)' != 'true'">
+    <DownloadFile Condition="!Exists('$(LiteRtArchives)/%(_LiteRt.Identity).aar')"
+                  SourceUrl="$(_LiteRtMaven)/%(_LiteRt.Identity)/$(_LiteRtVersion)/%(_LiteRt.Identity)-$(_LiteRtVersion).aar"
+                  DestinationFolder="$(LiteRtArchives)" DestinationFileName="%(_LiteRt.Identity).aar" Retries="2" />
+    <VerifyFileHash File="$(LiteRtArchives)/%(_LiteRt.Identity).aar" Algorithm="SHA256" Hash="%(_LiteRt.Sha256)" />
+    <Unzip SourceFiles="$(LiteRtArchives)/%(_LiteRt.Identity).aar" DestinationFolder="$(_LiteRtRoot)/%(_LiteRt.Identity)"
+           Include="jni/arm64-v8a/*.so;AndroidManifest.xml;LICENSE;THIRD_PARTY_NOTICE.txt" SkipUnchangedFiles="false" />
+  </Target>
+</Project>

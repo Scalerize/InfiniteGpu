@@ -257,8 +257,6 @@ export function validateStep(draft: RequestDraft, step: number): string | undefi
   if (source === "language") return validateLanguage(language, mode, limits.language);
   if (step === 2) {
     if (!training) {
-      if (onnx.kernelProfile?.cpuOnly && (onnx.requiresGpu || onnx.requiresNpu))
-        return "Choose CPU under Inference hardware to run this graph.";
       const provided = onnx.inputs.filter(row => !onnx.fillBindingsViaApi || row.fixed);
       const files = provided.filter(row => row.payloadType === "Binary");
       if (files.length > limits.inference.maxBinaryFiles)

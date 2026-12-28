@@ -7,6 +7,10 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.RuntimeTests" />
     <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.PythonBridge/InfiniteGPU.PythonBridge.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
   </ItemGroup>
 </Project>

@@ -16,7 +16,6 @@ using static InfiniteGPU.Installer.Infrastructure.MsiNative;
 internal static class LocalizedUpgradeChecks
 {
     private const string Prefix = "InfiniteGPU-Localized-Test-";
-    private const string LegacyLanguages = "1033,1028,2052,1066";
     private const int Installed = 5, Unknown = -1;
     private const int PerUserUnmanaged = 2;
     private const int CompressedWithoutElevation = 2 | 8;
@@ -26,10 +25,7 @@ internal static class LocalizedUpgradeChecks
         ("Microsoft.UI.Xaml.Phone.dll", "A165E191A685D85AD436DB4B3AC01A7D57BBEF449BA3AF469B69C3F4BA766D48")
     ];
 
-    private sealed record Fixture(string Code, string Version, string Path)
-    {
-        internal bool CheckWebView => System.Version.Parse(Version) >= new System.Version(1, 1, 2, 0);
-    }
+    private sealed record Fixture(string Code, string Version, string Path);
     private static string NewCode() => Guid.NewGuid().ToString("B").ToUpperInvariant();
 
     internal static void Run(string publication)
@@ -45,12 +41,10 @@ internal static class LocalizedUpgradeChecks
             new DriveInfo(Path.GetPathRoot(local)!).DriveType != DriveType.Fixed)
             throw new InvalidOperationException("LocalAppData must be a physical local folder.");
 
-        string source = Path.GetFullPath(publication);
-        RunUpgrade(source, local, fromLegacy: false);
-        RunUpgrade(source, local, fromLegacy: true);
+        RunUpgrade(Path.GetFullPath(publication), local);
     }
 
-    private static void RunUpgrade(string publication, string local, bool fromLegacy)
+    private static void RunUpgrade(string publication, string local)
     {
         string run = Guid.NewGuid().ToString("N");
         string folder = Prefix + run;
@@ -58,7 +52,7 @@ internal static class LocalizedUpgradeChecks
         string installation = Path.Combine(root, "Installed");
         string name = "InfiniteGPU Test Only - WinUI Languages " + run[..8];
         string upgrade = NewCode();
-        string[] versions = fromLegacy ? ["1.0.16.0", "1.1.2.0"] : ["1.1.0.0", "1.1.1.0", "1.1.2.0"];
+        string[] versions = ["2.0.0.0", "2.0.1.0"];
         var products = versions.Select(version =>
             new Fixture(NewCode(), version, Path.Combine(root, $"WinUI-Test-{version}.msi"))).ToArray();
         if (Path.Exists(root) || products.Any(p => MsiQueryProductState(p.Code) != Unknown))
@@ -78,39 +72,22 @@ internal static class LocalizedUpgradeChecks
             CabinetFiles.Verify(compressed, cabinet, root);
             for (int i = 0; i < products.Length; i++)
             {
-                // 1.0.16 used the full language list but different component GUIDs.
-                // Only our random test identities participate in either scenario.
-                var payload = fromLegacy && i == 0
-                    ? cabinet with { Files = files.Select(f => f with { ComponentCode = NewCode() }).ToArray() }
-                    : cabinet;
                 Build(root, folder, name, upgrade, products[i], i == 0 ? null : products[i - 1].Code,
-                    payload, compressed, truncate: !fromLegacy && i < 2);
+                    cabinet, compressed);
             }
 
             Install(0);
             CopySatelliteResources(Path.Combine(root, "Source"), installation);
             VerifyFiles(installation, files, "fresh " + versions[0]);
             Install(1);
-            if (fromLegacy)
-            {
-                VerifyFiles(installation, files, "1.0.16 -> 1.1.2 with different component identities");
-                return;
-            }
-            int missing = files.Count(f => !File.Exists(Path.Combine(installation, f.Path)));
-            Console.WriteLine($"Legacy 1.1.0 -> 1.1.1, missing DLLs: {missing}/{files.Length}.");
-            if (missing > 0) Repair(1);
-            VerifyFiles(installation, files, "complete 1.1.1 before upgrade");
-            Install(2);
-            VerifyFiles(installation, files, "1.1.1 -> 1.1.2 with all 86 languages");
+            VerifyFiles(installation, files, $"{versions[0]} -> {versions[1]} with all 86 languages");
 
             // Check that a missing key path is recoverable from the test MSI.
             string ownFile = Path.Combine(installation, files[1].Path);
             if (IsLink(root) || IsLink(installation) || IsLink(ownFile)) throw new IOException("Unexpected link.");
             File.Delete(ownFile);
-            Repair(2);
-            VerifyFiles(installation, files, "1.1.2 standard repair");
-            if (missing != files.Length)
-                throw new InvalidDataException("This machine did not reproduce both legacy omissions.");
+            Repair(1);
+            VerifyFiles(installation, files, $"{versions[1]} standard repair");
         }
         finally
         {
@@ -132,14 +109,11 @@ internal static class LocalizedUpgradeChecks
             string log = Path.Combine(root, $"install-{index}.log");
             RunInstaller("/i", product.Path, log);
             VerifyRegistration(product, name);
-            if (product.CheckWebView)
-            {
-                string trace = File.ReadAllText(log);
-                if (!trace.Contains("AppSearch", StringComparison.Ordinal) ||
-                    !trace.Contains("IG_WEBVIEW_", StringComparison.Ordinal))
-                    throw new InvalidDataException("Windows Installer did not run the WebView2 search.");
-                Console.WriteLine("PASS production AppSearch and WebView2 launch condition with an empty Signature table.");
-            }
+            string trace = File.ReadAllText(log);
+            if (!trace.Contains("AppSearch", StringComparison.Ordinal) ||
+                !trace.Contains("IG_WEBVIEW_", StringComparison.Ordinal))
+                throw new InvalidDataException("Windows Installer did not run the WebView2 search.");
+            Console.WriteLine("PASS production AppSearch and WebView2 launch condition with an empty Signature table.");
             if (index > 0 && MsiQueryProductState(products[index - 1].Code) != Unknown)
                 throw new InvalidDataException("The previous test product was not removed.");
         }
@@ -236,9 +210,9 @@ internal static class LocalizedUpgradeChecks
         Console.WriteLine($"PASS both WinUI DLLs match SHA-256 after {stage}.");
     }
 
-    private static Table[] WebViewSearch(Version version, Table launch)
+    private static Table[] WebViewSearch(Table launch)
     {
-        var requirements = PackageTables.Requirements(version);
+        var requirements = PackageTables.Requirements();
         var signatures = requirements.Single(t => t.Name == "Signature");
         var registry = requirements.Single(t => t.Name == "RegLocator");
         var search = requirements.Single(t => t.Name == "AppSearch");
@@ -259,7 +233,7 @@ internal static class LocalizedUpgradeChecks
     }
 
     private static void Build(string root, string folder, string name, string upgrade, Fixture product,
-        string? previous, Cabinet cabinet, string compressed, bool truncate)
+        string? previous, Cabinet cabinet, string compressed)
     {
         string work = Directory.CreateDirectory(Path.Combine(root, "tables-" + product.Version)).FullName;
         var properties = new Table("Property", "Property", "Property:s72 Value:l0");
@@ -296,7 +270,7 @@ internal static class LocalizedUpgradeChecks
         {
             links.Add("TestFeature", f.Component);
             components.Add(f.Component, f.ComponentCode, f.Directory, 256, null, f.Id);
-            files.Add(f.Id, f.Component, f.Name, f.Size, f.Version, truncate ? LegacyLanguages : f.Language, 512, f.Sequence);
+            files.Add(f.Id, f.Component, f.Name, f.Size, f.Version, f.Language, 512, f.Sequence);
         }
         var media = new Table("Media", "DiskId",
             "DiskId:i2 LastSequence:i4 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72");
@@ -307,8 +281,8 @@ internal static class LocalizedUpgradeChecks
         var sequence = new Table("InstallExecuteSequence", "Action", "Action:s72 Condition:S255 Sequence:I2");
         string safe = previous == null ? "0" : "NOT Installed AND " + expected;
         sequence.Add("FindRelatedProducts", null, 25);
-        Table[] searches = product.CheckWebView ? WebViewSearch(Version.Parse(product.Version), launch) : [];
-        if (product.CheckWebView) sequence.Add("AppSearch", null, 50);
+        Table[] searches = WebViewSearch(launch);
+        sequence.Add("AppSearch", null, 50);
         sequence.Add("LaunchConditions", null, 100);
         sequence.Add("CostInitialize", null, 800);
         sequence.Add("FileCost", null, 900);
@@ -354,9 +328,9 @@ internal static class LocalizedUpgradeChecks
         var rows = check.Rows("File", "File", "Language").ToDictionary(r => r[0], r => r[1]);
         if (check.Summary(15) != "10" || check.Rows("Property", "Property").Any(x => x[0] == "ALLUSERS") ||
             !check.Rows("_Tables", "Name").Select(x => x[0]).ToHashSet().SetEquals(tables.Select(t => t.Name)) ||
-            (product.CheckWebView && check.Rows("Signature", "Signature").Any()) ||
+            check.Rows("Signature", "Signature").Any() ||
             rows.Count != cabinet.Files.Count ||
-            !cabinet.Files.All(f => rows[f.Id] == (truncate ? LegacyLanguages : f.Language)))
+            !cabinet.Files.All(f => rows[f.Id] == f.Language))
             throw new InvalidDataException("Unsafe or incomplete localized test package.");
     }
 

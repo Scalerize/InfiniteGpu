@@ -34,8 +34,6 @@ public sealed partial class DispatchStore
             if (row.Status == SubtaskStatus.Completed && row.Released.HasValue &&
                 string.Equals(row.PreviousResult, participant.Json, StringComparison.Ordinal)) continue;
 
-            if (row.ProtocolVersion < DecoderPlacement.Zip64Protocol && !LanguageStore.LegacyReaderAccepts(row.Spec))
-                return null;
             var receipt = CompletionPolicy.Validate(row, lease.SubtaskId, participant.Result.Metrics, participant.Json, Now);
             if (receipt is null) return null;
             fresh.Add((lease, receipt));

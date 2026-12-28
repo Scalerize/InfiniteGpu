@@ -97,13 +97,15 @@ internal readonly partial struct FrozenMatrix
         ct.ThrowIfCancellationRequested();
         using var active = _expert?.Open(_expertIndex);
         var source = active ?? Rows ?? throw new InvalidDataException("Missing streamed projection.");
-        return (_transpose ^ source.Transposed ^ derivative) ? ProjectTransposed(source, input, bias, ct) :
+        bool transposed = _transpose ^ source.Transposed ^ derivative;
+        if (DenseVector.TryProject(source, input, bias, transposed, ct, out var output)) return output;
+        return transposed ? ProjectTransposed(source, input, bias, ct) :
             TiledLinear.Project(source, input, bias, ct);
     }
 
     // Some checkpoints store [input, output] projections. Read contiguous rows, reduce in storage
     // order and apply bias once, avoiding a transposed copy and per-column file requests.
-    private static Tensor ProjectTransposed(IMatrixRows source, Tensor input, Tensor? bias, CancellationToken ct,
+    internal static Tensor ProjectTransposed(IMatrixRows source, Tensor input, Tensor? bias, CancellationToken ct,
         bool wide = false)
     {
         if (input.size(-1) != source.Rows || bias is not null && bias.size(0) != source.Columns)

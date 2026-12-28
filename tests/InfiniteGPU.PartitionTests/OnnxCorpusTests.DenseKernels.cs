@@ -11,6 +11,46 @@ namespace InfiniteGPU.PartitionTests;
 
 public sealed partial class OnnxCorpusTests
 {
+    [Fact]
+    public void CumulativeProductAgreesWithTheNativeOpset26Kernel()
+    {
+        bool extended = Provider.Value == "extended-cpu";
+        float[] data = [1.25f, -.75f, 0, 3.125f, -4.25f, 1, 2, -3, 5, 1.5f, 8, .25f];
+        NamedOnnxValue[] feeds = [Input("data", data, 2, 3, 2)];
+        foreach (bool reverse in new[] { false, true })
+        foreach (bool exclusive in new[] { false, true })
+        foreach (int axis in new[] { 0, -2, 2 })
+        {
+            var model = Model("scan");
+            model.OpsetImport[0].Version = 26;
+            var graph = model.Graph;
+            graph.Input.Add(Tensor("data", 1, 2, 3, 2));
+            graph.Output.Add(Tensor("result", 1, 2, 3, 2));
+            graph.Initializer.Add(new Onnx.TensorProto { Name = "axis", DataType = 7, Int64Data = { axis } });
+            var op = Op("CumProd", ["data", "axis"], "result");
+            op.Attribute.Add(Flag("reverse", reverse));
+            op.Attribute.Add(Flag("exclusive", exclusive));
+            graph.Node.Add(op);
+            var program = new OnnxGraph(model, TensorLayout.ReadInputs(feeds), new(null), default);
+            var binding = Assert.IsType<RegionBinding>(RegionBinding.TryBind(program, Budget, default));
+            var lowered = Assert.IsType<Onnx.ModelProto>(RegionExecutable.Build(program, binding, default));
+            Assert.DoesNotContain(lowered.Graph.Node, n => n.OpType == "CumProd");
+            Assert.True(lowered.OpsetImport.Single().Version <= KernelRuntimeDto.DesktopOpset);
+            var actual = Inference.Run(lowered.ToByteArray(), feeds)["result"].AsTensor<float>().ToArray();
+            Assert.Equal(data.Length, actual.Length);
+            if (extended)
+            {
+                var native = Inference.Run(model.ToByteArray(), feeds)["result"].AsTensor<float>().ToArray();
+                Assert.Equal(native, actual);
+            }
+        }
+        log.WriteLine(extended ? "CumProd matches native ORT for all 12 scans." :
+            "CumProd runs on the desktop ABI for all 12 scans.");
+
+        static Onnx.AttributeProto Flag(string name, bool enabled) =>
+            new() { Name = name, Type = Onnx.AttributeProto.Types.AttributeType.Int, I = enabled ? 1 : 0 };
+    }
+
     // Run each DLL in a separate test host via INFINITEGPU_ONNX_PROVIDER. These
     // synthetic probes do not count as examples in the public ONNX corpus.
     [Theory]

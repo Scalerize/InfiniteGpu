@@ -95,7 +95,7 @@ internal sealed partial class DispatchScenarios
         var owner = Jwt(app, Requester);
         var direct = await IssueAsync("Results");
         var sibling = await IssueAsync("Same owner");
-        var hardware = Hardware(protocol: HardwareCapabilitiesDto.CaptureProtocol);
+        var hardware = Hardware();
         var first = await ConnectAsync(db, "api-training-left", Provider, hardware);
         var second = await ConnectAsync(db, "api-training-right", Other, hardware);
         var service = database.Service(db);

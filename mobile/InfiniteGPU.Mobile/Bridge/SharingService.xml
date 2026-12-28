@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <application>
+    <processes>
+      <process />
+      <process android:process=":kernel">
+        <deny-permission android:name="android.permission.INTERNET" />
+      </process>
+    </processes>
+    <!-- NativeService runs without ART from API 37. No separate android:process here, which would
+         make the Android SDK generate a .NET RuntimeProvider for that process. -->
+    <service android:name="com.scalerize.infinitegpu.IsolatedKernel" android:exported="false"
+             android:isolatedProcess="true" android:nativeService="true">
+      <property android:name="android.app.PROPERTY_NATIVE_SERVICE_LIBRARY_NAME" android:value="libig_region_kernel.so" />
+      <property android:name="android.app.PROPERTY_NATIVE_SERVICE_FUNCTION_NAME" android:value="ANativeService_onCreate" />
+    </service>
+    <service android:name="com.scalerize.infinitegpu.SharingService" android:exported="false"
+             android:stopWithTask="true" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started sharing of idle computing capacity for bounded model calculations while charging on unmetered Wi-Fi. Stoppable from the app and notification." />
+    </service>
+  </application>
+</manifest>

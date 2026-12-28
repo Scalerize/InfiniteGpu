@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { parseJwt } from "../../shared/utils/jwt";
 import { displayMessage } from "../../shared/utils/displayMessage";
-import { useAuthStore, type UserRole } from "./stores/authStore";
+import { signIn, type UserRole } from "./stores/authStore";
 
 const claims = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/";
 const roleClaim = "http://schemas.microsoft.com/ws/2008/06/identity/claims/role";
@@ -27,14 +27,13 @@ function account(token: string) {
 export function useAccountSession<T>(authenticate: (request: T) => Promise<string>, setError: (message: string) => void,
   onAuthenticated?: (id: string, request: T) => void) {
   const navigate = useNavigate();
-  const setAuth = useAuthStore(state => state.setAuth);
   return useMutation({
     mutationFn: authenticate,
     gcTime: 0,
     retry: false,
-    onSuccess(token, request) {
+    async onSuccess(token, request) {
       const user = account(token);
-      setAuth(user, token);
+      await signIn(user, token);
       onAuthenticated?.(user.id, request);
       void navigate("/", { replace: true });
     },

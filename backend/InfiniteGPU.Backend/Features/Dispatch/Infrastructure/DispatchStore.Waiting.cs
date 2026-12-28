@@ -17,26 +17,6 @@ public sealed partial class DispatchStore
 
     private sealed record Cohort(Guid Task, Guid[] Devices);
 
-    // Only the pre-upgrade torch.save queue needs this projection. Every rank
-    // of a decoder shares its leader's sources. Avoid fetching one copy per PC.
-    private sealed record ArchivedJob(Guid TaskId, string Spec);
-    private static readonly Func<AppDbContext, Guid[], IAsyncEnumerable<ArchivedJob>> ArchiveLeaders =
-        EF.CompileAsyncQuery((AppDbContext context, Guid[] ids) =>
-            context.Subtasks.TagWith("Dispatch.LegacyArchives").AsNoTracking()
-                .Where(s => ids.Contains(s.TaskId) && s.Cooperative && s.ShardIndex == 0 &&
-                    s.BatchGroupId == s.TaskId && s.ReplacedById == null)
-                .Select(s => new ArchivedJob(s.TaskId, s.ExecutionSpecJson)));
-
-    private async Task FilterLegacyArchivesAsync(List<Candidate> pairs, CancellationToken ct)
-    {
-        if (!pairs.Any(p => p.LegacyArchive)) return;
-        var supported = new HashSet<Guid>();
-        foreach (var page in pairs.Where(p => p.LegacyArchive).Select(p => p.TaskId).Distinct().Chunk(WorkerOffers.PageSize))
-            await foreach (var job in ArchiveLeaders(db, page).WithCancellation(ct))
-                if (LanguageStore.LegacyReaderAccepts(job.Spec)) supported.Add(job.TaskId);
-        pairs.RemoveAll(p => p.LegacyArchive && !supported.Contains(p.TaskId));
-    }
-
     // One bounded queue read. No prompt, input file, token, or result is materialized during placement.
     // Retry attempts remain separate immutable rows. Wait out the previous device's exclusion period.
     private static readonly Func<AppDbContext, int, DateTime, bool, bool, bool, DateTime, Guid,
@@ -120,8 +100,7 @@ public sealed partial class DispatchStore
                 // The encoder has committed its outputs or a codec is waiting.
                 // Preserve this plan and match its ranks across rotation pages.
                 if (row.Members > maximum) continue;
-                int minimum = DecoderPlacement.MinimumProtocol(shape, job.Workload, job.TensorParallel, job.Model.RequiresZip64Reader);
-                var ids = eligible.Where(d => d.ProtocolVersion >= minimum)
+                var ids = eligible
                     .Take(Math.Min(_language.OfferLimit, WorkerOffers.PageSize)).Select(d => d.Id).ToArray();
                 if (ids.Length < row.Members) continue;
                 Continue(row);
@@ -130,9 +109,9 @@ public sealed partial class DispatchStore
             if (spec.Deferred is not { } pending || pending.RequestedWorkers < 0 ||
                 pending.RequestedWorkers > maximum ||
                 pending.RequestedWorkers > 0 && pending.RequestedWorkers != row.Members) continue;
-            var offers = Language.Domain.WorkerProfile.Window(eligible.Select(d => d.LanguageProfile()), _language.OfferLimit)
-                .Select(d => d.ToOffer("", shape.Layers))
-                .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
+            var profiles = Language.Domain.WorkerProfile.Window(eligible.Select(d => d.LanguageProfile(row.Owner)),
+                _language.OfferLimit);
+            var offers = Language.Domain.WorkerProfile.ForPlacement(profiles, "", shape.Layers);
             if (offers.Length == 0 || offers.Length < pending.RequestedWorkers) continue;
             var routing = new PlacementOptions(maximum, pending.InputTokens, _language.BandwidthWeight,
                 _language.LatencyWeight, routes is { Any: true } ? routes.Find : null, job.SequenceCount,

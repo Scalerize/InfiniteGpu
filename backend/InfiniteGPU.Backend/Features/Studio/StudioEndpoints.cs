@@ -8,6 +8,8 @@ public static partial class ProgrammaticAccess
 {
     private static void MapStudio(RouteGroupBuilder app)
     {
+        app.MapPost("/account/deletion-requests", (HttpContext http, ReviewInbox inbox, CancellationToken ct) =>
+            inbox.RequestDeletionAsync(Owner(http), ct)).WithMetadata(new Mutation("RequestDeletion"));
         var group = app.MapGroup("/studios");
         group.MapGet("", (HttpContext http, StudioService studio, CancellationToken ct) =>
             studio.ListAsync(Owner(http), ct));
@@ -39,6 +41,9 @@ public static partial class ProgrammaticAccess
             await studio.CheckAsync(Owner(http), id, conversation, task, ct);
             return await results.ReadAsync(Owner(http), task, 0, ct);
         });
+        thread.MapPost("/turns/{task:guid}/report", (HttpContext http, Guid id, Guid conversation, Guid task,
+            ReviewInbox inbox, CancellationToken ct) =>
+            inbox.ReportAsync(Owner(http), id, conversation, task, ct)).WithMetadata(new Mutation("ReportStudioContent"));
         thread.MapPost("/turns/{task:guid}/cancel", async (HttpContext http, Guid id, Guid conversation, Guid task,
             StudioService studio, RunResults results, CancellationToken ct) =>
         {

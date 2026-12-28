@@ -15,7 +15,7 @@ internal sealed partial class DispatchScenarios
             CpuCores = 16, CpuFrequencyGhz = 4.7, CpuGflops = 85, GpuName = "GPU", GpuGflops = 214,
             MemoryAvailableGb = 12, MemoryTotalGb = 16, StorageFreeGb = 41, StorageTotalGb = 128
         };
-        var first = await ConnectAsync(db, "dashboard", hardware: Hardware() with { Measurements = metrics });
+        var first = await ConnectAsync(db, "dashboard", hardware: Hardware(execution: "gpu") with { Measurements = metrics });
         var second = await ConnectAsync(db, "dashboard-old");
         var foreign = await ConnectAsync(db, "dashboard", Other);
         var sample = new AvailableCapacityDto(GiB, GiB, GiB, 50, 5, 12)

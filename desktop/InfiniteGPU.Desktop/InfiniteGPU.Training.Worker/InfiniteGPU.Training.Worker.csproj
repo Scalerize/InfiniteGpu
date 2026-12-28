@@ -19,13 +19,9 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Keep this native process independent of WinUI, SignalR and the web application. -->
-    <Compile Include="..\..\..\shared\InfiniteGPU.Contracts\Models\Training*.cs" Link="Contracts\%(Filename)%(Extension)" />
-    <Compile Include="..\..\..\shared\InfiniteGPU.Contracts\Models\SgdOptimizer.cs" Link="Contracts\SgdOptimizer.cs" />
-    <Compile Include="..\..\..\shared\InfiniteGPU.ModelContracts\FrozenWeightPorts.cs" Link="Contracts\FrozenWeightPorts.cs" />
-    <Compile Include="..\InfiniteGPU.Desktop\Services\Training\TrainingProtocol.cs" Link="Contracts\TrainingProtocol.cs" />
-    <Compile Include="..\InfiniteGPU.Desktop\Services\Training\TrainingWire.cs" Link="Contracts\TrainingWire.cs" />
-    <Compile Include="..\InfiniteGPU.Desktop\Services\Sandbox\AppContainerToken.cs" Link="Sandbox\AppContainerToken.cs" />
-    <Compile Include="..\InfiniteGPU.Desktop\Services\Inference\Safety\WindowsWorkerJob.cs" Link="Sandbox\WindowsWorkerJob.cs" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.ModelContracts/InfiniteGPU.ModelContracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

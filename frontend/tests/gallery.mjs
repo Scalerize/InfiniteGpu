@@ -8,11 +8,11 @@ const groups = [
     "download-native": "Téléchargement", "download-start": "Nouvelle version",
     "download-checking": "Vérification du manifeste", "download-error": "Signature refusée",
     "download-ready": "Installation disponible", "download-busy": "Ordinateur occupé",
-    "download-legacy": "Ancienne version", "download-before-login": "Mise à jour avant connexion",
+    "unavailable-host": "Contrat de l’application indisponible",
   }],
   ["Accueil et partage", {
     dashboard: "Partage désactivé", home: "Matériel et connexion", consent: "Partage direct actif",
-    "sharing-error": "Partage indisponible", "legacy-metrics": "Mesures manquantes", tasks: "Tâches du fournisseur",
+    "sharing-error": "Partage indisponible", "unverified-metrics": "Mesures manquantes", tasks: "Tâches du fournisseur",
     menu: "Compte", themes: "Apparence", "mobile-menu": "Navigation sur petit écran",
   }],
   ["Requêtes et modèles de langage", {

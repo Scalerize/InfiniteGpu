@@ -25,7 +25,7 @@ public sealed partial class OnnxCorpusTests(ITestOutputHelper log)
         if (string.IsNullOrEmpty(provider)) return null;
 #if TEST_DIRECTML
         Assert.Contains(provider, new[] { "desktop", "extended-cpu" });
-        InfiniteGPU.Inference.Worker.RuntimeBinding.Initialize(provider == "extended-cpu");
+        InfiniteGPU.Desktop.Services.Isolation.RuntimeBinding.Initialize(provider == "extended-cpu");
         return provider;
 #else
         throw new InvalidOperationException("Provider-specific conformance requires EnableDirectML.");

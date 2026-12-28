@@ -69,7 +69,7 @@ internal sealed partial class ModelWeights : ICodebookWeights
     {
         string key = name + ".weight";
         var rows = OpenRows(key);
-        var result = rows == null ? Linear(input, this[key], bias) : TiledLinear.Project(rows, input, bias, cancellation);
+        var result = rows == null ? ProjectResident(input, this[key], bias) : TiledLinear.Project(rows, input, bias, cancellation);
         return WithDelta(input, result, name);
     }
 

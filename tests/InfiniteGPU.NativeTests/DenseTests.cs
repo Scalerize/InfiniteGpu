@@ -67,7 +67,7 @@ internal static class DenseTests
 
     internal static async Task<List<PredictedToken>> GenerateAsync(DecoderConfig config, IWeights weights,
         int[] tokens, int limit, int count, bool streamed, int chunk, Workload? workload = null,
-        Action<Performance>? report = null)
+        Action<Performance>? report = null, Func<StageDefinition, IWeights, long, IDecoderStage>? create = null)
     {
         var job = workload ?? new Workload(checked(tokens.Length + limit - 1), chunk,
             ReturnToEmbedding: count > 1 && config.TieWordEmbeddings,
@@ -83,7 +83,8 @@ internal static class DenseTests
             reserved += definition.PeakBytes;
             var subset = new AssignedWeights(weights, WeightLayout.ForStage(config.Shape, definition.Layers,
                 job.ReturnToEmbedding).Select(w => w.Name).ToHashSet(StringComparer.Ordinal));
-            stages.Add(new DecoderStage(definition, subset, definition.PeakBytes));
+            stages.Add(create?.Invoke(definition, subset, definition.PeakBytes) ??
+                new DecoderStage(definition, subset, definition.PeakBytes));
         }
         await using var pipeline = new DecoderPipeline(stages);
         load.Stop();

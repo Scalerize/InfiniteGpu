@@ -1,13 +1,15 @@
+import { mobileEvents, webEvents } from "../bridgeContract.ts";
 import { host, type Platform } from "../host.ts";
 import { isKernelProfile, type KernelProfile } from "../kernelProfile.ts";
-import { isVersion, newerThan } from "../desktopVersion.ts";
 import { inspectedImage } from "../encodedImage.ts";
 import { UnsupportedOnnxPortError } from "../onnxPorts.ts";
 
 type DesktopBridgeHandler<T = unknown> = (payload: T) => void;
 
 interface DesktopBridgeApi {
+  readonly apiOrigin?: string | null;
   invoke<T = unknown>(methodName: string, payload?: unknown): Promise<T>;
+  invokeWithFile?<T>(methodName: string, payload: object, file: File, signal?: AbortSignal): Promise<T>;
   emit(eventName: string, payload?: unknown): void;
   on<T = unknown>(eventName: string, handler: DesktopBridgeHandler<T>): void;
   off<T = unknown>(eventName: string, handler: DesktopBridgeHandler<T>): void;
@@ -135,14 +137,17 @@ export interface SharingChange {
 }
 
 export const suspensionNotices = {
-  background: "Sharing is paused. Keep InfiniteGPU open to resume.",
+  activity: "Sharing resumes after a minute of inactivity.",
+  background: "Sharing is paused while you use your phone.",
   battery: "Sharing is paused until your battery level recovers.",
   charging: "Connect a charger to resume sharing.",
   temperature: "Sharing will resume once your phone cools down.",
-  network: "Connect to Wi-Fi to resume sharing.",
+  network: "Connect to unmetered Wi-Fi to resume sharing.",
+  capacity: "Sharing will resume when memory and storage are available.",
 } as const;
 
 interface SharingReply extends SharingPreferences {
+  sharingAllowed?: boolean;
   suspensionReason?: keyof typeof suspensionNotices | null;
   signedIn: boolean;
   enabled: boolean;
@@ -192,51 +197,6 @@ const getBridge = (): DesktopBridgeApi | null => {
   return window.DesktopBridge ?? null;
 };
 
-export class DesktopUpdateRequired extends Error {
-  constructor() {
-    super("Finish updating InfiniteGPU Desktop to use this feature.");
-  }
-}
-
-// The web bundle can reach an older desktop while its update is downloading.
-// Only a known version on this specific bridge can rule out a capability.
-const versionChecks = new WeakMap<DesktopBridgeApi, Promise<unknown>>();
-const legacyModelBridges = new WeakMap<DesktopBridgeApi, boolean>();
-
-function requestVersion(bridge: DesktopBridgeApi) {
-  const active = versionChecks.get(bridge);
-  if (active) return active;
-
-  const request = bridge.invoke<{ version?: unknown } | null>("app:getVersion").then(reply => {
-    const version = reply?.version;
-    // Keep a known answer when a shell omits its version or reports 0.0.0.
-    if (isVersion(version) && newerThan("0.0.0", version))
-      legacyModelBridges.set(bridge, newerThan(version, modelBridgeVersion));
-    else if (!legacyModelBridges.has(bridge)) legacyModelBridges.set(bridge, false);
-    return reply;
-  }).finally(() => versionChecks.delete(bridge));
-  versionChecks.set(bridge, request);
-  return request;
-}
-
-const modelBridgeVersion = "1.2.12.0";
-const modelCommands = new Set([
-  "runtime:prepareTraining", "runtime:prepareHubTraining", "runtime:prepareModuleTraining",
-  "runtime:localModule", "runtime:importMediaGraph", "runtime:decodeText",
-]);
-
-async function requireModelSupport(bridge: DesktopBridgeApi, name: string, payload: unknown) {
-  const options = payload as { capture?: boolean; listParameters?: boolean } | undefined;
-  // Both methods predate capture. Older hosts silently ignore their new flags.
-  if (!modelCommands.has(name) &&
-      !(name === "runtime:importOnnx" && options?.capture === true) &&
-      !(name === "runtime:parseOnnxModel" && options?.listParameters === true)) return;
-
-  // A file can be selected before the startup version probe completes.
-  if (!legacyModelBridges.has(bridge) || versionChecks.has(bridge)) await requestVersion(bridge);
-  if (legacyModelBridges.get(bridge)) throw new DesktopUpdateRequired();
-}
-
 function measurement(value: unknown, positive = false): number | null {
   return typeof value === "number" && Number.isFinite(value) &&
     (positive ? value > 0 : value >= 0) ? value : null;
@@ -254,7 +214,7 @@ function isoInstant(value: unknown) {
 
 const npuProviders = {
   windows: new Set(["OpenVINOExecutionProvider", "QNNExecutionProvider", "VitisAIExecutionProvider"]),
-  android: new Set(["QNNExecutionProvider", "NnapiExecutionProvider", "SamsungNPU"]),
+  android: new Set(["QNNExecutionProvider", "NnapiExecutionProvider", "SamsungNPU", "LiteRT"]),
   ios: new Set(["CoreMLExecutionProvider"]),
 };
 
@@ -307,6 +267,7 @@ export function normalizeSharingStatus(state: SharingReply): SharingStatus {
   if (!capacity || (state.suspensionReason != null && (!Object.hasOwn(suspensionNotices, state.suspensionReason) ||
       !state.enabled || state.connected)) || typeof state.signedIn !== "boolean" || typeof state.enabled !== "boolean" ||
       typeof state.connected !== "boolean" || typeof state.direct !== "boolean" ||
+      (state.sharingAllowed !== undefined && typeof state.sharingAllowed !== "boolean") ||
       typeof state.configured !== "boolean" || typeof state.accelerators !== "boolean" ||
       (capacity.ready !== undefined && typeof capacity.ready !== "boolean") ||
       !Number.isSafeInteger(state.generation) || !Number.isFinite(state.minimumGrossHourly) ||
@@ -316,8 +277,7 @@ export function normalizeSharingStatus(state: SharingReply): SharingStatus {
       (state.enabled && !state.signedIn) || (state.connected && !state.enabled))
     throw new Error("Could not read sharing settings from this device.");
 
-  // Desktop 1.2.2 omits the internal SharingCapacity.Ready property from JSON.
-  // Match its GiB thresholds and keep an explicit refusal from the desktop.
+  // A native refusal wins even when both capacity thresholds have been reached.
   const ready = capacity.ramGiB >= 1 && capacity.cacheGiB >= 1 && capacity.ready !== false;
   return { ...state, capacity: { ...capacity, ready } };
 }
@@ -327,8 +287,8 @@ export const DesktopBridge = {
     const bridge = getBridge();
     if (!bridge) throw new Error("Open the InfiniteGPU app to share this device.");
     const state = change === undefined
-      ? await bridge.invoke<SharingReply>("provider:getSharing")
-      : await bridge.invoke<SharingReply>("provider:setSharing", {
+      ? await DesktopBridge.invoke<SharingReply>("provider:getSharing")
+      : await DesktopBridge.invoke<SharingReply>("provider:setSharing", {
         ...change, preferences: change.preferences ? { ...change.preferences, consentVersion: 2 } : undefined,
       });
     return normalizeSharingStatus(state);
@@ -345,14 +305,9 @@ export const DesktopBridge = {
       throw new Error(`Desktop bridge is not available. Unable to invoke "${methodName}".`);
     }
 
-    if ((!host.localPython && (methodName === "runtime:localModule" || methodName === "runtime:prepareModuleTraining")) ||
-        (!host.desktopUpdates && methodName.startsWith("updates:"))) {
+    if (!host.acceptsMethod(methodName)) {
       throw new Error("This action requires the Windows app.");
     }
-    if (methodName === "app:getVersion") return await requestVersion(bridge) as T;
-    if (!host.mobile && methodName.startsWith("runtime:")) await requireModelSupport(bridge, methodName, payload);
-    // Cancel can reach the host before a pending version check lets it register the import.
-    signal?.throwIfAborted();
     return bridge.invoke<T>(methodName, payload);
   },
 
@@ -362,12 +317,12 @@ export const DesktopBridge = {
       return;
     }
 
-    bridge.emit(eventName, payload);
+    if (!host.mobile || webEvents.some(name => name === eventName)) bridge.emit(eventName, payload);
   },
 
   on<T = unknown>(eventName: string, handler: DesktopBridgeHandler<T>): () => void {
     const bridge = getBridge();
-    if (!bridge) {
+    if (!bridge || (host.mobile && !mobileEvents.some(name => name === eventName))) {
       return () => {};
     }
 
@@ -447,21 +402,34 @@ function isSignature(value: unknown): value is OnnxModelParseResult {
 async function withModelFile(file: File, name: string, options: object, signal?: AbortSignal, taskId?: string): Promise<unknown> {
     signal?.throwIfAborted();
     const bridge = getBridge();
-    if (bridge) await requireModelSupport(bridge, name, options);
-    signal?.throwIfAborted();
-    const view = window.chrome?.webview;
-    if (!view || !bridge) {
-      throw new Error('Desktop bridge is not available. Unable to parse ONNX model.');
+    if (!host.acceptsMethod(name)) throw new Error("This action requires the Windows app.");
+    if (host.mobile) {
+      // Only a native file adapter may exchange temporary handles. File contents
+      // and unchecked local paths never travel as WebView message payloads.
+      if (!bridge?.invokeWithFile) throw new Error("Opening local model files is unavailable on this device.");
+      return bridge.invokeWithFile(name, options, file, signal);
     }
+    return postFiles(name, { fileName: file.name, size: file.size, ...options }, [file], signal, taskId);
+}
 
-    // Use postMessageWithAdditionalObjects to send the File object
+export async function quotePythonInputs(payload: object, files: File[], signal: AbortSignal) {
+    signal.throwIfAborted();
+    const name = "runtime:quotePython";
+    if (!host.pythonDelegation || !host.acceptsMethod(name)) throw new Error("Update the Windows app.");
+    if (!files.length) return DesktopBridge.invoke(name, payload);
+    return postFiles(name, payload, files, signal);
+}
+
+function postFiles(name: string, payload: object, files: File[], signal?: AbortSignal, taskId?: string): Promise<unknown> {
+    const view = window.chrome?.webview;
+    if (!view || !getBridge()) throw new Error("Desktop bridge is not available.");
     return new Promise((resolve, reject) => {
       const requestId = crypto.randomUUID();
       const message = {
         type: 'method',
         name,
         requestId,
-        payload: { fileName: file.name, size: file.size, ...options }
+        payload
       };
 
       const cleanup = () => {
@@ -500,7 +468,7 @@ async function withModelFile(file: File, name: string, options: object, signal?:
       signal?.addEventListener('abort', cancel, { once: true });
       view.addEventListener('message', handleResponse);
       try {
-        view.postMessageWithAdditionalObjects(message, [file]);
+        view.postMessageWithAdditionalObjects(message, files);
       } catch (reason) {
         cleanup();
         reject(reason);

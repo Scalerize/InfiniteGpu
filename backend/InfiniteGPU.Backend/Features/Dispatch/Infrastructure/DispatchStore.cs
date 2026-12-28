@@ -18,11 +18,12 @@ namespace InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 public sealed partial class DispatchStore(
     AppDbContext db, TimeProvider clock, IOptions<DispatchOptions> options, IOptions<LanguageOptions> sessions,
     RecentRoutes? routes = null, PipelineCheckpointHeaders? checkpointHeaders = null,
-    IOptions<InferenceOptions>? inference = null)
+    IOptions<InferenceOptions>? inference = null, IOptionsMonitor<DispatchOptions>? currentDispatch = null)
 {
     private readonly DispatchOptions _limits = options.Value;
     private readonly LanguageOptions _language = sessions.Value;
     private int MaxSessions => _language.MaxSessions;
+    internal bool PhoneSharingEnabled => (currentDispatch?.CurrentValue ?? _limits).PhoneSharingEnabled;
     internal DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -97,6 +98,7 @@ public sealed partial class DispatchStore(
             .Where(l => l.Id == lease.LeaseId && l.SubtaskId == lease.SubtaskId &&
             l.DeviceId == lease.DeviceId && l.ProviderUserId == lease.ProviderId &&
             l.ReleasedAtUtc == null && l.ExpiresAtUtc > now &&
+            (l.Subtask.Task.RegionExpiresAtUtc == null || l.Subtask.Task.RegionExpiresAtUtc > now) &&
             l.Device.ProviderUserId == lease.ProviderId && l.Device.IsConnected && l.Device.Provider.IsActive &&
             (lease.ConnectionId == null || l.Device.LastConnectionId == lease.ConnectionId) &&
             l.Subtask.DeviceId == lease.DeviceId && l.Subtask.AssignedProviderId == lease.ProviderId &&
@@ -110,7 +112,15 @@ public sealed partial class DispatchStore(
             s.DeviceId == lease.DeviceId &&
             (s.Status == SubtaskStatus.Executing || s.Status == SubtaskStatus.Assigned));
 
-    private async Task ReleaseAsync(WorkerLease lease, DateTime now, CancellationToken ct) =>
-        Expect(await CurrentLease(lease, now).ExecuteUpdateAsync(
-            setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct));
+    private async Task ReleaseAsync(WorkerLease lease, DateTime now, CancellationToken ct, PhaseLease? phase = null)
+    {
+        var current = CurrentLease(lease, now);
+        // A provider can refresh its measurements on the same connection, even in
+        // the same clock tick. Commit only against the snapshot checked for this
+        // phase. A concurrent refresh retries completion with fresh evidence.
+        if (phase != null)
+            current = current.Where(l => EF.Functions.Collate(l.Device.HardwareCapabilitiesJson!,
+                "Latin1_General_100_BIN2") == phase.Hardware);
+        Expect(await current.ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct));
+    }
 }

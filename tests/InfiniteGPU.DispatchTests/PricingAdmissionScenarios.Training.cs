@@ -37,6 +37,26 @@ internal sealed partial class DispatchScenarios
         await RefusedAsync(402, () => RunAdmission.SaveAsync(db, TrainingJob(), current, scope, _ct));
         scope.Ceiling = cap;
         await RefusedAsync(409, () => RunAdmission.SaveAsync(db, TrainingJob(), current with { Limit = 3 }, scope, _ct));
+        foreach (var invalid in new[]
+        {
+            accepted with { Profile = "gpu", VideoBytes = GiB },
+            accepted with { Profile = "training-gpu", VideoBytes = GiB },
+            accepted with { Profile = "unified" }, accepted with { VideoBytes = 1 },
+            accepted with { Unit = "item" }, accepted with { TrainingSource = "unknown" },
+            accepted with { TrainingSource = null }, accepted with { TrainingSource = "language" }
+        })
+            await RefusedAsync(409, () => RunAdmission.SaveAsync(db, TrainingJob(), invalid,
+                new RunContext { KeyId = key, Quote = invalid }, _ct));
+        var accelerator = TrainingJob();
+        accelerator.RequiresGpu = true;
+        await RefusedAsync(409, () => RunAdmission.SaveAsync(db, accelerator, accepted, scope, _ct));
+        var crossed = TrainingJob();
+        crossed.Subtasks.First().Cooperative = true;
+        await RefusedAsync(409, () => RunAdmission.SaveAsync(db, crossed, accepted, scope, _ct));
+        var decoder = accepted with { TrainingSource = "language" };
+        await RefusedAsync(409, () => RunAdmission.SaveAsync(db, crossed, decoder, new RunContext(), _ct));
+        await RefusedAsync(409, () => RunAdmission.SaveAsync(db, TrainingJob(), decoder, scope, _ct));
+        await RefusedAsync(409, () => RunAdmission.SaveAsync(db, Jobs(1), accepted, scope, _ct));
         Require((await FinancialStateAsync(db)).Reserved == 0);
 
         // A canceled lease must not debit the funds after the next job reuses the full key limit.
@@ -74,6 +94,8 @@ internal sealed partial class DispatchScenarios
             Advance(10);
             foreach (var grant in new[] { a, b })
             {
+                if (round == 0)
+                    Require(await service.CompleteSubtaskAsync(Lease(grant), CheckpointResult(grant, videoBytes: 1), _ct) == null);
                 var report = CheckpointResult(grant);
                 Require(!Present(await service.CompleteSubtaskAsync(Lease(grant), report, _ct)).TaskCompleted);
                 Require(Present(await service.CompleteSubtaskAsync(Lease(grant), report, _ct)).Replay);
@@ -87,6 +109,7 @@ internal sealed partial class DispatchScenarios
             Advance(10);
             var combined = CheckpointResult(merge);
             var lease = Lease(merge);
+            Require(await service.CompleteSubtaskAsync(lease, CheckpointResult(merge, videoBytes: 1), _ct) == null);
             var result = Present(await service.CompleteSubtaskAsync(lease, combined, _ct));
             Require(result.TaskCompleted == (round == 1));
             Require(Present(await service.CompleteSubtaskAsync(lease, combined, _ct)).Replay);
@@ -101,6 +124,7 @@ internal sealed partial class DispatchScenarios
         // The month now includes the settled amount. It is not freed like a canceled reservation.
         await RefusedAsync(429, () => RunAdmission.SaveAsync(db, TrainingJob(), accepted, new RunContext { KeyId = key }, _ct));
         Console.WriteLine($"PASS 2 training rounds, 4 workers and 2 reductions with repeated completions. Charged {state.Debited} at most {cap}.");
+        Console.WriteLine("PASS unqualified training profiles rejected before hold and invalid worker or reducer accelerator reports rejected before settlement.");
         await TrainingWeightsAsync(db, left, right, synchronous: false);
         await TrainingWeightsAsync(db, left, right, synchronous: true);
     }
@@ -186,7 +210,8 @@ internal sealed partial class DispatchScenarios
     }
 
     private SubmitResultDto CheckpointResult(Assignment grant, int samples = 4, bool extraSample = false, double active = 5,
-        Func<TrainingCheckpointReportDto, TrainingCheckpointReportDto>? alter = null, long workingBytes = GiB)
+        Func<TrainingCheckpointReportDto, TrainingCheckpointReportDto>? alter = null, long workingBytes = GiB,
+        long videoBytes = 0)
     {
         var job = grant.Subtask;
         var spec = Present(JsonSerializer.Deserialize<TrainingExecutionSpec>(job.ExecutionSpecJson, JsonSerializerOptions.Web));
@@ -213,7 +238,7 @@ internal sealed partial class DispatchScenarios
             SubtaskId = job.Id, LeaseId = grant.LeaseId, CompletedAtUtc = database.Clock.GetUtcNow(),
             Metrics = new ExecutionMetricsDto
             {
-                Device = "cpu", ComputeSeconds = active, DurationSeconds = 10,
+                Device = "cpu", ComputeSeconds = active, DurationSeconds = 10, AcceleratorBytes = videoBytes,
                 MemoryGBytes = (double)workingBytes / GiB, WorkingBytes = workingBytes
             },
             Outputs = new[]

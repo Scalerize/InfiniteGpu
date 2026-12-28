@@ -13,13 +13,9 @@ const root = createRoot(document.getElementById('root')!)
 
 async function start() {
   if (DesktopBridge.isAvailable()) {
-    const version = await DesktopBridge.invoke<HostVersion>('app:getVersion').catch(error => {
-      // Old WebView2 shells can lack the version command.
-      if (window.chrome?.webview) return null;
-      throw error;
-    });
+    const version = await DesktopBridge.invoke<HostVersion>('app:getVersion');
     configureHost(version);
-    document.documentElement.dataset.deviceKind = version?.deviceKind ?? 'desktop';
+    document.documentElement.dataset.deviceKind = version.deviceKind;
     await restoreSession();
   }
   root.render(

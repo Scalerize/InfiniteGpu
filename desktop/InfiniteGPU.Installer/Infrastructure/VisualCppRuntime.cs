@@ -18,8 +18,6 @@ internal static class VisualCppRuntime
         new("vcruntime140_1.dll", 50544, "A14B4A42A2C6DF04D6D53A8340816023D953406F7F3D94996C7CAB30C414FF63", true)
     ];
 
-    internal static bool Required(Version version) => version >= new Version(1, 1, 2);
-
     internal static IEnumerable<(string Path, Library File)> Copies()
     {
         foreach (var file in Libraries)
@@ -40,7 +38,6 @@ internal static class VisualCppRuntime
 
     internal static void Verify(Package package)
     {
-        if (!Required(package.Version)) return;
         foreach (string source in FilesToAuthenticate(package.Files)) VisualCppTrust.Verify(source);
     }
 

@@ -14,6 +14,13 @@ public sealed record WorkerOffer(string Id, long MemoryBytes, double ComputeByte
     public bool SupportsTensorWork(Workload job) =>
         SupportsTensorSlices && (!job.Training || SupportsTensorTraining);
     public bool? DirectLanguage { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public InfiniteGPU.Contracts.Models.ProjectionTimingsDto? ProjectionTimings { get; init; }
+    // A planning hint derived from server capacity. Never accept a limit from a serialized offer.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long ProjectionStageLimit { get; init; }
+    public bool CanProject(long peakBytes) => peakBytes > 0 &&
+        peakBytes <= ProjectionStageLimit && ProjectionStageLimit <= MemoryBytes;
     public CachedTensor? CachedTensor { get; init; }
 }
 
@@ -338,6 +345,7 @@ public static partial class PipelinePlanner
         // A complete set of read-only weights is a lower bound for all ordinary
         // layouts, irrespective of placement, precision or duplicated endpoint data.
         if (!job.PhaseWeights && !CanStoreOneCopy(model, job, offers)) return null;
+        offers = ProjectionRates(model, job, options, offers) ?? offers;
         var frames = options.Frames(job, model);
         var limit = Math.Min(Math.Min(offers.Count, model.Layers), options.MaximumStages);
         PipelinePlacement? best = null;

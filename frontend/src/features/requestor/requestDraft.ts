@@ -79,8 +79,6 @@ export interface OnnxDraft {
   targets: TensorSource[];
   outputs: TensorOutput[];
   fillBindingsViaApi: boolean;
-  requiresGpu: boolean;
-  requiresNpu: boolean;
   partition: boolean;
   tensorParallel?: boolean;
   stageCount: string;
@@ -196,8 +194,6 @@ export function initialDraft(adapter?: AdapterSource, mode: Mode = "inference"):
       model: null, optimizer: null, checkpoint: null, evalModel: null,
       inputs: [], targets: [], outputs: [],
       fillBindingsViaApi: false,
-      requiresGpu: false,
-      requiresNpu: false,
       partition: false,
       stageCount: "",
       stageMiB: "",
@@ -309,12 +305,15 @@ export function trainingPartition(onnx: OnnxDraft) {
   };
 }
 
-export function graphResources({ kernelProfile, requiresGpu, requiresNpu }: OnnxDraft) {
-  if (!kernelProfile && !requiresGpu && !requiresNpu) return;
-  return {
-    ...(requiresGpu ? { requiresGpu: true as const } : requiresNpu ? { requiresNpu: true as const } : {}),
-    ...(kernelProfile && { kernelProfile }),
-  };
+export function graphResources({ kernelProfile }: OnnxDraft, saved?: TemplateDefinition["resources"]) {
+  const limits: NonNullable<TemplateDefinition["resources"]> = {};
+  if (saved) {
+    for (const key of ["ramBytes", "diskBytes", "minimumComputeTops", "minimumNetworkMbps", "safetyFactor"] as const) {
+      if (saved[key] != null) limits[key] = saved[key];
+    }
+  }
+  if (kernelProfile) limits.kernelProfile = kernelProfile;
+  return Object.keys(limits).length ? limits : undefined;
 }
 
 export function partitioning(onnx: OnnxDraft) {

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Artifacts.Application;
+using InfiniteGPU.Backend.Features.Delegation.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
 using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
@@ -14,12 +15,13 @@ using Task = System.Threading.Tasks.Task;
 namespace InfiniteGPU.Backend.Shared.Hubs;
 
 [Authorize]
-public sealed class TaskHub(
+public sealed partial class TaskHub(
     AppDbContext db,
     WorkerRegistry registry,
     TaskAssignmentService assignmentService,
     ILogger<TaskHub> logger,
-    ActivationBroker activations) : Hub<ITaskHubClient>, ITaskHub
+    ActivationBroker activations,
+    RegionRendezvous outputTransfers) : Hub<ITaskHubClient>, ITaskHub
 {
     private static readonly object WorkerKey = new();
     private static readonly object LastCapacityReport = new();
@@ -69,48 +71,35 @@ public sealed class TaskHub(
         finally { await base.OnDisconnectedAsync(exception); }
     }
 
-    // An older server must reject this method instead of treating a private PC as a provider.
-    public Task JoinPersonalTasks(HardwareCapabilitiesDto? capabilities)
+    public Task PausePublicSharing()
     {
-        // Pausing public sharing can reuse the existing connection and its personal lease.
-        var current = capabilities ?? Worker.Capabilities ?? throw new HubException("A hardware profile is required.");
-        return RegisterAsync(string.Empty, current with { PersonalOnly = true });
+        if (Worker.Capabilities is not { DeviceKind: ClientDeviceKind.Desktop } desktop)
+            throw new HubException("An active desktop worker is required.");
+        return JoinProfiledTasks(desktop with { PersonalOnly = true });
     }
 
-    public Task JoinProfiledTasks(HardwareCapabilitiesDto capabilities)
-    {
-        if (capabilities is not { ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol, Engines: not null })
-            throw new HubException("A versioned worker profile is required.");
-        return RegisterAsync(string.Empty, capabilities);
-    }
-
-    public Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null)
-    {
-        if (hardwareCapabilities is { ProtocolVersion: >= HardwareCapabilitiesDto.ProfileProtocol })
-            throw new HubException("Use the versioned worker registration.");
-        return RegisterAsync(userId, hardwareCapabilities);
-    }
-
-    private async Task RegisterAsync(string userId, HardwareCapabilitiesDto? hardwareCapabilities)
+    public async Task JoinProfiledTasks(HardwareCapabilitiesDto capabilities)
     {
         var provider = UserId;
-        if (!string.IsNullOrEmpty(userId) && userId != provider)
-            throw new HubException("User mismatch.");
+        if (!WorkerRegistration.IsCurrent(capabilities))
+            throw new HubException("A current worker profile is required.");
+        var identifier = Context.GetHttpContext()?.Request.Query["deviceIdentifier"].ToString();
+        if (string.IsNullOrWhiteSpace(identifier)) throw new HubException("A device identifier is required.");
+        var worker = await registry.JoinAsync(provider, identifier, Context.ConnectionId,
+            capabilities, Context.ConnectionAborted);
+        if (worker is null) throw new HubException("Check the worker profile and available resources.");
+        Context.Items[WorkerKey] = worker;
+        LiveWorkers.Register(worker);
+        assignmentService.SignalWork();
+        await SubscribeAsync(provider, capabilities.PersonalOnly);
+    }
 
-        if (hardwareCapabilities is not null)
-        {
-            var identifier = Context.GetHttpContext()?.Request.Query["deviceIdentifier"].ToString();
-            if (string.IsNullOrWhiteSpace(identifier)) throw new HubException("A device identifier is required.");
-            var worker = await registry.JoinAsync(provider, identifier, Context.ConnectionId,
-                hardwareCapabilities, Context.ConnectionAborted);
-            if (worker is null) throw new HubException("Update this worker and check its available resources.");
-            Context.Items[WorkerKey] = worker;
-            LiveWorkers.Register(worker);
-            assignmentService.SignalWork();
-        }
+    // Browsers receive redacted availability events. Only a native offer can accept leases.
+    public Task ObserveAvailableTasks() => SubscribeAsync(UserId, false);
 
-        // A browser can subscribe to redacted availability events. It does not become an execution target.
-        if (hardwareCapabilities?.PersonalOnly == true)
+    private async Task SubscribeAsync(string provider, bool personalOnly)
+    {
+        if (personalOnly)
             await Groups.RemoveFromGroupAsync(Context.ConnectionId, ProvidersGroupName, Context.ConnectionAborted);
         else
             await Groups.AddToGroupAsync(Context.ConnectionId, ProvidersGroupName, Context.ConnectionAborted);
@@ -142,13 +131,6 @@ public sealed class TaskHub(
         if (assignment is null) throw new HubException("Work is not available for this device.");
         await DispatchEvents.AssignedAsync(Clients, assignment);
     }
-
-    // Clients without a lease cannot safely acknowledge or mutate a later attempt on the same machine.
-    public Task ReportProgress(Guid subtaskId, int progress) =>
-        throw new HubException("Use ReportLeaseProgress with the assigned lease.");
-
-    public Task AcknowledgeExecutionStart(Guid subtaskId) =>
-        throw new HubException("Use ReportLeaseProgress with the assigned lease.");
 
     public async Task ReportLeaseProgress(Guid subtaskId, Guid leaseId, int progress)
     {

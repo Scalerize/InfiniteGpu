@@ -1,0 +1,20 @@
+<Project>
+  <ItemGroup>
+    <Using Include="InfiniteGPU.Backend.Data" />
+    <Using Include="InfiniteGPU.Backend.Features.Dispatch" />
+    <Using Include="InfiniteGPU.Backend.Features.Dispatch.Application" />
+    <Using Include="InfiniteGPU.Backend.Features.Dispatch.Domain" />
+    <Using Include="InfiniteGPU.Backend.Features.Dispatch.Infrastructure" />
+    <Using Include="InfiniteGPU.Backend.Shared.Services" />
+    <Using Include="InfiniteGPU.Contracts" />
+    <Using Include="InfiniteGPU.Contracts.Models" />
+    <Using Include="Microsoft.EntityFrameworkCore" />
+    <Using Include="Microsoft.Extensions.Configuration" />
+    <Using Include="Microsoft.Extensions.DependencyInjection" />
+    <Using Include="Microsoft.Extensions.Options" />
+    <Using Include="InfiniteGPU.Backend.Data.Entities" Alias="Entity" />
+    <Using Include="InfiniteGPU.Backend.Data.Entities.Subtask" Alias="Subtask" />
+    <Using Include="InfiniteGPU.Contracts.Models.TaskStatus" Alias="TaskState" />
+    <Using Include="InfiniteGPU.DispatchTests.Check" Static="true" />
+  </ItemGroup>
+</Project>

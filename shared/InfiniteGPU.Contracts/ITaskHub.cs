@@ -7,17 +7,14 @@ namespace InfiniteGPU.Contracts;
 [Hub]
 public interface ITaskHub
 {
-    Task JoinAvailableTasks(string userId, string role, HardwareCapabilitiesDto? hardwareCapabilities = null);
-    Task JoinPersonalTasks(HardwareCapabilitiesDto? capabilities);
-    // A previous server must reject a partial engine profile instead of assigning legacy ONNX jobs.
+    Task ObserveAvailableTasks();
+    Task PausePublicSharing();
     Task JoinProfiledTasks(HardwareCapabilitiesDto capabilities);
     Task JoinTask(Guid taskId);
     Task LeaveTask(Guid taskId);
     Task BroadcastAvailableTasks();
     Task AcceptSubtask(Guid subtaskId);
-    Task ReportProgress(Guid subtaskId, int progress);
     Task ReportLeaseProgress(Guid subtaskId, Guid leaseId, int progress);
-    Task AcknowledgeExecutionStart(Guid subtaskId);
     Task<GuidanceReservationDto> ReserveGuidance(Guid subtaskId, Guid leaseId, bool direct);
     Task<bool> ConfirmGuidance(GuidanceReceiptDto receipt);
     Task<ActivationLinkDto[]> OfferActivations(SubmitResultDto result);

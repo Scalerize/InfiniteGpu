@@ -1,5 +1,7 @@
 namespace InfiniteGPU.Contracts.Models;
 
+public sealed record AutomaticOnnxDto(bool Gpu, bool Npu);
+
 public sealed class SubtaskDto
 {
     public Guid Id { get; init; }
@@ -36,7 +38,7 @@ public sealed class SubtaskDto
 
     public decimal? CostUsd { get; init; }
 
-    public TaskResourceRequirementsDto ResourceRequirements { get; init; } = new();
+    public AssignedResourcesDto ResourceRequirements { get; init; } = new();
 
     public string? ExecutionArtifactsUrl { get; init; }
 
@@ -175,6 +177,12 @@ public sealed class SubtaskDto
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public OnnxCompilationDto? Compilation { get; init; }
         public KernelProfileDto? KernelProfile { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? PortableProfile { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public RegionReuseDto? RegionReuse { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? RegionPhase { get; init; }
         public PartitionDto? Partition { get; init; }
         public string? OptimizerModelUrl { get; set; }
         public string? CheckpointUrl { get; set; }
@@ -213,6 +221,9 @@ public sealed class SubtaskDto
 
     public sealed class ExecutionStateDto
     {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public AutomaticOnnxDto? AutomaticOnnx { get; init; }
+
         public string Phase { get; init; } = "pending";
 
         public string? Message { get; init; }

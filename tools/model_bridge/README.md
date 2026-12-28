@@ -88,7 +88,7 @@ Le dossier `gguf-q4-0` doit être absent au démarrage. Le générateur reprodui
 
 ### Essayer une inférence depuis le bureau
 
-Dans **New request**, choisir l’inférence, puis **ONNX file** et **Use a local Python model**. Préparer les deux fichiers ci-dessous dans un dossier et les sélectionner ensemble. L’application montre le programme et l’empreinte SHA-256 de chaque fichier. Vérifier la source et les empreintes avant d’autoriser une exécution unique. Le WebView ne fournit aucun chemin et ne peut pas donner cet accord.
+Dans **New request**, choisir une tâche, un modèle de requête ou un studio. À l’étape **Run on**, choisir le réseau, ses propres appareils ou le mode mixte. À l’étape **Model**, sélectionner **Inference** et **Python / PyTorch**. Choisir ensemble les deux fichiers ci-dessous et, si le modèle le demande, `state.safetensors`. Le sélecteur Windows suffit. Pour une tâche en inférence, le calcul démarre seulement après la soumission.
 
 `model.py`
 
@@ -115,22 +115,19 @@ def build():
 }
 ```
 
-**Export to ONNX** construit un fichier d’inférence autonome de 8 Mio au plus. Ses noms, types et formes alimentent le formulaire. L’envoi n’a lieu qu’à la soumission de la demande. Le graphe peut incorporer les poids et des constantes issues des fichiers sélectionnés. Il faut donc avoir le droit de transmettre ces données aux machines de calcul choisies.
+À l’étape **Inputs**, saisir `[[0,1,2],[-1,-2,3]]` dans **JSON values** ou choisir **File** et fournir le tenseur `float32` de forme `[2,3]` au format NPY. Les références aux anciens fichiers d’exemple dans `request.json` ne fournissent aucune donnée à la tâche. Dans cet exemple, la sortie attendue est `[[1,4,9],[0,1,16]]`.
 
-**Run locally** demande une donnée par entrée. Pour l’exemple, ajouter `"file":"x.npy"` à la description de `x` et créer ce petit tableau avec NumPy.
+Pour une tâche en inférence sur desktop 2.0, vérifier la destination et le plafond à l’étape **Review**. Revenir à **Inputs** et changer les données déclenche un nouveau devis à la validation. Au lancement, Python contrôle l’exécution dans le processus isolé de l’émetteur. Le moteur C# délègue les opérations compatibles aux appareils autorisés. Une opération non prise en charge arrête la demande. Les résultats se récupèrent dans **Requests**.
 
-```python
-import numpy as np
-np.save("x.npy", np.array([[0, 1, 2], [-1, -2, 3]], dtype=np.float32), allow_pickle=False)
-```
+Les studios et modèles de requête conservent un graphe ONNX autonome de 8 Mio au plus. **Inputs** permet de laisser une entrée à fournir à chaque appel ou de fixer une valeur compatible dans le modèle de requête. Seuls les programmes exportables sont disponibles dans ces parcours. Le graphe peut incorporer des poids et des constantes issus des fichiers sélectionnés. Vérifier les droits de transmission aux appareils choisis.
 
-Sélectionner les trois fichiers. L’application propose d’enregistrer un ZIP sur ce PC. Son fichier `output000.npy` contient `[[1,4,9],[0,1,16]]` et `manifest.json` indique l’empreinte, le type et la forme de chaque sortie. Les pertes et gradients demandés explicitement sont également possibles dans ce mode. Aucun fichier ne rejoint la demande et une conversion impossible ne déclenche jamais une exécution dynamique.
+Pour **Training**, préparer le modèle puis fournir le jeu d’entraînement à l’étape **Data**. Le modèle peut calculer sa perte ou recevoir des cibles séparées selon sa signature.
 
 La sélection complète est bornée à 128 Mio, dont 1 Mio pour le code et 2 Mio pour le JSON. Les données numériques produites sont limitées à 32 Mio cumulés. Utiliser des fichiers locaux ordinaires, des tableaux NPY numériques et des noms simples. Les liens, chemins de réseau, tableaux d’objets et fichiers supplémentaires sont refusés. Un modèle exigeant une autre bibliothèque ou des poids volumineux doit être exporté dans l’environnement de son auteur.
 
 Le générateur hors ligne `python -I -B tools/model_bridge/tests/local_modules.py <dossier-neuf>` produit les exemples intégrés. Définir `INFINITEGPU_BRIDGE_FIXTURES` sur ce dossier pour les tests .NET filtrés par `LocalModuleTests`. Depuis `frontend/`, lancer `node --experimental-strip-types --test tests/localModule.test.mjs` et `node tests/localModule.browser.mjs`. Le second test utilise un hôte simulé et vérifie aussi l’annulation, le passage de la signature et l’absence d’envoi.
 
-### Programme Python relu
+### Programme Python relu en ligne de commande
 
 Pour brancher un modèle absent des bibliothèques installées, son auteur peut fournir un seul fichier UTF-8 dont une fabrique sans argument, une classe ou une instance produit un `torch.nn.Module`. Le demandeur doit vérifier le code et son empreinte avant de le lancer sur une machine de confiance.
 

@@ -83,6 +83,8 @@ public class Task
     public Guid? TemplateId { get; set; }
     public int? TemplateVersion { get; set; }
     [MaxLength(64)] public string? ReplayKey { get; set; }
+    public DateTime? RegionExpiresAtUtc { get; set; }
+    public long? RegionMaxOutputBytes { get; set; }
     [MaxLength(64)] public string? RequestHash { get; set; }
     [Column(TypeName = "decimal(28,12)")]
     public decimal ReferenceHourly { get; set; }

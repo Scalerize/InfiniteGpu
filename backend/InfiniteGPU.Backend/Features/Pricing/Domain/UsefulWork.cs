@@ -4,6 +4,19 @@ namespace InfiniteGPU.Backend.Features.Pricing.Domain;
 internal sealed record Meter(string Engine, decimal ActiveSeconds, long RamBytes, long VideoBytes,
     bool Shared, int Input = 0, int Output = 0, decimal Effort = 1, string Phase = "inference")
 {
+    // Recorded only after the server validates the portable lease. This is evidence,
+    // not a price component. Historical meters omit it.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PortableProfile { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RegionPhase { get; init; }
+
+    // Set only after the lease-bound files have been verified in storage.
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool VerifiedRegionOutputs { get; init; }
+
     public static Meter Capture(ExecutionMetricsDto value, string engine, long ram, long video, bool cooperative,
         string phase, decimal effort)
     {
@@ -48,7 +61,8 @@ internal static class UsefulWork
 
     internal static Line[] Settle(FrozenPrice price, IReadOnlyList<Contribution> participants)
     {
-        if (participants.Count == 0 || participants.Any(p => p.Meter.Effort <= 0) ||
+        if (participants.Count == 0 || price.RegionPhase != null && participants.Count != 1 ||
+            participants.Any(p => p.Meter.Effort <= 0) ||
             participants.Select(p => p.SubtaskId).Distinct().Count() != participants.Count)
             throw new InvalidDataException("A single accepted contribution per subtask is required.");
         // One LoRA leader reports the validated updates, irrespective of how many PCs executed layers.
@@ -68,6 +82,8 @@ internal static class UsefulWork
         decimal total = 0;
         foreach (var p in participants)
         {
+            if (!TrainingBilling.ValidMeter(price, p.Meter))
+                throw new InvalidDataException("Training contribution does not match the approved execution profile.");
             if (p.Meter.Phase == "compile") ++compilers;
             else if (p.Meter.Phase == "training-aggregate") ++reducers;
             else

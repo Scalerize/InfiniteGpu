@@ -82,15 +82,15 @@ public sealed class AcceleratorTests(ITestOutputHelper output)
         var absent = new NpuDevice(new("Intel NPU", "OpenVINOExecutionProvider", "Intel", null), 0x8086, uint.MaxValue);
         Assert.False(absent.HasPlacement(session));
         Assert.Null(absent.Recheck(default));
-        Assert.Throws<NotSupportedException>(() => absent.CreateSession(Chain(1).ToByteArray()));
+        Assert.Throws<NotSupportedException>(() => absent.CreateSession(Chain(1).ToByteArray(), strict: true));
     }
 
     [Fact]
     public async Task SelectionAndInferenceReferToTheSamePhysicalAdapter()
     {
         using var api = new ArtifactLoopback();
-        var chosen = AcceleratorSelection.For(api.Settings);
-        Assert.Same(chosen, AcceleratorSelection.For(api.Settings));
+        var chosen = AcceleratorSelection.For(api.Settings, api.Settings.DirectMlAdapterIndex);
+        Assert.Same(chosen, AcceleratorSelection.For(api.Settings, api.Settings.DirectMlAdapterIndex));
         var discovery = chosen.InitializeAsync();
         Assert.Same(discovery, chosen.InitializeAsync());
         await Task.WhenAll(chosen.PrepareForDisplayAsync(), discovery);

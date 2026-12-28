@@ -30,11 +30,11 @@ internal sealed partial class DispatchScenarios
         await using var db = database.Open();
         var plans = new ExecutionPlanService(db, database.Clock);
         var service = database.Service(db, plans: plans);
-        var hardware = Hardware(protocol: HardwareCapabilitiesDto.CaptureProtocol);
+        var hardware = Hardware();
         var primary = await ConnectAsync(db, "sgd-compiler", Provider, hardware);
         var other = await ConnectAsync(db, "sgd-runner", Other, hardware);
-        var legacy = await ConnectAsync(db, "sgd-legacy", Other, Hardware(protocol: 4));
-        foreach (var pc in new[] { primary, other, legacy }) LiveWorkers.Register(pc);
+        var inferenceOnly = await ConnectAsync(db, "sgd-inferenceOnly", Other, InferenceOnly());
+        foreach (var pc in new[] { primary, other, inferenceOnly }) LiveWorkers.Register(pc);
         try
         {
             const int rows = 13;
@@ -98,7 +98,7 @@ internal sealed partial class DispatchScenarios
                 for (int round = 0; round < 2; round++)
                 {
                     var compiler = Present(await PendingSgd(db, job.Id, _ct));
-                    Require(await service.AcceptSubtaskAsync(compiler.Id, Other, legacy.Id, _ct) == null);
+                    Require(await service.AcceptSubtaskAsync(compiler.Id, Other, inferenceOnly.Id, _ct) == null);
                     var spec = CapturedProgramPlan.Read(compiler.ExecutionSpecJson);
                     Require(spec.Compilation?.Package == captured.Weights);
                     Require(spec.TrainingRound.Index == round && spec.TrainingRound.ExpectedSourceSha256 == source);
@@ -152,13 +152,31 @@ internal sealed partial class DispatchScenarios
                         await ThrowsAsync<UnauthorizedAccessException>(() => plans.SubmitAsync(Provider, Submit(stale, workload), _ct));
                     }
                     Advance(10);
+                    if (tensor && round == 0 && batches == 1)
+                    {
+                        foreach (var invalid in new[]
+                        {
+                            new ExecutionMetricsDto { Device = "compiler-cpu", DurationSeconds = 1, InputUnits = 1 },
+                            new ExecutionMetricsDto { Device = "cpu", DurationSeconds = 1, OutputUnits = 1 },
+                            new ExecutionMetricsDto { Device = "compiler-cpu", DurationSeconds = 1, AcceleratorBytes = 1 },
+                            new ExecutionMetricsDto { Device = "compiler-cpu", DurationSeconds = 1, SharedMemory = true },
+                            new ExecutionMetricsDto { Device = "gpu", DurationSeconds = 1 },
+                            new ExecutionMetricsDto { Device = "npu", DurationSeconds = 1 }
+                        })
+                            Require(await service.CompleteSubtaskAsync(lease, new SubmitResultDto
+                            {
+                                SubtaskId = lease.SubtaskId, LeaseId = lease.LeaseId,
+                                CompletedAtUtc = database.Clock.GetUtcNow(), Metrics = invalid, Outputs = Array.Empty<object>()
+                            }, _ct) == null);
+                        Console.WriteLine("PASS ONNX compiler rejects token, accelerator and shared memory counters before settlement.");
+                    }
                     Require(await service.CompleteSubtaskAsync(lease, Result(lease, device: "compiler-cpu",
                         outputs: Array.Empty<object>()), _ct) is { TaskCompleted: false });
                     var contributions = new Guid[batches - 1];
                     for (int step = 0; step < (count + 1) * batches - 1; step++)
                     {
                         var first = Present(await PendingSgd(db, job.Id, _ct));
-                        Require(await service.AcceptSubtaskAsync(first.Id, Other, legacy.Id, _ct) == null);
+                        Require(await service.AcceptSubtaskAsync(first.Id, Other, inferenceOnly.Id, _ct) == null);
                         var root = Present(await service.AcceptSubtaskAsync(first.Id, Provider, primary.Id, _ct));
                         var execution = Present(SubtaskMapping.CreateDto(root.Subtask).ExecutionSpec);
                         Require(execution is { RunMode: "training-stage", CapturedSgd: null, CheckpointUrl: null });
@@ -280,7 +298,7 @@ internal sealed partial class DispatchScenarios
         }
         finally
         {
-            foreach (var pc in new[] { primary, other, legacy }) LiveWorkers.Remove(pc);
+            foreach (var pc in new[] { primary, other, inferenceOnly }) LiveWorkers.Remove(pc);
         }
     }
 }

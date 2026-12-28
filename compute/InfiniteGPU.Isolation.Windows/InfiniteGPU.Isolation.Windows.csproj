@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Workers" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Models" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Execution" />
+    <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.IsolationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Node" />
+    <InternalsVisibleTo Include="InfiniteGPU.Isolation.PyTorch" />
+    <InternalsVisibleTo Include="InfiniteGPU.RegionFixtures" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PythonBridgeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.SandboxTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.TrainingTests" />
+  </ItemGroup>
+</Project>

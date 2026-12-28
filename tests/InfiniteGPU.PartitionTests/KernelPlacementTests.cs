@@ -13,16 +13,27 @@ public sealed class KernelPlacementTests
         new(KernelProfileDto.Revision, KernelProfileDto.SpecializedShapes, 1 << 1) { CpuOnly = true };
 
     [Theory]
+    [InlineData("requiresGpu", "true")]
+    [InlineData("requiresNpu", "true")]
+    [InlineData("videoMemoryBytes", "4096")]
+    [InlineData("automatic", "false")]
+    public void RequestCannotOverrideAutomaticPlacement(string field, string value)
+    {
+        string json = $$"""{"{{field}}":{{value}}}""";
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<TaskResourceRequirementsDto>(json, System.Text.Json.JsonSerializerOptions.Web));
+    }
+
+    [Theory]
     [InlineData(true, false, 0)]
     [InlineData(false, true, 0)]
     [InlineData(false, false, 1)]
     public void NeitherDirectNorCompiledWorkMayClaimACpuOnlyGraphOnAnAccelerator(bool gpu, bool npu, long video)
     {
-        var request = new TaskResourceRequirementsDto { RequiresGpu = gpu, RequiresNpu = npu, VideoMemoryBytes = video };
+        var request = new AssignedResourcesDto { RequiresGpu = gpu, RequiresNpu = npu, VideoMemoryBytes = video };
         Assert.True(request.ReservesAccelerator());
         Assert.False(request.CanPlaceInference(Extended));
         Assert.False(Extended.AllowsPlacement(gpu, npu, video));
-        Assert.Equal(KernelRuntimeDto.Current.Profile, request.InferenceProfile());
         Assert.Throws<NotSupportedException>(() => KernelPlacement.VerifyGrant(Grant(Extended, request)));
         Assert.Throws<NotSupportedException>(() => KernelPlacement.VerifyGrant(Grant(Extended, new(), compiler: true)));
         // A missing hint or an intentionally weakened hint cannot bypass local inspection.
@@ -38,13 +49,12 @@ public sealed class KernelPlacementTests
     }
 
     [Fact]
-    public void CpuSourceCanProduceALegacyFragmentWithoutLosingItsAggregateMinimum()
+    public void CpuSourceRetainsItsAggregateMinimumWhenAFragmentUsesStandardOperators()
     {
-        var old = new TaskResourceRequirementsDto();
-        Assert.Null(old.InferenceProfile());
-        Assert.False(old.ReservesAccelerator());
-        Assert.True(old.CanPlaceInference(Extended));
-        KernelPlacement.VerifyGrant(Grant(Extended, old));
+        var assignment = new AssignedResourcesDto();
+        Assert.False(assignment.ReservesAccelerator());
+        Assert.True(assignment.CanPlaceInference(Extended));
+        KernelPlacement.VerifyGrant(Grant(Extended, assignment));
         Assert.Null(KernelPlacement.Inspect(Graph(22), false, default));
         Assert.Equal(KernelRuntimeDto.Current.Profile, KernelPlacement.Inspect(Graph(22), true, default));
         var retained = KernelProfileDto.Merge(Extended, KernelPlacement.Inspect(Graph(22), false, default));
@@ -60,11 +70,11 @@ public sealed class KernelPlacementTests
         Assert.Throws<ArgumentException>(() => KernelProfileDto.Merge(Extended with { Version = 0 }, captured));
         Assert.Throws<ArgumentException>(() => KernelProfileDto.Merge(Extended, captured with { Types = 1 << 8 }));
         Assert.Throws<ArgumentException>(() => KernelProfileDto.Merge(Extended, captured with { CpuOnly = true }));
-        Assert.False(new TaskResourceRequirementsDto { RequiresNpu = true, VideoMemoryBytes = 1 }.CanPlaceInference(null));
+        Assert.False(new AssignedResourcesDto { RequiresNpu = true, VideoMemoryBytes = 1 }.CanPlaceInference(null));
         Assert.Throws<OperationCanceledException>(() => KernelPlacement.Inspect(Graph(26), true, new CancellationToken(true)));
     }
 
-    private static SubtaskDto Grant(KernelProfileDto? profile, TaskResourceRequirementsDto request, bool compiler = false) =>
+    private static SubtaskDto Grant(KernelProfileDto? profile, AssignedResourcesDto request, bool compiler = false) =>
         new()
         {
             ResourceRequirements = request,

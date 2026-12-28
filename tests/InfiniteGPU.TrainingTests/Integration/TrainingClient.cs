@@ -92,14 +92,20 @@ internal sealed class TrainingClient : IAsyncDisposable
         const long gib = 1L << 30;
         var hardware = new HardwareCapabilitiesDto
         {
-            ProtocolVersion = HardwareCapabilitiesDto.CaptureProtocol, ExecutionProvider = "cpu",
+            ProtocolVersion = HardwareCapabilitiesDto.ProfileProtocol, ExecutionProvider = "cpu",
+            DeviceKind = ClientDeviceKind.Desktop, OperatingSystem = DeviceOperatingSystem.Windows,
+            Engines = new(WorkerEngineProfileDto.Revision)
+            {
+                OnnxInference = true, OnnxTraining = true, AcceleratorsAllowed = false,
+                Limits = new(16 * gib, 0, 64 * gib, null)
+            },
             KernelRuntime = KernelRuntimeDto.Current,
             MaxConcurrentTasks = 1, CpuEstimatedTops = 4,
             TotalRamBytes = 16 * gib, AvailableRamBytes = 12 * gib,
             TotalDiskBytes = 64 * gib, AvailableDiskBytes = 48 * gib,
             NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = 20
         };
-        await Hub.InvokeAsync("JoinAvailableTasks", User, "Provider", hardware, token);
+        await Hub.InvokeAsync("JoinProfiledTasks", hardware, token);
     }
 
     public async Task<TrainingCheckpointReportDto> ExecuteAsync(ExecutionRequestedDto grant, bool replay, CancellationToken token)

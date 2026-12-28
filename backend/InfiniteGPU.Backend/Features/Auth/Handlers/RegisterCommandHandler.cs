@@ -10,9 +10,9 @@ namespace InfiniteGPU.Backend.Features.Auth.Handlers;
 internal sealed class RegisterCommandHandler(AuthStore store, JwtService jwt,
     IOptions<NewsletterOptions> newsletter, IRegistrationSignal registrations)
 {
-    internal async Task<string?> Handle(RegisterCommand command, CancellationToken ct)
+    internal async Task<string?> Handle(ConfirmRegistration request, CancellationToken ct)
     {
-        var identity = await store.RegisterAsync(command, ct);
+        var identity = await store.RegisterAsync(request, ct);
         if (identity is null) return null;
         // The account and its registration are committed before the worker can be signalled.
         if (newsletter.Value.Enabled) registrations.Notify();

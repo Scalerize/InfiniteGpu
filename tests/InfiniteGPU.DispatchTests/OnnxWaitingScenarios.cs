@@ -21,7 +21,8 @@ internal sealed partial class DispatchScenarios
             db.Subtasks.AsNoTracking().Where(s => s.TaskId == id).OrderBy(s => s.ShardIndex)
                 .Select(s => new WaitingItem(s.Id, s.BatchGroupId, s.ExecutionSpecJson, s.RequiredRamBytes, s.Task.PricingJson)));
 
-    private async Task WaitingOnnxAsync(AppDbContext db, WorkerConnection worker, InferenceOptions limits)
+    private async Task WaitingOnnxAsync(AppDbContext db, WorkerConnection worker, InferenceOptions limits,
+        IReadOnlyList<WorkerConnection> workers)
     {
         var profile = new KernelProfileDto(KernelProfileDto.Revision, KernelProfileDto.DenseSequences, 1 << 7);
         foreach (bool enabled in new[] { false, true })
@@ -79,7 +80,7 @@ internal sealed partial class DispatchScenarios
             await SaveAsync(db);
             if (mode == RunTarget.Network)
             {
-                var full = await ConnectAsync(db, "full-then-gone", Other, Hardware(protocol: 3));
+                var full = await ConnectAsync(db, "full-then-gone", Other, Hardware());
                 LiveWorkers.Register(full);
                 try { Require(!await Replan(task)); }
                 finally { LiveWorkers.Remove(full); }
@@ -100,21 +101,28 @@ internal sealed partial class DispatchScenarios
         }
         var specialized = Queued(2, RunTarget.Mixed, profile);
         await SaveAsync(db);
-        // Old PCs have capacity but cannot compile this graph. The original, priced
-        // request can be promoted as soon as a compatible PC joins.
-        Require(!await Replan(specialized));
+        // A V6 language-only worker remains live. Stale ONNX offers must not
+        // promote the original priced request until a compiler really joins.
+        var compilers = workers.Where(pc => pc.Capabilities?.Engines?.OnnxInference == true).ToArray();
+        foreach (var pc in compilers) Require(LiveWorkers.Remove(pc));
+        Require(LiveWorkers.HasLanguage && !LiveWorkers.CanRefit);
         var compatible = await ConnectAsync(db, "profile-compiler", Provider,
-            Hardware(available: 2 * GiB, protocol: HardwareCapabilitiesDto.KernelProtocol));
-        LiveWorkers.Register(compatible);
+            Hardware(available: 2 * GiB));
         try
         {
+            Require(!await Replan(specialized));
+            LiveWorkers.Register(compatible);
             Require(await Replan(specialized));
             var converted = await WaitingItems(db, specialized.Id).ToArrayAsync(_ct);
             Require(converted.Length == 2 && converted.All(item =>
                 item.Spec.StartsWith(OnnxCompilerAdmission.SpecPrefix, StringComparison.Ordinal) &&
                 item.Price == specialized.PricingJson && PlanGraph.Metadata(item.Spec).KernelProfile == profile));
         }
-        finally { LiveWorkers.Remove(compatible); }
+        finally
+        {
+            LiveWorkers.Remove(compatible);
+            foreach (var pc in compilers) LiveWorkers.Register(pc);
+        }
         Console.WriteLine("PASS ONNX direct placement preserved until disconnect, old leases, required kernels and prior attempts fence the entire batch.");
     }
 }

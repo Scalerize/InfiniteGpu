@@ -7,8 +7,9 @@ using Microsoft.EntityFrameworkCore;
 namespace InfiniteGPU.Backend.Features.Finance.Infrastructure;
 
 internal sealed record Wallet(string UserId, string? Email, string? ConnectedAccountId,
-    decimal Balance, decimal Reserved, decimal Earnings, decimal Committed)
+    decimal Balance, decimal TaskHolds, decimal Earnings, decimal Committed, decimal RegionHolds = 0)
 {
+    internal decimal Reserved => TaskHolds + RegionHolds;
     internal decimal Available => Balance - Reserved;
     internal decimal Withdrawable => FinancePolicy.Withdrawable(Available, Earnings, Committed);
 }
@@ -30,7 +31,9 @@ internal static class FinanceQueries
                          t.Status == Contracts.Models.TaskStatus.InProgress)).Sum(t => t.EstimatedCost),
                     db.Earnings.Where(e => e.ProviderUserId == u.Id && e.Status == EarningStatus.Paid).Sum(e => e.Amount),
                     db.Settlements.Where(s => s.UserId == u.Id && s.Status != SettlementStatus.Failed &&
-                        (s.Status != SettlementStatus.Pending || s.ReservedAtUtc != null)).Sum(s => s.Amount)))
+                        (s.Status != SettlementStatus.Pending || s.ReservedAtUtc != null)).Sum(s => s.Amount),
+                    db.RegionSessions.Where(s => s.UserId == u.Id && s.ClosedAtUtc == null && s.ExpiresAtUtc > DateTime.UtcNow)
+                        .Sum(s => s.ReservedUsd)))
                 .SingleOrDefault());
 
     private static readonly Expression<Func<Payment, CardPayment>> CardFields =

@@ -27,7 +27,7 @@ public sealed class FrozenTrainingTests(ITestOutputHelper log)
     public async Task PrivateStateIsBoundAcrossBothLibraryPassesAndPinnedStages(string sample)
     {
         string root = Path.Combine(Environment.GetEnvironmentVariable("INFINITEGPU_BRIDGE_FIXTURES")!, sample);
-        using var fixture = await FrozenFixture.OpenAsync(root);
+        using var fixture = await FrozenFixture.OpenAsync(root, compile: true);
         var data = fixture.Data;
         var proof = CaptureManifest.Verify(data.ManifestBytes, data.Graph);
         var training = proof.TrainingArtifacts!;

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
+    <PackageReference Include="System.Management" Version="11.0.1" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientTests" />
+  </ItemGroup>
+</Project>

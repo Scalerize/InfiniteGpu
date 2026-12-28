@@ -1,7 +1,9 @@
 import type { InfiniteData } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useMatch } from "react-router-dom";
-import { HubConnectionBuilder, LogLevel } from "@microsoft/signalr";
+import { DesktopBridge } from "../services/DesktopBridge";
+import { host } from "../host";
+import { HubConnectionBuilder, HubConnectionState, LogLevel } from "@microsoft/signalr";
 import { useAuthStore } from "../../features/auth/stores/authStore";
 import { invalidateDeviceSubtasksKey } from "../../features/provider/queries/useDeviceSubtasksQuery";
 import { invalidateAvailableSubtasksKey } from "../../features/provider/queries/useAvailableSubtasksQuery";
@@ -93,8 +95,8 @@ export function useSignalRRefresh() {
 
     const observe = async () => {
       if (disposed || !observeQueue) return;
-      // Only the Windows worker can opt in, attach hardware and accept an execution lease.
-      await connection.invoke("JoinAvailableTasks", owner, "Observer", null).catch(() => undefined);
+      // Only the native worker can opt in, attach hardware and accept an execution lease.
+      await connection.invoke("ObserveAvailableTasks").catch(() => undefined);
     };
     const resync = () => {
       reloadRequests();
@@ -102,7 +104,8 @@ export function useSignalRRefresh() {
     };
     connection.onreconnected(async () => { await observe(); resync(); });
     const start = async () => {
-      if (disposed) return;
+      if (disposed || connection.state !== HubConnectionState.Disconnected) return;
+      window.clearTimeout(retry);
       try {
         await connection.start();
         await observe();
@@ -111,9 +114,11 @@ export function useSignalRRefresh() {
         if (!disposed) retry = window.setTimeout(start, 30_000);
       }
     };
+    const unsubscribe = host.mobile ? DesktopBridge.on("app:resume", () => void start()) : undefined;
     void start();
     return () => {
       disposed = true;
+      unsubscribe?.();
       window.clearTimeout(retry);
       for (const timer of timers) window.clearTimeout(timer);
       void connection.stop().catch(() => undefined);

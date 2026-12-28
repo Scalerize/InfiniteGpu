@@ -1,7 +1,8 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using InfiniteGPU.Compute.Operators;
+using InfiniteGPU.Runtime;
 using InfiniteGPU.Desktop.Services.Inference;
-using InfiniteGPU.Desktop.Services.Partitioning;
 using OpenCvSharp;
 
 namespace InfiniteGPU.Inference.Worker;
@@ -32,28 +33,7 @@ internal static class ImageDecoderRuntime
             throw new InvalidDataException("A native image disagrees with its admitted dimensions.");
 
         var bgr = image.AsSpan<byte>();
-        if (bgr.Length != checked(expected.Pixels * 3)) throw new InvalidDataException("Invalid image stride.");
-        bool grayscale = format == DecodedPixels.Grayscale;
-        var pixels = GC.AllocateUninitializedArray<byte>(grayscale ? checked((int)expected.Pixels) : bgr.Length);
-        if (format == DecodedPixels.Bgr) bgr.CopyTo(pixels);
-        else
-        {
-            for (int i = 0, j = 0; i < bgr.Length; i += 3)
-            {
-                byte r = bgr[i + 2], g = bgr[i + 1], b = bgr[i];
-                if (grayscale)
-                {
-                    // ONNX reference converts decoded RGB to L (BT.601 with 16-bit coefficients).
-                    pixels[j++] = (byte)((19595 * r + 38470 * g + 7471 * b + 32768) >> 16);
-                }
-                else
-                {
-                    pixels[j++] = r;
-                    pixels[j++] = g;
-                    pixels[j++] = b;
-                }
-            }
-        }
+        var pixels = RasterPixels.Convert(bgr, expected.Width, expected.Height, DecodedPixels.Bgr, format);
         GC.KeepAlive(image);
         return pixels;
     }

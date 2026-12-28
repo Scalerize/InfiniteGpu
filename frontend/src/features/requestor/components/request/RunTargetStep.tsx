@@ -1,12 +1,12 @@
 import { host } from "../../../../shared/host";
-import { DeviceIcon, deviceDescription } from "../../../provider/components/DeviceIcon";
+import { DeviceIcon } from "../../../provider/components/DeviceIcon";
 import { useId } from "react";
 import { Globe2, Network, Monitor, MonitorOff, RefreshCw } from "lucide-react";
 import { EmptyState } from "../../../../shared/components/EmptyState";
 import { LoadingText } from "../../../../shared/components/LoadingText";
 import { Message } from "../../../../shared/components/Message";
 import { StatusLabel } from "../../../../shared/components/StatusLabel";
-import { deviceName, useProviderDevices } from "../../../provider/queries/useProviderDevices";
+import { deviceDescription, deviceName, useProviderDevices } from "../../../provider/queries/useProviderDevices";
 import type { RunTarget } from "../../runTarget";
 import { hintStyle, labelStyle, textButton } from "./formStyles";
 

@@ -3,12 +3,14 @@ import { host } from "../shared/host";
 import { useSharing } from "../features/provider/queries/useSharing";
 import { SharingControls } from "../features/provider/components/SharingControls";
 import { WorkspacePage } from "../shared/components/WorkspacePage";
+import { DeleteAccountRequest } from "../features/auth/DeleteAccountRequest";
 
 export function SettingsPage() {
   const sharing = useSharing();
   const { status } = sharing;
-  return <WorkspacePage title="Settings" description={`Manage resources and earning preferences for ${host.currentDeviceInline}.`}>
-    <section className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 dark:border-slate-800 dark:bg-slate-900">
+  return <WorkspacePage title="Settings" description={sharing.visible
+    ? `Manage resources and earning preferences for ${host.currentDeviceInline}.` : "Manage your account."}>
+    {sharing.visible && <section className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 dark:border-slate-800 dark:bg-slate-900">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-3">
@@ -18,7 +20,7 @@ export function SettingsPage() {
               : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>{status.enabled
                 ? status.suspensionReason ? "Paused" : status.connected ? "Connected" : "Connecting" : "Off"}</span>}
           </div>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{status?.suspensionReason ? suspensionNotices[status.suspensionReason] : status?.enabled
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{host.mobile && !sharing.available ? sharing.notice : status?.suspensionReason ? suspensionNotices[status.suspensionReason] : status?.enabled
             ? "Sharing resumes on " + host.currentDeviceInline + " when you sign back in." : "Share spare capacity to earn money on completed jobs."}</p>
         </div>
         <SharingControls sharing={sharing} />
@@ -36,9 +38,11 @@ export function SettingsPage() {
           </div>)}
         </dl>
         <p className="mt-5 text-sm text-slate-600 dark:text-slate-400">
-          Limits adjust to free memory and disk space. Signing out stops work. Pause sharing to keep it off between sessions.
+          {host.mobile ? "Sharing resumes automatically when your phone is idle, charging and on Wi-Fi. Stop sharing to keep it off."
+            : "Limits adjust to free memory and disk space. Signing out stops work. Pause sharing to keep it off between sessions."}
         </p>
       </>}
-    </section>
+    </section>}
+    <DeleteAccountRequest />
   </WorkspacePage>;
 }

@@ -11,7 +11,7 @@ namespace InfiniteGPU.Backend.Features.Pricing.Infrastructure;
 
 internal static class RunAdmission
 {
-    private sealed record Wallet(decimal Balance, decimal Reserved, bool Duplicate, bool Replayed);
+    private sealed record Wallet(decimal Balance, decimal Reserved, decimal RegionHolds, bool Duplicate, bool Replayed);
     private sealed record Quota(bool Restricted, bool Synthetic, decimal? Limit, decimal Used);
     private static readonly Func<AppDbContext, string, Guid, Guid?, string?, CancellationToken, Task<Wallet?>> Funds =
         EF.CompileAsyncQuery((AppDbContext db, string owner, Guid id, Guid? key, string? replay, CancellationToken ct) =>
@@ -20,6 +20,8 @@ internal static class RunAdmission
                     db.Tasks.Where(t => t.UserId == u.Id && t.PricingJson != null &&
                         (t.Status == State.Pending || t.Status == State.Assigned || t.Status == State.InProgress))
                         .Sum(t => t.EstimatedCost),
+                    db.RegionSessions.Where(s => s.UserId == u.Id && s.ClosedAtUtc == null && s.ExpiresAtUtc > DateTime.UtcNow)
+                        .Sum(s => s.ReservedUsd),
                     db.Tasks.Any(t => t.UserId == u.Id && t.Id == id),
                     replay != null && db.Tasks.Any(t => t.UserId == u.Id && t.BillingKeyId == key && t.ReplayKey == replay)))
                 .SingleOrDefault());
@@ -47,11 +49,13 @@ internal static class RunAdmission
                 .SelectMany(t => t.Items.DefaultIfEmpty()).Count());
 
     internal sealed record LegacyDebit(string Owner, string? Stamp, decimal RequiredBalance);
-    private sealed record Account(decimal Balance, string? Stamp);
+    private sealed record Account(decimal Balance, string? Stamp, decimal RegionHolds);
     private static readonly Func<AppDbContext, string, CancellationToken, Task<Account?>> LegacyAccount =
         EF.CompileAsyncQuery((AppDbContext db, string owner, CancellationToken ct) =>
             db.Users.TagWith("Pricing.LegacyAccount").Where(u => u.Id == owner && u.IsActive)
-                .Select(u => new Account(u.Balance, u.ConcurrencyStamp)).SingleOrDefault());
+                .Select(u => new Account(u.Balance, u.ConcurrencyStamp,
+                    db.RegionSessions.Where(s => s.UserId == u.Id && s.ClosedAtUtc == null && s.ExpiresAtUtc > DateTime.UtcNow)
+                        .Sum(s => s.ReservedUsd))).SingleOrDefault());
 
     private static readonly Func<AppDbContext, string, CancellationToken, Task<decimal>> ActiveHolds =
         EF.CompileAsyncQuery((AppDbContext db, string owner, CancellationToken ct) =>
@@ -67,7 +71,7 @@ internal static class RunAdmission
     {
         var account = await LegacyAccount(db, owner, ct);
         if (account == null || debit <= 0 || account.Balance < debit) return null;
-        var required = debit + await ActiveHolds(db, owner, ct);
+        var required = debit + account.RegionHolds + await ActiveHolds(db, owner, ct);
         return account.Balance >= required ? new LegacyDebit(owner, account.Stamp, required) : null;
     }
 
@@ -83,10 +87,25 @@ internal static class RunAdmission
         if (scope.Quote is { } accepted)
         {
             if (accepted.Limit != price.Limit || accepted.OutputLimit != price.OutputLimit || accepted.Unit != price.Unit ||
-                accepted.Profile != price.Profile)
+                accepted.Profile != price.Profile || accepted.TrainingSource != price.TrainingSource)
                 throw new AdmissionException(409, "Requested work changed. Refresh the quote.");
             price = accepted;
         }
+        // Check the final frozen price, including quotes restored by programmatic clients,
+        // before taking any lock or reserving funds. Optional frozen LoRA projections
+        // never turn a CPU training step into an accelerator reservation.
+        if (task.Type == TaskType.Train && (price.Unit != "step" || task.Subtasks.Count == 0 ||
+            task.Subtasks.Any(s => s.Cooperative != (price.TrainingSource == "language")) ||
+            KernelProfileDto.ReservesAccelerator(task.RequiresGpu, task.RequiresNpu, task.RequiredVideoMemoryBytes) ||
+            !TrainingBilling.AllowsStep(TrainingBilling.PricedDevice(price), price.TrainingSource)))
+            throw new AdmissionException(409, "Training requires a verified processor and matching price.");
+        if (task.Type != TaskType.Train && (price.Unit == "step" || price.TrainingSource != null))
+            throw new AdmissionException(409, "A training price cannot authorize inference.");
+        if (price.RegionPhase != (scope.Region is { Unit.TrainingPhases: true } phase ? phase.Workload.Phase : null) ||
+            scope.Region is { Unit.TrainingPhases: true } regionPrice &&
+            (price.Unit != "item" || price.Maximum > regionPrice.Unit.Maximum ||
+             !TrainingBilling.AllowsRegion(TrainingBilling.PricedDevice(price), regionPrice.Workload.Phase)))
+            throw new AdmissionException(409, "Region processor or price does not match the authorized training phase.");
         task.Personal = scope.Personal;
         task.Mixed = scope.Mixed;
         price = scope.PriceForTarget(price);
@@ -113,8 +132,10 @@ internal static class RunAdmission
             // A concurrent request can win after the initial replay lookup and reserve the last funds.
             // Let the caller read the winner and verify the request digest before checking any new hold.
             if (wallet.Replayed) throw new AdmissionException(409, "This request was already submitted.");
-            if (!task.Personal && !wallet.Duplicate && wallet.Balance - wallet.Reserved < task.EstimatedCost)
+            var additional = scope.Region?.AdditionalHold ?? task.EstimatedCost;
+            if (!task.Personal && !wallet.Duplicate && wallet.Balance - wallet.Reserved - wallet.RegionHolds < additional)
                 throw new AdmissionException(402, "Insufficient available balance for this reservation.");
+            if (scope.Region is { } region) await region.ReserveAsync(db, task, token);
             if (scope.KeyId is Guid key)
             {
                 var now = task.CreatedAt;

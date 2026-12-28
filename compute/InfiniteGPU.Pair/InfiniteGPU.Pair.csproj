@@ -10,15 +10,15 @@
   <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-')) and $([MSBuild]::IsOSPlatform('Windows'))">
     <DefineConstants>$(DefineConstants);DIRECTX</DefineConstants>
     <IncludeDirectX>true</IncludeDirectX>
-    <Hardware>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/Hardware</Hardware>
   </PropertyGroup>
   <ItemGroup Condition="'$(IncludeDirectX)' == 'true'">
     <ProjectReference Include="../InfiniteGPU.DirectX/InfiniteGPU.DirectX.csproj" />
-    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
-    <Compile Include="$(Hardware)/WindowsAdapter.cs;$(Hardware)/AcceleratorMetrics.cs" Link="Hardware/%(Filename)%(Extension)" />
+    <ProjectReference Include="../InfiniteGPU.Runtime.Dxgi/InfiniteGPU.Runtime.Dxgi.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
     <ProjectReference Include="../InfiniteGPU.Language/InfiniteGPU.Language.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
     <ProjectReference Include="../InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
     <PackageReference Include="libtorch-cpu-$(RuntimeIdentifier)" Version="2.10.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,7 +13,7 @@ const resources = new Map();
 for (const [file, type] of Object.entries({
   "privacy-policy.html": "text/html", "terms-of-use.html": "text/html",
   "providers.html": "text/html", "requesters.html": "text/html",
-  "network.js": "text/javascript", "acquisition-1.2.6.js": "text/javascript",
+  "android.js": "text/javascript", "network.js": "text/javascript", "acquisition-1.2.6.js": "text/javascript",
   "index.html": "text/html", "404.html": "text/html", "public-inference-api.html": "text/html",
   "site.css": "text/css", "logo-blue.png": "image/png", "logo-blue.svg": "image/svg+xml",
   "site-1.2.6.css": "text/css",
@@ -41,7 +43,8 @@ const failures = [];
 const browser = await chromium.launch({
   channel: process.env.IG_BROWSER_CHANNEL ||
     (process.platform === "win32" && !existsSync(chromium.executablePath()) ? "msedge" : undefined),
-  headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-networking"],
+  headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND" +
+    (process.argv.includes("--android-fixture") ? ", EXCLUDE 127.0.0.1" : ""), "--disable-background-networking"],
 });
 const cors = { "access-control-allow-origin": origin, "access-control-allow-methods": "POST,GET,PUT",
   "access-control-allow-headers": "content-type,authorization,idempotency-key,prefer,x-ms-blob-type",
@@ -764,7 +767,17 @@ async function run(suffix, width, height) {
     ]) {
       assert.equal(await footer.getByRole("link", { name: label, exact: true }).getAttribute("href"), href);
     }
-    assert.doesNotMatch(await page.locator("body").innerText(), /hello@scalerize\.fr/i);
+    const body = await page.locator("body").innerText();
+    if (new URL(page.url()).pathname === "/privacy-policy.html") {
+      const request = page.locator("main #rights #delete-account + p")
+        .getByRole("link", { name: "email hello@scalerize.fr", exact: true });
+      assert.equal(await request.isVisible(), true);
+      assert.equal(await request.getAttribute("href"),
+        "mailto:hello@scalerize.fr?subject=Delete%20my%20InfiniteGPU%20account");
+      assert.deepEqual(body.match(/hello@scalerize\.fr/gi), ["hello@scalerize.fr"]);
+    } else {
+      assert.doesNotMatch(body, /hello@scalerize\.fr/i);
+    }
     const styles = await footer.evaluate(el => [el.querySelector("nav a"), el.querySelector("[data-choice]")].map(link => {
       const css = getComputedStyle(link);
       return [css.color, css.fontSize, css.fontWeight, css.lineHeight, css.textDecorationLine, css.padding, css.backgroundColor];
@@ -1064,8 +1077,165 @@ async function run(suffix, width, height) {
   console.log("OK landing, API reference and 404 at", width);
 }
 
+// The optional directory is produced by InfiniteGPU.AndroidReleaseTests in temporary storage.
+// Deliver the serialized C# bytes unchanged, including property casing and content length.
+async function androidFixture() {
+  const flag = process.argv.indexOf("--android-fixture");
+  if (flag < 0) return null;
+  const root = process.argv[flag + 1];
+  assert.ok(root, "Missing generated Android test channel");
+  const manifest = await readFile(path.join(root, "android.json"));
+  const release = JSON.parse(manifest.toString("utf8"));
+  assert.match(release.fileName, /^InfiniteGPU\.Android-\d+(?:\.\d+){3}\.apk$/);
+  const apk = await readFile(path.join(root, release.fileName));
+  assert.equal(release.size, apk.length);
+  assert.equal(release.sha256, createHash("sha256").update(apk).digest("hex"));
+  return { manifest, release, apk };
+}
+
+async function androidDownloads() {
+  const fixture = await androidFixture();
+  if (!fixture) return checkAndroidDownloads(origin, null);
+  // A browser download can bypass Playwright interception. Serve only the fixture on loopback.
+  const files = new Map([
+    ["/releases/stable/android.json", ["application/json", fixture.manifest]],
+    ["/releases/stable/" + fixture.release.fileName, ["application/vnd.android.package-archive", fixture.apk]],
+    ["/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi", ["application/x-msi", Buffer.from("Offline MSI")]],
+  ]);
+  const server = createServer((request, response) => {
+    const file = files.get(request.url);
+    if (!file || request.method !== "GET") return response.writeHead(404).end();
+    response.writeHead(200, { "Content-Type": file[0], "Content-Length": file[1].length });
+    response.end(file[1]);
+  });
+  await new Promise((resolve, reject) => server.on("error", reject).listen(0, "127.0.0.1", resolve));
+  try {
+    await checkAndroidDownloads("http://127.0.0.1:" + server.address().port, fixture);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+async function checkAndroidDownloads(origin, fixture) {
+  const valid = fixture?.release ?? { channel: "stable", version: "2.0.0.0", fileName: "InfiniteGPU.Android-2.0.0.0.apk",
+    sha256: "1a".repeat(32), size: 12 * 1024 * 1024 };
+  const path = "/releases/stable/";
+  const msiPath = path + "InfiniteGPU.Desktop-" + version + "-x64.msi";
+  const android = "Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36";
+  const ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
+  const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36";
+  const profiles = [[android, 320], [android, 1040], [ios, 390], [windows, 320]];
+  if (fixture) profiles.push([android, 390, false]);
+  for (const [agent, width, javaScriptEnabled = true] of profiles) {
+    const context = await browser.newContext({ userAgent: agent, viewport: { width, height: 800 },
+      javaScriptEnabled, serviceWorkers: "block", reducedMotion: "reduce", hasTouch: agent !== windows, isMobile: agent !== windows });
+    try {
+      const page = await context.newPage();
+      const tracked = [];
+      let release = valid;
+      let checks = 0;
+      page.on("requestfailed", req => {
+        if (fixture && req.url() === origin + path + "android.json")
+          console.error("Offline manifest request failed", req.failure()?.errorText);
+      });
+      await page.addInitScript(() => localStorage.setItem("ig.adChoice.v1", JSON.stringify({
+        accepted: true, until: Date.now() + 3600000, browser: "1".repeat(32),
+      })));
+      page.on("pageerror", error => failures.push(error.message));
+      await context.route("**/*", route => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (url.origin === "https://api.infinite-gpu.scalerize.fr" && url.pathname.startsWith("/api/acquisition/")) {
+          if (url.pathname === "/api/acquisition/download" && req.method() === "POST") tracked.push(req.postDataJSON().code);
+          return route.fulfill({ status: 204, headers: { ...cors, "access-control-allow-origin": origin } });
+        }
+        if (url.origin !== origin) return route.abort();
+        if (resources.has(url.pathname)) return route.fulfill(resources.get(url.pathname));
+        if (url.pathname === path + "android.json") {
+          checks++;
+          if (url.search || req.headers().cookie || req.headers().referer || req.method() !== "GET")
+            failures.push("Android metadata request must not include tracking data");
+          if (fixture && release === valid) return route.continue();
+          return release ? route.fulfill({ json: release }) : route.fulfill({ status: 404 });
+        }
+        if (fixture && (url.pathname === path + valid.fileName || url.pathname === msiPath)) return route.continue();
+        if (url.pathname === path + valid.fileName)
+          return route.fulfill({ body: "Offline APK", contentType: "application/vnd.android.package-archive" });
+        return route.abort();
+      });
+      const apk = page.getByRole("link", { name: "Download for Android", exact: true });
+      const msi = page.getByRole("link", { name: "Download for Windows", exact: true });
+      const checkWindows = async () => {
+        assert.equal(await msi.getAttribute("href"), msiPath);
+        assert.ok(await msi.isVisible());
+      };
+      const downloadWindows = async () => {
+        assert.deepEqual(tracked, [], "Android clicks must never count as Windows installs");
+        const [file] = await Promise.all([page.waitForEvent("download"),
+          javaScriptEnabled && page.waitForResponse(response => response.url().endsWith("/api/acquisition/download") &&
+            response.request().method() === "POST"), msi.click()]);
+        assert.equal(file.url(), origin + msiPath);
+        assert.equal(await readFile(await file.path(), "utf8"), "Offline MSI");
+        if (!javaScriptEnabled) {
+          assert.equal(file.suggestedFilename(), msiPath.split("/").pop());
+          return;
+        }
+        const code = file.suggestedFilename().match(/-x64-([a-f0-9]{32})\.msi$/)?.[1];
+        assert.ok(code, "The original Windows consent listener is still attached");
+        assert.deepEqual(tracked, [code]);
+        tracked.length = 0;
+      };
+      for (const target of ["/", "/providers.html", "/requesters.html"]) {
+        await page.goto(origin + target + "?utm_medium=cpc");
+        if (agent === android && javaScriptEnabled) {
+          await apk.waitFor();
+          assert.equal(await apk.getAttribute("href"), path + valid.fileName);
+          assert.equal(await apk.getAttribute("download"), valid.fileName);
+          const label = Math.max(0.1, Math.round(valid.size / 1048576 * 10) / 10);
+          assert.ok((await page.locator("#android-installer-note").textContent()).includes("APK · " + label + " MiB"));
+          assert.equal(await page.getByText("Start sharing on Windows →").count(), 0);
+          assert.equal(await page.getByText("View Windows installation details").count(), 0);
+          if (target === "/") {
+            assert.equal(await page.locator("#w-appname").innerText(), "Get the Android app");
+            await page.locator("#w-appname").click();
+            await apk.click({ trial: true });
+          }
+          if (target === "/providers.html") assert.match(await page.locator("#provider-pitch").innerText(), /your phone/);
+          if (directory) await page.screenshot({ path: directory + "/apk-" +
+            (target.slice(1).split(".")[0] || "home") + "-" + width + ".png", animations: "disabled" });
+          const [download] = await Promise.all([page.waitForEvent("download"), apk.click()]);
+          assert.equal(download.suggestedFilename(), valid.fileName);
+          assert.equal(download.url(), origin + path + valid.fileName);
+          if (fixture) assert.deepEqual(await readFile(await download.path()), fixture.apk);
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+        } else {
+          assert.equal(await apk.count(), 0);
+          assert.equal(checks, 0);
+        }
+        await checkWindows();
+        if (fixture) await downloadWindows();
+      }
+      if (agent === android && width === 320) {
+        for (const patch of [null, { channel: "beta" }, { version: "2.0" },
+          { fileName: "https://other.invalid/app.apk" }, { fileName: "../release.apk" },
+          { fileName: "InfiniteGPU.Android-2.1.0.0.apk" }, { sha256: "Z".repeat(64) }, { size: 0 }, { size: 1.5 }]) {
+          release = patch && { ...valid, ...patch };
+          await page.goto(origin + "/providers.html", { waitUntil: "networkidle" });
+          assert.equal(await apk.count(), 0);
+          await checkWindows();
+          if (fixture && !patch) await downloadWindows();
+        }
+      }
+      assert.deepEqual(tracked, [], "Android clicks must never count as Windows installs");
+    } finally { await context.close(); }
+  }
+  console.log("OK Android APK availability and Windows fallback on all three pages.");
+}
+
 try {
-  for (const [suffix, width, height] of [["", 1366, 768], ["-mobile", 390, 844], ["-narrow", 320, 640]])
+  await androidDownloads();
+  if (!process.argv.includes("--android-only")) for (const [suffix, width, height] of [["", 1366, 768], ["-mobile", 390, 844], ["-narrow", 320, 640]])
     await run(suffix, width, height);
   assert.deepEqual(failures, []);
 } finally {

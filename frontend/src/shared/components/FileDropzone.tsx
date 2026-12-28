@@ -52,6 +52,8 @@ export interface FileDropzoneProps {
    * Optional aria-label forwarded to the input for accessibility.
    */
   inputAriaLabel?: string;
+  /** Use the desktop picker when files must stay in the native sandbox. */
+  onBrowse?: () => void;
   /**
    * Callback fired when a file selection changes.
    */
@@ -73,6 +75,7 @@ export const FileDropzone = ({
   icon,
   className,
   inputAriaLabel,
+  onBrowse,
   onFileSelect
 }: FileDropzoneProps) => {
   const [internalFileName, setInternalFileName] = useState<string | null>(selectedFileName ?? null);
@@ -123,7 +126,14 @@ export const FileDropzone = ({
         ) : null}
       </div>
 
-      <input
+      {onBrowse ? <button
+        id={inputId}
+        type="button"
+        disabled={disabled}
+        onClick={onBrowse}
+        aria-label={inputAriaLabel}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+      /> : <input
         id={inputId}
         name={name}
         type="file"
@@ -133,7 +143,7 @@ export const FileDropzone = ({
         aria-label={inputAriaLabel}
         className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
         onChange={handleChange}
-      />
+      />}
     </div>
   );
 };

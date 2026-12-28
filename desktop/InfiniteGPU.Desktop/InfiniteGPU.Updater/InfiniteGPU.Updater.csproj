@@ -11,11 +11,9 @@
     <OptimizationPreference>Size</OptimizationPreference>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
-    <UpdateSources>../InfiniteGPU.Desktop/Services/Updates</UpdateSources>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(UpdateSources)/ReleaseManifest.cs;$(UpdateSources)/UpdateHandoff.cs" Link="Updates/%(Filename)%(Extension)" />
-    <Compile Include="../../InfiniteGPU.Installer/Domain/Package.cs" Link="Installer/Package.cs" />
-    <EmbeddedResource Include="../../InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientTests" />
+    <ProjectReference Include="../InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
   </ItemGroup>
 </Project>

@@ -2,8 +2,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Services;
-using InfiniteGPU.Desktop.Services.Inference;
-using InfiniteGPU.Desktop.Services.Partitioning;
 using InfiniteGPU.Desktop.Services.Training;
 using Microsoft.ML.OnnxRuntime;
 using static InfiniteGPU.TrainingTests.TrainingSuite;
@@ -32,7 +30,7 @@ internal static class SgdPlanTests
         const double tolerance = 2e-5;
         using var clients = new TrainingClients(2);
         var parser = new OnnxParsingService();
-        var compiler = new OnnxModelCompilerService(parser, new OnnxPartitionerService(parser, new OnnxSizeService()));
+        var compiler = new OnnxModelCompilerService(parser, new OnnxPartitionerService(parser, new OnnxSizeService(ExecutionAdmission.InstalledKernels)));
         var feeds = data.Inputs.Concat(data.Targets).ToArray();
         using var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
@@ -198,7 +196,7 @@ internal static class SgdPlanTests
             token.ThrowIfCancellationRequested();
             var inputs = stage.InputNames.Select(name => original.TryGetValue(name, out var input) ? input :
                 TensorCodec.Decode(name, results[stage.PredecessorIndices.Single(i => results[i].ContainsKey(name))][name])).ToArray();
-            new ExecutionAdmission(stage.ModelBytes, stage.EstimatedMemoryBytes, 64 << 20, token).Verify(inputs, token);
+            new ExecutionAdmission(stage.ModelBytes, stage.EstimatedMemoryBytes, 64 << 20, token, ExecutionAdmission.InstalledKernels).Verify(inputs, token);
             using var session = new InferenceSession(stage.ModelBytes, options);
             using var outputs = session.Run(inputs);
             var copy = outputs.Select(value => InferenceTensors.Copy(value, 64 << 20)).Reverse().ToArray();

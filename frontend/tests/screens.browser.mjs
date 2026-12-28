@@ -137,9 +137,9 @@ try {
       await resize(page, size);
       const choice = page.getByRole("checkbox", { name: /Email me about new models/i });
       await choice.waitFor();
-      assert.equal(await choice.isChecked(), false);
+      assert.equal(await choice.isChecked(), true);
       assert.equal(await choice.evaluate(input => input.required), false);
-      assert.match(await page.locator("#newsletter-hint").innerText(), /optional.*unsubscribe anytime/i);
+      assert.equal(await choice.getAttribute("aria-describedby"), null);
       const fits = await choice.evaluate(input => {
         const label = input.labels[0];
         const box = label.getBoundingClientRect();
@@ -147,28 +147,45 @@ try {
       });
       assert.ok(fits, "The whole newsletter choice should be a readable touch target");
       await page.getByLabel("Username").fill(" Casey ");
-      await page.getByLabel("Email address").fill("CASEY@example.test");
+      await page.getByLabel("Email address").fill("CASEY@fixtures.scalerize.fr");
       await page.getByLabel("Password", { exact: true }).fill("test".repeat(5));
       const confirm = page.getByLabel("Confirm password");
       await confirm.fill("test".repeat(5));
       await confirm.press("Tab");
       assert.equal(await choice.evaluate(input => document.activeElement === input), true);
       const submit = button(page, "Create account");
-      if (subscribe) {
+      if (!subscribe) {
         await choice.press("Space");
-        assert.equal(await choice.isChecked(), true);
-        state.rejectRegistration = true;
-        await submit.click();
-        await danger(page);
-        assert.equal(await choice.isChecked(), true, "A failed registration must retain the choice");
-        await page.locator("#newsletter-label").click();
         assert.equal(await choice.isChecked(), false);
-        await choice.check();
+        await page.locator("#newsletter-label").click();
+        assert.equal(await choice.isChecked(), true);
+        await choice.uncheck();
       }
+      state.rejectRegistration = true;
+      await submit.click();
+      await danger(page);
+      assert.equal(await choice.isChecked(), subscribe, "A failed registration must retain the choice");
+      await submit.click();
+      const code = page.getByLabel("Verification code");
+      await code.waitFor();
+      assert.equal(await code.getAttribute("inputmode"), "numeric");
+      assert.equal(await code.getAttribute("autocomplete"), "one-time-code");
+      assert.equal(state.confirmations, 0);
+      assert.equal(await page.evaluate(() => window.fixtureRuntime.authenticated.includes(true)), false);
+      await code.fill("1234");
+      await submit.click();
+      await danger(page);
+      assert.equal(state.confirmations, 0);
+      await code.fill("111111");
+      await submit.click();
+      await page.getByText("Check the code or request a new one.").waitFor();
+      await code.fill("012 345");
+      assert.equal(await code.inputValue(), "012345");
+      assert.doesNotMatch(JSON.stringify(await page.context().storageState()), /012345|testtesttest/);
       await submit.click();
       await page.waitForURL(url => url.pathname === "/");
       await page.waitForFunction(() => window.fixtureRuntime.authenticated.includes(true));
-      assert.deepEqual(state.newsletterChoices, subscribe ? [true, true] : [false]);
+      assert.deepEqual(state.newsletterChoices, [subscribe, subscribe]);
       assert.equal(state.allRequests.includes("/api/newsletter/subscribe"), false);
       assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("subscribeToNewsletter")), false);
     }, null);

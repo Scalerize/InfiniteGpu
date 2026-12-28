@@ -53,7 +53,7 @@ internal static partial class EncoderOperationChecks
             throw new InvalidDataException("A mask token was not uniquely associated with its vocabulary row.");
         Console.WriteLine("PASS absent, inconsistent and out-of-range mask markers preserve the unaffected operations.");
 
-        bool Has(string name, string data) => new MaskVocabulary(new EncoderMask(Marker, 4), 11, ct)
+        bool Has(string name, string data) => new MaskVocabulary(Marker, 4, 11, ct)
             .Contains(name, Encoding.UTF8.GetBytes(data));
 
         async Task Omitted()

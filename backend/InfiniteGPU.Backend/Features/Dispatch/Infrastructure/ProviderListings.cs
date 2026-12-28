@@ -14,7 +14,7 @@ internal static class ProviderListings
     {
         Id = s.Id, TaskId = s.TaskId, TaskType = s.Task.Type, Status = s.Status,
         ParametersJson = "{}", CreatedAtUtc = s.CreatedAt, RequiresReassignment = s.RequiresReassignment,
-        ResourceRequirements = new TaskResourceRequirementsDto
+        ResourceRequirements = new AssignedResourcesDto
         {
             RamBytes = s.RequiredRamBytes, VideoMemoryBytes = s.RequiredVideoMemoryBytes, DiskBytes = s.RequiredDiskBytes,
             MinimumComputeTops = s.RequiredComputeTops, MinimumNetworkMbps = s.RequiredNetworkMbps,
@@ -57,7 +57,7 @@ internal static class ProviderListings
                 .Select(s => new ProviderHistoryItem(s.Id, s.TaskId, s.Task.Type, s.DeviceId!.Value,
                     s.Task.UserId == owner, s.Status, s.Progress, s.CreatedAt, s.StartedAt,
                     s.CompletedAt, s.FailedAtUtc, s.DurationSeconds, s.CostUsd,
-                    new TaskResourceRequirementsDto
+                    new AssignedResourcesDto
                     {
                         RamBytes = s.RequiredRamBytes, VideoMemoryBytes = s.RequiredVideoMemoryBytes, DiskBytes = s.RequiredDiskBytes,
                         MinimumComputeTops = s.RequiredComputeTops, MinimumNetworkMbps = s.RequiredNetworkMbps,

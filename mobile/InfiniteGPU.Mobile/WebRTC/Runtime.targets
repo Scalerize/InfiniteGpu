@@ -1,0 +1,33 @@
+<Project>
+  <PropertyGroup>
+    <_RtcRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../output/multi-platform/rtc-arm64'))</_RtcRoot>
+    <_RtcAbi>$(_RtcRoot)/dist/arm64-v8a</_RtcAbi>
+    <_RtcLibrary>$(_RtcAbi)/libdatachannel.so</_RtcLibrary>
+  </PropertyGroup>
+  <ItemGroup>
+    <AndroidNativeLibrary Include="$(_RtcLibrary)" />
+    <AndroidAsset Include="WebRTC/NOTICE.txt" LogicalName="licenses/WebRTC.txt" />
+    <!-- libjuice and libdatachannel ship the same MPL 2.0 text. -->
+    <AndroidAsset Include="$(_RtcRoot)/rtc24/LICENSE" LogicalName="licenses/libdatachannel-libjuice.txt" />
+    <AndroidAsset Include="$(_RtcRoot)/rtc24/deps/plog/LICENSE" LogicalName="licenses/plog.txt" />
+    <AndroidAsset Include="$(_RtcRoot)/rtc24/deps/usrsctp/LICENSE.md" LogicalName="licenses/usrsctp.md" />
+    <AndroidAsset Include="$(_RtcRoot)/tls/LICENSE" LogicalName="licenses/MbedTLS.txt" />
+    <AndroidAsset Include="$(_RtcAbi)/NOTICE.toolchain" LogicalName="licenses/NDK-toolchain.txt" />
+  </ItemGroup>
+  <Target Name="VerifyAndroidRtc" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('$(_RtcLibrary)') or !Exists('$(_RtcLibrary).sha256') or !Exists('$(_RtcAbi)/NOTICE.toolchain')"
+           Text="Build the Android direct transport first with pwsh -File mobile/BuildAndroidRtc.ps1 from the repository root." />
+    <ReadLinesFromFile File="$(_RtcLibrary).sha256">
+      <Output TaskParameter="Lines" ItemName="_RtcDigest" />
+    </ReadLinesFromFile>
+    <VerifyFileHash File="$(_RtcLibrary)" Algorithm="SHA256" Hash="@(_RtcDigest)" />
+    <GetFileHash Files="$(_RtcRoot)/rtc24/LICENSE" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_RtcMplDigest" />
+    </GetFileHash>
+    <VerifyFileHash File="$(_RtcRoot)/rtc24/deps/libjuice/LICENSE" Algorithm="SHA256" Hash="$(_RtcMplDigest)" />
+  </Target>
+  <Target Name="VerifyAndroidRtcSources" BeforeTargets="PrepareForPublish"
+          DependsOnTargets="VerifyAndroidRtc" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="pwsh -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)/../BuildAndroidRtc.ps1&quot; -VerifyOnly -AndroidSdk &quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(AndroidSdkDirectory)'))&quot;" />
+  </Target>
+</Project>

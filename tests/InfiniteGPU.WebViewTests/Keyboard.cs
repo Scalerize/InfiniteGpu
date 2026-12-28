@@ -45,6 +45,41 @@ internal sealed class Keyboard(CoreWebView2 core, Evidence proof)
             .Where(item => !item.GetProperty("ignored").GetBoolean()).Select(Control.Parse).ToArray();
     }
 
+    internal async Task CaptureReviewAsync(string target, bool file)
+    {
+        const string reminder = "Keep this PC on until the task finishes.";
+        string sample = file ? "npy" : "json";
+        string name = $"python-{target}-{sample}";
+        await FindAsync("StaticText", reminder, observe: name + " reminder");
+        var tree = await TreeAsync();
+        // Chromium can expose each React child as a separate StaticText node.
+        var text = string.Concat(tree.Where(item => item.Role == "StaticText").Select(item => item.Name));
+        if (!text.Contains("PyTorch inference · model.py", StringComparison.Ordinal))
+            throw new SmokeFailure("The model source was missing from the Python review.");
+        if (tree.Any(item => item.Name.Contains("Run locally", StringComparison.OrdinalIgnoreCase)))
+            throw new SmokeFailure("Unexpected local-only execution action.");
+
+        // Capture just the test WebView, never a desktop window or the system clipboard.
+        using var metrics = JsonDocument.Parse(await Call("Page.getLayoutMetrics"));
+        var viewport = metrics.RootElement.GetProperty("cssLayoutViewport");
+        var width = viewport.GetProperty("clientWidth").GetInt32();
+        var height = viewport.GetProperty("clientHeight").GetInt32();
+        if (width <= 0 || height <= 0) throw new SmokeFailure("The WebView has no viewport.");
+        using var picture = JsonDocument.Parse(await Call("Page.captureScreenshot", new
+        {
+            format = "png",
+            fromSurface = true,
+            captureBeyondViewport = true,
+            clip = new { x = 0, y = 0, width, height, scale = 1 }
+        }).WaitAsync(TimeSpan.FromSeconds(8)));
+        var bytes = picture.RootElement.GetProperty("data").GetBytesFromBase64();
+        if (bytes.Length < 10000) throw new SmokeFailure("Empty review capture.");
+        var directory = Directory.CreateDirectory("output/playwright/webview-review");
+        File.WriteAllBytes(Path.Combine(directory.FullName, name + ".png"), bytes);
+        proof.Measure(name + ".png", bytes);
+        Console.WriteLine($"Captured {name}.png");
+    }
+
     internal async Task<Control[]> UntilAsync(string step, Func<Control[], bool> condition)
     {
         var clock = Stopwatch.StartNew();
@@ -79,6 +114,15 @@ internal sealed class Keyboard(CoreWebView2 core, Evidence proof)
     {
         using var root = JsonDocument.Parse(await Call("DOM.getDocument", new { depth = 0 }));
         return root.RootElement.GetProperty("root").GetProperty("nodeId").GetInt32();
+    }
+
+    internal async Task AttachNpyAsync(string path)
+    {
+        using var field = JsonDocument.Parse(await Call("DOM.querySelector",
+            new { nodeId = await DocumentAsync(), selector = "input[type=file][accept='.npy']" }));
+        int nodeId = field.RootElement.GetProperty("nodeId").GetInt32();
+        if (nodeId == 0) throw new SmokeFailure("Missing NPY input on the Inputs step.");
+        await Call("DOM.setFileInputFiles", new { nodeId, files = new[] { path } });
     }
 
     internal async Task VerifyRevisionAsync(string revision)

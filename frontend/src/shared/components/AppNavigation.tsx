@@ -1,3 +1,4 @@
+import { host } from "../host";
 import { NavLink } from "react-router-dom";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -97,7 +98,7 @@ export const AppNavigation = ({
           <div key={items[0].to} className="last:border-t last:border-slate-200 last:pt-3 dark:last:border-slate-800">
             {title && (
               <h2 className="mb-1 px-3 text-xs font-medium text-slate-500 dark:text-slate-400">
-                {title}
+                {host.mobile && items[0].to === "/tasks" ? "My devices" : title}
               </h2>
             )}
             <ul className="space-y-1">

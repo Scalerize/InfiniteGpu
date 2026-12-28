@@ -7,6 +7,16 @@ internal static partial class MixedPrecisionChecks
 {
     internal static void Run(string[] args)
     {
+        if (args is ["dense-request", var decoderRoot, var digest, var samples])
+        {
+            DenseRequestProbe.RunAsync(decoderRoot, digest, int.Parse(samples)).GetAwaiter().GetResult();
+            return;
+        }
+        if (args is ["dense-vector", var denseModel, var denseRuns])
+        {
+            CompareDenseVector(denseModel, int.Parse(denseRuns));
+            return;
+        }
         if (args is ["head-window", var headModel, var headBatch, var headRuns])
         {
             BenchmarkHead(headModel, int.Parse(headBatch), int.Parse(headRuns));

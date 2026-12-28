@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DesktopBridge, type SharingChange } from "../../../shared/services/DesktopBridge";
 import { useAuthStore } from "../../auth/stores/authStore";
@@ -6,7 +7,7 @@ import { providerDevicesKey } from "./useProviderDevices";
 
 export function useSharing() {
   const account = useAuthStore(state => state.user?.id);
-  const available = DesktopBridge.isAvailable();
+  const available = DesktopBridge.isAvailable() && host.acceptsMethod("provider:getSharing") && host.acceptsMethod("provider:setSharing");
   const client = useQueryClient();
   const key = ["desktop", "sharing", account] as const;
   const change = useMutation({
@@ -31,11 +32,13 @@ export function useSharing() {
     enabled: !!account && available && !change.isPending,
     refetchInterval: 5_000, staleTime: 2_000, gcTime: 0, retry: false, networkMode: "always",
   });
-  const status = state.data;
+  // Keep the native status query alive while the service is disabled, including on resume.
+  const visible = !host.mobile || (available && state.data?.sharingAllowed === true);
+  const status = visible ? state.data : undefined;
   const retry = !status && state.isError && available && !!account ? state.refetch : undefined;
-  const notice = !available ? "Open the InfiniteGPU app to manage sharing."
+  const notice = !available ? host.mobile ? "Sharing is unavailable on this phone." : "Open the InfiniteGPU app to manage sharing."
     : retry ? "Couldn’t load sharing settings."
     : !account || (status && !status.signedIn) ? "Waiting for the app to confirm your sign-in…"
     : "Checking sharing settings…";
-  return { status, notice, retry, checking: state.isFetching, change };
+  return { available, visible, status, notice, retry, checking: state.isFetching, change };
 }

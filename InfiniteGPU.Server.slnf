@@ -3,6 +3,13 @@
     "path": "InfiniteGPU.sln",
     "projects": [
       "backend\\InfiniteGPU.Backend\\InfiniteGPU.Backend.csproj",
+      "compute\\InfiniteGPU.Operators\\InfiniteGPU.Operators.csproj",
+      "compute\\InfiniteGPU.Formats.Checkpoints\\InfiniteGPU.Formats.Checkpoints.csproj",
+      "compute\\InfiniteGPU.Runtime\\InfiniteGPU.Runtime.csproj",
+      "compute\\InfiniteGPU.Formats.PyTorch\\InfiniteGPU.Formats.PyTorch.csproj",
+      "compute\\InfiniteGPU.Formats.HuggingFace\\InfiniteGPU.Formats.HuggingFace.csproj",
+      "compute\\InfiniteGPU.Formats.Media\\InfiniteGPU.Formats.Media.csproj",
+      "compute\\InfiniteGPU.Formats.Tokenizers\\InfiniteGPU.Formats.Tokenizers.csproj",
       "compute\\InfiniteGPU.Compute\\InfiniteGPU.Compute.csproj",
       "shared\\InfiniteGPU.Contracts\\InfiniteGPU.Contracts.csproj",
       "shared\\InfiniteGPU.ModelContracts\\InfiniteGPU.ModelContracts.csproj",

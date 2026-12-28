@@ -29,12 +29,11 @@ internal sealed partial class BrokerScenarios
                 Require(changed == 1);
             }
 
-            const int prior = DecoderPlacement.Zip64Protocol - 1;
+            const int prior = HardwareCapabilitiesDto.ProfileProtocol - 1;
             await ProtocolAsync(prior);
             await ThrowsAsync<UnauthorizedAccessException>(() => JoinAsync(broker, lease));
-            var previous = await store.AuthorizeAsync(request, lease.ProviderId, _ct);
-            await ProtocolAsync(DecoderPlacement.Zip64Protocol);
-            await ThrowsAsync<UnauthorizedAccessException>(() => store.ActiveAsync(previous, limits, _ct));
+            await ThrowsAsync<UnauthorizedAccessException>(() => store.AuthorizeAsync(request, lease.ProviderId, _ct));
+            await ProtocolAsync(HardwareCapabilitiesDto.ProfileProtocol);
 
             await using var session = await TicketsAsync(app, group);
             var issued = await JoinAsync(broker, lease);
@@ -49,7 +48,7 @@ internal sealed partial class BrokerScenarios
             Require(database.Sql.Statements.Length == 2 && database.Sql.Statements.All(sql =>
                 !sql.Contains("[ExecutionSpecJson]") && !sql.Contains("[Params]")));
 
-            await ProtocolAsync(DecoderPlacement.Zip64Protocol);
+            await ProtocolAsync(HardwareCapabilitiesDto.ProfileProtocol);
             Require(await store.ExpiryAsync(members, _ct) == expires && await store.MissingMemberAsync(members, _ct) == -1);
             Require((await JoinAsync(broker, lease)).Ticket == issued.Ticket);
             await ProtocolAsync(prior);

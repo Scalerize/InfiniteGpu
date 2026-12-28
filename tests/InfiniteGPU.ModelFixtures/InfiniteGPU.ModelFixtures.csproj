@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.HubTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.DirectXTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.LoraTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.KernelTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ExecutionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.GraphFixtures" />
+  </ItemGroup>
+</Project>

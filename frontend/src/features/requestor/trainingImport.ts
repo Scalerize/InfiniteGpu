@@ -1,6 +1,8 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { DesktopBridge, verifyTraining, type OnnxModelParseResult, type TrainingObjective,
   type PreparedTraining, type TrainingImport } from "../../shared/services/DesktopBridge";
+import { host } from "../../shared/host";
+import { readPythonModel, type PythonRequest } from "./pythonSession";
 import { desktopImport } from "./importGraph";
 import { reviewedWeights, weightNames } from "./trainingWeights";
 import { moduleCheckpoint } from "./hubSelector";
@@ -70,7 +72,15 @@ export async function prepareTraining(draft: RequestDraft, taskId: string, clien
   const { model, trainingSource } = draft.onnx;
   if (trainingSource?.module) {
     const request: TrainingImport = { ...options(draft, taskId), objective: { kind: "loss", output: "loss", parameters: [] } };
-    const prepared = await desktopImport<PreparedTraining>("runtime:prepareModuleTraining", { ...request }, signal);
+    const delegation: PythonRequest | undefined = host.pythonDelegation && !request.checkpoint && draft.mode === "training"
+      ? { version: 1, mode: "training", taskId, target: draft.target, name: draft.name.trim() } : undefined;
+    const prepared = await desktopImport<PreparedTraining>("runtime:prepareModuleTraining",
+      { ...request, ...(delegation && { delegation }) }, signal);
+    if (delegation && prepared && "status" in prepared) {
+      const live = readPythonModel(delegation, prepared);
+      if (!live) throw new Error("Training preparation canceled.");
+      return { live };
+    }
     const { objective } = verifyTraining(prepared, request);
     if (!objective || !objective.output?.trim() ||
         (objective.kind === "loss" ? objective.target != null :

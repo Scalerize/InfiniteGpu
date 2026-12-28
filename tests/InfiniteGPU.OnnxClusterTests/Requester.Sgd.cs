@@ -18,13 +18,14 @@ internal sealed partial class Requester
 
     internal async Task<int> RunSgdAsync(string fixtures, bool onnxSource, bool shared, bool integratedLoss, AppDbContext db,
         SgdCapacity pressure, CancellationToken ct, bool combined = false, string? frozen = null,
-        ArchitectureProfile? measurements = null)
+        ArchitectureProfile? measurements = null, bool compile = false)
     {
         int count = 0;
         string root = frozen ?? Path.Combine(fixtures, integratedLoss ? "sgd-shared-scalar" : shared ? "sgd-shared" :
             onnxSource ? "paired-onnx" : "paired-transformers");
-        using var prepared = frozen == null ? null : await FrozenFixture.OpenAsync(root, ct);
-        var data = prepared?.Data ?? new SgdFixture(root);
+        using var prepared = frozen == null ? null : await FrozenFixture.OpenAsync(root, ct, compile);
+        var data = prepared?.Data ?? new SgdFixture(root, compile: compile);
+        if (compile) Console.WriteLine("Verified C# compilation of training graph, optimizer and starting checkpoint.");
         Check(data.Reference.Length >= 3, "Missing PyTorch trajectory.");
         var splits = combined ? TrialOrder(Split.InputPlan, data.Name switch
         {

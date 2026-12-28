@@ -1,0 +1,35 @@
+<Project>
+  <!-- The pinned capture runtime and its companion host are available for Windows x64 only. -->
+  <PropertyGroup Condition="'$(TestPythonRegions)' == 'true' or '$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and '$(Platform)' == 'x64')">
+    <PythonWorkerProject>$(MSBuildThisFileDirectory)InfiniteGPU.Python.Worker.csproj</PythonWorkerProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PythonWorkerProject)' != ''">
+    <ProjectReference Include="$(PythonWorkerProject)" ReferenceOutputAssembly="false" PrivateAssets="all"
+                      Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="BuildPythonWorker" AfterTargets="Build"
+          Condition="'$(PythonWorkerProject)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_PythonSelfContained Condition="'$(SelfContained)' == 'true'">true</_PythonSelfContained>
+      <_PythonSelfContained Condition="'$(_PythonSelfContained)' == ''">false</_PythonSelfContained>
+    </PropertyGroup>
+    <MSBuild Projects="$(PythonWorkerProject)" Targets="GetPythonWorkerFiles"
+             RemoveProperties="TargetFramework;PublishProfile;PublishUrl;PublishDir;PublishSingleFile;PublishReadyToRun;PlatformTarget;OutputPath;OutDir;UseWinUI;WindowsAppSDKSelfContained;RuntimeIdentifiers"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=win-x64;SelfContained=$(_PythonSelfContained);DebugType=None">
+      <Output TaskParameter="TargetOutputs" ItemName="_PythonPayload" />
+    </MSBuild>
+    <Error Condition="'@(_PythonPayload)' == ''" Text="Missing isolated Python host." />
+    <Copy SourceFiles="@(_PythonPayload)" DestinationFiles="@(_PythonPayload->'$(TargetDir)Python\%(RelativePath)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishPythonWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="BuildPythonWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_PythonPayload)">
+        <RelativePath>Python\%(_PythonPayload.RelativePath)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

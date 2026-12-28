@@ -13,7 +13,7 @@ using static InfiniteGPU.PartitionTests.Graphs;
 
 namespace InfiniteGPU.PartitionTests;
 
-public sealed class LocalModuleTests
+public sealed partial class LocalModuleTests
 {
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -45,6 +45,241 @@ public sealed class LocalModuleTests
             return Task.FromResult(files[file].ToArray());
         }, default);
 
+    private static Task<LocalModuleBundle> Wizard(Dictionary<string, byte[]> files, bool export = false) =>
+        LocalModuleBundle.ReadAsync(files.Keys.ToArray(), !export, (file, _, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            Assert.DoesNotContain(".npy", file, StringComparison.OrdinalIgnoreCase);
+            return Task.FromResult(files[file].ToArray());
+        }, default, editableInputs: !export, omitSamples: export);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WizardReadsNoTensorUntilInputsAndRequiresCompleteSelection(bool fileReference)
+    {
+        var files = Files();
+        await Assert.ThrowsAsync<InvalidDataException>(() => Wizard(files));
+        files.Remove("x.npy");
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        if (!fileReference) request["inputs"]![0]!.AsObject().Remove("file");
+        request["positional"] = true;
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Select(files, run: true));
+        var draft = await Wizard(files);
+        var empty = Assert.Single(draft.Review.Inputs);
+        Assert.False(empty.HasValue);
+        Assert.Equal(0, empty.Bytes);
+        Assert.Equal(new long[] { 2, 1 }, empty.Shape);
+        Assert.Equal(2, draft.Review.FileCount);
+        var root = Directory.CreateTempSubdirectory("InfiniteGPU-Inputs-");
+        try
+        {
+            Assert.Throws<InvalidDataException>(() => draft.Stage(root.FullName, default));
+            Assert.Empty(root.EnumerateFiles());
+            byte[] replacement = ArrayFile();
+            var ready = await draft.WithInputsAsync(new Dictionary<string, byte[]> { ["x"] = replacement }, default);
+            Array.Clear(replacement);
+            Assert.True(Assert.Single(ready.Review.Inputs).HasValue);
+            Assert.Equal(new long[] { 2, 1 }, ready.Review.Inputs[0].Shape);
+            Assert.Equal(3, ready.Review.FileCount);
+            Assert.Equal(draft.SourceSha256, ready.SourceSha256);
+            Assert.Equal(Digest(files["request.json"]), draft.RequestSha256);
+            Assert.NotEqual(draft.RequestSha256, ready.RequestSha256);
+            Assert.False(draft.Review.Inputs[0].HasValue);
+            ready.Stage(root.FullName, default);
+            var staged = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(root.FullName, "request.json")))!;
+            string filename = staged["inputs"]![0]!["file"]!.GetValue<string>();
+            Assert.Equal(ArrayFile(), await File.ReadAllBytesAsync(Path.Combine(root.FullName, filename)));
+            request["inputs"]![0]!["file"] = filename;
+            Assert.True(JsonNode.DeepEquals(request, staged));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task InputReplacementChecksThePortSetTheDeclaredShapeAndTheFullNpy()
+    {
+        var files = Files();
+        files.Remove("x.npy");
+        var draft = await Wizard(files);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            draft.WithInputsAsync(new Dictionary<string, byte[]>(), default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => draft.WithInputsAsync(
+            new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase) { ["X"] = ArrayFile() }, default));
+        foreach (byte[] invalid in new[] { ArrayFile("<i4"), ArrayFile("|O"), ArrayFile()[..^1], new byte[0] })
+            await Assert.ThrowsAsync<InvalidDataException>(() => draft.WithInputsAsync(
+                new Dictionary<string, byte[]> { ["x"] = invalid }, default));
+        byte[] wrongShape = ArrayFile();
+        "(1, 2)"u8.CopyTo(wrongShape.AsSpan(wrongShape.AsSpan().IndexOf("(2, 1)"u8)));
+        await Assert.ThrowsAsync<ArgumentException>(() => draft.WithInputsAsync(
+            new Dictionary<string, byte[]> { ["x"] = wrongShape }, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            draft.WithInputsAsync(new Dictionary<string, byte[]> { ["x"] = ArrayFile() }, new(true)));
+        Assert.False(draft.Review.Inputs[0].HasValue);
+    }
+
+    [Fact]
+    public async Task ManualValuesAreBoundByTheSameStrictSnapshotAsSelectedNpyFiles()
+    {
+        var files = Files();
+        files.Remove("x.npy");
+        var draft = await Wizard(files);
+        var input = Assert.Single(draft.Review.Inputs);
+        var manual = ModuleInputCodec.EncodeJson(input, "[[3.25],[0]]", 1024, default);
+        var ready = await draft.WithInputsAsync(new Dictionary<string, byte[]> { [input.Name] = manual }, default);
+        Assert.True(ready.Review.Inputs[0].HasValue);
+        Assert.Equal(input.Shape, ready.Review.Inputs[0].Shape.AsEnumerable());
+        Assert.Equal(Digest(manual), ready.Files.Single(f => f.Name.EndsWith(".npy", StringComparison.Ordinal)).Sha256);
+    }
+
+    [Fact]
+    public async Task SymbolicDisplayExamplesRespectRelationsButDoNotFreezeNpyDimensions()
+    {
+        var files = Files();
+        files.Remove("x.npy");
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        request["dimensions"]!["batch"]!["example"] = 3;
+        request["dimensions"]!["width"] = new JsonObject { ["min"] = 1, ["max"] = 7 };
+        request["relations"] = new JsonObject
+        {
+            ["width"] = new JsonObject { ["base"] = "batch", ["scale"] = 2, ["offset"] = -1 }
+        };
+        request["inputs"]![0]!["shape"]![1] = "width";
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        var draft = await Wizard(files);
+        var input = Assert.Single(draft.Review.Inputs);
+        Assert.Equal(new long[] { 3, 5 }, input.Shape);
+        await Assert.ThrowsAsync<ArgumentException>(() => draft.WithInputsAsync(
+            new Dictionary<string, byte[]> { ["x"] = ArrayFile() }, default));
+        var npy = NumpyTensor.Encode(new float[] { 1, 2, 3, 4, 5, 6 }, [2, 3], 1024);
+        var ready = await draft.WithInputsAsync(new Dictionary<string, byte[]> { ["x"] = npy }, default);
+        Assert.Equal(new long[] { 2, 3 }, Assert.Single(ready.Review.Inputs).Shape);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    public async Task WizardInputModesCannotBypassTrainingOrDynamicChecks(bool run, bool training, bool edit, bool omit)
+    {
+        await Assert.ThrowsAsync<InvalidDataException>(() => LocalModuleBundle.ReadAsync(
+            ["request.json", "model.py"], run, (_, _, _) => throw new InvalidOperationException("Unexpected file read."),
+            default, prepareTraining: training, editableInputs: edit, omitSamples: omit));
+    }
+
+    [Fact]
+    public async Task SgdModelSelectionDropsLegacySamplePathsWithoutReadingTrainingData()
+    {
+        var files = Files();
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        request["training"] = new JsonObject { ["loss"] = "prediction", ["artifacts"] = "sgd" };
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        Task<LocalModuleBundle> Read(bool omit) => LocalModuleBundle.ReadAsync(files.Keys.ToArray(), false,
+            (name, _, _) =>
+            {
+                Assert.DoesNotContain(".npy", name, StringComparison.OrdinalIgnoreCase);
+                return Task.FromResult(files[name]);
+            }, default, prepareTraining: true, omitSamples: omit);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Read(true));
+        files.Remove("x.npy");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Read(false));
+        var bundle = await Read(true);
+        Assert.True(bundle.PreparesTraining);
+        Assert.Equal("prediction", bundle.Loss);
+        Assert.Equal(2, bundle.Files.Count);
+        request["inputs"]![0]!.AsObject().Remove("file");
+        Assert.True(JsonNode.DeepEquals(request, JsonNode.Parse(bundle.RequestBytes)));
+    }
+
+    [Fact]
+    public async Task AliasReferencesCannotMergeNewInputsOrOverrideSharedDimensionChecks()
+    {
+        var files = Files();
+        files.Remove("x.npy");
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        var inputs = request["inputs"]!.AsArray();
+        var duplicate = inputs[0]!.DeepClone();
+        duplicate["name"] = "X";
+        inputs.Add(duplicate);
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        var draft = await Wizard(files);
+        var first = ArrayFile();
+        var second = ArrayFile();
+        second[^1] ^= 0x80;
+        var selections = new Dictionary<string, byte[]> { ["x"] = first, ["X"] = second };
+        var ready = await draft.WithInputsAsync(selections, default);
+        var ports = JsonNode.Parse(ready.RequestBytes)!["inputs"]!.AsArray();
+        string x = ports[0]!["file"]!.GetValue<string>();
+        string upper = ports[1]!["file"]!.GetValue<string>();
+        Assert.False(string.Equals(x, upper, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(Digest(first), ready.Files.Single(f => f.Name == x).Sha256);
+        Assert.Equal(Digest(second), ready.Files.Single(f => f.Name == upper).Sha256);
+        Assert.Equal(4, ready.Review.FileCount);
+        byte[] shorter = first[..^4];
+        "(1, 1)"u8.CopyTo(shorter.AsSpan(shorter.AsSpan().IndexOf("(2, 1)"u8)));
+        selections["X"] = shorter;
+        await Assert.ThrowsAsync<ArgumentException>(() => draft.WithInputsAsync(selections, default));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("string")]
+    [InlineData("too-large")]
+    [InlineData("bad-bounds")]
+    [InlineData("training")]
+    [InlineData("untrusted-path")]
+    public async Task ModelStepRejectsUnusableInputsAndDisallowsTrainingDrafts(string scenario)
+    {
+        var files = Files();
+        files.Remove("x.npy");
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        var input = request["inputs"]![0]!;
+        switch (scenario)
+        {
+            case "too-large": input["shape"]![0] = int.MaxValue; break;
+            case "bad-bounds": request["dimensions"]!["batch"]!["min"] = 20; break;
+            case "training": request["training"] = new JsonObject { ["loss"] = "prediction" }; break;
+            case "untrusted-path": input["file"] = "../x.npy"; break;
+            default: input["dtype"] = scenario; break;
+        }
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Wizard(files));
+    }
+
+    [Fact]
+    public async Task ExportForStudioAndTemplatesRemovesOnlySampleReferences()
+    {
+        var files = Files();
+        await Assert.ThrowsAsync<InvalidDataException>(() => Wizard(files, export: true));
+        files.Remove("x.npy");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Select(files));
+        var expected = JsonNode.Parse(files["request.json"])!.AsObject();
+        expected["positional"] = true;
+        expected["source"]!["weights"] = "state.safetensors";
+        files["state.safetensors"] = [3, 5, 7];
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(expected);
+        var exported = await Wizard(files, export: true);
+        Assert.False(exported.Dynamic);
+        Assert.Equal(3, exported.Files.Count);
+        expected["inputs"]![0]!.AsObject().Remove("file");
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(exported.RequestBytes)));
+        Assert.Equal(Digest(exported.RequestBytes), exported.RequestSha256);
+        Assert.NotEqual(Digest(files["request.json"]), exported.RequestSha256);
+        Assert.Equal(Digest(files["state.safetensors"]), exported.Files.Single(f => f.Name == "state.safetensors").Sha256);
+        await Assert.ThrowsAsync<InvalidDataException>(() => exported.WithInputsAsync(
+            new Dictionary<string, byte[]> { ["x"] = ArrayFile() }, default));
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(expected);
+        var alreadyClean = await Wizard(files, export: true);
+        Assert.Equal(Digest(files["request.json"]), alreadyClean.RequestSha256);
+        expected["inputs"]![0]!["file"] = null;
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(expected);
+        var noSample = await Wizard(files, export: true);
+        Assert.Equal(alreadyClean.RequestSha256, noSample.RequestSha256);
+    }
+
     [Fact]
     public async Task ConsentPinsAnImmutableSetOfExplicitlySelectedFiles()
     {
@@ -62,6 +297,39 @@ public sealed class LocalModuleTests
             Assert.Throws<IOException>(() => bundle.Stage(root.FullName, default));
         }
         finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task DelegatedReviewExposesOnlyLogicalPortsWithBoundShapesAndDistinctFileCount()
+    {
+        const string privateName = "private_sample.npy";
+        var files = Files(privateName);
+        files[privateName] = files["x.npy"];
+        files.Remove("x.npy");
+        var request = JsonNode.Parse(files["request.json"])!.AsObject();
+        var inputs = request["inputs"]!.AsArray();
+        var second = inputs[0]!.DeepClone();
+        second["name"] = "features";
+        inputs.Add(second);
+        request["outputs"]!.AsArray().Add("confidence");
+        files["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request);
+        var bundle = await Select(files, run: true);
+        var serialized = JsonSerializer.SerializeToNode(bundle.Review, JsonSerializerOptions.Web);
+        var expected = JsonSerializer.SerializeToNode(new
+        {
+            inputs = new[]
+            {
+                new { name = "x", dtype = "float32", shape = new[] { 2, 1 }, bytes = files[privateName].Length, hasValue = true },
+                new { name = "features", dtype = "float32", shape = new[] { 2, 1 }, bytes = files[privateName].Length, hasValue = true }
+            },
+            outputs = new[] { "prediction", "confidence" },
+            fileCount = 3
+        });
+        Assert.True(JsonNode.DeepEquals(expected, serialized));
+        var export = await Select(files);
+        Assert.Throws<InvalidDataException>(() => export.Review);
+        files[privateName] = files[privateName][..^1];
+        await Assert.ThrowsAsync<InvalidDataException>(() => Select(files, run: true));
     }
 
     [Theory]

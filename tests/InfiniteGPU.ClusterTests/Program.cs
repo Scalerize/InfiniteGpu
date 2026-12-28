@@ -4,9 +4,11 @@ using InfiniteGPU.Backend.Features.Inference.Endpoints;
 using InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 using InfiniteGPU.Backend.Features.Language.Web;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
+using InfiniteGPU.Backend.Features.Templates.Web;
 using InfiniteGPU.Backend.Features.Tasks.Endpoints;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.ClusterTests;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.DispatchTests;
 using InfiniteGPU.TrainingTests.Integration;
 using Microsoft.AspNetCore.Builder;
@@ -17,9 +19,20 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using User = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 
-bool tensor = args is ["--tensor-local", _] or ["--tensor-local", _, "--direct"];
+if (args is ["--memory-topology"])
+{
+    MemoryTopology.Verify();
+    return;
+}
+
+bool tensor = args is ["--tensor-local", _, ..] &&
+    args.Skip(2).All(a => a is "--direct" or "--personal" or "--mixed") &&
+    args.Skip(2).Count(a => a == "--direct") <= 1 &&
+    args.Skip(2).Count(a => a is "--personal" or "--mixed") <= 1;
 if (!tensor && (args.Length < 3 || args[0] != "--online-hf"))
-    throw new ArgumentException("Use --tensor-local <node> [--direct] or --online-hf <node> <cache> [--direct]");
+    throw new ArgumentException("Use --tensor-local <node> [--direct] [--personal | --mixed] or --online-hf <node> <cache> [--direct]");
+var target = tensor && args.Contains("--personal") ? RunTarget.Personal :
+    tensor && args.Contains("--mixed") ? RunTarget.Mixed : RunTarget.Network;
 if (!File.Exists(args[1])) throw new FileNotFoundException("Missing native node executable.");
 // Public Hub transfers dominate a cold integration run, especially with several independent providers.
 var duration = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_CLUSTER_TEST_MINUTES"), out int minutes)
@@ -74,18 +87,24 @@ try
         services.AddScoped<ITaskResourceEstimator, TaskResourceEstimator>();
         services.AddLanguage(settings);
         services.AddInference(settings);
+        services.AddProgrammaticAccess(settings);
         services.AddOpenAiCompatibility(settings);
-        if (fixture != null) services.AddSingleton(_ => fixture.Open());
+        if (fixture != null)
+        {
+            services.AddSingleton(_ => fixture.Open());
+            FixtureTrainingQuotes.UseQuoteClock(services, fixture.QuoteClock);
+        }
     }, app =>
     {
         app.UseWebSockets();
         app.MapLanguageEndpoints();
         app.MapOpenAiCompatibility();
         app.MapTaskEndpoints();
+        app.MapProgrammaticAccess();
         storage.Map(app);
     });
     await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], fixture?.Cache ?? args[2],
-        args.Contains("--direct"), ct, fixture);
+        args.Contains("--direct"), ct, fixture, target);
     await scenario.RunAsync(requester, providerIds, args.Contains("--dataset-only"), args.Contains("--bad-digest"),
         args.Contains("--batch"), python, secret, args.Contains("--chat"),
         args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"), args.Contains("--late"),
@@ -96,9 +115,10 @@ try
         // layers from each owner. Feed-forward-only ranks never read an adapter.
         const long dataBytes = 2L * 4 * (64 + 64 + 64 + 32) * sizeof(float);
         if (storage.WholeBytes != fixture!.ExportBytes || storage.RangeBytes != dataBytes * fixture.RestoredCopies ||
-            storage.Count != fixture.Checkpoints || storage.Count != 6)
+            storage.Count != fixture.Checkpoints || storage.Count != 7)
             throw new InvalidDataException($"Adapter reads: {storage.WholeBytes} whole, {storage.RangeBytes} ranges.");
         Console.WriteLine($"PASS {storage.RangeBytes} adapter bytes, {4 - heads} ranks without adapter reads.");
+        Console.WriteLine($"PASS offline decoder and LoRA via {target}, verified grants and restored checkpoints.");
     }
     else if (args.Skip(3).All(a => a == "--direct"))
     {
@@ -111,6 +131,7 @@ try
     }
     if (python != null) await SdkLedger.VerifyAsync(db, requester, args.Contains("--chat") ? 4 : 2, ct);
     InfiniteGPU.TestHost.ComputeLeaseProbe.Report();
+    Console.WriteLine($"PASS worker protocol V{HardwareCapabilitiesDto.ProfileProtocol}, profiled registration.");
     Console.WriteLine($"PASS cluster HTTP, JWT, SignalR, native participants. {storage.Count} isolated artifacts.");
 }
 finally

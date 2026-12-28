@@ -1,12 +1,14 @@
+import { acceptsMethod, bridgeVersion, type BridgeAdvert } from "./bridgeContract.ts";
 import { isVersion } from "./desktopVersion.ts";
 
 export type Platform =
   | { deviceKind: "desktop"; operatingSystem: "windows" }
   | { deviceKind: "phone"; operatingSystem: "android" | "ios" };
 
-export interface HostVersion {
+export interface HostVersion extends BridgeAdvert {
   bridgeVersion?: number;
   version?: string;
+  pythonDelegationVersion?: number;
   deviceKind?: string;
   operatingSystem?: string;
 }
@@ -22,26 +24,29 @@ export function platformOf(value: HostVersion): Platform | undefined {
 }
 
 // A narrow desktop window retains all desktop features.
-function capabilities(platform: Platform) {
+function capabilities(platform: Platform, version?: HostVersion) {
   const mobile = platform.deviceKind === "phone";
+  const pythonDelegation = !mobile && version?.pythonDelegationVersion === 2;
   return Object.freeze({
+    acceptsMethod: acceptsMethod(mobile, pythonDelegation, version),
+    pythonDelegation,
     ...platform, mobile, canCreate: !mobile, localPython: !mobile, desktopUpdates: !mobile,
     currentDevice: mobile ? "This phone" : "This PC",
     currentDeviceInline: mobile ? "this phone" : "this PC",
   });
 }
 
-// Pre-v2 Windows shells have no platform metadata. Only configure once before rendering.
+// The browser preview uses the desktop layout. A native host must identify its platform before rendering.
 export let host = capabilities(windows);
 
 export function configureHost(version: HostVersion | null) {
-  const legacy = version?.bridgeVersion === undefined && version?.deviceKind === undefined &&
-    version?.operatingSystem === undefined;
-  if (legacy) return;
   const platform = version && platformOf(version);
-  if (!platform || version?.bridgeVersion !== 1 || !isVersion(version.version))
+  const methods = version?.bridgeMethods;
+  if (!platform || version?.bridgeVersion !== bridgeVersion || !isVersion(version.version) ||
+      (methods !== undefined && (!Array.isArray(methods) || methods.length > 128 ||
+        methods.some(name => typeof name !== "string" || !name || name.length > 128))))
     throw new Error("Unsupported host contract");
-  host = capabilities(platform);
+  host = capabilities(platform, version);
 }
 
 export function requireCreation() {

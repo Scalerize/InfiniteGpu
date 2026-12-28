@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.LiteRT/InfiniteGPU.Runtime.LiteRT.csproj" Condition="'$(DiagnosticBuild)' != 'true'" />
+    <Compile Remove="AndroidExecutionTargets.cs" Condition="'$(DiagnosticBuild)' == 'true'" />
+    <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <PackageReference Include="Vortice.Vulkan" Version="3.4.0" />
+    <InternalsVisibleTo Include="InfiniteGPU.Mobile" />
+    <InternalsVisibleTo Include="InfiniteGPU.MobileProof" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientBridgeTests" />
+    <InternalsVisibleTo Include="ig_region_kernel" />
+  </ItemGroup>
+</Project>

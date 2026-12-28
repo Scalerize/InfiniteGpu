@@ -16,7 +16,7 @@ public record GgufShard(string Remote, long Bytes, long TableOffset, long DataOf
 
     internal void Validate(int maxHeader, bool metadataOnly)
     {
-        if (string.IsNullOrEmpty(Remote) || !HubClient.IsRepositoryPath(Remote) || Remote.Contains('/') ||
+        if (string.IsNullOrEmpty(Remote) || !InfiniteGPU.Contracts.Models.HubReference.Relative(Remote) || Remote.Contains('/') ||
             !Remote.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || TableOffset < 24 ||
             DataOffset < TableOffset || DataOffset > maxHeader || DataOffset > Bytes ||
             Alignment <= 0 || (Alignment & (Alignment - 1)) != 0 || DataOffset % Alignment != 0 ||

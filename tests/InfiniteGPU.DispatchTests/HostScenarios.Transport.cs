@@ -14,16 +14,21 @@ internal sealed partial class DispatchScenarios
 {
     private async Task BrowserChecksAsync(WebApplication app, HttpClient http)
     {
+        const string android = "https://appassets.androidplatform.net";
+        const string imitation = android + ".example.invalid";
         foreach (var (path, origin, allowed, credentials) in new[]
         {
             ("/api/tasks/network-stats", Metrics, true, false), ("/api/tasks/network-stats", Browser, false, false),
             (TopUp, Browser, true, true), ("/taskhub/negotiate", Browser, true, true),
+            ("/taskhub/negotiate", android, true, true), ("/taskhub/negotiate", imitation, false, false),
+            ("/api/finance/summary", android, true, true),
             (TopUp, Untrusted, false, false), (TopUp, Metrics, false, false)
         })
         {
             using var request = new HttpRequestMessage(HttpMethod.Options, path);
             request.Headers.Add("Origin", origin);
-            request.Headers.Add("Access-Control-Request-Method", path.EndsWith("stats") ? "GET" : "POST");
+            bool read = path.EndsWith("stats", StringComparison.Ordinal) || path.EndsWith("summary", StringComparison.Ordinal);
+            request.Headers.Add("Access-Control-Request-Method", read ? "GET" : "POST");
             using var response = await http.SendAsync(request, _ct);
             Require(response.StatusCode == HttpStatusCode.NoContent);
             var headers = response.Headers;
@@ -38,6 +43,16 @@ internal sealed partial class DispatchScenarios
             Require(key.StatusCode == HttpStatusCode.Unauthorized);
         using (var badOrigin = await HostRequestAsync(http, TopUp, token, new { amount = 5, requestId = Guid.NewGuid() }, Untrusted))
             Require(badOrigin.StatusCode == HttpStatusCode.Forbidden);
+        using (var summary = await HostRequestAsync(http, "/api/finance/summary", token, origin: android))
+            Require(summary.StatusCode == HttpStatusCode.OK);
+        foreach (var path in new[] { TopUp, $"{TopUp}/{Guid.NewGuid():D}/confirm", "/api/finance/connect", Payout })
+        {
+            using var refused = path == "/api/finance/connect"
+                ? await HostRequestAsync(http, path, token, new { country = "FR" }, android)
+                : await HostRequestAsync(http, path, token, new { amount = 5, requestId = Guid.NewGuid() }, android);
+            Require(refused.StatusCode == HttpStatusCode.Forbidden,
+                $"Expected 403 for Android payment route {path}, got {(int)refused.StatusCode}.");
+        }
         using (var jwt = await HostRequestAsync(http, "/v1/models", token))
             Require(jwt.StatusCode == HttpStatusCode.Unauthorized);
         using (var key = await HostRequestAsync(http, "/v1/models", ApplicationKey))
@@ -45,6 +60,7 @@ internal sealed partial class DispatchScenarios
         foreach (var (origin, other, expected) in new[]
         {
             (Untrusted, false, HttpStatusCode.Forbidden), (Browser, true, HttpStatusCode.Unauthorized),
+            (android, false, HttpStatusCode.SwitchingProtocols), (imitation, false, HttpStatusCode.Forbidden),
             (Browser, false, HttpStatusCode.SwitchingProtocols)
         })
         {
@@ -62,7 +78,7 @@ internal sealed partial class DispatchScenarios
             Require(socket.HttpStatusCode == expected, $"Unexpected origin handling {socket.HttpStatusCode}.");
             socket.Abort();
         }
-        Console.WriteLine("PASS production CORS, private operation origins, Bearer scheme isolation, WebSocket origin and ambiguous credentials.");
+        Console.WriteLine("PASS exact desktop and Android CORS, read-only Android balance, four rejected writes, Bearer isolation and WebSocket origins.");
     }
 
     private static HubConnection Socket(WebApplication app, string owner, string device, string stamp = InitialStamp) =>
@@ -84,13 +100,13 @@ internal sealed partial class DispatchScenarios
         foreach (var socket in new[] { a, b, c })
             socket.Closed += _ => { closed.Writer.TryWrite(socket); return Task.CompletedTask; };
         await a.StartAsync(_ct);
-        await a.InvokeAsync("JoinAvailableTasks", "", "provider", (HardwareCapabilitiesDto?)null, _ct);
+        await a.InvokeAsync("ObserveAvailableTasks", _ct);
         database.Sql.Reset();
         await sockets.VerifyAsync(_ct);
         Require(database.Sql.Statements.Count(q => q.Contains("[SecurityStamp]")) == 1);
         await Task.WhenAll(b.StartAsync(_ct), c.StartAsync(_ct));
         await Task.WhenAll(new[] { b, c }.Select(s => s.InvokeAsync(
-            "JoinAvailableTasks", "", "provider", (HardwareCapabilitiesDto?)null, _ct)));
+            "ObserveAvailableTasks", _ct)));
         await using var db = database.Open();
         Require(await db.Users.Where(u => u.Id == Other).ExecuteUpdateAsync(setters =>
             setters.SetProperty(u => u.IsActive, false), _ct) == 1);
@@ -118,8 +134,8 @@ internal sealed partial class DispatchScenarios
         foreach (var worker in new[] { left, right })
             worker.On<ExecutionRequestedDto>("OnExecutionRequested", work => { grants.Writer.TryWrite((worker, work)); });
         await Task.WhenAll(left.StartAsync(_ct), right.StartAsync(_ct));
-        await Task.WhenAll(left.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct),
-            right.InvokeAsync("JoinAvailableTasks", Provider, "Provider", Hardware(), _ct));
+        await Task.WhenAll(left.InvokeAsync("JoinProfiledTasks", Hardware(), _ct),
+            right.InvokeAsync("JoinProfiledTasks", Hardware(), _ct));
         Require(TaskHub.GetConnectedNodesCount() == 2);
         await using var db = database.Open();
         var job = await OneAsync(db);

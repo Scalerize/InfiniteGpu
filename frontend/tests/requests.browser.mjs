@@ -755,11 +755,7 @@ async function requester({ page, state }) {
   await dialog.getByText("Run now", { exact: true }).click();
   for (let i = 0; i < 3; i++) await next();
   await dialog.getByText("Execution settings").click();
-  await dialog.getByLabel("Inference hardware").click();
-  await page.getByRole("option", { name: "NPU (Windows ML)" }).click();
-  await dialog.getByText("Requires a verified NPU", { exact: false }).waitFor();
-  await dialog.getByLabel("Inference hardware").click();
-  await page.getByRole("option", { name: "GPU (DirectML)" }).click();
+  assert.equal(await dialog.getByLabel("Inference hardware").count(), 0);
   await dialog.getByLabel("Split the graph into stages").check();
   await select(dialog, /Split the calculation by/, "A matrix operation");
   await dialog.getByLabel("Parallel branches").fill("3");
@@ -809,13 +805,13 @@ async function requester({ page, state }) {
   assert.equal(state.uploads.length, before + 1);
   assert.equal(inference.definition.source, "onnx");
   assert.deepEqual(inference.run.inputs.x, [[1], [2], [3], [4]]);
-  assert.deepEqual(inference.definition.resources, { requiresGpu: true });
+  assert.ok(!inference.definition.resources?.requiresGpu && !inference.definition.resources?.requiresNpu);
   assert.deepEqual(inference.definition.partitioning, {
     enabled: true, requestedStageCount: 2, microBatchCount: 4, targetStageMemoryBytes: 256 * 1048576,
   });
   assert.equal(inference.definition.outputs[0].format, "npy");
   assert.match(inference.definition.model, /^\/api\/tasks\/artifact\?/);
-  console.log("ONNX graph signature, GPU, microbatches, binary results and recovery of a lost response passed.");
+  console.log("ONNX graph signature, unrestricted placement, microbatches, binary results and recovery of a lost response passed.");
   await combinedResult(page, state, inference.taskId);
   assert.equal(state.trainingQuotes.length, 2, "ONNX inference and templates must not request training prices");
 
@@ -1027,9 +1023,8 @@ async function requester({ page, state }) {
 
   dialog = await open("Local supervised module");
   await select(dialog, /Execution mode/, "Training");
-  await dialog.getByText("ONNX file", { exact: true }).click();
-  await byName(dialog, "Train a local Python model").click();
-  await dialog.getByText(/Review the code in the desktop app/).waitFor();
+  await dialog.getByText("Python / PyTorch", { exact: true }).click();
+  await dialog.getByText("PyTorch model", { exact: true }).waitFor();
   await page.setViewportSize({ width: 360, height: 680 });
   await checkDialog(page);
   await shot(page, "training-local-module");
@@ -1041,7 +1036,7 @@ async function requester({ page, state }) {
   assert.equal(await dialog.getByLabel("Target 1 file").count(), 0);
   await select(dialog, /How to share the work/, "Split the model by layers");
   await next();
-  await dialog.getByText(/Local Python model · bbbbbbbbbb/).waitFor();
+  await dialog.getByText(/Python model · bbbbbbbbbb/).waitFor();
   await dialog.getByText(/Loss · objective/).waitFor();
   assert.equal(state.uploads.length, beforeModule);
   await submit();
@@ -1056,8 +1051,7 @@ async function requester({ page, state }) {
 
   dialog = await open("Local architecture with external state");
   await select(dialog, /Execution mode/, "Training");
-  await dialog.getByText("ONNX file", { exact: true }).click();
-  await byName(dialog, "Train a local Python model").click();
+  await dialog.getByText("Python / PyTorch", { exact: true }).click();
   await dialog.getByText("Use weights from Hugging Face", { exact: true }).click();
   await dialog.getByLabel("Train selected weights from a public checkpoint").check();
   await dialog.getByLabel("Checkpoint file or index").fill("lab/backbone/model.py");
@@ -1118,7 +1112,7 @@ async function provider({ page, state }) {
   await checkMeter(page, "Task progress", 43);
   await shot(page, "provider");
   await eventually(() => state.invocations.length > 0, "Queue observer registration");
-  assert.deepEqual(state.invocations, [["JoinAvailableTasks", "user-Requestor", "Observer", null]]);
+  assert.deepEqual(state.invocations, [["ObserveAvailableTasks"]]);
   console.log("Account-specific provider queue and progress with redacted input data passed.");
 }
 
@@ -1264,7 +1258,7 @@ async function sharing({ page, state }) {
   console.log("Hydration, React sharing dialog, profiles, retry, relay, pause, direct, settings and sign-out passed.");
 }
 
-async function olderDesktop({ page, state }) {
+async function incompleteMeasurements({ page, state }) {
   await page.getByRole("button", { name: /^This PC/ }).click();
   await page.getByText("2 cores", { exact: true }).waitFor();
   await page.getByText("Measurement time unavailable").first().waitFor();
@@ -1275,7 +1269,7 @@ async function olderDesktop({ page, state }) {
   assert.doesNotMatch(text, /1000|234 ms|TOPS|1[.,]65 GHz|5 tasks\/hour|\$0.0|latest Windows app/);
   assert.match(text, /Unavailable/);
   assert.equal(await byName(page, "Share this PC").count(), 0);
-  await shot(page, "legacy-metrics");
+  await shot(page, "unverified-metrics");
   await page.getByRole("button", { name: /legacy@example.test/ }).click();
   await page.getByRole("menuitem", { name: "Update profile" }).click();
   const form = await checkDialog(page);
@@ -1288,7 +1282,7 @@ async function olderDesktop({ page, state }) {
   assert.equal(await form.getByLabel("First name").inputValue(), "Taylor");
   await byName(form, "Save changes").click();
   await page.getByRole("button", { name: /Taylor Smith/ }).waitFor();
-  console.log("Legacy host estimates hidden, profile without username and safe retry passed.");
+  console.log("Unknown metrics hidden, profile without username and safe retry passed.");
 }
 
 async function publicMetrics() {
@@ -1347,74 +1341,58 @@ async function expiredSession() {
   } finally { await context.close(); }
 }
 
-async function desktopUpdates(native, signedIn = true) {
-  const { page, context, state } = await mockedDesktop(browser, files, signedIn ? "Provider" : null,
-    signedIn ? "/requests" : "/auth/login", false,
-    { version: native ? "1.1.1.0" : "1.0.16.0", targetVersion: requiredDesktopVersion, native });
+async function desktopUpdates() {
+  const { page, context, state } = await mockedDesktop(browser, files, "Provider", "/requests", false,
+    { version: "0.0.0.0", targetVersion: requiredDesktopVersion, native: true });
   try {
     await page.setViewportSize({ width: 390, height: 730 });
-    if (!native) {
-      const dialog = await checkDialog(page);
-      await dialog.getByText("Update InfiniteGPU", { exact: true }).waitFor();
-      const link = dialog.getByRole("link", { name: "Download for Windows" });
-      assert.equal(await link.getAttribute("href"),
-        `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${requiredDesktopVersion}-x64.msi`);
-      assert.equal(await dialog.getByRole("button", { name: "Copy download link" }).count(), 1);
-      await shot(page, signedIn ? "download-legacy" : "download-before-login");
-      if (!signedIn) {
-        await page.goto(new URL("/auth/forgot-password", page.url()).href);
-        await page.getByRole("textbox").first().waitFor();
-        assert.equal(await page.getByRole("dialog").count(), 0);
-      }
-    } else {
-      const dialog = page.getByRole("region", { name: "InfiniteGPU update" });
-      const event = value => page.evaluate(next => window.fixtureRuntime.fire("updates:progress", next), value);
-      await dialog.waitFor();
-      assert.equal(await page.getByRole("dialog").count(), 0);
-      await shot(page, "download-start");
-      await byName(dialog, "Show update details").click();
-      await dialog.getByText("Checking the release signature…").waitFor();
-      await checkIndeterminate(dialog, "Update download", [320, 747, 1376]);
-      await shot(page, "download-checking");
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      await event({ sequence: 3, phase: "downloading", received: 34 * 1024 ** 2, total: 100 * 1024 ** 2 });
-      await event({ sequence: 2, phase: "downloading", received: 1, total: 100 });
-      await dialog.getByText("34%").waitFor();
-      await dialog.getByText("34 MiB of 100 MiB").waitFor();
-      const tone = await checkMeter(dialog, "Update download", 34);
-      await shot(page, "download-native");
-      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-      await page.locator("html.dark").waitFor();
-      assert.notEqual(await checkMeter(dialog, "Update download", 34), tone);
-      await shot(page, "download-native-dark");
-      await event({ sequence: 4, phase: "downloading", received: 100, total: 100 });
-      await dialog.getByText("100%").waitFor();
-      await checkMeter(dialog, "Update download", 100);
-      await byName(dialog, "Cancel download").click();
-      await byName(dialog, "Download update").waitFor();
-      await event({ sequence: 6, phase: "error", error: "invalid" });
-      await dialog.getByText(/could not be verified/).waitFor();
-      await shot(page, "download-error");
-      await byName(dialog, "Retry download").click();
-      await event({ sequence: 8, phase: "ready", version: requiredDesktopVersion });
-      const open = byName(dialog, "Open installer");
-      await open.waitFor();
-      await dialog.getByText(/Finish setup and reopen InfiniteGPU/).waitFor();
-      await shot(page, "download-ready");
-      await page.emulateMedia({ colorScheme: "light" });
-      await page.locator("html.light").waitFor();
-      await open.click();
-      await dialog.getByText(/A job is running/).waitFor();
-      await page.setViewportSize({ width: 1360, height: 768 });
-      await shot(page, "download-busy");
-      const commands = await page.evaluate(() => window.fixtureRuntime.transferCalls);
-      assert.deepEqual(commands.map(x => x.method), ["updates:status", "updates:start", "updates:cancel", "updates:start", "updates:open"]);
-      assert.ok(commands.every(x => x.payload == null));
-    }
+    const dialog = page.getByRole("region", { name: "InfiniteGPU update" });
+    const event = value => page.evaluate(next => window.fixtureRuntime.fire("updates:progress", next), value);
+    await dialog.waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await shot(page, "download-start");
+    await byName(dialog, "Show update details").click();
+    await dialog.getByText("Checking the release signature…").waitFor();
+    await checkIndeterminate(dialog, "Update download", [320, 747, 1376]);
+    await shot(page, "download-checking");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await event({ sequence: 3, phase: "downloading", received: 34 * 1024 ** 2, total: 100 * 1024 ** 2 });
+    await event({ sequence: 2, phase: "downloading", received: 1, total: 100 });
+    await dialog.getByText("34%").waitFor();
+    await dialog.getByText("34 MiB of 100 MiB").waitFor();
+    const tone = await checkMeter(dialog, "Update download", 34);
+    await shot(page, "download-native");
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.locator("html.dark").waitFor();
+    assert.notEqual(await checkMeter(dialog, "Update download", 34), tone);
+    await shot(page, "download-native-dark");
+    await event({ sequence: 4, phase: "downloading", received: 100, total: 100 });
+    await dialog.getByText("100%").waitFor();
+    await checkMeter(dialog, "Update download", 100);
+    await byName(dialog, "Cancel download").click();
+    await byName(dialog, "Download update").waitFor();
+    await event({ sequence: 6, phase: "error", error: "invalid" });
+    await dialog.getByText(/could not be verified/).waitFor();
+    await shot(page, "download-error");
+    await byName(dialog, "Retry download").click();
+    await event({ sequence: 8, phase: "ready", version: requiredDesktopVersion });
+    const open = byName(dialog, "Open installer");
+    await open.waitFor();
+    await dialog.getByText(/Finish setup and reopen InfiniteGPU/).waitFor();
+    await shot(page, "download-ready");
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.locator("html.light").waitFor();
+    await open.click();
+    await dialog.getByText(/A job is running/).waitFor();
+    await page.setViewportSize({ width: 1360, height: 768 });
+    await shot(page, "download-busy");
+    const commands = await page.evaluate(() => window.fixtureRuntime.transferCalls);
+    assert.deepEqual(commands.map(x => x.method), ["updates:status", "updates:start", "updates:cancel", "updates:start", "updates:open"]);
+    assert.ok(commands.every(x => x.payload == null));
     assert.deepEqual(state.browserErrors, []);
     assert.deepEqual(state.unexpected, []);
     assert.equal(state.downloads, 0);
-    console.log("Desktop update flow passed", native ? "native" : "legacy");
+    console.log("Desktop native update flow passed.");
   } finally { await context.close(); }
 }
 
@@ -1423,9 +1401,7 @@ async function run() {
   const requesterOnly = process.argv.includes("--requester");
   const sharingOnly = process.argv.includes("--sharing");
   if (!requesterOnly && !sharingOnly) {
-    await desktopUpdates(false, false);
-    await desktopUpdates(false);
-    await desktopUpdates(true);
+    await desktopUpdates();
     await checkBackgroundUpdates(browser, files, requiredDesktopVersion, shot);
     if (process.argv.includes("--updates")) return;
     await expiredSession();
@@ -1436,10 +1412,10 @@ async function run() {
     ["Provider", "/requests", requester], ["Requestor", "/requests", personal],
     ["Requestor", "/requests", taskResultFiles],
     ["Requestor", "/tasks", provider], ["Requestor", "/", sharing],
-    ["Provider", "/", olderDesktop, true],
+    ["Provider", "/", incompleteMeasurements, true],
   ]) {
     if (requesterOnly && run !== requester && run !== personal && run !== taskResultFiles) continue;
-    if (sharingOnly && run !== sharing && run !== olderDesktop) continue;
+    if (sharingOnly && run !== sharing && run !== incompleteMeasurements) continue;
     const desktop = await mockedDesktop(browser, files, role, route, legacy);
     try {
       await run(desktop);

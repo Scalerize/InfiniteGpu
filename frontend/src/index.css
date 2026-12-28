@@ -157,3 +157,45 @@ label,
     }
   }
 }
+
+/* Native phones have safe areas instead of the Windows title bar. */
+:root[data-device-kind="phone"] {
+  --dialog-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --dialog-height: calc(100dvh - var(--dialog-top) - var(--safe-bottom));
+}
+
+:root[data-device-kind="phone"] #root > div {
+  padding: var(--dialog-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
+:root[data-device-kind="phone"] .ig-dialog-frame {
+  padding-inline: var(--safe-left) var(--safe-right);
+  grid-template-rows: minmax(var(--dialog-top), 1fr) auto minmax(var(--safe-bottom), 1fr);
+}
+
+:root[data-device-kind="phone"] .ig-studio {
+  inset: var(--dialog-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  border-radius: 0;
+  border: none;
+}
+
+:root[data-device-kind="phone"] :where(button, nav a, fieldset a, [role="menuitem"], [role="option"]) {
+  min-height: 44px;
+}
+
+:root[data-device-kind="phone"] :where(button[aria-label], button[title]) {
+  min-width: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-device-kind="phone"] *, :root[data-device-kind="phone"] *::before,
+  :root[data-device-kind="phone"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

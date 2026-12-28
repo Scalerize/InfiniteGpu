@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.Pipelines" />
+    <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.HubTests" />
+  </ItemGroup>
+</Project>

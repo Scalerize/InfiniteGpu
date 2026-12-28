@@ -23,8 +23,9 @@ internal sealed class TrainingPrices(Quotes quotes, IOptions<RateCard> rates, IO
         Validate(request.TaskId, request.Source, request.MaxTrainingSteps);
         // File contents and the model's memory profile are only known after the user accepts.
         // Cover either CPU profile even when the operator changes the relative memory price.
-        var normal = rates.Value.Compute(request.MaxTrainingSteps, 1, 0, false, false, training: true);
-        var large = rates.Value.Compute(request.MaxTrainingSteps, 9L << 30, 0, false, false, training: true);
+        var normal = rates.Value.Compute(request.MaxTrainingSteps, 1, 0, false, false, true, request.Source);
+        var large = rates.Value.Compute(request.MaxTrainingSteps, RateCard.StandardMemoryPerItem + 1,
+            0, false, false, true, request.Source);
         return quotes.Issue(large.Maximum > normal.Maximum ? large : normal,
             Binding(owner, request.TaskId, request.Source, request.MaxTrainingSteps));
     }
@@ -37,8 +38,10 @@ internal sealed class TrainingPrices(Quotes quotes, IOptions<RateCard> rates, IO
             throw new ArgumentException("Review the training price and set a maximum cost before starting.");
         quotes.Apply(quoteId, Binding(owner, taskId, source, steps));
         var ceiling = scope.Quote ?? throw new AdmissionException(409, "Refresh the training quote.");
-        var price = scope.PriceForTarget(ceiling.Rates.Compute(steps, memory, 0, false, false, training: true))
-            with { TrainingSource = source };
+        if (ceiling.Unit != "step" || ceiling.TrainingSource != source ||
+            !TrainingBilling.AllowsStep(TrainingBilling.PricedDevice(ceiling), source))
+            throw new AdmissionException(409, "Refresh the training quote.");
+        var price = scope.PriceForTarget(ceiling.Rates.Compute(steps, memory, 0, false, false, true, source));
         scope.Ceiling = Math.Min(ceiling.Maximum, maximumUsd.Value);
         if (price.Maximum > scope.Ceiling) throw new AdmissionException(402, "The training quote exceeds your maximum cost.");
         scope.Quote = price;

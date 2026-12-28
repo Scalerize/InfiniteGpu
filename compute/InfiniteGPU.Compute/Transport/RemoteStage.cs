@@ -11,11 +11,13 @@ public sealed class RemoteStage(StageDefinition definition, IMessageChannel chan
     private readonly LinkStatistics _timing = new();
     public LinkSample Statistics => _timing.Read();
     public StageDefinition Definition => definition;
+    public DecoderTrainingProfile TrainingProfile { get; } = DecoderTrainingProfile.Cpu(definition);
     public long SentBytes => channel.SentBytes;
     public long ReceivedBytes => channel.ReceivedBytes;
 
     public async ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken cancellationToken)
     {
+        if (definition.Workload.Training) TrainingProfile.Require(request.Op);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

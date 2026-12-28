@@ -9,6 +9,7 @@ public interface ITaskHubClient
     Task OnSubtaskAccepted(SubtaskDto subtask);
     Task OnProgressUpdate(SubtaskProgressUpdateDto payload);
     Task OnExecutionRequested(ExecutionRequestedDto payload);
+    Task OnRegionReleased(RegionReleaseDto payload);
     Task OnExecutionAcknowledged(ExecutionAcknowledgedDto payload);
     Task OnComplete(SubtaskCompletionDto payload);
     Task OnFailure(SubtaskFailureDto payload);

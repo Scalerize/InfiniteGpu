@@ -35,6 +35,7 @@ public sealed partial class DispatchStore
         Guid[] devices, string providerId, Guid subtaskId, int take, CancellationToken ct,
         Guid? activationSource = null, bool personalOnly = false, DispatchWakeup? scan = null)
     {
+        if (!PhoneSharingEnabled) devices = LiveWorkers.ExcludePhones(devices);
         if (devices.Length == 0) return [];
         if (!await TryLockGrantAsync(db, ct)) return null;
 
@@ -43,8 +44,11 @@ public sealed partial class DispatchStore
         var cooperativeLimit = activationSource == null && providerId.Length == 0 && MaxSessions > 0 ? Math.Min(take, devices.Length) : 0;
         var pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
             db, devices, subtaskId, providerId, retryBefore,
-            _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly, null), ct);
-        await FilterLegacyArchivesAsync(pairs, ct);
+            _limits.CandidateWindow, maxPairs, cooperativeLimit, activationSource, personalOnly, null, electRegions: true), ct);
+        var choices = new Dictionary<Guid, RegionChoice>();
+        var since = Now.AddMinutes(-_limits.MaxProfileAgeMinutes);
+        await GraphRanking.ApplyAsync(db, pairs, providerId.Length != 0, since, retryBefore, ct);
+        await ElectRegionsAsync(pairs, choices, retryBefore, ct);
         var freeSessions = pairs.Any(p => p.Cooperative)
             ? MaxSessions - await DispatchQueries.ReservedSessions(db, MaxSessions, ct) : 0;
         var selected = MatchPlanner.Select(pairs, take, freeSessions);
@@ -53,7 +57,10 @@ public sealed partial class DispatchStore
             // Incomplete cooperative groups must not starve unrelated single-device jobs.
             pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
                 db, devices, subtaskId, providerId, retryBefore, _limits.CandidateWindow, maxPairs, 0,
-                activationSource, personalOnly, null), ct);
+                activationSource, personalOnly, null, electRegions: true), ct);
+            choices.Clear();
+            await GraphRanking.ApplyAsync(db, pairs, providerId.Length != 0, since, retryBefore, ct);
+            await ElectRegionsAsync(pairs, choices, retryBefore, ct);
             selected = MatchPlanner.Select(pairs, take);
         }
         if (selected.Count == 0 && cooperativeLimit > 0 &&
@@ -72,6 +79,7 @@ public sealed partial class DispatchStore
                 pairs = await DispatchQueries.CollectAsync(DispatchQueries.Candidates(
                     db, group.Devices, subtaskId, providerId, retryBefore, take, take * group.Devices.Length, take,
                     activationSource, personalOnly, group.Task), ct);
+                await GraphRanking.ApplyAsync(db, pairs, false, since, retryBefore, ct);
                 selected = MatchPlanner.Select(pairs, take, remaining);
                 if (selected.Count == 0) return null;
             }
@@ -83,12 +91,14 @@ public sealed partial class DispatchStore
         var due = now.AddSeconds(_limits.LeaseSeconds);
         Expect(await db.Tasks
             .Where(t => taskIds.Contains(t.Id) && t.Status != TaskState.Failed && t.Status != TaskState.Completed &&
+                (t.RegionExpiresAtUtc == null || t.RegionExpiresAtUtc > now) &&
                 t.User.IsActive && (t.Personal || t.User.Balance > 0))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(t => t.Status, TaskState.InProgress)
                 .SetProperty(t => t.UpdatedAt, now)
                 .SetProperty(t => t.CompletedAt, (DateTime?)null), ct), taskIds.Length);
         await LockSelectedWorkersAsync(selected, now, ct);
+        if (choices.Count > 0) await BindRegionChoicesAsync(selected, choices, ct);
 
         var reservations = selected.ToDictionary(pair => pair.Id, pair => new ExecutionLease
         {
@@ -112,6 +122,9 @@ public sealed partial class DispatchStore
                             job.Status == SubtaskStatus.Failed && job.RequiresReassignment)
                      select new { Job = job, Lease = lease };
 
+        var (gpuIds, npuIds, bothIds) = AutomaticOnnx.Allocate(selected);
+        var pinnedGpu = selected.Where(p => p.PinnedChip == "gpu").Select(p => p.Id).ToArray();
+        var pinnedNpu = selected.Where(p => p.PinnedChip == "npu").Select(p => p.Id).ToArray();
         Expect(await writes.ExecuteUpdateAsync(setters => setters
             .SetProperty(row => row.Job.AssignedProviderId, row => row.Lease.ProviderUserId)
             .SetProperty(row => row.Job.DeviceId, row => row.Lease.DeviceId)
@@ -127,7 +140,12 @@ public sealed partial class DispatchStore
             .SetProperty(row => row.Job.ReassignmentRequestedAtUtc, (DateTime?)null)
             .SetProperty(row => row.Job.FailureReason, (string?)null)
             .SetProperty(row => row.Job.FailedAtUtc, (DateTime?)null)
-            .SetProperty(row => row.Job.ExecutionStateJson, """{"phase":"assigned","message":"Reserved by a worker"}"""),
+            .SetProperty(row => row.Job.ExecutionStateJson, row =>
+                pinnedGpu.Contains(row.Job.Id) ? AutomaticOnnx.PinnedGpu :
+                pinnedNpu.Contains(row.Job.Id) ? AutomaticOnnx.PinnedNpu :
+                bothIds.Contains(row.Job.Id) ? AutomaticOnnx.Both :
+                gpuIds.Contains(row.Job.Id) ? AutomaticOnnx.Gpu :
+                npuIds.Contains(row.Job.Id) ? AutomaticOnnx.Npu : AutomaticOnnx.Cpu),
             ct), selected.Count);
 
         var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, reservations.Keys.ToArray()), ct);
@@ -152,8 +170,9 @@ public sealed partial class DispatchStore
                 CompilerCapacities = compiler?.Capacities,
                 CompilerTensorBytes = compiler == null ? null :
                     CompilerTensorLimit(inference?.Value.MaxInputMiB, byJob[job.Id].ProtocolVersion),
-                AllowIterationReuse = compiler?.CanRepeat == true && byJob[job.Id].ProtocolVersion >= Hardware.CaptureProtocol,
-                GraphBytes = row.GraphBytes
+                AllowIterationReuse = compiler?.CanRepeat == true,
+                // The driver allowance is not extra graph memory.
+                GraphBytes = row.GraphBytes ?? (byJob[job.Id].PinnedChip != null ? job.RequiredRamBytes : null)
             };
         }).ToArray();
     }
@@ -177,12 +196,15 @@ public sealed partial class DispatchStore
             """);
         var current = from device in db.Devices
                       join profile in expected on device.Id equals profile.DeviceId
-                      where device.IsConnected && device.ProtocolVersion >= 2 && device.Provider.IsActive &&
-                          device.ProtocolVersion >= profile.ProtocolVersion &&
+                      where device.IsConnected && device.ProtocolVersion == Hardware.ProfileProtocol && device.Provider.IsActive &&
+                          device.ProtocolVersion == profile.ProtocolVersion && device.HardwareCapabilitiesJson != null &&
                           device.ProviderUserId == profile.ProviderId && device.CapabilitiesMeasuredAtUtc == profile.MeasuredAt &&
                           EF.Functions.Collate(device.LastConnectionId!, "Latin1_General_100_BIN2") == profile.ConnectionId &&
-                          (!profile.Language || device.SupportsLanguage && device.ProtocolVersion >= Hardware.NativeDecoderProtocol)
+                          (!profile.Language || device.SupportsLanguage)
                       select device;
+        // Cover direct accepts, stale candidates and a configuration reload during selection.
+        if (!PhoneSharingEnabled)
+            current = current.Where(d => !d.HardwareCapabilitiesJson!.Contains(WorkerEngines.Phone));
         Expect(await current.ExecuteUpdateAsync(setters => setters.SetProperty(d => d.LastSeenAtUtc, now), ct), profiles.Length);
     }
 }

@@ -19,7 +19,6 @@ internal static class RestrictedSessionChecks
         string upgrade;
         string[] features;
         string[] components;
-        bool needsSystemRuntime;
         string? existing = null;
         if (previous != null)
         {
@@ -30,7 +29,9 @@ internal static class RestrictedSessionChecks
         using (var database = new MsiDatabase(fixture))
         {
             conditions = database.Rows("LaunchCondition", "Condition").Select(row => row[0]).ToArray();
-            needsSystemRuntime = database.Rows("AppSearch", "Property").Any(row => row[0] == "IG_MSVCP140");
+            if (database.Rows("AppSearch", "Property").Any(row => row[0] is not
+                ("IG_WEBVIEW_MACHINE" or "IG_WEBVIEW_USER" or "IG_PREVIOUS_NAME" or "IG_PREVIOUS_PUBLISHER")))
+                throw new InvalidDataException("A dependency search was added outside the application.");
             features = database.Rows("Feature", "Feature").Select(row => row[0]).ToArray();
             components = database.Rows("Component", "Component", "Condition").Select(row =>
                 row[1].Length == 0 ? row[0] : throw new InvalidDataException("A component has a separate launch condition.")).ToArray();
@@ -57,7 +58,7 @@ internal static class RestrictedSessionChecks
             if (registered)
                 Check(MsiDoAction(id, "FindRelatedProducts"), "Discovering the registered version");
             Check(MsiDoAction(id, "AppSearch"), "Searching installed runtimes");
-            CheckRuntimes(id, needsSystemRuntime);
+            CheckWebView(id);
             if (registered)
             {
                 if (!string.Equals(Get(id, "INFINITE_OLDER"), existing, StringComparison.OrdinalIgnoreCase) ||
@@ -66,7 +67,7 @@ internal static class RestrictedSessionChecks
                     throw new InvalidDataException("The upgrade did not recognize the registered previous product.");
                 Check(MsiDoAction(id, "LaunchConditions"), "Checking registered upgrade requirements");
             }
-            else CheckConditions(id, conditions, upgrade, needsSystemRuntime, existing);
+            else CheckConditions(id, conditions, upgrade, existing);
             Check(MsiDoAction(id, "CostInitialize"), "Initializing file costing");
             Check(MsiDoAction(id, "FileCost"), "Calculating file sizes");
             Check(MsiDoAction(id, "CostFinalize"), "Resolving the installation folder");
@@ -102,18 +103,8 @@ internal static class RestrictedSessionChecks
         }
     }
 
-    private static void CheckRuntimes(uint id, bool needsSystemRuntime)
+    private static void CheckWebView(uint id)
     {
-        string system = Get(id, "System64Folder");
-        if (!Path.IsPathFullyQualified(system)) throw new InvalidDataException("Missing x64 system directory.");
-        foreach (string name in new[] { "msvcp140", "msvcp140_1", "vcruntime140", "vcruntime140_1" })
-        {
-            string file = Path.Combine(system, name + ".dll");
-            string expected = needsSystemRuntime && File.Exists(file) && new FileInfo(file).Length > 0 ? file : "";
-            string found = Get(id, "IG_" + name.ToUpperInvariant());
-            if (!string.Equals(found, expected, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"AppSearch disagrees with the x64 system directory for {name}.");
-        }
         foreach (var (hive, key) in new[] { (RegistryHive.LocalMachine, "IG_WEBVIEW_MACHINE"),
                      (RegistryHive.CurrentUser, "IG_WEBVIEW_USER") })
         {
@@ -124,12 +115,9 @@ internal static class RestrictedSessionChecks
         }
     }
 
-    private static void CheckConditions(uint id, string[] conditions, string upgrade, bool needsSystemRuntime,
-        string? existing)
+    private static void CheckConditions(uint id, string[] conditions, string upgrade, string? existing)
     {
         // Set only in-memory session properties to model other machines and registered products.
-        foreach (string name in new[] { "IG_MSVCP140", "IG_MSVCP140_1", "IG_VCRUNTIME140", "IG_VCRUNTIME140_1" })
-            Set(name, "found");
         Set("IG_WEBVIEW_USER", "");
         Set("IG_WEBVIEW_MACHINE", "0.0.0.0");
         Expect("absent WebView2", false);
@@ -139,9 +127,6 @@ internal static class RestrictedSessionChecks
         Set("IG_WEBVIEW_MACHINE", "123.0.1.0");
         Expect("new installation", true);
         Check(MsiDoAction(id, "LaunchConditions"), "Checking installation requirements");
-        Set("IG_VCRUNTIME140_1", "");
-        Expect("missing system runtime", !needsSystemRuntime);
-        Set("IG_VCRUNTIME140_1", "found");
         string older = existing ?? "{FBC993A1-35E2-4C5D-AE55-D508DB205CAE}";
         Set("INFINITE_OLDER", older);
         Expect("unidentified product", false);
@@ -162,12 +147,12 @@ internal static class RestrictedSessionChecks
         Set("INFINITE_NEWER", older);
         Expect("downgrade", false);
         Set("Installed", "1");
-        Set("IG_MSVCP140", "");
+        Set("IG_WEBVIEW_MACHINE", "");
         Expect("uninstall without prerequisites", true);
         Set("Installed", "");
         Set("INFINITE_OLDER", "");
         Set("INFINITE_NEWER", "");
-        Set("IG_MSVCP140", "found");
+        Set("IG_WEBVIEW_MACHINE", "123.0.1.0");
         if (existing != null)
         {
             Set("INFINITE_OLDER", existing);

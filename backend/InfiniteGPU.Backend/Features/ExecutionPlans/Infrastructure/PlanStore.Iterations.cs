@@ -22,8 +22,7 @@ internal sealed partial class PlanStore
         var since = now.AddMinutes(-dispatch.MaxProfileAgeMinutes);
         await foreach (var pc in WorkerOffers.ReadAsync(db, since, [plan.CompilerSubtaskId], request, token))
         {
-            if (pc.ProtocolVersion < HardwareCapabilitiesDto.CaptureProtocol ||
-                !pc.Eligible(job.Owner, job.Personal, job.Mixed, job.Hourly) ||
+            if (!pc.Eligible(job.Owner, job.Personal, job.Mixed, job.Hourly) ||
                 OnnxCompilerAdmission.Capacity(job.Tops, job.Network, job.Gpu, job.Npu, pc, job.Safety, job.VideoBytes)
                     is not { } capacity) continue;
             pending.RemoveAll(stage => stage.Ram <= capacity.MemoryBytes && stage.Disk <= capacity.DiskBytes);

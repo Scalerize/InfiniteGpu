@@ -12,7 +12,7 @@ if ($digest -ne '083459756ab4f6e37a2ebbd0c9ab4cebbda7638d2015958dd2a7ac9047588f9
 }
 
 $flags = [System.Reflection.BindingFlags]'Static,NonPublic,Public'
-$ns = 'InfiniteGPU.Desktop.Services.Inference'
+$ns = 'InfiniteGPU.Runtime.OnnxRuntime.Admission'
 $codec = $Assembly.GetType("$ns.TensorCodec", $true)
 $feeds = [System.Collections.Generic.List[Microsoft.ML.OnnxRuntime.NamedOnnxValue]]::new()
 $rows = [ordered]@{

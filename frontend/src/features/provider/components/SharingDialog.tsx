@@ -50,7 +50,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
   const [selected, setSelected] = useState<Profile>();
   const [manual, setManual] = useState<Limits>();
   const [options, setOptions] = useState(() => ({
-    accelerators: status.accelerators, direct: (!host.mobile && status.firstSetup === true) || status.direct,
+    accelerators: status.accelerators, direct: status.firstSetup === true || status.direct,
     minimumGrossHourly: status.minimumGrossHourly,
   }));
   const saved = fit(status);
@@ -72,6 +72,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
     badgeIcon={<CircuitBoard size={15} />} badgeLabel="Resource sharing" closeLabel="Close sharing settings"
     title={edit ? "Sharing limits" : "Earn by sharing " + host.currentDeviceInline}
     helperText={edit ? `Choose limits for ${host.currentDeviceInline}. Changes are saved for your account.`
+      : host.mobile ? "Choose how much to share with the InfiniteGPU network."
       : paymentMode === "test" ? "Earn test credits for each job your device completes. Choose how much to share and pause at any time."
       : "Earn money when this device completes jobs. Choose how much to share and pause at any time."}
     containerClassName="sm:!max-w-[35rem]" contentWrapperClassName="!space-y-5 !p-5 sm:!p-7">
@@ -102,7 +103,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
                 className={`${inputStyle} !px-2 aria-invalid:border-rose-500 ${unit ? "!pr-8" : ""}`} />
               {unit && <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[11px] font-normal text-slate-500 dark:text-slate-400">{unit}</span>}
             </span>
-            <span className={`mt-1 block text-[11px] font-normal ${invalid ? "text-rose-600" : "text-slate-500 dark:text-slate-400"}`}>
+            <span className={`mt-1 block text-[11px] font-normal ${invalid ? "text-rose-600 dark:text-rose-400" : "text-slate-500 dark:text-slate-400"}`}>
               {capacity[key] ? `1–${capacity[key]} ${unit}` : "Unavailable"}
             </span>
           </label>;
@@ -111,6 +112,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       <div className="space-y-3">
         {([["accelerators", "Use my GPU or NPU for compatible jobs", "Accelerators are used only when available."],
            ["direct", "Allow direct connections", "Faster transfers may expose your IP address to other providers and the discovery service."]] as const)
+
           .map(([key, title, description]) => <label key={key} className="flex cursor-pointer items-start gap-3">
             <input type="checkbox" checked={values[key]} onChange={e => setOptions({ ...options, [key]: e.target.checked })}
               className="mt-0.5 size-4 shrink-0 rounded accent-indigo-600" />
@@ -118,7 +120,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
               <span className={hintStyle}>{description}</span></span>
           </label>)}
       </div>
-      {edit && <label className="block space-y-1">
+      {(edit || host.mobile) && <label className="block space-y-1">
         <span className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200"><SlidersHorizontal size={15} />Minimum reference rate · USD per hour</span>
         <input type="number" min={0} max={1000} step="any" value={Number.isNaN(values.minimumGrossHourly) ? "" : values.minimumGrossHourly}
           onChange={e => setOptions({ ...options, minimumGrossHourly: e.currentTarget.valueAsNumber })} className={inputStyle} />
@@ -130,7 +132,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
           {" "}The disk cache grows as needed. Jobs use electricity and network data.</p>
       </div>
       <p className={hintStyle}>{host.mobile
-        ? "Keep the app open while sharing. Your phone may pause jobs to protect the battery or cool down."
+        ? "Sharing runs in the background on unmetered Wi-Fi while charging. It pauses when you use your phone and resumes after a minute of inactivity."
         : "Sharing continues in the tray and resumes when you reopen InfiniteGPU. Pause in Settings to keep it off."}</p>
     </fieldset>
     {failed && <Message variant="danger">Could not save your limits. Check available resources or pause the current job before trying again.</Message>}

@@ -5,7 +5,7 @@ using InfiniteGPU.Installer.Domain;
 
 namespace InfiniteGPU.Installer.Infrastructure;
 
-internal sealed class WindowsPackage : IPackageWriter
+internal sealed class WindowsPackage(Action<Payload, Stream>? onVerifiedFile = null) : IPackageWriter
 {
     public void Build(Package package, string destination)
     {
@@ -53,7 +53,7 @@ internal sealed class WindowsPackage : IPackageWriter
         {
             string path = Path.Combine(scratch.Root, cabinet.Name);
             database.Extract("_Streams", cabinet.Name, path, int.MaxValue);
-            CabinetFiles.Verify(path, cabinet, scratch.Root);
+            CabinetFiles.Verify(path, cabinet, scratch.Root, onVerifiedFile);
             File.Delete(path);
         }
     }
@@ -86,6 +86,7 @@ internal sealed class WindowsPackage : IPackageWriter
             !Guid.TryParse(values.GetValueOrDefault("ProductCode"), out var id) || id == Guid.Parse(package.ProductCode) ||
             !Version.TryParse(values.GetValueOrDefault("ProductVersion"), out var version) || version.Build < 0)
             throw new InvalidDataException("The previous MSI is not a compatible InfiniteGPU x64 installation.");
+        Product.ValidateVersion(version);
         Product.ValidateVersion(package.Version, version);
         var directories = previous.Rows("Directory", "Directory", "Directory_Parent", "DefaultDir")
             .ToDictionary(r => r[0], r => (Parent: r[1], Name: r[2].Split('|')[^1]));

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -13,6 +14,7 @@ namespace InfiniteGPU.TrainingTests.Integration;
 
 internal sealed class TrainingScenario(Uri host, LoopbackIdentity identity, CancellationToken token)
 {
+    private sealed record Quote(string QuoteId, string MaximumUsd, string Unit, int Units);
     private static readonly float[] Features = [-3, -2, -1, 0, 1, 2, 3];
     private static readonly float[] Targets = [-5.5f, -3.5f, -1.5f, 0.5f, 2.5f, 4.5f, 6.5f];
     private static byte[] Fixture(string name) =>
@@ -55,6 +57,12 @@ internal sealed class TrainingScenario(Uri host, LoopbackIdentity identity, Canc
         var strategy = strict ? TrainingShardPlanner.SynchronousSgd : TrainingShardPlanner.LocalSgd;
         var epochs = strict ? 2 : 3;
         var batchSize = strict ? 3 : 0;
+        int maxTrainingSteps = checked((int)TrainingShardPlanner.ComputeSteps(Features.Length, epochs, batchSize, 1).OptimizerSteps);
+        var quote = await owner.ApiAsync<Quote>("/api/tasks/training/quote",
+            new { taskId, source = "onnx", maxTrainingSteps }, token);
+        var maximum = decimal.Parse(quote.MaximumUsd, CultureInfo.InvariantCulture);
+        Check(quote.QuoteId.Length == 48 && quote.Unit == "step" && quote.Units == maxTrainingSteps &&
+            maximum > 0, "accepted training ceiling");
         var completed = new TaskCompletionSource<TaskDto>(TaskCreationOptions.RunContinuationsAsynchronously);
         var progress = new ConcurrentDictionary<Guid, int>();
         using var onProgress = owner.Hub.On<SubtaskProgressUpdateDto>("OnProgressUpdate", update =>
@@ -83,12 +91,13 @@ internal sealed class TrainingScenario(Uri host, LoopbackIdentity identity, Canc
             training = new
             {
                 epochs, batchSize, gradientAccumulationSteps = 1, learningRate = 0.1m,
+                sampleCount = Features.Length, maxTrainingSteps, quote.QuoteId, maxCostUsd = maximum,
                 inputs = new[] { new { tensorName = "features", payloadType = InferencePayloadType.Json, fileUrl = features } },
                 outputs = new[] { new { tensorName = "target", payloadType = InferencePayloadType.Json, fileUrl = target } },
                 distributed = new { enabled = true, workerCount = 2, localEpochs = 1, aggregationStrategy = strategy }
             }
         }, token);
-        Check(created.Id == taskId && created.SubtasksCount == 2, "initial assignments");
+        Check(created.Id == taskId && created.SubtasksCount == 2 && created.EstimatedCost > 0 && created.EstimatedCost <= maximum, "initial assignments");
         Console.WriteLine($"Created {strategy} with four independent model artifacts and two JSON tensors.");
         var sizes = strict ? new[] { 2, 2, 1, 2, 2, 1 } : [2, 2, 2];
         var observed = new HashSet<Guid>();
@@ -123,6 +132,8 @@ internal sealed class TrainingScenario(Uri host, LoopbackIdentity identity, Canc
         Check(persisted.Length == observed.Count && persisted.All(job => observed.Contains(job.Id) &&
             job.Status == SubtaskStatus.Completed && job.OutputArtifacts.Count == 1 &&
             job.OutputArtifacts[0].Training is not null), "persisted checkpoint reports");
+        var receipt = await owner.ApiAsync<TestHost.ComputeLeaseProbe.TrainingReceipt>($"/api/tasks/{taskId:D}/receipt", null, token);
+        TestHost.ComputeLeaseProbe.VerifyTraining(created, receipt, maxTrainingSteps, maximum, observed);
         var result = persisted.Single(job => job.Id == lastAggregate).OutputArtifacts.Single();
         Check(result.Training == last && result.FileUrl is not null, "last aggregate artifact");
         var checkpoint = await owner.DownloadAsync(result.FileUrl!, token);

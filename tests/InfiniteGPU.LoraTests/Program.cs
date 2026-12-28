@@ -4,6 +4,12 @@ using Microsoft.Extensions.Configuration;
 
 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(30));
 Console.CancelKeyPress += (_, cancel) => { cancel.Cancel = true; limit.Cancel(); };
+if (args is ["training-phases"])
+{
+    TorchSharp.torch.set_num_threads(1);
+    await TrainingTests.VerifyTrainingProfilesAndArchiveAsync(limit.Token);
+    return 0;
+}
 if (args is ["tensor-training"])
 {
     TorchSharp.torch.set_num_threads(1);

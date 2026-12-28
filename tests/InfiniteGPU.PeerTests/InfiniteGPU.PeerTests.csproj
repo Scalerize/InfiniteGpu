@@ -8,7 +8,11 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Delegation/InfiniteGPU.Runtime.Delegation.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />

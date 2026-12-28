@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx.Graph/InfiniteGPU.Formats.Onnx.Graph.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.Onnx.Training/InfiniteGPU.Formats.Onnx.Training.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.PyTorch/InfiniteGPU.Isolation.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Media/InfiniteGPU.Runtime.Media.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.Training/InfiniteGPU.Runtime.Training.csproj" />
+    <PackageReference Include="Google.Protobuf" Version="3.33.2" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.23.2" />
+    <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Workers" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.GraphFixtures" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Graph" />
+    <Using Include="InfiniteGPU.Formats.Onnx.Training" />
+    <Using Include="InfiniteGPU.Runtime.OnnxRuntime.Admission" />
+  </ItemGroup>
+</Project>

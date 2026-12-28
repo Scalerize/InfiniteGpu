@@ -31,17 +31,20 @@ internal sealed partial class Requester : IDisposable
     private bool Personal => _outsiderToken != null;
     private string TaskPath => Personal ? "/api/personal/tasks" : "/api/tasks";
     private readonly HttpClient _http;
+    private readonly LocalHttp _transport;
     private readonly ArtifactClient _artifacts;
 
     public Requester(Uri host, int port, string token, ComputeGrants grants,
-        string? outsiderToken = null, string? mixedOwner = null)
+        string? outsiderToken = null, string? mixedOwner = null, RegionTrainingRecovery? recovery = null)
     {
         if (!host.IsLoopback || host.Host != "127.0.0.1") throw new InvalidOperationException("Local HTTP only.");
         _token = token;
         _outsiderToken = outsiderToken;
         _mixedOwner = mixedOwner;
         _grants = grants;
-        _http = new HttpClient(new LocalHttp(host.Port, port)) { BaseAddress = host };
+        _transport = new LocalHttp(host.Port, port);
+        if (recovery != null) recovery.InnerHandler = _transport;
+        _http = new HttpClient((HttpMessageHandler?)recovery ?? _transport) { BaseAddress = host };
         _artifacts = new ArtifactClient(_http, new ExecutionSettings
         {
             LocalStoragePort = port, TransferSeconds = 30, MaxArtifactMiB = 128, MaxInputMiB = 16

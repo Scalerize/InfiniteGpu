@@ -1,12 +1,26 @@
 using System.Text.Json;
+using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Language.Transformer;
 
 namespace InfiniteGPU.Pipelines.Runtime;
 
-public sealed record PipelineRequest(int Threads, PipelineParameters Parameters);
+public sealed record PipelineRequest(int Threads, PipelineParameters Parameters, ProjectionAdapter? Projection = null);
+
+internal interface IPipelineProjection : IDisposable
+{
+    IFrozenLinearDevice Device { get; }
+    ProjectionUsage Usage { get; }
+}
+
+internal delegate IPipelineProjection? ProjectionFactory(ProjectionAdapter adapter, long workspace, int width,
+    CancellationToken ct);
 public sealed record PipelineReply(bool Ok = true, string? Text = null, JsonElement? Json = null,
     string? Format = null, int InputUnits = 0, int OutputUnits = 0, double Seconds = 0, string? Error = null, int? Windows = null)
 {
+    public ProjectionUsage? Accelerator { get; init; }
+
     internal static PipelineReply Data<T>(T value, int inputUnits = 0, int outputUnits = 0) =>
         new(Json: JsonSerializer.SerializeToElement(value, JsonSerializerOptions.Web), InputUnits: inputUnits, OutputUnits: outputUnits);
 }

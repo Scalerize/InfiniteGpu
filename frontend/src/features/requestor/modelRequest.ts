@@ -58,7 +58,7 @@ export function templateDraft(editing?: TemplateDetails) {
       workerCount: String(model.partitioning?.requestedStageCount || model.workerCount || "") };
   } else {
     const plan = model.partitioning;
-    draft.onnx = { ...draft.onnx, requiresGpu: !!model.resources?.requiresGpu, requiresNpu: !!model.resources?.requiresNpu,
+    draft.onnx = { ...draft.onnx,
       kernelProfile: model.resources?.kernelProfile,
       partition: !!plan?.enabled, microBatches: String(plan?.microBatchCount ?? 1), stageCount: String(plan?.requestedStageCount || ""),
       tensorParallel: plan?.tensorParallel,
@@ -212,11 +212,9 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
       return restored;
     });
     const plan = partitioning(onnx);
-    const sameDevice = !!saved?.resources?.requiresGpu === onnx.requiresGpu &&
-      !!saved?.resources?.requiresNpu === onnx.requiresNpu;
     definition = { source: "onnx", model, inputs: fields(onnx.inputs, saved?.inputs), outputs: fields(onnx.outputs, saved?.outputs),
       partitioning: plan && { ...plan, warmReplicaCount: saved?.partitioning?.warmReplicaCount }, maxItems: 1,
-      resources: saved && sameDevice ? saved.resources : graphResources(onnx) };
+      resources: graphResources(onnx, saved?.resources) };
     for (const [i, row] of onnx.inputs.entries()) {
       if (template && !row.fixed) continue;
       const value = row.payloadType === "Binary" ? await upload(row.file!, row.tensorName, false) :

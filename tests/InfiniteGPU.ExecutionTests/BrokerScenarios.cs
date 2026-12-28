@@ -137,9 +137,11 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
             count, r.Start, 1, config.NumHiddenLayers, 1L << 28, 1L << 20, work.AdapterRank)).ToArray();
         var plan = new LanguagePlanDto(model.Repository, model.Commit, false, count, 64, 0, specs);
         var scope = new RunContext { Target = target };
-        var task = await new LanguageStore(db, database.Clock, scope: scope).InsertAsync(owner,
-            new LanguageTaskRequest { TaskId = id, Model = model.Repository, Prompt = "private synthetic text",
-                Type = training ? TaskType.Train : TaskType.Inference, AdapterRank = work.AdapterRank },
+        using var quotes = new FixtureTrainingQuotes(database.Clock, scope);
+        var command = new LanguageTaskRequest { TaskId = id, Model = model.Repository, Prompt = "private synthetic text",
+            Type = training ? TaskType.Train : TaskType.Inference, AdapterRank = work.AdapterRank };
+        var store = new LanguageStore(db, database.Clock, scope: scope, trainingPrices: quotes.Prices);
+        var task = await store.InsertAsync(owner, quotes.Accept(owner, command, job.MaxTrainingSteps),
             new PreparedJob(plan, job, new Guid?[count]), _ct);
         task.Status = TaskState.InProgress;
         var leases = new WorkerLease[count];
@@ -153,12 +155,10 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
                 ProviderUserId = name, DeviceIdentifier = $"native-{id:N}-{i}", LastConnectionId = $"connection-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 14L << 30, AvailableDiskBytes = 8L << 30,
                 LanguageMemoryBytes = 2L << 30, LanguageCacheBytes = 4L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = zip64 ? DecoderPlacement.Zip64Protocol :
-                    training ? HardwareCapabilitiesDto.TensorTrainingProtocol :
-                    tensor ? HardwareCapabilitiesDto.TensorProtocol :
-                    HardwareCapabilitiesDto.NativeDecoderProtocol,
+                SupportsLanguage = true,
                 IsConnected = true, CapabilitiesMeasuredAtUtc = now
             };
+            TestWorker.RecordLanguage(device);
             var sub = task.Subtasks.Single(s => s.ShardIndex == i);
             sub.Status = SubtaskStatus.Executing;
             sub.Device = device;
@@ -210,7 +210,7 @@ internal sealed partial class BrokerScenarios(TestDatabase database)
                 Require(await stale.ExecuteUpdateAsync(b => b.SetProperty(d => d.ProtocolVersion, 2), _ct) == 1);
                 await ThrowsAsync<UnauthorizedAccessException>(() => JoinAsync(broker, lease));
                 Require(await stale.ExecuteUpdateAsync(b =>
-                    b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.NativeDecoderProtocol), _ct) == 1);
+                    b.SetProperty(d => d.ProtocolVersion, HardwareCapabilitiesDto.ProfileProtocol), _ct) == 1);
             }
 
             var sql = database.Sql;

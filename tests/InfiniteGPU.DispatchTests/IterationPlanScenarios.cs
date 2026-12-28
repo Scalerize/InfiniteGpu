@@ -10,18 +10,18 @@ internal sealed partial class DispatchScenarios
 {
     internal async Task IterationPlanAsync()
     {
-        Require(!DispatchStore.Covers([new(8 * GiB, GiB), new(GiB, 8 * GiB)], [new(4 * GiB, 4 * GiB)]));
-        Require(DispatchStore.Covers([new(8 * GiB, 8 * GiB)], [new(4 * GiB, 4 * GiB), new(GiB, 8 * GiB)]));
         await SeedAsync();
         await using var db = database.Open();
         var plans = new ExecutionPlanService(db, database.Clock, dispatch: database.Options);
-        Require(DispatchStore.CompilerTensorLimit(null, 5) == null);
-        Require(DispatchStore.CompilerTensorLimit(StagePorts.MaximumMiB, 5) == null);
+        foreach (int retired in new[] { 4, 5, 7 })
+            Require(DispatchStore.CompilerTensorLimit(13, retired) == null);
+        Require(DispatchStore.CompilerTensorLimit(null, 6) == null);
+        Require(DispatchStore.CompilerTensorLimit(StagePorts.MaximumMiB, 6) == null);
         var service = database.Service(db, plans: plans, inference: Options.Create(new InferenceOptions { MaxInputMiB = 13 }));
-        var primary = await ConnectAsync(db, "loop-compiler", Provider, Hardware(available: 3 * GiB, protocol: 5));
-        var peer = await ConnectAsync(db, "loop-initial", Other, Hardware(protocol: 5));
-        var legacy = await ConnectAsync(db, "loop-legacy", Other, Hardware(protocol: 4));
-        var devices = new List<WorkerConnection> { primary, peer, legacy };
+        var primary = await ConnectAsync(db, "loop-compiler", Provider, Hardware(available: 3 * GiB));
+        var peer = await ConnectAsync(db, "loop-initial", Other, Hardware());
+        var decoder = await ConnectAsync(db, "loop-decoder", Other, DecoderOnly());
+        var devices = new List<WorkerConnection> { primary, peer, decoder };
         foreach (var pc in devices) LiveWorkers.Register(pc);
         try
         {
@@ -43,15 +43,7 @@ internal sealed partial class DispatchScenarios
                 db.Tasks.Add(job);
                 await SaveAsync(db);
 
-                if (count == 4 && repeat)
-                {
-                    var v4 = Present(await service.AcceptSubtaskAsync(compiler.Id, Other, legacy.Id, _ct));
-                    Require(!v4.AllowIterationReuse && v4.CompilerTensorBytes == null);
-                    var unauthorized = IterationSubmission(compiler, Lease(v4), count, true, invariant);
-                    await ThrowsAsync<ArgumentException>(() => plans.SubmitAsync(Other, unauthorized, _ct));
-                    Advance(2);
-                    Require(await service.FailSubtaskAsync(Lease(v4), _ct) is { WasReassigned: true });
-                }
+                Require(await service.AcceptSubtaskAsync(compiler.Id, Other, decoder.Id, _ct) == null);
 
                 var granted = Present(await service.AcceptSubtaskAsync(compiler.Id, Provider, primary.Id, _ct));
                 Require(granted.AllowIterationReuse && granted.CompilerTensorBytes == (13 << 20));
@@ -60,10 +52,23 @@ internal sealed partial class DispatchScenarios
                 Require(SubtaskMapping.CreateDto(granted.Subtask).ExecutionSpec is { AllowIterationReuse: false });
                 var lease = Lease(granted);
                 var proposal = IterationSubmission(compiler, lease, count, repeat, invariant);
+                foreach (int retired in new[] { 4, 5, 7 })
+                    await ThrowsAsync<ArgumentException>(() =>
+                    {
+                        PlanGraph.ValidateContract(proposal, compiler.ExecutionSpecJson, compiler.Params, retired);
+                        return Task.CompletedTask;
+                    });
                 var required = KernelProfileDto.Merge(kernel, proposal.SourceKernelProfile);
                 if (repeat && count == 4)
                 {
                     VerifyIntervalOutputs(compiler, proposal);
+                    var annotated = Present(PlanGraph.BindSlices(compiler.ExecutionSpecJson, null, stages: proposal.Stages));
+                    Require(Present(PlanGraph.Metadata(annotated).StageWork).SequenceEqual(
+                        proposal.Stages.OrderBy(s => s.Index).Select(s => s.Work)));
+                    // A fresh compiler can choose different cuts or return no estimate.
+                    // Its predecessor must never affect the new stage's ranking.
+                    var cleared = Present(PlanGraph.BindSlices(annotated, null));
+                    Require(PlanGraph.Metadata(cleared).StageWork == null && PlanGraph.BindSlices(cleared, null) == null);
                     foreach (string fault in new[] { "ports", "uri", "name" })
                     {
                         var bad = IterationSubmission(compiler, lease, count, true, invariant, fault);
@@ -74,18 +79,18 @@ internal sealed partial class DispatchScenarios
                         });
                     }
                     foreach (string fault in new[] { "owner", "digest", "memory", "length", "inputs", "outputs",
-                        "source", "ordinal", "original", "program", "frame", "parent" })
+                        "source", "ordinal", "original", "program", "frame", "parent", "work", "invalid-work" })
                     {
                         var bad = IterationSubmission(compiler, lease, count, true, invariant, fault);
                         await ThrowsAsync<ArgumentException>(() => plans.SubmitAsync(Provider, bad, _ct));
                     }
 
                     // The initial high-memory offer has left. The surviving physical PC
-                    // cannot load the program, and the large V4 offer is ineligible.
+                    // cannot load the program, and the large decoder-only offer is ineligible.
                     LiveWorkers.Remove(peer);
                     await ThrowsAsync<InvalidOperationException>(() => plans.SubmitAsync(Provider, proposal, _ct));
                     Require(!await db.ExecutionPlans.AnyAsync(p => p.Id == compiler.Id, _ct));
-                    var replacement = await ConnectAsync(db, "loop-replacement", Provider, Hardware(protocol: 5));
+                    var replacement = await ConnectAsync(db, "loop-replacement", Provider, Hardware());
                     devices.Add(replacement);
                     LiveWorkers.Register(replacement);
                 }
@@ -116,13 +121,14 @@ internal sealed partial class DispatchScenarios
                 {
                     var row = Present(await PendingSgd(db, job.Id, _ct));
                     Require(row.OnnxModelBlobUri == stage.ModelBlobUri);
+                    Require(PlanGraph.Metadata(row.ExecutionSpecJson).KernelProfile ==
+                        KernelProfileDto.WithWork(required, stage.Work));
                     if (repeat)
                     {
                         Require(row.ExecutionSpecJson.Contains(IterationProgram.Marker, StringComparison.Ordinal));
-                        Require(PlanGraph.Metadata(row.ExecutionSpecJson).KernelProfile == required);
                         if (count == 9) Require(required is { CpuOnly: true } &&
                             (required.Operators & KernelProfileDto.ControlFlow) != 0);
-                        Require(await service.AcceptSubtaskAsync(row.Id, Other, legacy.Id, _ct) == null);
+                        Require(await service.AcceptSubtaskAsync(row.Id, Other, decoder.Id, _ct) == null);
                         if (stage.Index > 0) CheckIterationInputs(row, stage, seed, previous);
                     }
                     var execution = Present(await service.AcceptSubtaskAsync(row.Id, peer.ProviderId, peer.Id, _ct));
@@ -155,6 +161,8 @@ internal sealed partial class DispatchScenarios
                 Require(await TestQueries.Count(db, job.Id, SubtaskStatus.Completed, _ct) == count + 1);
                 Console.WriteLine($"PASS bounded iterations stages={count} repeat={repeat} invariant={invariant} " +
                     $"selects={reads} offerPages={offers} duplicateOfferPages=0, one receipt and debit per stage.");
+                if (count == 4 && repeat)
+                    Console.WriteLine("PASS per-stage graph estimates, stable repeated body, replacement cleanup and CPU-only compile.");
             }
         }
         finally
@@ -176,7 +184,7 @@ internal sealed partial class DispatchScenarios
             OutputBinding[] outputs = name.Length == 0 ? [] : [source.Outputs[0] with { TensorName = name }];
             var parameters = JsonSerializer.Serialize(new { inference = source with { Outputs = outputs } }, PlanGraph.Json);
             Require(PlanGraph.HasExplicitOutputs(parameters) == (name.Length != 0));
-            try { PlanGraph.ValidateContract(proposal, compiler.ExecutionSpecJson, parameters, 5); }
+            try { PlanGraph.ValidateContract(proposal, compiler.ExecutionSpecJson, parameters, 6); }
             catch (ArgumentException) { continue; }
             throw new InvalidOperationException("The terminal exposed private recurrence controls.");
         }
@@ -227,6 +235,9 @@ internal sealed partial class DispatchScenarios
             }
             stages.Add(new ExecutionStageSubmissionDto
             {
+                Work = count != 4 ? null : new GraphWorkloadDto(LargeWork, 4096,
+                    fault == "invalid-work" ? 0 : owner + 1,
+                    default(Fp32Workload).Add(owner == 0 || fault == "work" && i == 2 ? "Gemm" : "MatMul", LargeWork)),
                 Index = i, TopologyLevel = i, ModelSizeBytes = i == 2 && fault == "length" ? 1023 : 1024,
                 EstimatedPeakMemoryBytes = i == 0 ? GiB : i == 2 && fault == "memory" ? 4 * GiB - 1 : 4 * GiB,
                 ModelBlobUri = ArtifactReference.Create(task, source, TaskUploadFileType.PlanStage, $"stage-{owner}", "onnx"),

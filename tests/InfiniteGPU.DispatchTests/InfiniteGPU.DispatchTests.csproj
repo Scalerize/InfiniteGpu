@@ -6,17 +6,14 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../InfiniteGPU.ModelFixtures/InfiniteGPU.ModelFixtures.csproj" />
+    <ProjectReference Include="../InfiniteGPU.MediaFixtures/InfiniteGPU.MediaFixtures.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <Compile Include="../InfiniteGPU.NativeTests/RepositoryFixture*.cs" Link="Isolation/%(Filename)%(Extension)" />
-    <Compile Include="../InfiniteGPU.ClusterTests/TensorCheckpoint.cs" Link="Isolation/TensorCheckpoint.cs" />
-    <Compile Include="../InfiniteGPU.NativeTests/HubSurvey.cs" Link="TestHost/HubSurvey.cs" />
-    <Compile Include="../InfiniteGPU.OnnxClusterTests/LocalStorage.cs" Link="TestHost/LocalStorage.cs" />
-    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/BridgeOrigin.cs" Link="BridgeOrigin.cs" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
     <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <ProjectReference Include="../InfiniteGPU.ServerFixtures/InfiniteGPU.ServerFixtures.csproj" />
     <ProjectReference Include="../../compute/InfiniteGPU.Peer/InfiniteGPU.Peer.csproj" />
-    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/ActivationClient.cs" Link="Isolation/ActivationClient.cs" />
-    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/GuidanceSession.cs" Link="Isolation/GuidanceSession.cs" />
-    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services/PipelineWorkerChannel.cs" Link="Isolation/PipelineWorkerChannel.cs" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="TypedSignalR.Client" Version="3.6.0" PrivateAssets="all" />
     <None Update="TestHost/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
@@ -26,18 +23,12 @@
   <PropertyGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
     <DefineConstants>$(DefineConstants);DISPATCH_REAL_PIPELINES</DefineConstants>
     <EnableLanguageNode>true</EnableLanguageNode>
-    <DesktopServices>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</DesktopServices>
   </PropertyGroup>
   <ItemGroup Condition="'$(EnableRealPipelines)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
-    <Compile Include="$(DesktopServices)/Language/LanguageNodeClient.cs;$(DesktopServices)/Hardware/TransferMetrics.cs;$(DesktopServices)/ExecutionHeartbeat.cs"
-             Link="Isolation/%(Filename)%(Extension)" />
-    <Compile Include="../InfiniteGPU.NativeTests/LocalCheckpoint.cs" Link="Isolation/LocalCheckpoint.cs" />
-    <Compile Include="../InfiniteGPU.NativeTests/AudioFixture.cs" Link="Isolation/AudioFixture.cs" />
-    <Compile Include="../InfiniteGPU.NativeTests/VideoFixture.cs" Link="Isolation/VideoFixture.cs" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.13.0.20260627" />
-    <Compile Include="$(DesktopServices)/Sandbox/*.cs;$(DesktopServices)/WorkerEnvironment.cs;$(DesktopServices)/Inference/Safety/WindowsWorkerJob.cs"
-             Link="Isolation/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
   </ItemGroup>
   <Import Project="../../compute/InfiniteGPU.Node/LanguageWorker.targets" Condition="'$(EnableRealPipelines)' == 'true'" />
+  <Import Project="../Shared/Dispatch.props" />
 </Project>

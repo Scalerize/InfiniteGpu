@@ -116,11 +116,9 @@ internal static partial class TensorPlacementScenarios
         Require(cached.CachedRange == new LayerRange(0, 2) && cached.CachedTensor == null);
         var current = cached with { SupportsTensorTraining = true };
         WorkerOffer[] fleet = [legacy, cached, current];
-        Require(DecoderPlacement.MinimumProtocol(config.Shape, work, false) == 4 &&
-            DecoderPlacement.Online(config.Shape, work, fleet, false) == 2);
+        Require(DecoderPlacement.Online(config.Shape, work, fleet, false) == 2);
         var adapter = work with { AdapterRank = 2, TrainingOnly = true };
-        Require(DecoderPlacement.MinimumProtocol(config.Shape, adapter, false) == 5 &&
-            DecoderPlacement.Online(config.Shape, adapter, fleet, false) == 1);
+        Require(DecoderPlacement.Online(config.Shape, adapter, fleet, false) == 1);
         // A protocol match never supplies a missing derivative.
         try
         {

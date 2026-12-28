@@ -10,12 +10,20 @@ const candidates = new Set();
 const assets = new Set(["site.css"]);
 for (const name of pages) {
   const page = await readFile(resolve(site, name), "utf8");
+  if (["index.html", "providers.html", "requesters.html"].includes(name)) {
+    if (page.split('src="/android.js"').length !== 2 ||
+        !page.includes('itemprop="downloadUrl" href="/releases/stable/InfiniteGPU.Desktop-') ||
+        !page.includes('id="windows-installer-note"')) throw new Error("Missing installer entry point in " + name);
+    if (page.includes(".apk")) throw new Error("Android downloads require a validated release: " + name);
+  }
   // The public proxy can ignore query strings when caching stylesheets and scripts.
   for (const match of page.matchAll(/(?:href|src)="\/((?:site|acquisition)-\d+\.\d+\.\d+\.(?:css|js))"/g))
     assets.add(match[1]);
   for (const match of page.matchAll(/\bclass\s*=\s*"([^"]+)"/g))
     for (const candidate of match[1].split(/\s+/)) if (candidate) candidates.add(candidate);
 }
+// The public site serves this file as-is. Catch missing or empty assets before publication.
+if (!(await readFile(resolve(site, "android.js"), "utf8")).trim()) throw new Error("Missing Android download script");
 const compiler = await compile(await readFile(resolve(base, "landing.css"), "utf8"), {
   base,
   onDependency() {},

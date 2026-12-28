@@ -125,5 +125,6 @@ public sealed record DecoderReply(int Version = 0, float[]? Activations = null, 
 public interface IDecoderStage : IAsyncDisposable
 {
     StageDefinition Definition { get; }
+    DecoderTrainingProfile TrainingProfile => default;
     ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken cancellationToken);
 }

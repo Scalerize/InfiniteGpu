@@ -9,7 +9,8 @@ public static class OnnxMemory
 
     // CPU runtime, managed loader and optional accelerator driver. Buckets allow adjacent graphs
     // with slightly different sizes to reuse an isolated process under the same commitment limit.
-    private static long Baseline(bool accelerated) => (accelerated ? 768 : 384) * MiB;
+    public const long AcceleratorOverhead = 384 * MiB;
+    private static long Baseline(bool accelerated) => 384 * MiB + (accelerated ? AcceleratorOverhead : 0);
 
     // Compilation from disk keeps the inputs, the current weight data and its
     // serialization alive. Allow another stage for the iterator's preceding result.

@@ -7,11 +7,11 @@ internal static class LocalModuleCheck
 {
     internal static async Task RunAsync(string folder, string sha256, string operation)
     {
-        if (operation is not ("export" or "run" or "train")) throw new ArgumentException("Expected export, train or run.");
+        if (operation is not ("export" or "train")) throw new ArgumentException("Expected export or train.");
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         var token = limit.Token;
         await CheckLinksAsync(token);
-        var approval = new LocalModuleApproval(Convert.FromHexString(sha256), operation == "run");
+        var approval = new LocalModuleApproval(Convert.FromHexString(sha256));
         string source = Path.GetFullPath(folder);
         var selected = new Dictionary<string, byte[]>();
         foreach (var file in Directory.EnumerateFiles(source))
@@ -36,7 +36,7 @@ internal static class LocalModuleCheck
                 $"{files.Training.Length + files.Optimizer.Length + files.Checkpoint.Length} training bytes.");
             return;
         }
-        var length = await CaptureWorker.RunLocalAsync(Stage, approval, Inspect, token);
+        var length = await CaptureWorker.ExportModuleAsync(Stage, approval, Inspect, token);
         Console.WriteLine($"PASS isolated local module, {operation}, {length} verified bytes and hard-link rejection.");
 
         void Stage(string directory)
@@ -51,45 +51,13 @@ internal static class LocalModuleCheck
             var root = manifest.RootElement;
             if (root.GetProperty("requestSha256").GetString() != Digest(selected["request.json"]) ||
                 root.GetProperty("source").GetProperty("sha256").GetString() != approval.SourceSha256 ||
-                root.GetProperty("runtime").GetString() != (approval.Dynamic ? "python" : "onnx"))
+                root.GetProperty("runtime").GetString() != "onnx")
                 throw new InvalidDataException("Fixture provenance mismatch.");
-            long total = 0;
-            if (approval.Dynamic)
-            {
-                var capture = root.GetProperty("capture");
-                var segments = capture.GetProperty("segments");
-                if (capture.GetProperty("method").GetString() != "dynamo" ||
-                    segments.EnumerateArray().Any(segment =>
-                        segment.GetProperty("reuse").GetString() != "this-invocation-only"))
-                    throw new InvalidDataException("A dynamic segment was marked reusable.");
-                var remaining = Directory.EnumerateFiles(Path.Combine(source, "expected"), "*.npy")
-                    .Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.Ordinal);
-                int i = 0;
-                foreach (var item in root.GetProperty("outputs").EnumerateArray())
-                {
-                    var bytes = await CaptureFiles.ReadAsync(Path.Combine(directory, $"output{i++:D3}.npy"), 8 << 20, ct);
-                    if (item.GetProperty("sha256").GetString() != Digest(bytes))
-                        throw new InvalidDataException("Invalid array digest.");
-                    string key = item.GetProperty("name").GetString()!;
-                    if (!key.All(char.IsAsciiLetterOrDigit) || key.Length == 0 || !remaining.Remove(key))
-                        throw new InvalidDataException("Unexpected or duplicate output.");
-                    var expected = await CaptureFiles.ReadAsync(Path.Combine(source, "expected", key + ".npy"), 8 << 20, ct);
-                    if (!bytes.AsSpan().SequenceEqual(expected)) throw new InvalidDataException("Unexpected calculation.");
-                    total += bytes.Length;
-                }
-                if (remaining.Count != 0) throw new InvalidDataException("Missing dynamic output.");
-                Console.WriteLine($"PASS {i} exact arrays and {segments.GetArrayLength()} invocation-only segments.");
-            }
-            else
-            {
-                var bytes = await CaptureFiles.ReadAsync(Path.Combine(directory, "model.onnx"), 8 << 20, ct);
-                if (root.GetProperty("graph").GetProperty("sha256").GetString() != Digest(bytes))
-                    throw new InvalidDataException("Invalid graph digest.");
-                await CheckExportEvidence(source, root, ct);
-                total = bytes.Length;
-            }
-            if (total == 0) throw new InvalidDataException("Missing results.");
-            return total;
+            var bytes = await CaptureFiles.ReadAsync(Path.Combine(directory, "model.onnx"), 8 << 20, ct);
+            if (bytes.Length == 0 || root.GetProperty("graph").GetProperty("sha256").GetString() != Digest(bytes))
+                throw new InvalidDataException("Invalid graph digest.");
+            await CheckExportEvidence(source, root, ct);
+            return bytes.Length;
         }
     }
 

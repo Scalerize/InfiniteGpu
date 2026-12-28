@@ -33,6 +33,21 @@ internal sealed partial class DispatchScenarios
         private static TemplateDefinition Onnx(string model) => new("onnx", model, [new("x", "binary", "npy")],
             [new("y", "binary", "npy")], MaxItems: 2);
 
+        // The sender can even overstate the work of the identity fixture. Persist the
+        // bounded hint as submitted, without creating an accelerator grant or price.
+        private static readonly GraphWorkloadDto ClaimedWork = new(1L << 30, 1 << 20, 2, new(1L << 30, 0, 0, 0, 0))
+            { FeedBytes = 4, OutputBytes = 4 };
+
+        private static TaskResourceRequirementsDto Hinted(GraphWorkloadDto work) =>
+            new() { KernelProfile = KernelProfileDto.WithWork(null, work) };
+
+        private static void VerifyHint(ExecutionRequestedDto lease)
+        {
+            Require(lease.Subtask.ExecutionSpec?.KernelProfile?.Work == ClaimedWork &&
+                lease.Subtask.ExecutionState?.AutomaticOnnx == null &&
+                !lease.Subtask.ResourceRequirements.ReservesAccelerator());
+        }
+
         private sealed record Reservation(long Ram, long Video, string? Price);
         private static readonly Func<AppDbContext, Guid, CancellationToken, Task<Reservation?>> OnnxReservation =
             EF.CompileAsyncQuery((AppDbContext db, Guid id, CancellationToken token) =>
@@ -40,7 +55,7 @@ internal sealed partial class DispatchScenarios
                     .Select(t => new Reservation(t.RequiredRamBytes, t.RequiredVideoMemoryBytes, t.PricingJson))
                     .SingleOrDefault());
 
-        private async Task CheckReservationAsync(Guid taskId, int count, long binaryBytes, long requestedRam, long requestedVideo = 0)
+        private async Task CheckReservationAsync(Guid taskId, int count, long binaryBytes, long requestedRam)
         {
             await using var scope = app.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -49,29 +64,46 @@ internal sealed partial class DispatchScenarios
             long workload = (512L << 20) + Model.LongLength * 2;
             long floor = workload + 3 * binaryBytes;
             Require(job.Ram == Math.Max(requestedRam + binaryBytes, floor) &&
-                job.Video == (requestedVideo > 0 ? Math.Max(requestedVideo, floor) : 0));
-            Require(price.Profile == (requestedVideo > 0 ? "gpu" : "cpu") && price.Limit == count &&
+                job.Video == 0);
+            Require(price.Profile == "cpu" && price.Limit == count &&
                 price.RamBytes == (workload + binaryBytes) * count &&
-                price.VideoBytes == (requestedVideo > 0 ? workload * count : 0));
+                price.VideoBytes == 0);
         }
 
-        private async Task GpuReservationAsync()
+        private async Task AutomaticPlacementAsync()
         {
             var slots = await PostAsync(_general, "/v1/uploads", 200,
                 new { files = new[] { new { field = "model", model = true, extension = "onnx" } } });
             var uploadGroup = slots.GetProperty("uploadGroup").GetGuid();
             var model = await PutAsync(slots.GetProperty("files")[0], Model);
             var definition = new TemplateDefinition("onnx", model.ToString("D"), [new("x", "json")], [new("y", "json")],
-                Resources: new TaskResourceRequirementsDto { RequiresGpu = true, RamBytes = 16 * GiB, VideoMemoryBytes = 12 * GiB });
+                Resources: new TaskResourceRequirementsDto { RamBytes = 16 * GiB });
             var inputs = new { x = new[] { new[] { 1 } } };
+            foreach (var resources in new object[] { new { requiresGpu = true }, new { requiresNpu = true },
+                         new { videoMemoryBytes = 1L << 30 }, new { automatic = false } })
+            {
+                var invalid = new { definition.Source, definition.Model, definition.Inputs, definition.Outputs, resources };
+                var payload = new { uploadGroup, definition = invalid, run = new { inputs } };
+                await PostAsync(_general, "/v1/quotes", 400, payload);
+                await PostAsync(_general, "/v1/runs", 400, payload);
+                await PostAsync(_owner, "/api/studios", 400, new { name = "Invalid", definition = invalid });
+                await PostAsync(_owner, "/api/request-templates", 400, new { name = "Invalid", definition = invalid });
+            }
             var quote = await PostAsync(_general, "/v1/quotes", 200, new { uploadGroup, definition, run = new { inputs } });
-            Require(quote.GetProperty("profile").GetString() == "gpu");
+            Require(quote.GetProperty("profile").GetString() == "cpu");
             var run = new { inputs, quoteId = quote.GetProperty("quoteId") };
             var ticket = await PostAsync(_general, "/v1/runs", 202, new { uploadGroup, definition, run });
             var id = ticket.GetProperty("taskId").GetGuid();
-            await CheckReservationAsync(id, 1, 0, 16 * GiB, 12 * GiB);
-            // This local host only has a CPU worker. Release the GPU reservation without executing the job.
+            await CheckReservationAsync(id, 1, 0, 16 * GiB);
+            // The whole request exceeds the worker's safety-adjusted RAM, so
+            // admission issues a bounded compiler lease before cancellation.
+            var compiler = await ReceiveAsync(id);
+            Require(compiler.Subtask.ExecutionSpec?.RunMode == "compile" &&
+                compiler.Subtask.ResourceRequirements is { RequiresGpu: false, RequiresNpu: false } assigned &&
+                assigned.RamBytes == (long)(16 * GiB * assigned.SafetyFactor));
             await PostAsync(_general, $"/v1/runs/{id}/cancel", 200, new { });
+            await ThrowsAsync<HubException>(() => CompleteAsync(compiler, Array.Empty<JsonElement>()));
+            Console.WriteLine("PASS manual GPU, NPU, VRAM and placement flags refused on quotes, runs, studios and templates. CPU compiler lease retired on cancellation.");
         }
 
         private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -187,7 +219,7 @@ internal sealed partial class DispatchScenarios
                 Require(y.GetProperty("format").GetString() == "npy");
                 await DownloadAsync(y.GetProperty("url").GetString(), Tensor(i + 1));
             }
-            await GpuReservationAsync();
+            await AutomaticPlacementAsync();
             Console.WriteLine("PASS ONNX CPU/GPU placement independent of price, ordered binary outputs, rejected inline, wrong-format and absent files.");
         }
 
@@ -202,11 +234,18 @@ internal sealed partial class DispatchScenarios
             return id;
         }
 
-        internal async Task StudioOnnxAsync()
+        internal async Task<(string Thread, Guid TaskId)> StudioOnnxAsync()
         {
             var model = await UploadAsync(_owner, new ArtifactAddress(Guid.NewGuid(), Guid.NewGuid(),
                 TaskUploadFileType.Model, "model", "onnx"), Model);
-            var definition = Onnx(model) with { MaxCostUsd = 1m };
+            var definition = Onnx(model) with { MaxCostUsd = 1m, Resources = Hinted(ClaimedWork) };
+            var malformed = definition with { Resources = Hinted(ClaimedWork with { Steps = 0 }) };
+            await PostAsync(_owner, "/api/studios", 422, new { name = "Invalid workload", definition = malformed });
+            await PostAsync(_owner, "/api/request-templates", 422, new { name = "Invalid workload", definition = malformed });
+            // Persisted models must remain callable after the desktop sender goes offline.
+            var live = definition with { Source = "python", Model = Guid.NewGuid().ToString("N") };
+            await PostAsync(_owner, "/api/studios", 422, new { name = "Live program", definition = live });
+            await PostAsync(_owner, "/api/request-templates", 422, new { name = "Live program", definition = live });
             var saved = await PostAsync(_owner, "/api/studios", 200, new { name = "Tensor lab", definition });
             var id = saved.GetProperty("id").GetGuid();
             var path = $"/api/studios/{id}";
@@ -223,6 +262,7 @@ internal sealed partial class DispatchScenarios
                 new { request.requestId, request.position, request.inputs, quoteId = quote.GetProperty("quoteId") });
             var task = result.GetProperty("taskId").GetGuid();
             var work = await ReceiveAsync(task);
+            VerifyHint(work);
             Require(Binding(work) == input);
             await ReadAsProviderAsync(input, bytes);
             await ReadAsProviderAsync(model, Model);
@@ -234,7 +274,44 @@ internal sealed partial class DispatchScenarios
             await DownloadAsync(history.GetProperty("turns")[0].GetProperty("files")[0].GetProperty("url").GetString(), bytes);
             var completed = await GetAsync(_owner, path + "/turns/" + task);
             await DownloadAsync(completed.GetProperty("items")[0].GetProperty("outputs").GetProperty("y").GetProperty("url").GetString(), bytes);
+            var report = path + "/turns/" + task + "/report";
+            await PostAsync(_outsider, report, 404, new { });
+            await PostAsync(_owner, path + "/turns/" + Guid.NewGuid() + "/report", 404, new { });
+            foreach (var endpoint in new[] { report, "/api/account/deletion-requests" })
+            {
+                var requests = await Task.WhenAll(Enumerable.Range(0, 3)
+                    .Select(_ => PostAsync(_owner, endpoint, 200, new { })));
+                var key = requests.Select(r => r.GetProperty("id").GetGuid()).Distinct().Single();
+                Require(key != Guid.Empty);
+            }
+            Console.WriteLine("PASS Studio reporting and deletion requests, concurrent replay and ownership.");
             Console.WriteLine("PASS Studio ONNX, private NumPy input, provider lease and binary result.");
+            Console.WriteLine("PASS Studio and template reject malformed workload. Studio preserves the estimate without accelerator rights.");
+            return (path, task);
+        }
+
+        internal Task PrimeSessionAsync() => GetAsync(_owner, "/api/api-activity");
+
+        internal async Task VerifyRevokedSessionAsync(string thread)
+        {
+            await GetAsync(_owner, thread, 401);
+            await GetAsync(_owner, "/api/keys", 401);
+            await PostAsync(_owner, "/api/keys", 401, new { name = "Invalid session" });
+            await PostAsync(_owner, "/api/account/deletion-requests", 401, new { });
+            Console.WriteLine("PASS revoked session denied after reactivation, including key issuance and account review.");
+        }
+
+        internal async Task VerifyClosedStudioAsync(string thread, Guid taskId)
+        {
+            // The same JWT has just been used successfully. Cached sessions must not reopen an account.
+            await GetAsync(_owner, thread, 401);
+            await GetAsync(_owner, $"{thread}/turns/{taskId:D}", 401);
+            await PostAsync(_owner, $"{thread}/turns/{taskId:D}/report", 401, new { });
+            await PostAsync(_owner, "/api/account/deletion-requests", 401, new { });
+            await GetAsync(_general, $"/v1/runs/{taskId:D}", 401);
+            await GetAsync(_owner, "/api/keys", 401);
+            await GetAsync(_outsider, thread, 404);
+            Console.WriteLine("PASS inactive Studio account, cached session refused for attachments, outputs and both review routes.");
         }
 
         internal async Task TemplateOnnxAsync()
@@ -310,7 +387,7 @@ internal sealed partial class DispatchScenarios
         internal async Task VersionedOnnxAsync()
         {
             var source = new ArtifactAddress(Guid.NewGuid(), Guid.NewGuid(), TaskUploadFileType.Model, "model", "onnx");
-            var definition = Onnx(await UploadAsync(_owner, source, Model));
+            var definition = Onnx(await UploadAsync(_owner, source, Model)) with { Resources = Hinted(ClaimedWork) };
             const string name = "Versioned ONNX";
             var keyId = _generalId;
             var saved = await PostAsync(_owner, "/api/request-templates", 201, new { name, keyId, definition });
@@ -361,6 +438,7 @@ internal sealed partial class DispatchScenarios
             await PostAsync(_restricted, api + "/runs", 409, new { version = 2, inputs = second }, "versioned");
 
             var work = await ReceiveAsync(id);
+            VerifyHint(work);
             var reference = Binding(work);
             Require(reference == ArtifactReference.Create(template, uploadId, TaskUploadFileType.Input, "x", "npy"));
             await ReadAsProviderAsync(source.ToString(), Model);
@@ -378,6 +456,7 @@ internal sealed partial class DispatchScenarios
             Require(output.GetProperty("format").GetString() == "npy");
             await DownloadAsync(output.GetProperty("url").GetString(), Tensor(42));
             Console.WriteLine("PASS /v1 ONNX version and key isolation, draft, quotes, single-use NumPy input, replay and binary output.");
+            Console.WriteLine("PASS published template retains graph workload after revision, quote, admission and provider assignment.");
         }
 
         internal async Task MigratedOnnxAsync()

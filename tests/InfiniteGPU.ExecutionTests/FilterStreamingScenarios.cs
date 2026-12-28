@@ -35,29 +35,29 @@ internal static class FilterStreamingScenarios
             DiffusionImageWidth = 16, DiffusionImageHeight = 16, RuntimeMiB = 64, AllocationMarginPercent = 0,
             MaxStages = 8, MaxStageRuns = 16, MatrixWorkspaceMiB = 0
         };
-        var old = new PipelineDevice(Guid.NewGuid(), 30 * GB, 100 * GB, 15, 500, 4, false);
-        var recent = old with { Id = Guid.NewGuid(), SupportsTensorSections = true };
+        var residentOnly = new PipelineDevice(Guid.NewGuid(), 30 * GB, 100 * GB, 15, 500, 4, false);
+        var streamingDevice = residentOnly with { Id = Guid.NewGuid(), SupportsTensorSections = true };
         foreach (var target in Enum.GetValues<RunTarget>())
         foreach (int count in new[] { 1, 3 })
         {
             PipelineSchedule Plan(params PipelineDevice[] pcs) => PipelineSchedule.Create(
                 template with { Target = target, WorkerCount = count }, inputs, bundle, limits, pcs);
-            var streamed = Plan(old, recent);
+            var streamed = Plan(residentOnly, streamingDevice);
             Require(streamed.ExtendedStreaming && streamed.RequiresTensorProtocol);
-            Require(streamed.Preferences.All(id => id == recent.Id));
-            Require(streamed.PeakBytes <= recent.MemoryBytes && streamed.Stages.Length == count);
+            Require(streamed.Preferences.All(id => id == streamingDevice.Id));
+            Require(streamed.PeakBytes <= streamingDevice.MemoryBytes && streamed.Stages.Length == count);
             var denoiser = streamed.Stages.Single(s => s.First <= 1 && s.First + s.Count > 1);
             Require(denoiser.StreamFromBytes == 90 * GB && denoiser.DownloadBytes >= 45 * GB);
-            var resident = Plan(old with { MemoryBytes = 120 * GB }, recent);
+            var resident = Plan(residentOnly with { MemoryBytes = 120 * GB }, streamingDevice);
             Require(!resident.ExtendedStreaming && !resident.RequiresTensorProtocol);
             Require(resident.Stages.All(s => s.StreamFromBytes == 0));
             VerifyLease(resident);
             VerifyLease(streamed);
-            try { Plan(old); }
+            try { Plan(residentOnly); }
             catch (AdmissionException) { continue; }
-            throw new InvalidOperationException("The legacy provider accepted a streamed filter.");
+            throw new InvalidOperationException("A provider without tensor sections accepted a streamed filter.");
         }
-        Console.WriteLine("PASS 90 GB diffusion filter, legacy and modern leases, direct and three-stage admission.");
+        Console.WriteLine("PASS 90 GB diffusion filter, resident and streamed filters, direct and three-stage admission.");
 
         void VerifyLease(PipelineSchedule plan)
         {

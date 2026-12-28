@@ -1,0 +1,114 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseMaui>true</UseMaui>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SingleProject>true</SingleProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <ApplicationTitle>InfiniteGPU</ApplicationTitle>
+    <ApplicationId>com.scalerize.infinitegpu</ApplicationId>
+    <ApplicationDisplayVersion>2.0.0.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2000000</ApplicationVersion>
+    <FrontendRoot>$(MSBuildProjectDirectory)/../../frontend</FrontendRoot>
+    <WebRoot>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)$(Configuration)/web', '$(MSBuildProjectDirectory)'))</WebRoot>
+    <BrandRoot>$(BaseIntermediateOutputPath)$(Configuration)/art</BrandRoot>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <DiagnosticBuild Condition="'$(DiagnosticBuild)' == ''">false</DiagnosticBuild>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DiagnosticBuild)' == 'true'">
+    <ApplicationTitle>InfiniteGPU Test</ApplicationTitle>
+    <ApplicationId>com.scalerize.infinitegpu.diagnostics</ApplicationId>
+    <ApplicationVersion>$([MSBuild]::Add($(ApplicationVersion), 2))</ApplicationVersion>
+    <DefineConstants>$(DefineConstants);DEVICE_DIAGNOSTICS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DiagnosticBuild)' != 'true'">
+    <!-- Preserve the signed native files on disk for LiteRT when Play generates split APKs. -->
+    <AndroidBundleConfigurationFile>$(MSBuildProjectDirectory)/LiteRT/BundleConfig.json</AndroidBundleConfigurationFile>
+    <MobileProfile Condition="'$(MobileProfile)' == ''">Offline</MobileProfile>
+    <DefineConstants Condition="'$(MobileProfile)' == 'Isolated' or '$(MobileProfile)' == 'Connected'">$(DefineConstants);MOBILE_ONLINE</DefineConstants>
+    <DefineConstants Condition="'$(MobileProfile)' == 'Isolated'">$(DefineConstants);MOBILE_ISOLATED</DefineConstants>
+    <ApplicationId Condition="'$(MobileProfile)' == 'Isolated'">com.scalerize.infinitegpu.isolated</ApplicationId>
+    <ApplicationVersion Condition="'$(MobileProfile)' == 'Isolated'">$([MSBuild]::Add($(ApplicationVersion), 3))</ApplicationVersion>
+    <ApplicationTitle Condition="'$(MobileProfile)' == 'Isolated'">InfiniteGPU Test Client</ApplicationTitle>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(DiagnosticBuild)' == 'true' or '$(MobileProfile)' != 'Isolated'">
+    <Compile Remove="Isolated/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" GeneratePathProperty="true" />
+    <ProjectReference Include="../InfiniteGPU.MobileHardware/InfiniteGPU.MobileHardware.csproj" />
+    <AndroidAsset Include="../InfiniteGPU.MobileHardware/Vulkan/Vortice.LICENSE.txt" LogicalName="licenses/Vortice.Vulkan.txt" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <MauiIcon Include="Resources/AppIcon/appicon.svg" ForegroundFile="$(BrandRoot)/brandmark.svg" ForegroundScale="0.6" Color="#FFFFFF" />
+    <MauiSplashScreen Include="$(BrandRoot)/brand.svg" Color="#FFFFFF" BaseSize="164,90" />
+    <MauiImage Include="$(BrandRoot)/brandmark.svg" BaseSize="164,90" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DiagnosticBuild)' == 'true'">
+    <Compile Remove="Bridge/**/*.cs" />
+    <AndroidManifestOverlay Include="Diagnostics/SamsungRuntime.xml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DiagnosticBuild)' != 'true'">
+    <!-- Only bounded system probes are shared. The diagnostic UI and vendor lookup stay out of the client. -->
+    <Compile Remove="Diagnostics/**/*.cs" />
+    <ProjectReference Include="../InfiniteGPU.MobileProof/InfiniteGPU.MobileProof.csproj" Condition="'$(MobileProfile)' == 'Isolated'" />
+    <AssemblyMetadata Include="MobileProfile" Value="$(MobileProfile)" />
+    <AssemblyMetadata Include="MobileApiOrigin" Value="$(MobileApiOrigin)" />
+    <AndroidManifestOverlay Include="Bridge/Permissions.xml" />
+    <AndroidManifestOverlay Include="Bridge/SharingService.xml" Condition="'$(MobileProfile)' == 'Isolated' or '$(MobileProfile)' == 'Connected'" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.LiteRT/InfiniteGPU.Runtime.LiteRT.csproj" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../shared/InfiniteGPU.MobileProvider/InfiniteGPU.MobileProvider.csproj" />
+    <PackageReference Include="Xamarin.AndroidX.WebKit" Version="1.18.0" GeneratePathProperty="true" />
+    <AndroidAsset Include="$(PkgMicrosoft_Maui_Controls)/LICENSE.TXT" LogicalName="licenses/MAUI.txt" />
+    <AndroidAsset Include="$(PkgXamarin_AndroidX_WebKit)/LICENSE.md" LogicalName="licenses/AndroidX-WebKit.md" />
+    <AndroidAsset Include="../../tools/model_bridge/SCHEMA-NOTICES.txt" LogicalName="licenses/OperatorSchemas.txt" />
+    <AndroidAsset Include="../../compute/InfiniteGPU.Compute/Operators/LICENSE-ONNXRUNTIME.txt" LogicalName="licenses/KernelCatalog.txt" />
+    <WebInput Include="$(FrontendRoot)/src/**/*;$(FrontendRoot)/public/**/*;$(FrontendRoot)/index.html;$(FrontendRoot)/vite.config.ts;$(FrontendRoot)/tsconfig*.json;$(FrontendRoot)/package*.json" />
+  </ItemGroup>
+  <Target Name="ValidateMobileProfile" BeforeTargets="PrepareForBuild" Condition="'$(DiagnosticBuild)' != 'true'">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(MobileProfile)', '\A(Offline|Isolated|Connected)\z'))"
+           Text="MobileProfile must be Offline, Isolated or Connected." />
+    <Error Condition="'$(MobileProfile)' == 'Offline' and '$(MobileApiOrigin)' != ''"
+           Text="The offline profile cannot use an API origin." />
+    <Error Condition="'$(MobileProfile)' == 'Isolated' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(MobileApiOrigin)', '\Ahttps://(?=.{1,253}\z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+test\z'))"
+           Text="Isolated requires a bare HTTPS origin under .test, without a port, path or credentials." />
+    <Error Condition="'$(MobileProfile)' == 'Connected' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(MobileApiOrigin)', '\Ahttps://api\.infinite-gpu\.scalerize\.fr\z'))"
+           Text="Connected requires the exact desktop API origin." />
+  </Target>
+  <Target Name="PrepareBrand" BeforeTargets="PrepareForBuild"
+          Inputs="../../landing/logo-blue.svg;$(MSBuildProjectFullPath)" Outputs="$(BrandRoot)/brand.svg;$(BrandRoot)/brandmark.svg">
+    <MakeDir Directories="$(BrandRoot)" />
+    <Copy SourceFiles="../../landing/logo-blue.svg" DestinationFiles="$(BrandRoot)/brandmark.svg" />
+    <!-- Preserve the blue gradient, switch only the two white loops for a light background. -->
+    <XmlPoke XmlInputPath="$(BrandRoot)/brandmark.svg" Query="//*[local-name()='path' and @fill='white']/@fill" Value="#000000" />
+    <Copy SourceFiles="$(BrandRoot)/brandmark.svg" DestinationFiles="$(BrandRoot)/brand.svg" />
+  </Target>
+  <Target Name="ListWebInputs">
+    <MakeDir Directories="$(BaseIntermediateOutputPath)$(Configuration)" />
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)$(Configuration)/web-inputs.txt" Lines="@(WebInput)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="BundleWebClient" DependsOnTargets="ListWebInputs"
+          Inputs="@(WebInput);$(BaseIntermediateOutputPath)$(Configuration)/web-inputs.txt;$(MSBuildProjectFullPath)"
+          Outputs="$(WebRoot)/index.html">
+    <Exec WorkingDirectory="$(FrontendRoot)" Command="npm exec --offline -- vite build --mode test --emptyOutDir --outDir &quot;$(WebRoot)&quot;" />
+  </Target>
+  <Target Name="IncludeWebClient" BeforeTargets="PrepareForBuild" DependsOnTargets="ValidateMobileProfile;BundleWebClient"
+          Condition="'$(DiagnosticBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_BundledPage Include="$(WebRoot)/**/*" />
+      <AndroidAsset Include="@(_BundledPage)" LogicalName="wwwroot/%(_BundledPage.RecursiveDir)%(_BundledPage.Filename)%(_BundledPage.Extension)" />
+    </ItemGroup>
+  </Target>
+  <Import Project="OnnxRuntime/Native.targets" />
+  <Import Project="LiteRT/LiteRT.targets" Condition="'$(DiagnosticBuild)' != 'true'" />
+  <Import Project="WebRTC/Runtime.targets"
+          Condition="'$(DiagnosticBuild)' != 'true' and ('$(MobileProfile)' == 'Isolated' or '$(MobileProfile)' == 'Connected')" />
+  <Import Project="Bridge/Kernel/IsolatedKernel.targets"
+          Condition="'$(DiagnosticBuild)' != 'true' and ('$(MobileProfile)' == 'Isolated' or '$(MobileProfile)' == 'Connected')" />
+</Project>

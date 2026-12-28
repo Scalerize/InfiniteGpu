@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="../Shared/Dispatch.props" />
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../backend/InfiniteGPU.Backend/InfiniteGPU.Backend.csproj" />
+    <InternalsVisibleTo Include="InfiniteGPU.DispatchTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ExecutionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
+  </ItemGroup>
+</Project>

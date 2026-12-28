@@ -58,7 +58,7 @@ internal static partial class PairedVocabularyChecks
             var job = new PipelineJob(bundle.Repository, bundle.Revision, "text2text-generation", 0, [], [], 4, PipelineBundle.Runtime, limits);
             var stage = new StageContext(temp.FullName, path, null!, new(job, new Dictionary<string, JsonElement>()),
                 limits, ct);
-            using var pieces = PairedTextSource.Open(stage) ?? throw new InvalidDataException("Missing source tokenizer.");
+            using var pieces = PairedVocabulary.Open(stage) ?? throw new InvalidDataException("Missing source tokenizer.");
             var encoded = pieces.Ids(source, eos);
             if (!encoded.SequenceEqual(Ids(inputIds)))
                 throw new InvalidDataException($"Source IDs: {string.Join(',', encoded)}");

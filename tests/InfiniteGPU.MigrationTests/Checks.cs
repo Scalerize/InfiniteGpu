@@ -7,6 +7,19 @@ internal static class Checks
         await using var connection = await db.ConnectAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
+            IF EXISTS (SELECT 1 FROM dbo.RegistrationChallenges)
+                THROW 51530, 'Historical accounts must not acquire registration challenges.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.RegistrationChallenges')
+                AND name = N'IX_RegistrationChallenges_ExpiresUtc' AND is_disabled = 0 AND is_unique = 0)
+                THROW 51531, 'Missing registration challenge expiration index.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.ReviewRequests)
+                THROW 51528, 'Unexpected account or moderation requests after migration.', 1;
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.ReviewRequests')
+                AND name = N'IX_ReviewRequests_NextAttemptUtc_Id' AND has_filter = 1 AND is_disabled = 0)
+                THROW 51529, 'Missing filtered index for pending cleanup.', 1;
+            IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE RegionExpiresAtUtc IS NOT NULL OR RegionMaxOutputBytes IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM dbo.RegionSessions)
+                THROW 51527, 'Unexpected region reservations after migration.', 1;
             IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE Personal = 1) OR EXISTS (SELECT 1 FROM dbo.Devices WHERE PersonalOnly = 1)
                 THROW 51521, 'A historical task or device changed execution target.', 1;
             IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.Tasks')

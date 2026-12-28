@@ -25,11 +25,11 @@ public sealed record HubLocation(string Repository, string Folder, string? Check
         }
 
         string path = name[(after + 1)..];
-        if (!HubClient.IsRepositoryPath(path)) return false;
+        if (!InfiniteGPU.Contracts.Models.HubReference.Relative(path)) return false;
         int separator = path.LastIndexOf('/');
         location = path.EndsWith(".ckpt", StringComparison.OrdinalIgnoreCase) ||
             path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ||
-            HubClient.IsProgramFile(path)
+            RepositoryFiles.IsProgramFile(path)
             ? new(repo, path[..(separator + 1)], path[(separator + 1)..])
             : new(repo, path + "/", null);
         return true;
@@ -37,7 +37,7 @@ public sealed record HubLocation(string Repository, string Folder, string? Check
 
     internal Uri Resolve(string commit, string file)
     {
-        if (!HubRevision.ValidCommit(commit) || !HubClient.IsRepositoryPath(file))
+        if (!HubRevision.ValidCommit(commit) || !InfiniteGPU.Contracts.Models.HubReference.Relative(file))
             throw new InvalidDataException("Invalid checkpoint reference.");
         return new($"https://huggingface.co/{Repository}/resolve/{commit}/{Folder}{file}");
     }

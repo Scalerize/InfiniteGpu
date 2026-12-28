@@ -1,5 +1,5 @@
 import { host } from "../../../../shared/host";
-import { Boxes, FileBox } from "lucide-react";
+import { Boxes, FileBox, FileCode2 } from "lucide-react";
 import { tabListStyle, tabStyle } from "../../../../shared/components/tabStyles";
 import { DesktopBridge } from "../../../../shared/services/DesktopBridge";
 import { formatBytes } from "../../../../shared/utils/formatBytes";
@@ -7,8 +7,7 @@ import { useId } from "react";
 import { FileDropzone } from "../../../../shared/components/FileDropzone";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
 import type { Mode, RequestDraft } from "../../requestDraft";
-import { changeModelSource, clearBindings, inferTensors, newModelSelection } from "../../requestDraft";
-import { LocalModule } from "./LocalModule";
+import { changeModelSource, clearBindings, newModelSelection } from "../../requestDraft";
 import { ModuleTrainingFields } from "./ModuleTrainingFields";
 import { Advanced, Field, FileField } from "./Fields";
 import { TrainingImportFields } from "./TrainingImportFields";
@@ -23,6 +22,7 @@ import { hintStyle, labelStyle, splitGrid, textButton } from "./formStyles";
 const sources = [
   { id: "language", label: "Hugging Face", Icon: Boxes },
   { id: "onnx", label: "ONNX file", Icon: FileBox },
+  { id: "python", label: "Python / PyTorch", Icon: FileCode2 },
 ] as const;
 
 const examples = [
@@ -37,13 +37,18 @@ const examples = [
 ];
 
 interface ModelStepProps {
+  python: boolean;
+  selectPython: (selected: boolean) => void;
+  onBrowse: () => void;
+  selectedModule?: string;
+  readingModule: boolean;
   draft: RequestDraft;
   onChange: (draft: RequestDraft) => void;
   editing?: boolean;
   studio?: boolean;
 }
 
-export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) {
+export function ModelStep({ draft, onChange, editing, studio, python, selectPython, onBrowse, selectedModule, readingModule }: ModelStepProps) {
   const { mode, onnx, language, inference } = draft;
   const hub = mode === "training" && onnx.trainingSource?.hub;
   const source = hub ? "language" : draft.source;
@@ -56,6 +61,8 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
   const prepare = (trainingSource?: typeof onnx.trainingSource) =>
     onChange({ ...draft, onnx: { ...clearBindings(onnx), trainingSource } });
   const template = !training && onnx.fillBindingsViaApi;
+  const canUsePython = host.localPython && DesktopBridge.isAvailable();
+  const selected = python || moduleTraining ? "python" : source;
   const graph = !training && DesktopBridge.isAvailable() && inference.pipeline === "onnx";
   const changeRepo = (model: string, pipeline = "") => onChange({
     ...draft, onnx: clearBindings(onnx), language: { ...language, model, revision: "" },
@@ -63,14 +70,20 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
   });
   const setMode = (mode: Mode) => {
     if (mode === draft.mode) return;
+    if (selected === "python") {
+      selectPython(mode === "inference");
+      onChange(changeModelSource({ ...draft, mode }, "onnx",
+        mode === "training" ? { kind: "loss", module: true } : undefined));
+      return;
+    }
     onChange({ ...draft, source, mode, inference: newModelSelection(inference),
       onnx: { ...clearBindings(onnx), trainingSource: undefined, fillBindingsViaApi: false } });
   };
   return (
     <section className="space-y-5">
       <div className={splitGrid}>
-        <Field type="text" label={studio ? "Studio name" : template ? "Template name" : "Name"} value={draft.name} maxLength={training ? 256 : 128}
-          placeholder={source === "onnx" ? "Image classifier" : "Next token test"}
+        <Field type="text" label={studio ? "Studio name" : template ? "Template name" : "Name"} value={draft.name} maxLength={training && !python ? 256 : 128}
+          placeholder={python ? "Custom model" : source === "onnx" ? "Image classifier" : "Next token test"}
           onChange={name => onChange({ ...draft, name })} />
         <div className="space-y-1.5">
           <label htmlFor={modeId} className={labelStyle}>Execution mode</label>
@@ -79,7 +92,10 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
             id={modeId}
             value={mode}
             onValueChange={setMode}
-            options={[{ value: "inference", label: "Inference" }, { value: "training", label: "Training" }]}
+            options={[
+              { value: "inference", label: "Inference" },
+              { value: "training", label: "Training" },
+            ]}
           />
         </div>
       </div>
@@ -87,17 +103,30 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
       {!language.adapter && (
         <fieldset className={tabListStyle}>
           <legend className="sr-only">Model source</legend>
-          {sources.map(({ id, label, Icon }) => (
-            <label key={id} className={`${tabStyle(source === id)} cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-indigo-500`}>
-              <input type="radio" name={sourceId} value={id} checked={source === id}
-                onChange={() => onChange(changeModelSource(draft, id))} className="sr-only" />
+          {sources.filter(item => item.id !== "python" || canUsePython).map(({ id, label, Icon }) => (
+            <label key={id} className={`${tabStyle(selected === id)} cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-indigo-500`}>
+              <input type="radio" name={sourceId} value={id} checked={selected === id}
+                onChange={() => {
+                  selectPython(id === "python" && !training);
+                  onChange(changeModelSource(draft, id === "python" ? "onnx" : id,
+                    id === "python" && training ? { kind: "loss", module: true } : undefined));
+                }} className="sr-only" />
               <Icon size={16} aria-hidden="true" className="max-sm:hidden" />{label}
             </label>
           ))}
         </fieldset>
       )}
 
-      {source === "language" ? (
+      {python ? (
+        <div className="space-y-2">
+          <label htmlFor={fileId} className={labelStyle}>PyTorch model</label>
+          <FileDropzone inputId={fileId} name="modelFile" inputAriaLabel="Choose PyTorch files"
+            onBrowse={onBrowse} disabled={readingModule} selectedFileName={selectedModule}
+            emptyState={<>Choose your model files or <span className="text-indigo-600 dark:text-indigo-400">browse</span></>}
+            helperText="Select model.py, request.json and optional weights." />
+          {readingModule && <p role="status" className={hintStyle}>Reading model…</p>}
+        </div>
+      ) : source === "language" ? (
         language.adapter ? (
           <div className="space-y-1 [overflow-wrap:anywhere]">
             <p className={labelStyle}>LoRA adapter from {language.adapter.name}</p>
@@ -145,8 +174,7 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
               {inference.library && <p className={hintStyle}>Task · {inference.library.task.replaceAll("-", " ")}</p>}
               {inference.programFile && <p className={hintStyle}>
                 Connect <code className="break-all">{inference.programFile}</code> to your local architecture.
-                Select <code>model.py</code>, <code>request.json</code> and any example arrays together in the next window.
-                Review the code before approving it.
+                Select <code>model.py</code> and <code>request.json</code> in the next window.
               </p>}
               {inference.adapter && <AdapterFields adapter={inference.adapter}
                 onChange={adapter => onChange({ ...draft, inference: { ...inference, library: undefined, adapter } })} />}
@@ -179,17 +207,6 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
                 hint="The selected revision is fixed when you preview the run."
                 onChange={revision => onChange({ ...draft, onnx: clearBindings(onnx), language: { ...language, revision },
                   inference: { ...newModelSelection(inference, inference.pipeline), graphFile: inference.graphFile } })} />
-              {!training && DesktopBridge.isAvailable() && <label className="flex items-center gap-2">
-                <input type="checkbox" className="accent-indigo-600" checked={graph}
-                  onChange={event => onChange({ ...draft, onnx: clearBindings(onnx),
-                    inference: newModelSelection(inference, event.target.checked ? "onnx" : "") })} />
-                <span className={labelStyle}>Import an ONNX export</span>
-              </label>}
-              {graph && <Field type="text" label="ONNX path (optional)" value={inference.graphFile ?? ""}
-                placeholder="onnx/model.onnx"
-                hint="Choose a self-contained export. Next copies the graph to your account so you can set up its tensor inputs."
-                onChange={graphFile => onChange({ ...draft, onnx: clearBindings(onnx),
-                  inference: { ...newModelSelection(inference, "onnx"), graphFile } })} />}
               {!training && !graph && <Field type="text" label="Pipeline override (optional)" value={inference.pipeline}
                 placeholder="Use the repository task" maxLength={80}
                 hint="For models with multiple tasks, specify a compatible pipeline such as sentence-similarity."
@@ -222,13 +239,6 @@ export function ModelStep({ draft, onChange, editing, studio }: ModelStepProps) 
                 onnx: { ...clearBindings(onnx), model,
                   trainingSource: converting ? { kind: onnx.trainingSource!.kind } : undefined } })}
             />
-            {!training && host.localPython && DesktopBridge.isAvailable() && <LocalModule onImport={(model, signature) =>
-              onChange({ ...draft, inference: newModelSelection(inference),
-                onnx: { ...clearBindings(onnx), model, ...inferTensors("inference", signature) } })} />}
-            {training && host.localPython && DesktopBridge.isAvailable() && <button type="button" className={textButton}
-              onClick={() => onChange(changeModelSource(draft, "onnx", { kind: "loss", module: true }))}>
-              Train a local Python model
-            </button>}
           </div>
           {training && onnx.trainingSource ? onnx.model &&
             <TrainingImportFields file={onnx.model} value={onnx.trainingSource} onChange={prepare} /> : training ? (

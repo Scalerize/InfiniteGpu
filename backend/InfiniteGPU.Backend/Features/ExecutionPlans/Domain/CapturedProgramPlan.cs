@@ -23,7 +23,6 @@ internal sealed record CapturedProgramPlan(
     public string RunMode => "compile";
     public string OnnxModelUrl => CapturedSgd.ProgramUrl;
     public string ExpectedModelSha256 => CapturedSgd.ProgramSha256;
-    public int TrainingProtocol => HardwareCapabilitiesDto.CaptureProtocol;
     public OnnxCompilationDto? Compilation { get; init; }
     public string[]? CompiledInputSlices { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]

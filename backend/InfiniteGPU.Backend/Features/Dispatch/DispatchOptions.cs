@@ -4,6 +4,8 @@ namespace InfiniteGPU.Backend.Features.Dispatch;
 
 public sealed class DispatchOptions
 {
+    // Applies to personal and public providers. Missing configuration keeps phones offline.
+    public bool PhoneSharingEnabled { get; set; }
     [Range(0, 5000)] public int ActivationJoinMilliseconds { get; set; } = 2000;
     [Range(1, 45)] public int ActivationNegotiationSeconds { get; set; } = 8;
     [Range(60, 3600)] public int LeaseSeconds { get; set; }

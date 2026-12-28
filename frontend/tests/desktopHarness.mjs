@@ -22,7 +22,7 @@ const testToken = "offline-test-token";
 const revisionUrl = `https://huggingface.co/${model}/tree/${revision}`;
 const media = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
 
-async function assets() {
+async function assets(backendOrigin) {
   const alternate = process.env.IG_PREVIEW_DIR;
   if (alternate) return async name => readFile(path.resolve(alternate, name));
   const result = await build({
@@ -30,7 +30,7 @@ async function assets() {
     envDir: false,
     logLevel: "error",
     define: {
-      "import.meta.env.VITE_BACKEND_URL": JSON.stringify(origin),
+      "import.meta.env.VITE_BACKEND_URL": JSON.stringify(backendOrigin),
       "import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY": JSON.stringify("pk_test_ui_offline"),
     },
     build: { write: false },
@@ -40,7 +40,7 @@ async function assets() {
   return name => emitted.get(name);
 }
 
-function installBridge({ role, token, retryAuth, legacy, release }) {
+export function installBridge({ role, token, retryAuth, legacy, release }) {
   if (window !== window.top) return;
   const user = legacy ? { id: "legacy", role, email: "legacy@example.test" } :
     { id: `user-${role}`, role, userName: "Casey", firstName: "Casey", lastName: "Martin" };
@@ -74,13 +74,13 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
   }
   const bridge = window.fixtureRuntime = {
     authenticated: [], changes: [], consent: "cancel",
-    transferCalls: [], nativeFileSave: false,
-    status: { signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0,
+    transferCalls: [], nativeFileSave: release?.nativeFileSave === true,
+    status: { ...(release?.mobile && { sharingAllowed: true }), signedIn: false, enabled: false, connected: false, direct: false, completedLastHour: 0,
       // Desktop 1.2.2 sends the three limits without the internal Ready property.
       capacity: { ramGiB: 8, cacheGiB: 84, threads: 7 }, generation: 1, configured: true,
       ramGiB: 4, cacheGiB: 32, threads: 2, accelerators: true, minimumGrossHourly: 0 },
   };
-  if (release?.mobile) Object.assign(bridge.status, { signedIn: !!role, firstSetup: true });
+  if (release?.mobile) Object.assign(bridge.status, { signedIn: !!role, firstSetup: true, direct: true });
   const handlers = new Map();
   let updateSequence = release?.updateStatus?.sequence ?? 0;
   bridge.fire = (name, value) => {
@@ -114,12 +114,18 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
   };
   window.DesktopBridge = {
     invoke: async (method, payload) => {
+      if (method === "runtime:pythonSessions") return { version: 1, sessions: bridge.pythonSessions ?? [] };
       if (method === "auth:getSession" && release?.mobile) return role ? { user, token } : null;
       if (method === "device:getIdentifier") return { identifier: "local-desktop" };
       if (method === "app:getVersion" && release?.missingVersion) throw new Error("Missing version response");
       if (method === "app:getVersion") return {
-        ...(release?.mobile && { deviceKind: "phone", operatingSystem: "android", bridgeVersion: 1 }),
-        version: release?.version ?? "999.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
+        ...(!release?.mobile && {
+          deviceKind: "desktop", operatingSystem: "windows", bridgeVersion: 1,
+          pythonDelegationVersion: release?.pythonDelegationVersion,
+        }),
+        ...(release?.mobile && { deviceKind: "phone", operatingSystem: "android", bridgeVersion: 1,
+          bridgeMethods: release.bridgeMethods ?? ["hardware:getMetrics", "provider:getSharing", "provider:setSharing", "OpenStripeConnect"] }),
+        version: release?.version ?? "2.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
         backgroundUpdates: release?.background,
       };
       if (method.startsWith("updates:") || method.startsWith("files:")) {
@@ -227,10 +233,12 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
         return { metricsVersion: 2, timestamp: new Date().toISOString(), calibratedAt: new Date(Date.now() - 180000).toISOString(),
           cpuCores: 8, cpuFrequencyGhz: 4.2, cpuGflops: 76.41, gpuGflops: 124.62,
           npuName: "Intel NPU", npuProvider: "OpenVINOExecutionProvider", npuGflops: 61.25,
-          ...(release?.mobile && { npuName: "Phone accelerator", npuProvider: "QNNExecutionProvider", npuVerified: true }),
+
           memoryAvailableGb: 6, memoryTotalGb: 16, gpuName: "Intel Iris Xe", videoMemoryAvailable: 1.5, videoMemoryBudgetGb: 4,
           networkDownlinkMbps: 125, networkUplinkMbps: 28, networkLatencyMs: 43.1,
-          storageFreeGb: 20, storageTotalGb: 256, cpuTops: 99999, gpuTops: 99999 };
+          storageFreeGb: 20, storageTotalGb: 256, cpuTops: 99999, gpuTops: 99999,
+          ...(release?.mobile && { gpuName: "Mobile GPU", npuName: "Phone accelerator",
+            npuProvider: "LiteRT", npuVerified: true }) };
       }
       if (method === "provider:getSharing") return legacy ? {} : { ...bridge.status };
       if (method === "provider:setSharing") {
@@ -258,6 +266,7 @@ function installBridge({ role, token, retryAuth, legacy, release }) {
     },
     off(name, callback) { handlers.get(name)?.delete(callback); },
   };
+  if (release?.mobile) return;
   window.chrome ??= {};
   const view = new EventTarget();
   view.postMessageWithAdditionalObjects = (message, files) => {
@@ -418,6 +427,7 @@ function createState() {
     live, adapter, training, tasks, rows, provider, devices, history, connected: false,
     ...accessData(),
     token: testToken, newsletterChoices: [], rejectRegistration: false,
+    registration: null, resendSeconds: 60, confirmations: 0,
     allRequests: [], plans: [], creates: [], uploads: [], downloads: 0, nextUpload: 0, resultFiles: new Map(), taskOutputs: new Map(),
     trainingQuotes: [], nextTrainingQuote: "ok", trainingRate: .00012,
     fileHashes: [], failNextPreviewAfter: null, failNextCreate: false, dropResponse: false, queued: false,
@@ -427,6 +437,7 @@ function createState() {
 
 async function serveApi(route, url, state) {
   const request = route.request();
+  if (url.pathname === "/api/auth/recaptcha") return route.fulfill({ json: { enabled: false } });
   if (url.pathname === "/api/auth/register") {
     assert.equal(request.headers().authorization, undefined);
     assert.equal(request.method(), "POST");
@@ -434,7 +445,7 @@ async function serveApi(route, url, state) {
     const body = request.postDataJSON();
     assert.deepEqual(Object.keys(body).sort(), ["email", "password", "subscribeToNewsletter", "userName"]);
     assert.equal(body.userName, "Casey");
-    assert.equal(body.email, "casey@example.test");
+    assert.equal(body.email, "casey@fixtures.scalerize.fr");
     assert.equal(body.password.length, 20);
     assert.equal(typeof body.subscribeToNewsletter, "boolean");
     state.allRequests.push(url.pathname);
@@ -443,6 +454,23 @@ async function serveApi(route, url, state) {
       state.rejectRegistration = false;
       return route.fulfill({ status: 503, json: { error: "Please try again." } });
     }
+    if (state.registrationDelay) await state.registrationDelay;
+    const challengeId = crypto.randomUUID();
+    state.registration = { account: body, challengeId };
+    return route.fulfill({ status: 202, json: { challengeId, resendSeconds: state.resendSeconds } });
+  }
+  if (url.pathname === "/api/auth/register/confirm") {
+    assert.equal(request.headers().authorization, undefined);
+    assert.equal(request.headers()["x-infinitegpu-recaptcha"], undefined);
+    assert.equal(request.method(), "POST");
+    assert.equal(url.search, "");
+    const { code, ...attempt } = request.postDataJSON();
+    assert.deepEqual(attempt, state.registration);
+    assert.match(code, /^\d{6}$/);
+    state.allRequests.push(url.pathname);
+    state.confirmations++;
+    if (code !== "012345") return route.fulfill({ status: 400, json: { error: "Check the code or request a new one." } });
+    state.registration = null;
     return route.fulfill({ json: { token: state.token } });
   }
   if (url.pathname === "/api/auth/reset-password") {
@@ -821,7 +849,8 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
         return await route.abort();
       }
       const asset = /^\/assets\/[\w.-]+$/.test(url.pathname);
-      if (!asset && !["/", "/requests", "/studio", "/tasks", "/api-access", "/settings", "/finance", "/reset-password",
+      const studio = /^\/studio\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/i.test(url.pathname);
+      if (!asset && !studio && !["/", "/requests", "/studio", "/tasks", "/api-access", "/settings", "/finance", "/reset-password",
         "/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password"].includes(url.pathname))
         return route.fulfill({ status: 204 });
       const name = asset ? url.pathname.slice(1) : "index.html";
@@ -841,8 +870,8 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
   return { context, page, state };
 }
 
-export async function launch() {
-  const files = await assets();
+export async function launch(backendOrigin = origin) {
+  const files = await assets(backendOrigin);
   const channel = process.env.IG_BROWSER_CHANNEL ||
     (process.platform === "win32" && !existsSync(chromium.executablePath()) ? "msedge" : undefined);
   const browser = await chromium.launch({

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
+    <PackageReference Include="Google.FlatBuffers" Version="25.2.10" />
+    <InternalsVisibleTo Include="InfiniteGPU.LiteRTTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.MobileHardware" />
+  </ItemGroup>
+</Project>

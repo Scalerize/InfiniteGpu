@@ -21,6 +21,19 @@ internal sealed record StudioRequest(Guid RequestId, int Position, Dictionary<st
 internal sealed class StudioService(AppDbContext db, TimeProvider time, RunContext scope, ModelRuns runs,
     RunResults results, TaskArtifactStorage storage)
 {
+    private sealed record TurnRow(Guid RequestId, string InputsJson, List<string> Artifacts, bool ContextTrimmed,
+        Guid TaskId, State Status, DateTime CreatedAt);
+
+    // History signs new links. Verify both owners again at the point where references are read.
+    private static readonly Func<AppDbContext, string, Guid, Guid, IAsyncEnumerable<TurnRow>> Turns =
+        EF.CompileAsyncQuery((AppDbContext context, string owner, Guid studio, Guid conversation) =>
+            context.StudioTurns.TagWith("Studio.History").Where(t => t.ConversationId == conversation &&
+                    t.Conversation.TemplateId == studio && !t.Conversation.Archived &&
+                    t.Conversation.Studio.UserId == owner && t.Conversation.Studio.Kind == TemplateKind.Studio &&
+                    t.Conversation.Studio.State != TemplateState.Archived && t.Task.UserId == owner && t.Task.User.IsActive)
+                .OrderBy(t => t.Position).Select(t => new TurnRow(t.RequestId, t.InputsJson, t.Artifacts,
+                    t.ContextTrimmed, t.TaskId, t.Task.Status, t.Task.CreatedAt)));
+
     private IQueryable<RequestTemplate> Studios(string user) => db.RequestTemplates.AsNoTracking()
         .Where(t => t.Kind == TemplateKind.Studio && t.UserId == user && t.State != TemplateState.Archived);
 
@@ -115,16 +128,16 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
     {
         var thread = await Threads(user, id).SingleOrDefaultAsync(c => c.Id == conversation, ct) ?? throw new KeyNotFoundException();
         var details = await DefinitionAsync(user, id, thread.Version, ct);
-        var turns = await db.StudioTurns.AsNoTracking().Where(t => t.ConversationId == conversation)
-            .OrderBy(t => t.Position).Select(t => new { t.RequestId, t.InputsJson, t.Artifacts, t.ContextTrimmed,
-                t.TaskId, t.Task.Status, t.Task.CreatedAt }).ToListAsync(ct);
+        var turns = await Turns(db, user, id, conversation).ToArrayAsync(ct);
         return new { details.Version, details.Definition, turns = turns.Select(t => new
         {
             t.RequestId, t.TaskId, t.Status, t.CreatedAt, t.ContextTrimmed,
             inputs = JsonSerializer.Deserialize<JsonElement>(t.InputsJson),
             files = t.Artifacts.Select(reference =>
             {
-                if (!ArtifactReference.TryParse(reference, out var file)) throw new InvalidDataException();
+                if (!ArtifactReference.TryParse(reference, out var file) || file.TaskId != id ||
+                    file.FileType != TaskUploadFileType.Input)
+                    throw new InvalidDataException("Invalid attachment reference.");
                 return new { name = file.InputName, format = file.FileExtension, url = storage.Read(file, user, null).AbsoluteUri };
             }).ToArray()
         }).ToArray() };

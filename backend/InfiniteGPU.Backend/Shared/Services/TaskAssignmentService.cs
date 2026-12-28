@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using InfiniteGPU.Backend.Features.Artifacts.Application;
+using InfiniteGPU.Backend.Features.Delegation.Infrastructure;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
@@ -104,7 +105,13 @@ public sealed partial class TaskAssignmentService(
                         return null;
                     if (work.ActivationOfferJson is { } offered)
                         files = ActivationOffer.Read(offered).AwaitingStorage(files);
-                    if (files.Length != 0 && !await artifacts.VerifyAsync(work.RequestorId, lease.LeaseId, files, ct))
+                    if (work.RegionMaxOutputBytes is long limit)
+                    {
+                        if (!CompletionPolicy.BindRegionSizes(json, files) ||
+                            !await artifacts.VerifyBoundedAsync(work.RequestorId, lease.LeaseId, files, limit, ct))
+                            return null;
+                    }
+                    else if (files.Length != 0 && !await artifacts.VerifyAsync(work.RequestorId, lease.LeaseId, files, ct))
                         return null;
                 }
             }
@@ -112,14 +119,23 @@ public sealed partial class TaskAssignmentService(
             {
                 var work = await store.GetLeaseAsync(lease, token);
                 if (work is null || work.Cooperative) return null;
+                if (work.RegionMaxOutputBytes.HasValue && files.Length == 0) return null;
                 var stored = work.StageId.HasValue && work.Type == TaskType.Inference && !work.Pipeline
                     ? ResultVocabulary.Bind(json, work.Spec) : json;
                 if (work.Status == SubtaskStatus.Completed && work.Released.HasValue &&
                     string.Equals(work.PreviousResult, stored, StringComparison.Ordinal))
                     return await store.ReceiptAsync(lease.SubtaskId, true, token);
 
-                var receipt = CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json, store.Now);
+                // Output-reference chains deliberately do not extend retention in Publish.
+                // A priced phase still needs every output from this attempt verified.
+                var phase = work.TrainingRegion != null;
+                if (phase && (work.RegionExpiresAtUtc is not { } expires ||
+                    !RegionSources.VerifiedPhase(files, work.TaskId, lease.SubtaskId, expires))) return null;
+                var receipt = CompletionPolicy.Validate(work, lease.SubtaskId, submission.Metrics, json,
+                    store.Now, phaseOutputsVerified: phase);
                 if (receipt == null) return null;
+                if (work.RegionMaxOutputBytes.HasValue)
+                    receipt = receipt with { RegionSpec = RegionSources.Publish(work.Spec, json, files) };
                 if (work.ActivationOfferJson is { } offered)
                     receipt = ActivationOffer.Read(offered).PublishedResult();
                 else if (!ReferenceEquals(stored, json))

@@ -4,6 +4,8 @@ Ce test vérifie le passage d’un identifiant Hugging Face à une opération vi
 
 Le composant JavaScript `BridgeBootstrapScript` de `WebViewCommunicationService.cs` envoie ses messages à des gestionnaires de test. L’hôte sert les fichiers locaux sans les transformer, applique une politique restrictive, intercepte les requêtes et refuse les autres destinations. Le compte et la connexion SignalR sont simulés. Les résultats d’inspection proviennent du scénario synthétique ou d’un enregistrement de l’API locale. Seul le mode facultatif de soumission Wan simule un devis, le stockage et la création d’une demande. Aucun scénario ne valide les poids, les calculs, l’authentification ou la disponibilité des dépôts.
 
+Le parcours standard de la version 2.0 vérifie aussi le formulaire d’inférence PyTorch sur le réseau, sur les PC personnels et en mode mixte. Le test choisit une signature simulée sans données, saisit des valeurs JSON, revient à **Inputs**, puis joint un fichier NPY temporaire. Le récepteur vérifie que WebView2 reçoit un objet fichier natif, que le devis est renouvelé et que la fermeture libère la sélection. Aucun programme Python ni calcul payant ne démarre. Les six [captures du récapitulatif](../../output/playwright/webview-review/) couvrent le rappel de garder le PC allumé et l’absence de commande « Run locally ».
+
 ## Exécution locale
 
 Préparer le bundle de production, le SDK .NET 11 x64 avec Windows Desktop et le cache NuGet utilisé par le client WinUI. Depuis la racine du dépôt, ces commandes utilisent uniquement le cache NuGet local par défaut. Adapter `$cache` si la machine utilise un autre emplacement.
@@ -22,7 +24,7 @@ if ($LASTEXITCODE) { throw "Échec du contrôle WebView2." }
 
 Le test refuse un profil ou un exécutable de navigateur imposé par une variable d’environnement. Le rapport `artifacts/engine-v2/webview/selector.json` contient la version du moteur, la version de client simulée, les empreintes des fichiers réellement servis, les appels autorisés, les identifiants testés et les contrôles d’accessibilité observés. Recompiler le test si le script natif change. Relancer le binaire après chaque modification du bundle pour obtenir ses nouvelles empreintes.
 
-Pour vérifier une publication locale déjà authentifiée, ajoutez `--client <chemin-vers-InfiniteGPU.Desktop.dll>` en fin de commande. Le test lit dans les métadonnées de l’assembly la version et la constante JavaScript utilisée par le desktop. Il n’exécute aucun code .NET de la bibliothèque fournie. Utilisez uniquement des fichiers issus d’une publication de confiance. La version antérieure déclenche un contrôle de mise à jour simulé. Le parcours sans catalogue vérifie également que le bouton de redémarrage reste disponible et qu’une ancienne application ne reçoit pas les commandes de conversion inconnues. Le rapport contient l’empreinte de l’assembly. La version figure dans le nom des rapports du sélecteur et du catalogue, ou dans le chemin du dossier pour la paire de fichiers Wan. Aucun installateur n’est téléchargé ni exécuté.
+Pour vérifier une publication locale déjà authentifiée, ajoutez `--client <chemin-vers-InfiniteGPU.Desktop.dll>` en fin de commande. Le test lit dans les métadonnées de l’assembly la version et la constante JavaScript utilisée par le desktop. Il n’exécute aucun code .NET de la bibliothèque fournie. Utilisez uniquement des fichiers issus d’une publication de confiance. Le test exige que la version soit identique à celle du projet. Le rapport contient l’empreinte de l’assembly. La version figure dans le nom des rapports du sélecteur et du catalogue, ou dans le chemin du dossier pour la paire de fichiers Wan. Aucun installateur n’est téléchargé ni exécuté.
 
 
 ## Rejouer les inspections du catalogue
@@ -56,7 +58,7 @@ if ($LASTEXITCODE) { throw "Échec du contrôle des demandes Wan." }
 
 Le scénario choisit l’exemple avec le clavier. Pour l’image, il fournit au champ de fichier le PNG de 1 × 1 pixel utilisé par DispatchTests. Le stockage simulé vérifie en mémoire les octets et l’absence d’autorisation API. Le test vérifie la destination, l’opération, la révision, les entrées, la signature et la reprise du devis affiché avec sa clé d’idempotence. Les prix et les PC sont fictifs. React peut réutiliser une inspection en cache.
 
-Sans `--client`, les deux fichiers sont dans `artifacts/engine-v2/webview`. Avec `--client`, ils restent ensemble dans un sous-dossier nommé d’après la version du client, par exemple `artifacts/engine-v2/webview/1.2.12.0`. Après succès, `wan-report.json` donne les contrôles et les empreintes du PNG et de `wan-request.json`. Ce dernier contient six paires `{path, body, createPath, createBody}` relues sur les requêtes React. Aucun en-tête, jeton, octet d’image ou lien de stockage signé n’est enregistré. Utiliser uniquement la preuve du dernier passage réussi, après vérification de l’empreinte. Une exécution dans une API de test doit fournir un nouveau devis et les références d’image de son propre stockage local.
+Sans `--client`, les deux fichiers sont dans `artifacts/engine-v2/webview`. Avec `--client`, ils restent ensemble dans un sous-dossier nommé d’après la version du client, par exemple `artifacts/engine-v2/webview/2.0.0.0`. Après succès, `wan-report.json` donne les contrôles et les empreintes du PNG et de `wan-request.json`. Ce dernier contient six paires `{path, body, createPath, createBody}` relues sur les requêtes React. Aucun en-tête, jeton, octet d’image ou lien de stockage signé n’est enregistré. Utiliser uniquement la preuve du dernier passage réussi, après vérification de l’empreinte. Une exécution dans une API de test doit fournir un nouveau devis et les références d’image de son propre stockage local.
 
 ### Vérifier le devis, le placement et le premier bail
 
@@ -66,7 +68,7 @@ Conserver `$report` et `$traces` du parcours précédent. Ces trois commandes ut
 $azurite = (Resolve-Path 'artifacts/api-test-azurite/node_modules/azurite/dist/src/blob/main.js').Path
 $evidenceDir = 'artifacts/engine-v2/webview'
 # Avec --client, ajouter la version du client testé, par exemple
-# $evidenceDir = Join-Path $evidenceDir '1.2.12.0'
+# $evidenceDir = Join-Path $evidenceDir '2.0.0.0'
 $form = (Resolve-Path -LiteralPath (Join-Path $evidenceDir 'wan-request.json')).Path
 $evidence = Get-Content -Raw -LiteralPath (Join-Path $evidenceDir 'wan-report.json') | ConvertFrom-Json
 if ($evidence.failure -or $evidence.sha256.'wan-request.json' -ne (Get-FileHash -LiteralPath $form -Algorithm SHA256).Hash) {

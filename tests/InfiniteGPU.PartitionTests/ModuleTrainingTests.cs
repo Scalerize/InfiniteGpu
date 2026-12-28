@@ -9,6 +9,24 @@ public sealed class ModuleTrainingTests
     [BridgeParityTests.BridgeTheory]
     [InlineData("sgd-gradients")]
     [InlineData("sgd-gradients-v3")]
+    public async Task WizardPreparesLegacyTrainingRequestsWithoutTheSamples(string fixture)
+    {
+        string root = Path.Combine(Environment.GetEnvironmentVariable("INFINITEGPU_BRIDGE_FIXTURES")!, fixture);
+        var bundle = await LocalModuleBundle.ReadAsync(["model.py", "request.json"], false,
+            (name, _, ct) => File.ReadAllBytesAsync(Path.Combine(root, name), ct),
+            default, prepareTraining: true, omitSamples: true);
+        Assert.True(bundle.PreparesTraining);
+        Assert.Equal(2, bundle.Files.Count);
+        Assert.Equal("loss", bundle.Loss);
+        Assert.Equal(new[] { "x" }, bundle.DifferentiatedInputs);
+        using var request = System.Text.Json.JsonDocument.Parse(bundle.RequestBytes);
+        Assert.All(request.RootElement.GetProperty("inputs").EnumerateArray(),
+            port => Assert.False(port.TryGetProperty("file", out _)));
+    }
+
+    [BridgeParityTests.BridgeTheory]
+    [InlineData("sgd-gradients")]
+    [InlineData("sgd-gradients-v3")]
     public async Task OnlyTheReviewedModuleAndDifferentiationCanBecomeASgdDraft(string fixture)
     {
         string root = Path.Combine(Environment.GetEnvironmentVariable("INFINITEGPU_BRIDGE_FIXTURES")!, fixture);

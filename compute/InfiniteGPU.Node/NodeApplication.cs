@@ -14,15 +14,17 @@ public static class NodeApplication
     internal static readonly JsonSerializerOptions Protocol = new(JsonSerializerDefaults.Web);
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args is ["--pipeline" or "--decoder"])
+        if (args is ["--pipeline" or "--decoder" or "--tokenizer"])
         {
             if (!OperatingSystem.IsWindows()) return 1;
             try
             {
                 Desktop.Services.AppContainerToken.RequireCurrent();
                 long memory = Desktop.Services.WindowsWorkerJob.ReadCurrentLimit();
+                if (args[0] == "--tokenizer") return TokenRenderer.Run();
                 return args[0] == "--pipeline"
-                    ? await Pipelines.PipelineRunner.ServeAsync(CancellationToken.None)
+                    ? await Pipelines.PipelineRunner.ServeAsync(CancellationToken.None,
+                        (adapter, workspace, width, ct) => ProjectionRuntime.OpenPipeline(adapter, memory, workspace, width, ct))
                     : await DecoderWorker.RunAsync(memory, CancellationToken.None);
             }
             catch (Exception ex)
@@ -53,7 +55,7 @@ public static class NodeApplication
                 if (options.ProjectionDevice == "cuda")
                     throw new NotSupportedException("The bundled marketplace worker uses CPU or DirectX projections.");
                 using var budget = OperatingSystem.IsWindows()
-                    ? ProcessBudget.LimitWindowsWorker(options.MemoryCeilingMiB * 1048576L) : null;
+                    ? Desktop.Services.WindowsWorkerJob.LimitCurrentProcess(options.MemoryCeilingMiB * 1048576L) : null;
                 using var parent = configuration.GetValue<int?>("parent") is { } id ? Process.GetProcessById(id) : null;
                 if (parent != null)
                 {
@@ -85,6 +87,8 @@ public static class NodeApplication
         var directory = localModel.TokenizerDirectory;
         var cfg = localModel.Config;
         var source = localModel.Weights;
+        WeightCatalog? catalog = null;
+        string? baseHash = null;
         string text = configuration["prompt"] ?? "Water freezes at zero degrees";
         int processes = configuration.GetValue("processes", 0);
         int n = processes > 0 ? processes : configuration.GetValue("stages", 1);
@@ -118,7 +122,7 @@ public static class NodeApplication
             new DecoderTokenizer(directory, bos: job.Training ? null : cfg.Gated?.BosTokenId);
         IDecoderTokenizer? tokenizer = portableTokenizer;
         if (!OperatingSystem.IsWindows() && pool == null) torch.set_num_threads(options.Threads);
-        using var accelerator = !OperatingSystem.IsWindows() && pool == null ? ProjectionRuntime.Open(options, cfg, job, stageBytes) : null;
+        using var accelerator = !OperatingSystem.IsWindows() && pool == null ? ProjectionRuntime.Open(options, cfg, job, stageBytes, ct) : null;
         var tokenizerReady = startup.Elapsed;
         TimeSpan indexing = default;
         var stages = new List<IDecoderStage>();
@@ -126,6 +130,11 @@ public static class NodeApplication
         int restored = 0;
         try
         {
+            if (configuration["resume"] != null || mode == "train" && configuration["checkpoint"] != null)
+            {
+                catalog = await WeightCatalog.BuildAsync(source, cfg.Shape, ct);
+                baseHash = catalog.BaseSha256();
+            }
             if (pool == null && OperatingSystem.IsWindows())
             {
                 options.DirectXMiB = Math.Max(1, options.DirectXMiB / n);
@@ -148,14 +157,14 @@ public static class NodeApplication
             else
             {
                 var started = startup.Elapsed;
-                var catalog = await WeightCatalog.BuildAsync(source, cfg.Shape, ct);
+                catalog ??= await WeightCatalog.BuildAsync(source, cfg.Shape, ct);
                 indexing = startup.Elapsed - started;
                 stages.AddRange(await pool.LoadAsync(cfg, job, plan, catalog, ct));
                 tokenizer = pool.Tokenizer;
             }
             if (configuration["resume"] is { } checkpoint)
             {
-                restored = await AdapterFiles.RestoreAsync(checkpoint, cfg, job, stages, memory, configuration["origin"], ct);
+                restored = await AdapterFiles.RestoreAsync(checkpoint, cfg, job, stages, memory, configuration["origin"], baseHash!, ct);
                 Write(new { restored, stages = stages.Count });
             }
         }
@@ -197,7 +206,7 @@ public static class NodeApplication
                 Write(new { step = report, ms = timer.Elapsed.TotalMilliseconds });
             }
             if (configuration["checkpoint"] is { } path)
-                await AdapterFiles.SaveAsync(path, cfg, job, stages, pipeline.Version, configuration["origin"], ct);
+                await AdapterFiles.SaveAsync(path, cfg, job, stages, pipeline.Version, configuration["origin"], baseHash!, ct);
             if (baseline != null)
             {
                 var saved = await pipeline.SnapshotAsync(ct);

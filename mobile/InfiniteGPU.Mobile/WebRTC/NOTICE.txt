@@ -1,0 +1,31 @@
+InfiniteGPU Android direct transfers
+
+The corresponding source code for the MPL 2.0 components is available at
+the revisions below, including all files needed to build these components.
+See libdatachannel-libjuice.txt for the Mozilla Public License, version 2.0.
+
+libdatachannel 0.24.9, Copyright (c) Paul-Louis Ageneau and contributors
+https://github.com/paullouisageneau/libdatachannel/tree/bdd115e4f8f303591cb8d1932efed4375036a112
+
+libjuice, Copyright (c) Paul-Louis Ageneau and contributors
+https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e
+
+plog, Copyright (c) 2022 Sergey Podobry, MIT license in plog.txt
+https://github.com/SergiusTheBest/plog/tree/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef
+
+usrsctp, Copyright (c) 2015 Randall Stewart and Michael Tuexen
+See usrsctp.md for terms and notices.
+https://github.com/paullouisageneau/usrsctp/tree/6a768c4618ca2442cfda21064075f84ff94c1863
+
+Mbed TLS 3.6.8, Copyright The Mbed TLS Contributors
+Apache License 2.0, see MbedTLS.txt. The source distribution also includes
+Project Everest, Copyright 2016-2018 INRIA and Microsoft Corporation, and
+p256-m by Manuel Pégourié-Gonnard.
+https://github.com/Mbed-TLS/mbedtls/tree/82e69999f91126589a28b70dd75b69fbcabe2711
+
+Android NDK 27.1.12297006 static C++ runtime, see NDK-toolchain.txt.
+
+DataChannelDotnet 1.3.1, Copyright (c) ZetrocDev
+https://www.nuget.org/packages/DataChannelDotnet/1.3.1
+The MIT license terms reproduced in plog.txt apply to this component as
+well, with the DataChannelDotnet copyright notice above.

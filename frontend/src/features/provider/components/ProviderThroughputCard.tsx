@@ -23,6 +23,7 @@ export function ProviderThroughputCard() {
   const roster = useProviderDevices();
   const controls = useSharing();
   const sharing = controls.status;
+  if (!controls.visible) return <MyDevices roster={roster} />;
   const { local, devices, identified } = roster;
   const count = local?.completedLast24Hours ?? (identified && devices.data && !local ? 0 : null);
   const completed = count !== null && Number.isSafeInteger(count) && count >= 0

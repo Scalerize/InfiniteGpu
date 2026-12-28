@@ -73,11 +73,12 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
   });
 
   const untrusted = "https://untrusted.invalid/installer.msi";
-  await run({ version: "1.1.2.0", targetVersion: required, native: true, background: true,
-    updateStatus: { sequence: 7, phase: "ready", version: required, downloadUrl: untrusted } },
+  // A development build of the current native bridge exercises the pinned installer on install failure.
+  await run({ version: "0.0.0.0", targetVersion: required, native: true, background: true,
+    updateStatus: { sequence: 7, phase: "error", error: "install", version: required, downloadUrl: untrusted } },
     async ({ page, bar, methods, fits, frame, event }) => {
       await page.getByRole("textbox").first().waitFor();
-      await bar.getByText("Quit InfiniteGPU from the system tray, then run the MSI.").waitFor();
+      await bar.getByText("Quit InfiniteGPU from the system tray before opening the MSI.").waitFor();
       const link = installer(bar);
       assert.equal(await button(bar, "Restart to update").count(), 0);
       assert.equal(await button(bar, "Open installer").count(), 0);
@@ -141,7 +142,7 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       await event({ sequence: 8, phase: "error", error: "install", downloadUrl: untrusted });
       await frame();
       assert.equal(await link.getAttribute("href"), official);
-      assert.equal(await button(bar, "Retry download").count(), 0);
+      await button(bar, "Retry download").waitFor();
       await event({ sequence: 9, phase: "error", error: "install: " + untrusted });
       await bar.getByRole("alert").waitFor();
       assert.equal(await address.count(), 0);
@@ -149,29 +150,6 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       assert.equal(await bar.getByRole("link").count(), 0, "Only the known install error offers the pinned MSI");
     });
 
-  for (const version of ["1.2.0.0", "1.2.1.0"]) {
-    await run({ ...desktop, version, targetVersion: required,
-      updateStatus: { sequence: 1, phase: "ready", version: required } },
-      async ({ page, bar, methods, event, fits, frame }) => {
-        await page.setViewportSize({ width: 320, height: 600 });
-        await bar.getByText("Install this update manually").waitFor();
-        await button(bar, "Copy link").waitFor();
-        assert.equal(await installer(bar).getAttribute("href"), official);
-        assert.equal(await button(bar, "Restart to update").count(), 0);
-        await fits();
-        await event({ sequence: 2, phase: "ready", version: future, error: "install", downloadUrl: untrusted });
-        await frame();
-        assert.equal(await installer(bar).getAttribute("href"), official);
-        assert.equal(await button(bar, "Restart to update").count(), 0);
-        assert.deepEqual(await methods(), ["updates:status"]);
-      });
-  }
-  await run({ version: "1.2.1.0", targetVersion: required, native: true, background: false,
-    updateStatus: { sequence: 1, phase: "ready", version: required } },
-    async ({ bar }) => {
-      await button(bar, "Open installer").waitFor();
-      assert.equal(await bar.getByRole("link").count(), 0, "The manual path only affects background updaters");
-    });
   const later = future.split(".").map((part, i) => i === 2 ? Number(part) + 1 : part).join(".");
   await run({ ...desktop, version: future, targetVersion: later,
     updateStatus: { sequence: 1, phase: "ready", version: later, error: "install" } },
@@ -180,8 +158,8 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       assert.equal(await bar.getByRole("link").count(), 0, "Never link to an earlier desktop release");
     });
 
-  const old = { version: "1.1.1.0", native: true, targetVersion: required };
-  await run({ ...old, holdStatus: true, updateStatus: { sequence: 4, phase: "idle" } },
+  const development = { version: "0.0.0.0", native: true, targetVersion: required };
+  await run({ ...development, holdStatus: true, updateStatus: { sequence: 4, phase: "idle" } },
     async ({ page, bar, methods, event, frame }) => {
       await page.waitForFunction(() => !!window.fixtureRuntime.resolveStatus);
       await event({ sequence: 2, phase: "downloading", received: 5, total: 10 });
@@ -193,7 +171,7 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       assert.deepEqual(await methods(), ["updates:status"], "A canceled download must stay canceled");
     });
 
-  await run({ ...old, holdStatus: true }, async ({ page, bar, event, methods, frame }) => {
+  await run({ ...development, holdStatus: true }, async ({ page, bar, event, methods, frame }) => {
     await page.waitForFunction(() => !!window.fixtureRuntime.resolveStatus);
     await event({ sequence: 2, phase: "ready", version: required });
     await page.evaluate(() => window.fixtureRuntime.resolveStatus());
@@ -233,7 +211,7 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       assert.deepEqual(await methods(), ["updates:status"], "Never loop on a failed installation");
     });
 
-  await run({ ...old, statusError: true }, async ({ page, bar, methods, event }) => {
+  await run({ ...development, statusError: true }, async ({ page, bar, methods, event }) => {
     await bar.getByRole("alert").waitFor();
     assert.doesNotMatch(await page.locator("body").textContent(), /Synthetic private/);
     assert.deepEqual(await methods(), ["updates:status"]);
@@ -244,8 +222,15 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     assert.equal(await page.getByRole("link", { name: "Download for Windows" }).count(), 0);
   });
 
-  for (const [path, shell] of [["/auth/forgot-password", old], ["/auth/reset-password", old],
-    ["/reset-password", old], ["/auth/login", { missingVersion: true }]]) {
+  await run({ missingVersion: true }, async ({ page, bar, methods }) => {
+    await page.getByText(/Couldn’t open InfiniteGPU/).waitFor();
+    assert.equal(await bar.count(), 0);
+    assert.deepEqual(await methods(), []);
+    await shot(page, "unavailable-host");
+  });
+
+  for (const [path, shell] of [["/auth/forgot-password", development], ["/auth/reset-password", development],
+    ["/reset-password", development]]) {
     await run(shell, async ({ page, bar, methods, frame }) => {
       await page.getByRole("heading").first().waitFor();
       await frame();

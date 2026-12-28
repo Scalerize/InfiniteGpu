@@ -7,14 +7,13 @@ if (!$IsWindows) { throw 'Windows x64 and SQL Server LocalDB are required.' }
 $stage = Join-Path $env:LOCALAPPDATA 'InfiniteGPU.Desktop.LocalPreview'
 $work = Join-Path $stage 'Services'
 $data = Join-Path $stage 'PreviewData'
-$app = Join-Path $stage 'Apps/Local'
+. (Join-Path $PSScriptRoot 'tools/LocalDesktop.ps1')
 $logs = Join-Path $work 'Logs'
 $state = Join-Path $work 'local-processes.json'
 $api = 'http://localhost:5116'
 $web = 'http://localhost:5173'
 $frontend = Join-Path $PSScriptRoot 'frontend'
 $server = Join-Path $work 'Backend/Local'
-$desktop = Join-Path $app 'InfiniteGPU.Desktop.exe'
 $services = @()
 
 function Get-LocalService($Entry) {
@@ -75,12 +74,13 @@ function Wait-LocalService($Child, $Url) {
     throw "Local service unavailable at $Url. See $logs"
 }
 
-if (!$RebuildDesktop -and $services.Count -eq 3) {
+if ($services.Count -eq 3) {
     $running = @($services | ForEach-Object { Get-LocalService $_ })
     if ($running.Count -eq 3) {
         Wait-LocalService $running[1] "$api/health/ready"
         Wait-LocalService $running[2] $web
-        Start-Process -FilePath $desktop -WorkingDirectory $app
+        $desktop = Initialize-LocalDesktop $PSScriptRoot $stage -Rebuild:$RebuildDesktop
+        Start-Process -FilePath $desktop -WorkingDirectory (Split-Path -Parent $desktop)
         Write-Host "InfiniteGPU · Local   $web   $api"
         return
     }
@@ -105,14 +105,7 @@ if (!(Test-Path -LiteralPath $vite)) {
     npm.cmd ci --prefix $frontend
     if ($LASTEXITCODE) { throw 'Frontend installation failed.' }
 }
-if ($RebuildDesktop -or !(Test-Path -LiteralPath $desktop)) {
-    dotnet publish "$PSScriptRoot/desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.csproj" `
-        -c Release -r win-x64 --self-contained true --artifacts-path "$work/Build" -o $app -m:1 `
-        -p:InfiniteGpuLocalPreview=true -p:Platform=x64 -p:PublishProfile=win-x64 -p:PublishReadyToRun=false `
-        -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false `
-        -p:PublishTrimmed=false -p:EnableLanguageNode=true -p:DebugType=None -p:DebugSymbols=false -p:GenerateAppxPackageOnBuild=false
-    if ($LASTEXITCODE) { throw 'Desktop publish failed. Close the local app before rebuilding.' }
-}
+$desktop = Initialize-LocalDesktop $PSScriptRoot $stage -Rebuild:$RebuildDesktop
 $backend = Join-Path $PSScriptRoot 'backend/InfiniteGPU.Backend'
 dotnet publish "$backend/InfiniteGPU.Backend.csproj" -c Release -o $server -p:UseAppHost=false
 if ($LASTEXITCODE) { throw 'Backend publish failed.' }
@@ -146,7 +139,7 @@ try {
         @{ VITE_BACKEND_URL = $api; VITE_STRIPE_PUBLISHABLE_KEY = ''; NODE_ENV = 'development' }
     Wait-LocalService $back "$api/health/ready"
     Wait-LocalService $front $web
-    Start-Process -FilePath $desktop -WorkingDirectory $app
+    Start-Process -FilePath $desktop -WorkingDirectory (Split-Path -Parent $desktop)
     Write-Host "InfiniteGPU · Local   $web   $api   Logs: $logs" -ForegroundColor Cyan
     Write-Host 'Stop the servers with .\local.ps1 -Stop'
 } catch {

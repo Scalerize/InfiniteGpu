@@ -11,6 +11,84 @@ namespace InfiniteGPU.PartitionTests;
 
 public sealed class KernelTests
 {
+    [Fact]
+    public void PortableComputeHasNoNativeEntryPointsOrDesktopDependencies()
+    {
+        var portable = new[]
+        {
+            typeof(InfiniteGPU.Compute.Execution.ProcessBudget).Assembly,
+            typeof(OperatorKey).Assembly,
+            typeof(InfiniteGPU.Runtime.TensorRegion).Assembly,
+            typeof(CaptureManifest).Assembly
+        };
+        foreach (var library in portable)
+        {
+            Assert.DoesNotContain(library.GetReferencedAssemblies(), reference =>
+                reference.Name is "InfiniteGPU.Desktop" or "InfiniteGPU.Isolation.Worker" or
+                    "InfiniteGPU.Runtime.Windows" or "InfiniteGPU.Runtime.Dxgi" or "Microsoft.WinUI" or
+                    "Microsoft.ML.OnnxRuntime" or "TorchSharp" or "Microsoft.WindowsAppRuntime");
+            foreach (var type in library.DefinedTypes)
+                Assert.DoesNotContain(type.DeclaredMethods, method =>
+                    (method.Attributes & System.Reflection.MethodAttributes.PinvokeImpl) != 0);
+        }
+    }
+
+    private sealed class ObservedKernels(IRuntimeKernels kernels) : IRuntimeKernels
+    {
+        public string RuntimeVersion => kernels.RuntimeVersion;
+        public int Lookups { get; private set; }
+
+        public KernelProviders Providers(OperatorKey schema, string typeParameter, ScalarType type)
+        {
+            Lookups++;
+            return kernels.Providers(schema, typeParameter, type);
+        }
+    }
+
+    [Theory]
+    [InlineData("1.23.2")]
+    [InlineData("1.24.4")]
+    public void PortableHostUsesItsCatalogForPlanningAndAdmission(string version)
+    {
+        var catalog = new ObservedKernels(RuntimeKernels.ForVersion(version));
+        var size = new OnnxSizeService(catalog);
+        var partitioner = new OnnxPartitionerService(Parser, size);
+        var model = Projection();
+        var input = Input("input", new float[128], 4, 32);
+        const long memory = 128L << 20;
+        var plan = partitioner.PartitionModel(model, [input], memory);
+        Assert.True(catalog.Lookups > 0);
+        var analysis = Assert.Single(plan.Nodes).Analysis;
+        Assert.NotNull(analysis);
+        Assert.Same(catalog, analysis.Target);
+        var feeds = TensorLayout.ReadInputs([input]);
+        var split = MicroBatches.Inspect(analysis, feeds, canReplicate: true, token: default);
+        var (batch, _) = split.Partition(2, default);
+        Assert.Same(catalog, batch.Target);
+        int lookups = catalog.Lookups;
+        var admission = new ExecutionAdmission(model.ToByteArray(), memory, 8 << 20, default, catalog);
+        admission.Verify([input], default);
+        Assert.True(catalog.Lookups > lookups);
+    }
+
+    [Fact]
+    public void PortableGraphHasNoDeviceRuntimeOrClientDependencies()
+    {
+        var graph = typeof(OnnxGraph).Assembly;
+        Assert.Same(graph, typeof(OnnxParsingService).Assembly);
+        Assert.Same(graph, typeof(GraphPlanner).Assembly);
+        Assert.NotSame(graph, typeof(ExecutionAdmission).Assembly);
+        foreach (var reference in graph.GetReferencedAssemblies())
+        {
+            string name = reference.Name!;
+            Assert.True(name.StartsWith("System.", StringComparison.Ordinal) ||
+                name is "System" or "netstandard" or "Google.Protobuf" or "InfiniteGPU.Compute" or
+                    "InfiniteGPU.Operators" or "InfiniteGPU.Formats.Checkpoints" or "InfiniteGPU.Formats.PyTorch" or
+                    "InfiniteGPU.Formats.Media" or "InfiniteGPU.Formats.Tokenizers" or "InfiniteGPU.Formats.HuggingFace" or
+                    "InfiniteGPU.Formats.Onnx" or "InfiniteGPU.Runtime" or "InfiniteGPU.ModelContracts", name);
+        }
+    }
+
     [Theory]
     [InlineData("1.23.2")]
     [InlineData("1.24.4")]

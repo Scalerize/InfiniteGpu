@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Diagnostics;
@@ -17,18 +18,33 @@ using InfiniteGPU.Desktop.Services;
 namespace InfiniteGPU.ClusterTests;
 
 internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity identity, string executable, string cache, bool direct,
-    CancellationToken ct, TensorClusterFixture? fixture = null) : IAsyncDisposable
+    CancellationToken ct, TensorClusterFixture? fixture = null, RunTarget target = RunTarget.Network) : IAsyncDisposable
 {
     private const long MiB = 1048576;
     private const string Pinned = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2";
     private const string Model = "HuggingFaceTB/SmolLM2-135M";
     private readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
-    private readonly HttpClient _http = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { BaseAddress = address };
+    private readonly HttpClient _http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+        { BaseAddress = address.IsLoopback ? address : throw new InvalidOperationException("The cluster host must be local.") };
     private readonly Dictionary<string, HubConnection> _hubs = [];
     private readonly Channel<(string User, ExecutionRequestedDto Grant)> _grants = Channel.CreateUnbounded<(string, ExecutionRequestedDto)>();
     private readonly ConcurrentDictionary<Guid, LanguageProgressDto> _results = new();
     private readonly ConcurrentDictionary<Guid, byte> _closed = new();
     private string _owner = "";
+    private string _firstDevice = "";
+
+    // Keep distinct hardware identifiers, caches and SignalR clients even when
+    // several devices authenticate with the requester's test identity.
+    private string Account(string device) =>
+        target == RunTarget.Personal || target == RunTarget.Mixed && device == _firstDevice ? _owner : device;
+
+    private string LanguagePath => TasksPath + "/language";
+    private string TasksPath => target switch
+    {
+        RunTarget.Personal => "/api/personal/tasks",
+        RunTarget.Mixed => "/api/mixed/tasks",
+        _ => "/api/tasks"
+    };
     private bool _gpu;
     private bool _tightGpu;
     private bool _longContext;
@@ -60,6 +76,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         string? python, string secret, bool chat, bool gpu, bool tightGpu, bool late, bool paged, bool phases)
     {
         _owner = owner;
+        _firstDevice = users[0];
         _gpu = gpu;
         _tightGpu = tightGpu;
         _longContext = python != null && chat;
@@ -79,7 +96,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         foreach (var user in users.Prepend(owner))
         {
             var hub = new HubConnectionBuilder().WithUrl(new Uri(address, $"/taskhub?deviceIdentifier=pc-{user}"),
-                o => o.AccessTokenProvider = () => Task.FromResult<string?>(identity.Issue(user))).Build();
+                o => o.AccessTokenProvider = () => Task.FromResult<string?>(identity.Issue(Account(user)))).Build();
             _hubs.Add(user, hub);
             hub.On<ExecutionRequestedDto>("OnExecutionRequested", grant => { _grants.Writer.TryWrite((user, grant)); });
             hub.On<SubtaskProgressUpdateDto>("OnProgressUpdate", progress =>
@@ -108,15 +125,20 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             }
             var hardware = new HardwareCapabilitiesDto
             {
-                ProtocolVersion = fixture == null ? HardwareCapabilitiesDto.NativeDecoderProtocol : HardwareCapabilitiesDto.TensorTrainingProtocol,
-                KernelRuntime = fixture == null ? null : KernelRuntimeDto.Current,
+                ProtocolVersion = HardwareCapabilitiesDto.ProfileProtocol,
+                DeviceKind = ClientDeviceKind.Desktop, OperatingSystem = DeviceOperatingSystem.Windows,
+                Engines = new(WorkerEngineProfileDto.Revision)
+                {
+                    LoraTraining = true, AcceleratorsAllowed = false,
+                    Limits = new(16 * 1024 * MiB, 0, 64 * 1024 * MiB, null)
+                },
                 SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
                 TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = 1024 * MiB, MaxConcurrentTasks = 1,
                 LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = _cacheMiB * MiB, MemoryBandwidthGBps = 12,
                 TotalDiskBytes = 64 * 1024 * MiB, AvailableDiskBytes = 8192 * MiB, NetworkDownloadMbps = 120,
                 NetworkUploadMbps = 30, NetworkLatencyMs = 20
             };
-            await hub.InvokeAsync("JoinAvailableTasks", user, "Provider", hardware, ct);
+            await hub.InvokeAsync("JoinProfiledTasks", hardware, ct);
             var inventory = CreateProvider(user).CachedModels(ct);
             await hub.InvokeAsync("ReportCachedModels", inventory, ct);
             Console.WriteLine($"INVENTORY {user} restored {inventory.Count} revision(s).");
@@ -217,7 +239,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             Check(bytes.Length > 131072, "use a file larger than an inline prompt");
             var request = Job(3, TaskType.Train, "") with
             {
-                DatasetBytes = bytes.Length, JsonLines = true, SequencesPerStep = 3, Epochs = 2
+                DatasetBytes = bytes.Length, JsonLines = true, SequencesPerStep = 3, Epochs = 2, MaxTrainingSteps = 4
             };
             var initialPlan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", request);
             Check(initialPlan.ScratchBytes > bytes.Length && initialPlan.SequencesPerStep == 3, "scratch and batch");
@@ -250,7 +272,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             Check(file.Version == 4 && file.Loss > 0, "two updates per epoch with one partial batch");
             Check(file.Loss < file.FirstLoss, "improved token-weighted epoch loss");
             var inline = await ExecuteAsync(Job(3, TaskType.Train, string.Join("\n", samples.Select(s => JsonSerializer.Serialize(s))))
-                with { JsonLines = true, SequencesPerStep = 3, Epochs = 2 });
+                with { JsonLines = true, SequencesPerStep = 3, Epochs = 2, MaxTrainingSteps = 4 });
             Check(inline.Version == file.Version && inline.FirstLoss == file.FirstLoss && inline.Loss == file.Loss, "stream vs inline");
             Check(!Directory.EnumerateFiles(cache, "training-*.tmp", SearchOption.AllDirectories).Any(), "scratch removed");
             Console.WriteLine("PASS file vs inline JSONL, 5 examples, 2 epochs, short last batch, identical loss and clean scratch.");
@@ -283,7 +305,18 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     }
 
     private sealed record Upload(string BlobUri, string UploadUri);
-    private sealed record Output(Guid Id, string? Text, double? FirstLoss, double? Loss, int Version, long Transferred);
+    private sealed record TrainingQuote(string QuoteId, string MaximumUsd, string Unit, int Units, DateTimeOffset ExpiresAtUtc);
+    private sealed record Output(Guid Id, string? Text, double? FirstLoss, double? Loss, int Version, long Transferred,
+        Guid? SingleRank);
+
+    private async Task RejectTrainingAsync(string path, LanguageTaskRequest job, HttpStatusCode expected)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", identity.Issue(_owner));
+        request.Content = JsonContent.Create(job, options: _json);
+        using var response = await _http.SendAsync(request, ct);
+        Check(response.StatusCode == expected, $"LoRA admission rejected with {(int)response.StatusCode}, expected {(int)expected}");
+    }
 
     private async Task<Output> ExecuteAsync(LanguageTaskRequest job, bool failFollower = false)
     {
@@ -292,16 +325,68 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         foreach (var (provider, hub) in _hubs)
             if (provider != _owner) await hub.InvokeAsync("ReportCapacity", capacity, ct);
         var time = Stopwatch.StartNew();
-        var plan = await ApiAsync<LanguagePlanDto>("/api/tasks/language/plan", job);
+        if (job.Type == TaskType.Train)
+        {
+            // The inline fixtures fit a single optimizer step per epoch unless an explicit
+            // limit is supplied for the multi-batch file/JSONL comparison.
+            int maxTrainingSteps = job.MaxTrainingSteps ?? job.Epochs;
+            if (fixture != null)
+                await RejectTrainingAsync(LanguagePath, job with { MaxTrainingSteps = maxTrainingSteps },
+                    HttpStatusCode.BadRequest);
+            var quote = await ApiAsync<TrainingQuote>(TasksPath + "/training/quote",
+                new { job.TaskId, source = "language", maxTrainingSteps });
+            var maximum = decimal.Parse(quote.MaximumUsd, CultureInfo.InvariantCulture);
+            Check(quote.QuoteId.Length == 48 && quote.Unit == "step" && quote.Units == maxTrainingSteps &&
+                (target == RunTarget.Personal ? maximum == 0 : maximum > 0), "LoRA step quote for destination");
+            job = job with { MaxTrainingSteps = maxTrainingSteps, QuoteId = quote.QuoteId, MaxCostUsd = maximum };
+            if (fixture != null && job.WorkerCount == 1)
+            {
+                if (maximum > 0)
+                    await RejectTrainingAsync(LanguagePath, job with { MaxCostUsd = .000000000001m },
+                        HttpStatusCode.PaymentRequired);
+                var clock = fixture.QuoteClock;
+                clock.Advance(checked((int)(quote.ExpiresAtUtc - clock.GetUtcNow()).TotalSeconds));
+                Check(clock.GetUtcNow() == quote.ExpiresAtUtc, "exact LoRA quote deadline");
+                await RejectTrainingAsync(LanguagePath, job, HttpStatusCode.Conflict);
+                var renewed = await ApiAsync<TrainingQuote>(TasksPath + "/training/quote",
+                    new { job.TaskId, source = "language", maxTrainingSteps });
+                Check(renewed.QuoteId != quote.QuoteId && renewed.MaximumUsd == quote.MaximumUsd &&
+                    renewed.ExpiresAtUtc > quote.ExpiresAtUtc, "fresh LoRA quote for identical optimizer steps");
+                job = job with { QuoteId = renewed.QuoteId };
+                Console.WriteLine($"PASS LoRA {target} exact expiry refused before admission, refreshed quote retained the ceiling.");
+            }
+        }
+        var plan = await ApiAsync<LanguagePlanDto>(LanguagePath + "/plan", job);
         var peaks = string.Join("/", plan.Stages.Select(p => $"{p.PeakBytes / (double)MiB:F1}"));
         Console.WriteLine($"Plan {job.Type}, {plan.Precision}, {job.WorkerCount} workers, layers " +
             $"{string.Join("/", plan.Stages.Select(p => p.LayerCount))}, {peaks} MiB, queued {plan.Queued}.");
         Check((fixture != null ? plan.TotalModelBytes >= fixture.ModelBytes : plan.TotalModelBytes == 269030016) &&
             plan.Stages.Count == job.WorkerCount && !plan.Queued, "placement");
         if (_tightGpu) Check(plan.Stages.Select(p => p.LayerCount).SequenceEqual([28, 1, 1]), "unbalanced placement");
-        var created = await ApiAsync<TaskDto>("/api/tasks/language", job);
-        var duplicate = await ApiAsync<TaskDto>("/api/tasks/language", job);
-        Check(created.Id == job.TaskId && duplicate.Id == created.Id, "idempotent submit");
+        var created = await ApiAsync<TaskDto>(LanguagePath, job);
+        var duplicate = await ApiAsync<TaskDto>(LanguagePath, job);
+        Check(created.Id == job.TaskId && duplicate.Id == created.Id && created.EstimatedCost == duplicate.EstimatedCost &&
+            created.Personal == duplicate.Personal && created.Mixed == duplicate.Mixed, "idempotent submit");
+        if (job.Type == TaskType.Train)
+        {
+            Check(created.EstimatedCost <= job.MaxCostUsd && (created.EstimatedCost == 0) == created.Personal,
+                "LoRA hold within accepted quote");
+            if (fixture != null)
+            {
+                var other = target == RunTarget.Network ? "/api/mixed/tasks" : "/api/tasks";
+                await RejectTrainingAsync(other + "/language", job, created.Personal
+                    ? HttpStatusCode.BadRequest : HttpStatusCode.Conflict);
+                var updated = await ApiAsync<TrainingQuote>(TasksPath + "/training/quote",
+                    new { job.TaskId, source = "language", job.MaxTrainingSteps });
+                Check(updated.QuoteId != job.QuoteId && decimal.Parse(updated.MaximumUsd, CultureInfo.InvariantCulture)
+                    == job.MaxCostUsd, "LoRA quote refreshed for the same price");
+                var replay = await ApiAsync<TaskDto>(LanguagePath, job with { QuoteId = updated.QuoteId });
+                Check(replay.Id == created.Id && replay.EstimatedCost == created.EstimatedCost &&
+                    replay.Personal == created.Personal && replay.Mixed == created.Mixed, "LoRA replay retained destination and ceiling");
+            }
+        }
+        Check(created.Personal == (target == RunTarget.Personal) && created.Mixed == (target == RunTarget.Mixed),
+            "language task destination");
         return await CompleteAsync(job, plan, created, time, failFollower);
     }
 
@@ -325,6 +410,18 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             workers.Add(work);
         }
         Check(workers.DistinctBy(w => w.User).Count() == workers.Count, "distinct providers");
+        if (fixture != null)
+        {
+            Check(workers.All(w => w.Grant.ProviderUserId == Account(w.User) &&
+                w.Grant.Personal == (Account(w.User) == _owner)), "grant owner and local execution flag");
+            int local = workers.Count(w => w.Grant.Personal);
+            Check(target switch
+            {
+                RunTarget.Personal => local == workers.Count,
+                RunTarget.Mixed => workers.Count == 4 ? local == 1 : local <= 1,
+                _ => local == 0
+            }, "language worker destination");
+        }
         return workers;
     }
 
@@ -335,6 +432,12 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         Guid? failedAssignment = null;
         if (failFollower)
         {
+            // Only the requester's monitoring connection goes away. A personal provider
+            // authenticates separately with the same account and keeps its hardware identity.
+            var observer = _hubs[_owner];
+            var previousConnection = observer.ConnectionId;
+            await observer.StopAsync(ct);
+            Check(observer.State == HubConnectionState.Disconnected, "owner offline during retry");
             await RejectTensorGroupAsync(workers);
             var old = workers.Select(w => w.Grant.LeaseId).ToHashSet();
             var previous = workers.ToDictionary(w => w.Grant.Subtask.ExecutionSpec!.Language!.Index, w => w.Grant.Subtask.Id);
@@ -344,6 +447,8 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             Check(workers.All(w => w.Grant.Subtask.ExecutionSpec!.Language!.Index == 1
                 ? w.Grant.Subtask.Id != failedAssignment
                 : w.Grant.Subtask.Id == previous[w.Grant.Subtask.ExecutionSpec.Language.Index]), "healthy ranks keep their retry budget");
+            await observer.StartAsync(ct);
+            Check(observer.ConnectionId != null && previousConnection != observer.ConnectionId, "fresh owner connection");
         }
         int count = workers.Count;
         var layers = workers.Select(w => w.Grant.Subtask.ExecutionSpec!.Language!).OrderBy(s => s.Index).ToArray();
@@ -371,8 +476,35 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             completed = completed.Where(s => s.Status != SubtaskStatus.Failed).ToArray();
         }
         Check(completed.Length == workers.Count && completed.All(s => s.Status == SubtaskStatus.Completed), "settled group");
+        if (job.Type == TaskType.Train || fixture != null)
+        {
+            var receipt = await ApiAsync<TestHost.ComputeLeaseProbe.TrainingReceipt>($"/api/tasks/{created.Id:D}/receipt", null);
+            TestHost.ComputeLeaseProbe.VerifyLanguage(created, receipt, job.MaxTrainingSteps,
+                job.MaxCostUsd, workers.Select(w => w.Grant));
+            if (fixture != null && target == RunTarget.Mixed && workers.Count == 1)
+            {
+                var line = receipt.Lines.Single();
+                var crossed = receipt with
+                {
+                    ChargedUsd = "0", Lines = [line with { OwnDevice = !line.OwnDevice, ChargedUsd = "0" }]
+                };
+                try
+                {
+                    TestHost.ComputeLeaseProbe.VerifyLanguage(created, crossed, job.MaxTrainingSteps,
+                        job.MaxCostUsd, workers.Select(w => w.Grant));
+                    throw new InvalidOperationException("The wrong owner was accepted on a Mixed receipt.");
+                }
+                catch (InvalidDataException) { }
+            }
+            if (job.Type == TaskType.Train)
+                Console.WriteLine($"PASS LoRA {target} bound to the accepted training quote.");
+            else
+                Console.WriteLine($"PASS decoder {target} settled within the token ceiling on observed grants only.");
+        }
         if (fixture != null) await fixture.VerifyAsync(job, completed, receipts, direct, failFollower, ct);
         Check(_results.ContainsKey(job.TaskId) && _closed.ContainsKey(job.TaskId), "live events");
+        if (failFollower)
+            Console.WriteLine($"PASS native {job.Type} {target} owner offline during retry, old tickets refused, failed rank uncharged.");
         var leader = completed.Single(s => s.ExecutionSpec?.Language?.Index == 0);
         var outputName = job.JsonLines && job.Type == TaskType.Inference ? "texts" : "text";
         var text = leader.OutputArtifacts.SingleOrDefault(a => a.TensorName == outputName)?.Payload;
@@ -400,7 +532,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         }
         long bytes = receipts.Sum(r => r.Transferred);
         Console.WriteLine($"Completed {time.Elapsed.TotalSeconds:F2}s. PIDs {string.Join(",", receipts.Select(r => r.ProcessId))}. Weights {bytes:N0}, data sent {receipts.Sum(r => r.Sent):N0}, version {version}, result '{text}', loss {initial:G8} -> {loss:G8}.");
-        return new(created.Id, text, initial, loss, version, bytes);
+        return new(created.Id, text, initial, loss, version, bytes, completed.Length == 1 ? leader.Id : null);
     }
 
     private int WorkerMiB(string user)
@@ -465,7 +597,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         }
         try
         {
-            var result = await node.RunAsync(grant, identity.Issue(user), (_, _) => Task.CompletedTask, ct);
+            var result = await node.RunAsync(grant, identity.Issue(Account(user)), (_, _) => Task.CompletedTask, ct);
             if (_gpu && user == "local-provider-1")
             {
                 Check(result.GpuForwardCalls > 0, "native GPU calls");

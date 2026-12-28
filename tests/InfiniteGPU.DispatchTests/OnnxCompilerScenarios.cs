@@ -17,7 +17,7 @@ internal sealed partial class DispatchScenarios
         var onnx = new InferenceOptions { MaxExternalModelGiB = 128 };
         var price = new RateCard().Compute(1, job.RequiredRamBytes, 0, false, false);
         var workers = new List<WorkerConnection>();
-        var small = Hardware(available: 2 * GiB, protocol: HardwareCapabilitiesDto.TensorProtocol);
+        var small = Hardware(available: 2 * GiB);
 
         async Task<WorkerConnection> Register(string owner, HardwareCapabilitiesDto hardware)
         {
@@ -46,7 +46,7 @@ internal sealed partial class DispatchScenarios
             var chosen = Present(await Choose(RunTarget.Network, inspect: true));
             Require(chosen.Spec.StartsWith(OnnxCompilerAdmission.SpecPrefix, StringComparison.Ordinal) &&
                 chosen.RamBytes == (long)(2 * GiB * job.ResourceSafetyFactor));
-            var legacy = await Register(Other, Hardware(available: 2 * GiB, protocol: 3));
+            var decoder = await Register(Other, DecoderOnly() with { AvailableRamBytes = 2 * GiB });
             for (int i = 0; i < 30; i++) await Register(Provider, small);
             var batch = Present(await Choose(RunTarget.Network, 1024, inspect: true));
             Require(batch.RamBytes == chosen.RamBytes && batch.Spec.Contains("\"maxStages\":4"));
@@ -56,17 +56,17 @@ internal sealed partial class DispatchScenarios
             work.BatchGroupId = null;
             db.Tasks.Add(job);
             await SaveAsync(db);
-            foreach (var pcs in new[] { new[] { first.Id, legacy.Id }, workers.Select(pc => pc.Id).ToArray() })
+            foreach (var pcs in new[] { new[] { first.Id, decoder.Id }, workers.Select(pc => pc.Id).ToArray() })
             {
                 database.Sql.Reset();
                 var offers = await DispatchQueries.Candidates(db, pcs, work.Id, "", Now, 128, 128, 64, null, false, null)
                     .ToArrayAsync(_ct);
-                Require(offers.Length == pcs.Length - 1 && offers.All(c => c.DeviceId != legacy.Id));
+                Require(offers.Length == pcs.Length - 1 && offers.All(c => c.DeviceId != decoder.Id));
                 var sql = database.Sql.Statements.Single();
                 Require(sql.Contains("[ProtocolVersion]") && sql.Contains("[ExecutionSpecJson]") &&
                     sql.Contains("ORDER BY") && !sql.Contains("[Params]"));
             }
-            await Register(Requester, Hardware(available: 8 * GiB, protocol: 4) with { PersonalOnly = true });
+            await Register(Requester, Hardware(available: 8 * GiB) with { PersonalOnly = true });
             Require(await Choose(RunTarget.Mixed) == null && await Choose(RunTarget.Personal) == null &&
                 await Choose(RunTarget.Network) != null);
             job.RequiredRamBytes = 12 * GiB;
@@ -81,17 +81,17 @@ internal sealed partial class DispatchScenarios
                 null, 1024, 1, _limits, onnx, _ct, package with { WeightBytes = 128 * GiB }));
             await ThrowsAsync<AdmissionException>(() => OnnxCompilerAdmission.SelectAsync(db, job, null, price,
                 null, 1024, 1, _limits, onnx, _ct, package with { GraphBytes = OnnxPackageDto.MaxGraphBytes + 1 }));
-            await LegacyOnnxContractsAsync(db, first, legacy, remote.Spec);
+            await OnnxContractsAsync(db, first, decoder, remote.Spec);
             await ExecuteProjectedExamplesAsync(db, first, onnx);
             await ExecuteProjectedExamplesAsync(db, first, onnx, workers);
-            await WaitingOnnxAsync(db, first, onnx);
+            await WaitingOnnxAsync(db, first, onnx, workers);
             await BinaryMemoryFloorAsync(db, onnx);
             Console.WriteLine("PASS ONNX admission and candidate filtering, 1 SELECT per snapshot (1/32 PCs, 1/1024 examples), cached plans and all three scopes.");
         }
         finally { foreach (var worker in workers) LiveWorkers.Remove(worker); }
     }
 
-    private async Task LegacyOnnxContractsAsync(AppDbContext db, WorkerConnection modern, WorkerConnection legacy,
+    private async Task OnnxContractsAsync(AppDbContext db, WorkerConnection modern, WorkerConnection decoder,
         string pinned)
     {
         var plain = new InferenceSpec("inference", Model, TaskType.Inference);
@@ -110,13 +110,13 @@ internal sealed partial class DispatchScenarios
         foreach (var item in items)
         {
             database.Sql.Reset();
-            var offers = await DispatchQueries.Candidates(db, [modern.Id, legacy.Id], item.Id, "", Now, 128, 128,
+            var offers = await DispatchQueries.Candidates(db, [modern.Id, decoder.Id], item.Id, "", Now, 128, 128,
                 64, null, false, null).ToArrayAsync(_ct);
             Require(offers.Any(c => c.DeviceId == modern.Id) &&
-                offers.Any(c => c.DeviceId == legacy.Id) == (item != items[2]));
+                offers.All(c => c.DeviceId != decoder.Id));
             Require(database.Sql.Statements.Length == 1);
         }
-        Console.WriteLine("PASS v3 direct, deferred inference and explicit compiler, v4 only for pinned ONNX.");
+        Console.WriteLine("PASS V6 direct, deferred inference, explicit compiler and pinned ONNX require an ONNX profile.");
     }
 
     private static readonly Func<AppDbContext, Guid, IAsyncEnumerable<Guid>> TerminalJobs =

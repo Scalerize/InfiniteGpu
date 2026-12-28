@@ -19,6 +19,7 @@ internal sealed class QuoteSettings
 {
     public int LifetimeMinutes { get; set; } = 10;
     public int Capacity { get; set; } = 10_000;
+    public int RegionQuotesPerOwner { get; set; } = 32;
 }
 
 // Keep holds separate from unrelated ASP.NET caches so every entry has a bounded cost.

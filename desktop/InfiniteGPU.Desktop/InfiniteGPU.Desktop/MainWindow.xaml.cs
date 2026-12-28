@@ -335,6 +335,7 @@ namespace InfiniteGPU.Desktop
         private void OnNavigationStarting(WebView2 sender, CoreWebView2NavigationStartingEventArgs args)
         {
             CancelGraphImport();
+            _pythonSessions?.DiscardReview();
             // Track navigation attempts and show loading overlay
             Debug.WriteLine("WebView navigation starting.");
             SetLoadingState(true, "Loading...", "Connecting to the application interface.");
@@ -412,6 +413,7 @@ namespace InfiniteGPU.Desktop
             _webViewBridge.RegisterMethod("runtime:decodeText", DecodeTextAsync);
             _webViewBridge.RegisterMethodWithObjects("runtime:importMediaGraph", ImportMediaGraphAsync);
             _webViewBridge.RegisterMethod("runtime:localModule", HandleLocalModuleAsync);
+            RegisterPythonSessions();
             _webViewBridge.RegisterMethod("runtime:prepareHubTraining", PrepareHubTrainingAsync);
             _webViewBridge.RegisterMethod("runtime:prepareModuleTraining", PrepareModuleTrainingAsync);
             _webViewBridge.RegisterEventHandler("runtime:cancelImport", CancelImportAsync);
@@ -446,7 +448,8 @@ namespace InfiniteGPU.Desktop
             if (payload is not JsonObject data || !data.TryGetPropertyValue("token", out var value) ||
                 value != null && (value is not JsonValue serialized || !serialized.TryGetValue<string>(out authToken)))
                 return JsonValue.Create(false);
-            await _backgroundWorkService.UpdateAuthTokenAsync(authToken);
+            if (_isShuttingDown || !DispatcherQueue.HasThreadAccess) return JsonValue.Create(false);
+            await PythonTasks.UpdateAccountAsync(authToken);
             return JsonValue.Create(true);
         }
 
@@ -500,10 +503,14 @@ namespace InfiniteGPU.Desktop
             var result = new JsonObject
             {
                 ["version"] = version,
+                ["bridgeVersion"] = 1,
+                ["deviceKind"] = "desktop",
+                ["operatingSystem"] = "windows",
                 ["nativeUpdates"] = true,
                 ["backgroundUpdates"] = _backgroundUpdates,
                 ["nativeFileSave"] = true
             };
+            if (PythonTasks.Available) result["pythonDelegationVersion"] = 2;
 
             return Task.FromResult<JsonNode?>(result);
         }
@@ -846,6 +853,7 @@ namespace InfiniteGPU.Desktop
             CancelTrayClose();
             _bridgeReady = false;
             _bridgeHandlersRegistered = false;
+            if (_pythonSessions != null) await _pythonSessions.ClearAsync();
             try { await StopDownloadsAsync(); }
             catch (Exception ex) { Debug.WriteLine($"Download shutdown failed with {ex.GetType().Name}."); }
             try

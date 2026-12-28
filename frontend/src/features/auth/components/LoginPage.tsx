@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import { AuthField, AuthForm } from "./AuthForm";
 import { type FormEvent, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
@@ -54,7 +55,7 @@ export const LoginPage = () => {
   return (
     <AuthLayout
       title="Welcome back"
-      subtitle="Sign in to run models or share your device."
+      subtitle={host.mobile ? "Sign in to use Studio and track your tasks." : "Sign in to run models or share your device."}
       footerHint={footerHint}
     >
       <AuthForm submit="Sign in" submitting="Signing in…" busy={mutation.isPending}

@@ -96,6 +96,7 @@ internal static class CaptureTrainingCheck
         var basis = fixture.Package.Repository;
         if ((string?)source["kind"] == "module")
         {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             var files = new[] { "model.py", "request.json" }.Select(name => Path.Combine(fixture.Root, "author", name)).ToArray();
             var reviewed = await LocalModuleBundle.ReadAsync(files, false, CaptureFiles.ReadAsync, ct, prepareTraining: true);
             var checkpoint = new ModuleCheckpoint(basis, "state.safetensors", fixture.Package.Revision);

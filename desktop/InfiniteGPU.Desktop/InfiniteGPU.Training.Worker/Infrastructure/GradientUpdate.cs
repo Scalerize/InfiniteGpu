@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using InfiniteGPU.Contracts.Models;
+using InfiniteGPU.Runtime;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -102,12 +103,8 @@ internal static class GradientUpdate
                 token.ThrowIfCancellationRequested();
                 var gradient = scratch.AsSpan(0, Math.Min(values.Length - offset, scratch.Length));
                 input.ReadExactly(MemoryMarshal.AsBytes(gradient));
-                for (int i = 0; i < gradient.Length; i++)
-                {
-                    float next = values[offset + i] - rate * gradient[i];
-                    if (!float.IsFinite(next)) throw new ArithmeticException("Non-finite SGD update.");
-                    values[offset + i] = next;
-                }
+                if (!SgdKernel.TryApply(values.Slice(offset, gradient.Length), gradient, rate, token))
+                    throw new ArithmeticException("Non-finite SGD update.");
                 offset += gradient.Length;
                 int percent = 5 + (int)(75L * offset / values.Length);
                 if (percent > last) progress(last = percent);

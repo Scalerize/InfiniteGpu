@@ -8,6 +8,7 @@ namespace InfiniteGPU.Node;
 internal sealed class MeasuredStage(IDecoderStage inner, int initialVersion = 0) : IDecoderStage
 {
     public StageDefinition Definition => inner.Definition;
+    public DecoderTrainingProfile TrainingProfile => inner.TrainingProfile;
     public int Calls { get; private set; }
     // Tensor followers execute several projections per layer for every logical position. Bound the
     // physical rows even mid-chunk and report exactly one position after the complete reduction.

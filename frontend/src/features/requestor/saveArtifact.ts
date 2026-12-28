@@ -1,3 +1,4 @@
+import { host } from "../../shared/host";
 import { API_BASE_URL } from "../../shared/utils/apiClient";
 import type { TaskDownload } from "./taskResults";
 import { DesktopBridge } from "../../shared/services/DesktopBridge";
@@ -152,6 +153,7 @@ export async function saveTaskResult({ taskId, index, file }: TaskDownload, upda
   if (file.fileUrl) {
     const source = readArtifact(file.fileUrl);
     if (!source || source.taskId !== taskId || ![2, 4].includes(source.fileType)) throw new Error(saveError);
+    if (host.mobile) return saveArtifact(file.fileUrl, update);
     if (!DesktopBridge.isAvailable()) return saveInBrowser(file.fileUrl);
     return saveOutput({ name: file.name, extension: source.fileExtension, reference: file.fileUrl }, update);
   }
@@ -164,6 +166,10 @@ export async function saveTaskResult({ taskId, index, file }: TaskDownload, upda
 
 export async function saveArtifact(reference: string, update: (value: Transfer) => void): Promise<Outcome> {
   const file = readArtifact(reference);
+  if (host.mobile) {
+    if (!file || !DesktopBridge.isAvailable() || !host.acceptsMethod("files:save")) throw new Error(saveError);
+    return saveNative(reference, update);
+  }
   if (file && DesktopBridge.isAvailable()) {
     // Output, plan stage and checkpoint shard. Models and input files keep their existing flow.
     if (file.fileType >= 2) return saveOutput({ reference, name: file.inputName, extension: file.fileExtension }, update);

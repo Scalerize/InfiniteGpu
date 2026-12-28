@@ -6,11 +6,24 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <DefineConstants>$(DefineConstants);INFINITEGPU_SANDBOX_TEST</DefineConstants>
-    <Services>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/Services</Services>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(Services)/Sandbox/*.cs;$(Services)/WorkerEnvironment.cs;$(Services)/Inference/Safety/WindowsWorkerJob.cs" Link="Isolation/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.HuggingFace/InfiniteGPU.Formats.HuggingFace.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Sandbox.Probe/InfiniteGPU.Sandbox.Probe.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="SandboxProbe" PrivateAssets="all" />
   </ItemGroup>
   <Import Project="../../compute/InfiniteGPU.Node/LanguageWorker.targets" />
+  <Target Name="StageSandboxProbe" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_Probe Include="@(SandboxProbe->'%(RootDir)%(Directory)%(Filename).exe')" />
+      <_Probe Include="@(SandboxProbe)" />
+      <_Probe Include="@(SandboxProbe->'%(RootDir)%(Directory)%(Filename).deps.json')" />
+      <_Probe Include="@(SandboxProbe->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')" />
+      <_Probe Include="@(SandboxProbe->'%(RootDir)%(Directory)InfiniteGPU.Isolation.Worker.dll')" />
+    </ItemGroup>
+    <Error Condition="'@(SandboxProbe)' == ''" Text="The AppContainer test probe is missing." />
+    <Copy SourceFiles="@(_Probe)" DestinationFolder="$(TargetDir)Probe" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

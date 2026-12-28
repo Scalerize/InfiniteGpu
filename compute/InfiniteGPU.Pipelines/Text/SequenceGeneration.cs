@@ -27,7 +27,7 @@ internal sealed class SequenceGeneration(StageContext stage, ISequenceModel mode
         if (stage.Last != stage.Runs(terminal)) throw new InvalidDataException("Invalid encoder-decoder layout.");
         if (!stage.First && !stage.Last)
             return ActivationStream.TransformRows(stage, model.Width, Math.Min(stage.Limits.MaxEmbeddingTokens, model.Positions), model.Encode);
-        using var paired = PairedTextSource.Open(stage);
+        using var paired = PairedVocabulary.Open(stage);
         using var tokenizer = paired == null || stage.Last ? new CheckpointTokenizer(stage.Model, stage.Directory) : null;
         using var input = stage.First ? null : new ActivationStream(stage, false);
         using var output = stage.Last ? null : new ActivationStream(stage, true);

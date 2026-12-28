@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../compute/InfiniteGPU.PythonBridge/InfiniteGPU.PythonBridge.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Runtime.PyTorch/InfiniteGPU.Runtime.PyTorch.csproj" />
+    <ProjectReference Include="../../../compute/InfiniteGPU.Isolation.Worker/InfiniteGPU.Isolation.Worker.csproj" />
+  </ItemGroup>
+  <Target Name="GetPythonWorkerFiles" DependsOnTargets="Build;ComputeFilesToPublish" Returns="@(_PythonWorkerFile)">
+    <ItemGroup>
+      <_PythonWorkerFile Include="@(ResolvedFileToPublish->'%(FullPath)')" />
+    </ItemGroup>
+  </Target>
+</Project>

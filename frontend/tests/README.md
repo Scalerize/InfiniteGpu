@@ -7,13 +7,23 @@ npm ci
 npm run test:requests
 npm run test:browser
 npm run test:provider
-# Only the sender's local module flow, included in test:browser
+# Capture all wizard routes and validate the offline gallery
+npm run test:wizard
+# Only Python delegation and graph imports, included in test:browser
 node tests/localModule.browser.mjs
 # Only the Windows update flows
 node tests/requests.browser.mjs --updates
 ```
 
 The browser suite uses Playwright Chromium, or Microsoft Edge on Windows if Chromium is missing. To use Playwright’s own browser, install it once with `npx playwright install chromium`.
+
+The wizard suite writes an offline `index.html`, a scenario table (`couverture.tsv`) and a row per captured
+view with its PNG path (`captures.tsv`) under `output/playwright/wizard/`.
+It covers the five desktop steps, the four-step paths for editing or resuming, three destinations,
+light and dark themes, and two window sizes. It reuses identical views across paths. PyTorch routes cover
+JSON and NPY at Inputs, training data at Data, and fixed and per-call inputs for saved graphs. New requests
+are disabled on mobile. Fixtures simulate devices, files, native file selection, and prices.
+For a quick update, run `node tests/wizardGallery.mjs --preview` on existing manifests.
 
 The unit suite covers upload descriptors, graph inputs and labels, UTF-8 dataset streaming, validation, progress ordering and final artifacts. The browser suite builds the application in memory. All HTTP and WebSocket traffic is intercepted. It simulates the Windows bridge, a requester, a provider, a task API, SignalR progress and signed storage URLs. Unexpected requests, browser errors and logging of the test credentials fail the run.
 

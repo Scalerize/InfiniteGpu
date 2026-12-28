@@ -109,7 +109,7 @@ public sealed partial class MainWindow
             {
                 using var hub = new HubClient();
                 var tokenizer = await hub.GetTextDecoderAsync(request.Source, ct).ConfigureAwait(false);
-                var text = await CaptureWorker.DecodeAsync(dir => tokenizer.Write(dir, request.TokenIds, ct), ct)
+                var text = await VocabularyWorker.DecodeAsync(dir => tokenizer.Write(dir, request.TokenIds, ct), ct)
                     .ConfigureAwait(false);
                 return new { text };
             });
@@ -161,8 +161,7 @@ public sealed partial class MainWindow
                         throw new InvalidDataException("A verified public checkpoint and local program are required.");
                     try
                     {
-                        string binding = $"{request.Repository}@{request.Revision}/{request.ProgramFile}";
-                        var module = await PickModuleAsync(false, binding, ct) ?? throw new OperationCanceledException();
+                        var module = await PickModuleAsync(false, ct, externalWeights: true) ?? throw new OperationCanceledException();
                         request = request with { ApprovedProgram = module };
                     }
                     finally { Interlocked.Exchange(ref _consentOpen, 0); }

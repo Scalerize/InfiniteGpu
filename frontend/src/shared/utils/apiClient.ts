@@ -1,3 +1,5 @@
+import { host } from '../host';
+import { mobileApiOrigin } from '../bridgeContract';
 import { getAuthToken, useAuthStore } from '../../features/auth/stores/authStore';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -24,6 +26,8 @@ interface ApiRequestOptions<TBody> {
 }
 
 const resolveBaseUrl = () => {
+  const origin = typeof window === 'undefined' ? undefined : window.DesktopBridge?.apiOrigin;
+  if (origin !== undefined) return mobileApiOrigin(origin);
   const configured = import.meta.env.VITE_BACKEND_URL;
   if (configured && configured.length > 0) {
     return configured.replace(/\/+$/, '');
@@ -72,7 +76,8 @@ export async function apiRequest<TResponse, TBody = unknown>(
     // A delayed response from a previous identity must not stop the current Windows worker.
     if (response.status === 401 && token && getAuthToken() === token) {
       useAuthStore.getState().clearAuth();
-      if (!window.location.pathname.includes('/auth/login')) {
+      // ProtectedAppShell routes phones to sign-in without destroying the vault update in progress.
+      if (!host.mobile && !window.location.pathname.includes('/auth/login')) {
         window.location.href = '/auth/login';
       }
     }

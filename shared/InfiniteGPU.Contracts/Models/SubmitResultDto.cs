@@ -11,6 +11,8 @@ public sealed class ExecutionMetricsDto
     public int OutputUnits { get; init; }
     public double DurationSeconds { get; init; }
     public string? Device { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RegionPhase { get; init; }
     public double MemoryGBytes { get; init; }
 }
 

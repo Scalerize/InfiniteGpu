@@ -19,12 +19,13 @@ internal sealed partial class DispatchScenarios
         internal IWaitingInference Queue { get; } = services.GetRequiredService<IWaitingInference>();
 
         private async Task<WorkerConnection> JoinAsync(string owner, int total, int free, bool personal,
-            decimal minimum, int protocol = HardwareCapabilitiesDto.ComponentProtocol)
+            decimal minimum, bool pipelines = true)
         {
             long available = free * GiB;
-            var profile = Hardware(available: available, protocol: protocol) with
+            var profile = Hardware(available: available) with
             {
-                SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime,
+                SupportsPipelines = pipelines, PipelineRuntime = pipelines ? PipelineBundle.Runtime : null,
+                Engines = Present(Hardware().Engines) with { Limits = new(total * GiB, 0, 512 * GiB, null) },
                 TotalRamBytes = total * GiB, LanguageMemoryBytes = available, MemoryBandwidthGBps = 35,
                 TotalVideoMemoryBytes = 0, AvailableVideoMemoryBytes = 0,
                 TotalDiskBytes = 512 * GiB, AvailableDiskBytes = 128 * GiB,
@@ -34,7 +35,7 @@ internal sealed partial class DispatchScenarios
             var pc = Present(await _registry.JoinAsync(owner, name, name, profile, ct));
             _online.Add(pc);
             LiveWorkers.Register(pc);
-            Require(pc.Capabilities?.ProtocolVersion == protocol && LiveWorkers.IsCurrent(pc));
+            Require(pc.Capabilities?.ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol && LiveWorkers.IsCurrent(pc));
             return pc;
         }
 
@@ -46,7 +47,7 @@ internal sealed partial class DispatchScenarios
             _excluded.Add((await JoinAsync(Other, 96, 88, false, hourly + 1m)).Id);
             if (components)
                 _excluded.Add((await JoinAsync(target == RunTarget.Personal ? Requester : Provider,
-                    96, 88, false, 0m, HardwareCapabilitiesDto.TensorProtocol)).Id);
+                    96, 88, false, 0m, pipelines: false)).Id);
         }
 
         internal async Task AddAsync(int total, int free)
@@ -74,7 +75,7 @@ internal sealed partial class DispatchScenarios
             {
                 var pc = Device(device.Id);
                 var profile = Present(pc.Capabilities);
-                Require(profile is { ProtocolVersion: 5, SupportsPipelines: true } &&
+                Require(profile is { ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol, SupportsPipelines: true } &&
                     profile.KernelRuntime == KernelRuntimeDto.Current &&
                     device.MemoryBytes == (long)(profile.AvailableRamBytes * PipelineSchedule.Safety) &&
                     device.DiskBytes == (long)(profile.AvailableDiskBytes * PipelineSchedule.Safety));

@@ -3,6 +3,8 @@ using System.Text.Json;
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Features.Subtasks;
 using InfiniteGPU.Backend.Shared.Services;
+using InfiniteGPU.Contracts;
+using InfiniteGPU.Contracts.Models;
 using Microsoft.EntityFrameworkCore;
 using ApplicationUser = InfiniteGPU.Backend.Data.Entities.ApplicationUser;
 using Device = InfiniteGPU.Backend.Data.Entities.Device;

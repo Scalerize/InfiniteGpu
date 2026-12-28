@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -10,6 +11,7 @@ using InfiniteGPU.Backend.Shared.Options;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
 
 namespace InfiniteGPU.DispatchTests;
 
@@ -19,10 +21,24 @@ internal sealed partial class DispatchScenarios
     {
         private readonly Channel<Uri> _messages = Channel.CreateBounded<Uri>(4);
         internal int Sent;
+        internal int Registrations;
+        internal bool Reject;
+        private readonly ConcurrentDictionary<string, string> _codes = new(StringComparer.OrdinalIgnoreCase);
+        internal string Code(string address) => _codes.TryRemove(address, out var value)
+            ? value : throw new InvalidOperationException("No registration email.");
 
         public Task SendAsync(string to, string subject, string textBody, string? htmlBody = null,
             CancellationToken cancellationToken = default)
         {
+            if (subject == "Verify your InfiniteGPU email")
+            {
+                if (Reject) throw new HttpRequestException("Simulated outage for " + to);
+                var digits = textBody.Split('\n', StringSplitOptions.TrimEntries)
+                    .Single(line => line.Length == 6 && line.All(char.IsAsciiDigit));
+                _codes[to] = digits;
+                Interlocked.Increment(ref Registrations);
+                return Task.CompletedTask;
+            }
             var link = textBody.Split('\n').Single(line => line.StartsWith("infinitegpu://", StringComparison.Ordinal));
             var url = new Uri(link.Trim());
             Require(url.Host == "reset-password" && QueryHelpers.ParseQuery(url.Query)["email"] == to);
@@ -42,7 +58,7 @@ internal sealed partial class DispatchScenarios
 
     private static string NewPassword() => $"Aa1!{RandomNumberGenerator.GetHexString(28)}";
 
-    private async Task AuthenticationAsync()
+    internal async Task AuthenticationAsync()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(database.Settings.AsEnumerable())
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -51,6 +67,8 @@ internal sealed partial class DispatchScenarios
             }).Build();
         await AuthGuardsAsync(config);
         var mail = new Mailbox();
+        var clock = new TestClock();
+        var logs = new NewsletterLogs();
         await using var app = await LoopbackHost.StartAsync(database.DbOptions, config, _ct,
             services =>
             {
@@ -66,25 +84,17 @@ internal sealed partial class DispatchScenarios
                 services.AddScoped<ApiKeyAuthenticationService>();
                 services.Configure<FrontendOptions>(config.GetSection("Frontend"));
                 services.AddSingleton<IEmailSender>(mail);
+                services.AddScoped(sp => ActivatorUtilities.CreateInstance<RegistrationCodes>(sp, clock));
+                services.AddSingleton<ILoggerProvider>(logs);
             },
             host => host.MapAuthEndpoints());
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = app.BaseAddress };
         using (var unauthenticated = await http.GetAsync("/api/auth/api-key", _ct))
             Require(unauthenticated.StatusCode == HttpStatusCode.Unauthorized);
 
-        const string email = "dispatch+identity@example.invalid";
+        const string email = "dispatch+identity@fixtures.scalerize.fr";
         var password = NewPassword();
-        var submissions = await Task.WhenAll(new[] { "ownerA", "ownerB" }.Select(userName =>
-            http.PostAsJsonAsync("/api/auth/register", new { email, password, userName }, _ct)));
-        string initial;
-        try
-        {
-            Require(submissions.Count(item => item.StatusCode == HttpStatusCode.BadRequest) == 1);
-            var registered = submissions.Single(item => item.StatusCode == HttpStatusCode.OK);
-            Require(registered.Headers.CacheControl?.NoStore == true);
-            initial = await FieldAsync(registered, "token");
-        }
-        finally { foreach (var response in submissions) response.Dispose(); }
+        var initial = await VerifiedAccountAsync(http, mail, clock, logs, email, password);
 
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", initial);
         using var created = await http.PostAsJsonAsync("/api/keys", new { name = "Test key", templatesOnly = false }, _ct);

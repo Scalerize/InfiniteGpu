@@ -18,10 +18,9 @@
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" Version="3.33.2" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
-    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
-    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
-    <Compile Include="$(Desktop)/Services/Inference/InferenceDevices.cs" Link="Inference/InferenceDevices.cs" />
-    <Compile Include="$(Desktop)/Services/Hardware/WindowsAdapter.cs;$(Desktop)/Services/Hardware/AcceleratorMetrics.cs;$(Desktop)/Services/Hardware/ComputeCalibration.cs" Link="Hardware/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
   </ItemGroup>
   <Target Name="ExcludeDiagnosticSymbols" AfterTargets="PrepareForBundle">
     <ItemGroup>

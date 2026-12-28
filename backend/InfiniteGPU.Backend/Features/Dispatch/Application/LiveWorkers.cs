@@ -4,7 +4,7 @@ using InfiniteGPU.Backend.Features.Dispatch.Domain;
 namespace InfiniteGPU.Backend.Features.Dispatch.Application;
 
 /// <summary>The current server owns only its own SignalR connections. SQL owns the leases.</summary>
-internal static class LiveWorkers
+internal static partial class LiveWorkers
 {
     private static readonly Lock Gate = new();
     private static readonly Dictionary<Guid, WorkerConnection> Connections = [];
@@ -20,8 +20,8 @@ internal static class LiveWorkers
         worker?.Capabilities?.SupportsLanguage == true ? 1 : 0;
 
     private static int InferenceWorker(WorkerConnection? worker) =>
-        worker?.Capabilities is { SupportsPipelines: true } or
-            { ProtocolVersion: >= HardwareCapabilitiesDto.TensorProtocol, Engines: null or { OnnxInference: true } } ? 1 : 0;
+        worker?.Capabilities is { ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol, Engines: not null } profile &&
+            (profile.SupportsPipelines || profile.Engines.OnnxInference) ? 1 : 0;
 
     public static void Register(WorkerConnection worker)
     {
@@ -29,6 +29,8 @@ internal static class LiveWorkers
         {
             if (!Connections.TryGetValue(worker.Id, out var current)) Positions[worker.Id] = Rotation.AddLast(worker.Id);
             else if (current.RegisteredAtUtc > worker.RegisteredAtUtc) return;
+            if (current != null && (current.ProviderId != worker.ProviderId || current.ConnectionId != worker.ConnectionId))
+                ForgetRegion(worker.Id);
             if (current != null && current.ProviderId != worker.ProviderId) RemoveFromAccount(current);
             if (!Accounts.TryGetValue(worker.ProviderId, out var ids)) Accounts.Add(worker.ProviderId, ids = []);
             ids.Add(worker.Id);
@@ -46,6 +48,7 @@ internal static class LiveWorkers
             _inferenceWorkers -= InferenceWorker(worker);
             _languageWorkers -= LanguageWorker(worker);
             RemoveFromAccount(worker);
+            ForgetRegion(worker.Id);
             Connections.Remove(worker.Id);
             Rotation.Remove(Positions[worker.Id]);
             Positions.Remove(worker.Id);
@@ -63,6 +66,24 @@ internal static class LiveWorkers
     public static bool IsCurrent(WorkerConnection worker)
     {
         lock (Gate) return Connections.GetValueOrDefault(worker.Id) == worker;
+    }
+
+    internal static HardwareCapabilitiesDto? CapabilitiesFor(Guid id, string provider, string? connection)
+    {
+        lock (Gate) return Connections.TryGetValue(id, out var worker) &&
+            worker.ProviderId == provider && worker.ConnectionId == connection ? worker.Capabilities : null;
+    }
+
+    internal static WorkerConnection[] Phones(int limit)
+    {
+        lock (Gate) return Connections.Values.Where(w => w.Capabilities?.DeviceKind == ClientDeviceKind.Phone)
+            .Take(limit).ToArray();
+    }
+
+    internal static Guid[] ExcludePhones(Guid[] devices)
+    {
+        lock (Gate) return Array.FindAll(devices, id =>
+            Connections.GetValueOrDefault(id)?.Capabilities?.DeviceKind != ClientDeviceKind.Phone);
     }
 
     public static int Count
@@ -94,7 +115,7 @@ internal static class LiveWorkers
     private static bool AllowsGuidance(HardwareCapabilitiesDto? capabilities) => capabilities is
     {
         SupportsPipelines: true, PipelineRuntime: Compute.Hub.PipelineBundle.Runtime,
-        DirectActivations: true, ProtocolVersion: >= HardwareCapabilitiesDto.ComponentProtocol
+        DirectActivations: true, ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol
     };
 
     internal static bool SupportsGuidance(Guid id, string? connection = null)

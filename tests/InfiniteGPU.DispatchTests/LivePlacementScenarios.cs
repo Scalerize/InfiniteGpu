@@ -1,4 +1,5 @@
 using System.Text.Json;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.Language.Infrastructure;
 using InfiniteGPU.Compute.Cluster;
@@ -68,9 +69,12 @@ internal sealed partial class DispatchScenarios
                 layers.Length, range.Start, range.Count, 8, PipelinePlanner.EstimateBytes(shape, estimate, range),
                 PipelinePlanner.DiskBytes(shape, estimate, range), estimate.AdapterRank)).ToArray();
             var plan = new LanguagePlanDto(model.Repository, model.Commit, false, layers.Length, 128, 0, desc);
-            var task = await new LanguageStore(db, database.Clock).InsertAsync(Requester,
-                new LanguageTaskRequest { TaskId = id, Type = training ? TaskType.Train : TaskType.Inference,
-                    Model = model.Repository, Prompt = input, WorkerCount = requested, SequencesPerStep = 2, Epochs = 2 },
+            var command = new LanguageTaskRequest { TaskId = id, Type = training ? TaskType.Train : TaskType.Inference,
+                Model = model.Repository, Prompt = input, WorkerCount = requested, SequencesPerStep = 2, Epochs = 2 };
+            var context = new RunContext();
+            using var quotes = new FixtureTrainingQuotes(database.Clock, context);
+            var store = new LanguageStore(db, database.Clock, scope: context, trainingPrices: quotes.Prices);
+            var task = await store.InsertAsync(Requester, quotes.Accept(Requester, command, job.MaxTrainingSteps),
                 new(plan, job, new Guid?[layers.Length], new DeferredPlacement(9, false, requested, false,
                     forecast != null ? work : null)), _ct);
             db.ChangeTracker.Clear();

@@ -9,7 +9,7 @@ using Microsoft.ApplicationInsights.Extensibility;
 namespace InfiniteGPU.Desktop.Services;
 
 /// <summary>Local diagnostics by default. Remote diagnostics require explicit, separate opt-in.</summary>
-public sealed class TelemetryService : IDisposable
+public sealed class TelemetryService : IDisposable, IProviderTelemetry
 {
     private readonly TelemetryConfiguration? _configuration;
     private readonly TelemetryClient? _client;

@@ -3,10 +3,37 @@ import { SignatureFields } from "../../../access/components/SignatureFields";
 import type { Quote } from "../../../access/contracts";
 import { maximumItems, type Prepared } from "../../modelRequest";
 import type { RequestDraft } from "../../requestDraft";
-import { Field } from "./Fields";
+import { Advanced, Field } from "./Fields";
+import type { PythonQuote } from "../../pythonSession";
+import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { MaximumCharge } from "./MaximumCharge";
 import { GuidanceQuote } from "./GuidancePair";
 import { hintStyle, labelStyle, splitGrid } from "./formStyles";
+
+export function ModuleReview({ name, quote }: { name: string; quote: PythonQuote }) {
+  return <div className="space-y-5">
+    <div className="space-y-1 [overflow-wrap:anywhere]">
+      <h3 className={labelStyle}>{name.trim()}</h3>
+      <p className={hintStyle}>PyTorch {quote.mode} · model.py</p>
+      <p className="text-sm text-slate-700 dark:text-slate-200">Keep this PC on until the task finishes.</p>
+    </div>
+    <MaximumCharge quote={{ maximumUsd: quote.maxChargeUsd, expiresAtUtc: quote.expiresAtUtc }} target={quote.target}>
+      Up to {quote.maxDurationSeconds.toLocaleString()} seconds.
+    </MaximumCharge>
+    <Advanced label="Details">
+      <dl className={`${splitGrid} text-sm`}>
+        {quote.training && <>
+          <div><dt className={hintStyle}>Epochs</dt><dd>{quote.training.epochs}</dd></div>
+          <div><dt className={hintStyle}>Learning rate</dt><dd>{quote.training.learningRate}</dd></div>
+        </>}
+        {quote.target !== "personal" && <div><dt className={hintStyle}>Maximum per call</dt><dd>${quote.unitPriceUsd}</dd></div>}
+        <div><dt className={hintStyle}>Transfer limit</dt><dd>{formatBytes(quote.maxTransferBytes)}</dd></div>
+        <div><dt className={hintStyle}>Calls</dt><dd>{quote.maxCalls.toLocaleString()}</dd></div>
+        <div><dt className={hintStyle}>Operations</dt><dd>{quote.maxOperations.toLocaleString()}</dd></div>
+      </dl>
+    </Advanced>
+  </div>;
+}
 
 export function ModelReview({ draft, prepared, quote, editing, studio, onChange }: {
   draft: RequestDraft; prepared: Prepared; quote?: Quote; editing?: boolean; studio?: boolean; onChange: (draft: RequestDraft) => void;
@@ -24,7 +51,6 @@ export function ModelReview({ draft, prepared, quote, editing, studio, onChange 
         <p className={hintStyle}>{model.pipeline ?? "ONNX inference"}
           {model.revision && " · " + model.revision.slice(0, 10)}
           {model.source === "onnx" && model.partitioning && ` · ${model.partitioning.requestedStageCount || "Automatic"} ${model.partitioning.tensorParallel ? "parallel branches" : "stages"} · ${model.partitioning.microBatchCount} microbatches`}
-          {model.source === "onnx" && (model.resources?.requiresGpu ? " · GPU" : model.resources?.requiresNpu ? " · NPU" : " · CPU")}
           {model.partitioning?.guidance === 1 && " · Two PCs when faster"}
           {model.partitioning?.guidance === 2 && " · Two PCs required for prompt guidance"}
         </p>

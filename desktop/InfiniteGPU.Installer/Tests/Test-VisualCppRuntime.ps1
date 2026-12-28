@@ -42,7 +42,7 @@ function Read-VisualCppColumn([object]$Database, [string]$Sql) {
     }
 }
 
-function Assert-VisualCppConditions([string]$Path, [bool]$AppLocal) {
+function Assert-VisualCppConditions([string]$Path) {
     $engine = New-Object -ComObject WindowsInstaller.Installer
     try {
         $db = $engine.OpenDatabase($Path, 0)
@@ -54,13 +54,11 @@ function Assert-VisualCppConditions([string]$Path, [bool]$AppLocal) {
             # AppSearch always reads Signature, including when every lookup uses RegLocator.
             if (-not $tables.Contains('Signature')) { throw 'AppSearch requires a Signature table (MSI 2228).' }
             $files = @(Read-VisualCppColumn $db 'SELECT * FROM Signature')
-            $expected = if ($AppLocal) { 0 } else { 4 }
-            if ($tables.Contains('DrLocator') -eq $AppLocal -or $files.Count -ne $expected -or
-                $runtime.Count -ne $expected -or
-                [bool]($checks -match 'IG_VCRUNTIME140') -eq $AppLocal -or
+            if ($tables.Contains('DrLocator') -or $files.Count -ne 0 -or
+                $runtime.Count -ne 0 -or [bool]($checks -match 'IG_VCRUNTIME140') -or
                 -not ($checks -match 'IG_WEBVIEW_MACHINE.*IG_WEBVIEW_USER') -or
                 -not ($checks -match 'VersionNT64') -or -not ($checks -match 'RollbackDisabled')) {
-                throw 'The VC++ version boundary or other Windows installation requirements changed.'
+                throw 'The VC++ dependency search or other Windows installation requirements changed.'
             }
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db) }
 
@@ -82,9 +80,8 @@ function Assert-VisualCppConditions([string]$Path, [bool]$AppLocal) {
             $rejected = @(foreach ($check in $checks) {
                 if ($session.EvaluateCondition([string]$check) -ne 1) { $check }
             })
-            if ($AppLocal -and $rejected.Count -ne 0 -or
-                -not $AppLocal -and ($rejected.Count -ne 1 -or $rejected[0] -notmatch 'IG_VCRUNTIME140')) {
-                throw "Incorrect launch conditions with WebView2 present and VC++ absent. Local=$AppLocal $($rejected.Count) failures. $rejected"
+            if ($rejected.Count -ne 0) {
+                throw "Incorrect launch conditions with WebView2 present and VC++ absent. $($rejected.Count) failures. $rejected"
             }
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($session) }
     } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($engine) }
@@ -92,8 +89,7 @@ function Assert-VisualCppConditions([string]$Path, [bool]$AppLocal) {
 
 try {
     $previous = @()
-    foreach ($version in '1.1.1.0', '1.1.2.0', '1.1.3.0', '1.2.6.0') {
-        $local = [version]$version -ge [version]'1.1.2.0'
+    foreach ($version in '2.0.0.0', '2.0.1.0') {
         $directory = Join-Path $testRoot $version
         $build = Join-Path $directory 'artifacts'
         $publish = Join-Path $directory 'Publication privée'
@@ -111,32 +107,30 @@ try {
         [IO.File]::WriteAllText((Join-Path $publish 'Assets\ErrorPage.html'), 'test')
         $make = @($builder, 'build', '--source', $publish, '--output', $output) + $previous
         $verify = @($builder, 'verify', '--source', $publish, '--package', $msi) + $previous
-        if ($local) {
-            Invoke-VisualCppFixture $make 'Missing or altered Microsoft Visual C\+\+ runtime'
-            $stage = @($builder, 'vc-runtime', '--source', $publish, '--archive')
-            $fake = Join-Path $directory 'substitute.vsix'
-            [IO.File]::WriteAllText($fake, 'test')
-            Invoke-VisualCppFixture ($stage + $fake) 'differs from the pinned Microsoft catalog'
-            Invoke-VisualCppFixture ($stage + $archiveFile)
-            Invoke-VisualCppFixture ($stage + $archiveFile) 'unused app-local destination'
-            $files = @(Get-ChildItem -LiteralPath $publish -Recurse -Filter '*.dll' -File)
-            if ($files.Count -ne 11) { throw 'Unexpected app-local file count.' }
-            foreach ($file in $files) {
-                if ($file.Name -notin 'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll' -or
-                    ($file.Name -eq 'msvcp140_1.dll' -and $file.Directory.Name -eq 'Language')) {
-                    throw 'Unexpected runtime file or location.'
-                }
+        Invoke-VisualCppFixture $make 'Missing or altered Microsoft Visual C\+\+ runtime'
+        $stage = @($builder, 'vc-runtime', '--source', $publish, '--archive')
+        $fake = Join-Path $directory 'substitute.vsix'
+        [IO.File]::WriteAllText($fake, 'test')
+        Invoke-VisualCppFixture ($stage + $fake) 'differs from the pinned Microsoft catalog'
+        Invoke-VisualCppFixture ($stage + $archiveFile)
+        Invoke-VisualCppFixture ($stage + $archiveFile) 'unused app-local destination'
+        $files = @(Get-ChildItem -LiteralPath $publish -Recurse -Filter '*.dll' -File)
+        if ($files.Count -ne 11) { throw 'Unexpected app-local file count.' }
+        foreach ($file in $files) {
+            if ($file.Name -notin 'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll' -or
+                ($file.Name -eq 'msvcp140_1.dll' -and $file.Directory.Name -eq 'Language')) {
+                throw 'Unexpected runtime file or location.'
             }
         }
         Invoke-VisualCppFixture $make
         Invoke-VisualCppFixture $verify
-        Assert-VisualCppConditions $msi $local
-        if ($version -eq '1.2.6.0') {
+        Assert-VisualCppConditions $msi
+        if ($version -eq '2.0.1.0') {
             $legacy = [IO.Directory]::CreateDirectory((Join-Path $publish 'Pipelines'))
             [IO.File]::WriteAllText((Join-Path $legacy.FullName 'stale.txt'), 'legacy')
             Invoke-VisualCppFixture $verify 'legacy pipeline runtime'
         }
-        if ($version -eq '1.1.2.0') {
+        if ($version -eq '2.0.0.0') {
             $another = @($builder, 'build', '--source', $publish, '--output', (Join-Path $directory 'rejected'))
             foreach ($name in 'msvcp140.dll','Training\msvcp140_1.dll','Language\vcruntime140.dll',
                 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt') {

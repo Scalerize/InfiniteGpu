@@ -160,8 +160,8 @@ public sealed partial class OperatorShapeTests
         node.Attribute[1] = Text("values_strings", "text");
         Assert.Throws<InvalidOperationException>(() => Predict(node, data, 2));
         foreach (var unsupported in new[] { "ZipMap", "DictVectorizer", "ExternalOp", "CategoryMapper" })
-            Assert.Throws<NotSupportedException>(() => ExecutionAdmission.CheckOperator(Estimator(unsupported, ["x"])));
+            Assert.Throws<NotSupportedException>(() => OperatorAdmission.CheckOperator(Estimator(unsupported, ["x"])));
         node.Domain = "ai.onnx.ml.ext";
-        Assert.Throws<NotSupportedException>(() => ExecutionAdmission.CheckOperator(node));
+        Assert.Throws<NotSupportedException>(() => OperatorAdmission.CheckOperator(node));
     }
 }

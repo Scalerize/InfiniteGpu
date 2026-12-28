@@ -7,7 +7,7 @@ import { formatBytes } from "../../../../shared/utils/formatBytes";
 import { hintStyle, labelStyle } from "./formStyles";
 
 interface MaximumChargeProps {
-  quote: Quote;
+  quote: Pick<Quote, "maximumUsd" | "expiresAtUtc">;
   target: RunTarget;
   children: ReactNode;
   expired?: boolean;
@@ -56,7 +56,7 @@ export function TrainingCharge({ review, expired }: { review: TrainingReview; ex
     </MaximumCharge>
     <section className="space-y-2 [overflow-wrap:anywhere]">
       <h3 className={labelStyle}>{onnx.trainingSource?.module ?
-        `Local Python model · ${onnx.trainingSource.prepared?.sourceSha256.slice(0, 10)}` : onnx.trainingSource?.hub ?
+        `Python model · ${onnx.trainingSource.prepared?.sourceSha256.slice(0, 10)}` : onnx.trainingSource?.hub ?
         `${draft.language.model} · ${draft.language.revision.slice(0, 10)}` : onnx.model?.name}</h3>
       {onnx.trainingSource?.module && <p className={hintStyle}>
         {onnx.trainingSource.prepared?.objective.kind === "loss" ? "Loss" : "Prediction"} · {onnx.trainingSource.prepared?.objective.output} · {trainable.length} trainable tensors

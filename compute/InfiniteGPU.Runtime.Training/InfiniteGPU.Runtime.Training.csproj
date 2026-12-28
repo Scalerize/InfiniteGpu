@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Formats.Checkpoints/InfiniteGPU.Formats.Checkpoints.csproj" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ModelContracts/InfiniteGPU.ModelContracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Workers" />
+    <InternalsVisibleTo Include="InfiniteGPU.Desktop.Models" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.Worker" />
+    <InternalsVisibleTo Include="InfiniteGPU.TrainingTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.IntegrationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.IsolationTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.RuntimeTests" />
+  </ItemGroup>
+</Project>

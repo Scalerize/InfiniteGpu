@@ -77,6 +77,7 @@ try {
       return json({ taskId: String(count) });
     }
     if (url.endsWith("/turns/1") && running) return json({ terminal: false, status: "InProgress", items: [] });
+    if (url.endsWith("/turns/1/report")) return json({ id: crypto.randomUUID() });
     if (url.includes("/turns/"))
       return json({
         terminal: true,
@@ -131,6 +132,11 @@ try {
       running = false;
     }
     await dialog.getByText("Hello Studio " + i, { exact: true }).waitFor();
+    if (i === 1) {
+      await button("Report content").click();
+      await dialog.getByText("Reported for review").waitFor();
+      await capture("reported");
+    }
   }
   await capture("conversation");
   await page.evaluate(() => document.documentElement.classList.add("dark"));

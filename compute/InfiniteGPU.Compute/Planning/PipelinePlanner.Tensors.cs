@@ -101,14 +101,15 @@ public static partial class PipelinePlanner
         {
             ct.ThrowIfCancellationRequested();
             var solver = new TensorPlacement(model, candidate, options, false, ct, storage);
-            var best = solver.Find(candidates, requested, limit);
+            var measured = ProjectionRates(model, candidate, options, candidates) ?? candidates;
+            var best = solver.Find(measured, requested, limit);
             int rows = model.Vocabulary / TensorAlignment.For(model)!.Value.Tokens;
             int ranks = !candidate.Training && TensorSlice.CanDivideVocabulary(model) ? Math.Min(limit, rows) : 0;
             if (ranks >= Math.Max(2, requested) && (best == null || !candidate.StreamWeights &&
                 model.EmbeddingElements * 8d >= (double)model.Layers * model.BlockElements))
             {
                 var distributed = new TensorPlacement(model, candidate, options, true, ct, storage)
-                    .Find(candidates, requested, ranks);
+                    .Find(measured, requested, ranks);
                 if (distributed != null && (best == null || distributed.ProjectedSeconds < best.ProjectedSeconds))
                     best = distributed;
             }

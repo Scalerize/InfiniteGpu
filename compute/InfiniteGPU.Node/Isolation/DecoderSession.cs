@@ -117,6 +117,7 @@ internal sealed partial class DecoderSession : IAsyncDisposable
     private sealed class Owned(DecoderSession session) : IDecoderStage, IAdapterChannel
     {
         public StageDefinition Definition => session.Stage.Definition;
+        public DecoderTrainingProfile TrainingProfile => session.Stage.TrainingProfile;
         public Task RestoreAsync(int version, Func<Stream, CancellationToken, Task> fill, CancellationToken ct) =>
             session.RestoreAsync(version, fill, ct);
         public Task<AdapterDigests> SaveAsync(int version, Stream destination, CancellationToken ct) =>

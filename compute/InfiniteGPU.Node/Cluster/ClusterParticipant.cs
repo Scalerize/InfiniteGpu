@@ -185,8 +185,10 @@ internal static class ClusterParticipant
         }
         else await control.SendJsonAsync(MessageKind.Completed, report, token);
         (await control.ReceiveAsync(64, token)).Ensure(MessageKind.Accepted);
+        // Calibration goes only to the local desktop, never to the requester or the payment report.
         NodeApplication.Write(new { phase = "committed", percent = 100, self.Index, stage.Version, stage.Positions,
-            stage.Calls, DurationTicks = statistics.ActiveTicks, result.Sent, result.Received, result.DirectLinks, report.DirectX });
+            stage.Calls, DurationTicks = statistics.ActiveTicks, result.Sent, result.Received, result.DirectLinks,
+            report.DirectX, statistics.Projections });
         return 0;
     }
 

@@ -116,14 +116,14 @@ internal sealed partial class DispatchScenarios
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
-        await owner.InvokeAsync("JoinAvailableTasks", Requester, "Provider", Hardware(), ct);
+        await owner.InvokeAsync("JoinProfiledTasks", Hardware(), ct);
         Require(TaskHub.GetConnectionStats() == (3, 2, 3));
         var job = await PersonalAsync(db, Requester);
         await outsider.InvokeAsync("BroadcastAvailableTasks", ct);
         var (pc, work) = await offers.ReadAsync(ct);
         Require(pc == owner && work.Personal && work.Subtask.Id == job.Id);
         await ThrowsAsync<HubException>(() => outsider.InvokeAsync("JoinTask", job.TaskId, ct));
-        await owner.InvokeAsync("JoinPersonalTasks", (HardwareCapabilitiesDto?)null, ct);
+        await owner.InvokeAsync("PausePublicSharing", ct);
         Require(TaskHub.GetConnectionStats() == (2, 1, 2));
         var lease = new WorkerLease(job.Id, work.LeaseId, work.Subtask.DeviceId!.Value, Requester, owner.ConnectionId!);
         Advance(10);

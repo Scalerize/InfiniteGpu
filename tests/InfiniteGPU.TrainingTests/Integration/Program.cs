@@ -1,7 +1,10 @@
 using InfiniteGPU.Backend.Data;
 using InfiniteGPU.Backend.Data.Entities;
 using InfiniteGPU.Backend.Features.Artifacts.Infrastructure;
+using InfiniteGPU.Backend.Features.Inference.Endpoints;
+using InfiniteGPU.Backend.Features.Language.Web;
 using InfiniteGPU.Backend.Features.Tasks.Commands;
+using InfiniteGPU.Backend.Features.Templates.Web;
 using InfiniteGPU.Backend.Features.Tasks.Endpoints;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.DispatchTests;
@@ -13,8 +16,12 @@ using Microsoft.Extensions.DependencyInjection;
 
 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var token = limit.Token;
+var limits = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").Build();
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+    .AddInMemoryCollection(new[] { "Pricing", "TaskLimits", "Language", "Inference" }
+        .SelectMany(section => limits.GetRequiredSection(section).AsEnumerable()))
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
+settings["Dispatch:BatchSize"] = limits["Dispatch:BatchSize"];
 var connection = new SqlConnectionStringBuilder
 {
     DataSource = @"(localdb)\MSSQLLocalDB", InitialCatalog = $"InfiniteGPU_TrainingTests_{Guid.NewGuid():N}",
@@ -43,6 +50,9 @@ try
         identity.Configure(services);
         services.AddIdentityCore<ApplicationUser>().AddEntityFrameworkStores<AppDbContext>();
         services.AddTaskHandlers();
+        services.AddLanguage(settings);
+        services.AddInference(settings);
+        services.AddProgrammaticAccess(settings);
         services.AddSingleton(_ => storage.CreateClient());
         services.AddScoped<ITaskUploadUrlService, TaskUploadUrlService>();
         services.AddSingleton<TaskArtifactStorage>();
@@ -50,6 +60,7 @@ try
     }, app =>
     {
         app.MapTaskEndpoints();
+        app.MapProgrammaticAccess();
         storage.Map(app);
     });
     var scenario = new TrainingScenario(host.BaseAddress, identity, token);

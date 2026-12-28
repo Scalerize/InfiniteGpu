@@ -71,19 +71,29 @@ public class CreateTaskCommandHandler
 
     public async Task<TaskDto> Handle(CreateTaskCommand request, CancellationToken cancellationToken)
     {
+        if (request.Type == TaskType.Train && (request.Training is not { MaxTrainingSteps: > 0 } budget ||
+            string.IsNullOrWhiteSpace(budget.QuoteId) ||
+            (_scope?.Personal == true ? budget.MaxCostUsd != 0 : budget.MaxCostUsd is not > 0)))
+            throw new ArgumentException("Supply the accepted training limit, price and quote.");
+
         // A refresh of a price with the same accepted ceiling must not change replay identity.
         var fingerprint = request.Training is { QuoteId: not null } train
-            ? request with { Training = train with { QuoteId = null } } : request;
+            ? request with { Training = train with { QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(train.MaxCostUsd) } }
+            : request;
         var body = JsonSerializer.SerializeToUtf8Bytes(fingerprint);
         var digest = Convert.ToHexString(SHA256.HashData(body));
-        var pricedBody = request.Training?.MaxCostUsd == null ? null : body;
+        if (_scope?.Region is { } region)
+            digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                new { region.Session.Id, region.Sequence, region.MaxOutputBytes, digest, region.Workload })));
         var account = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken)
             ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest is not null)
-            return await ReplayAsync(request, digest, account.ExistingDigest, pricedBody, cancellationToken);
+            return await ReplayAsync(request, digest, account.ExistingDigest, cancellationToken);
         if (request.FillBindingsViaApi && _scope?.Target is RunTarget.Personal or RunTarget.Mixed)
             throw new ArgumentException("Use request templates to save this destination.");
         if (_scope?.Personal != true && account.Balance <= 0) throw new InsufficientFundsException();
+        if (_scope?.Region is { Workload.Reuse: not null } current)
+            await current.FindSourcesAsync(_context, request.UserId, _scope.Target, cancellationToken);
 
         var now = DateTime.UtcNow;
         var capture = request.Training?.CapturedSgd;
@@ -96,8 +106,8 @@ public class CreateTaskCommandHandler
             request.UserId, request.Type, uris,
             request.Resources,
             cancellationToken);
-        var kernelProfile = request.Type == TaskType.Inference ? resources.InferenceProfile(_scope?.DefaultGraphProfile) : null;
-        if (request.Type == TaskType.Inference && !resources.CanPlaceInference(kernelProfile))
+        var kernelProfile = request.Type == TaskType.Inference ? resources.KernelProfile ?? _scope?.DefaultGraphProfile : null;
+        if (kernelProfile?.IsValid() == false)
             throw new ArgumentException("Unsupported graph runtime requirements.");
         if (capture?.Weights is { } weights && weights.GraphBytes != resources.TrainingProgramBytes)
             throw new ArgumentException("The captured training graph has a different size from its pinned declaration.");
@@ -118,17 +128,24 @@ public class CreateTaskCommandHandler
             CreatedAt = now,
             FillBindingsViaApi = request.FillBindingsViaApi,
             RequiredRamBytes = resources.RamBytes,
-            RequiredVideoMemoryBytes = resources.VideoMemoryBytes,
             RequiredDiskBytes = resources.DiskBytes,
             RequiredComputeTops = resources.MinimumComputeTops,
             RequiredNetworkMbps = resources.MinimumNetworkMbps,
-            RequiresGpu = resources.RequiresGpu,
-            RequiresNpu = resources.RequiresNpu,
             ResourceSafetyFactor = resources.SafetyFactor,
             InferenceBindings = inferenceBindings,
             OutputBindings = outputBindings,
             Subtasks = new List<Subtask>()
         };
+
+        Guid? preferred = null;
+        string? portableProfile = null;
+        if (_scope?.Region is { } grant && await grant.BindAsync(_context, _scope, task, resources,
+            _inference.MaxInputMiB, _dispatch, cancellationToken) is { } placement)
+        {
+            preferred = placement.Device;
+            portableProfile = placement.PortableProfile;
+            kernelProfile = portableProfile == null ? placement.Profile : null;
+        }
 
         var initialSubtasks = new List<Subtask>();
 
@@ -140,7 +157,9 @@ public class CreateTaskCommandHandler
             var batchGroupId = workerCount > 1 ? Guid.NewGuid() : (Guid?)null;
             for (var workerIndex = 0; workerIndex < workerCount; workerIndex++)
             {
-                var initialSubtask = CreateInitialSubtask(task, request, now, workerIndex, workerCount, batchGroupId, kernelProfile);
+                var initialSubtask = CreateInitialSubtask(task, request, now, workerIndex, workerCount, batchGroupId,
+                    kernelProfile, portableProfile);
+                if (preferred.HasValue) initialSubtask.PreferredDeviceId = preferred;
                 initialSubtasks.Add(initialSubtask);
                 task.Subtasks.Add(initialSubtask);
             }
@@ -162,9 +181,9 @@ public class CreateTaskCommandHandler
                 // Price the entire workload as for pinned inference. Only executors
                 // reserve their own assigned ranges, never the entire immutable base.
                 if (capture?.Weights is { } pinned) ram = checked(ram + 2 * pinned.WeightBytes);
-                var price = Price(request, ram, task.RequiresGpu, task.RequiresNpu);
+                var price = _scope?.Region == null ? Price(request, ram) : _scope.Quote!;
                 bool autoBatches = OnnxCompilerAdmission.CanChooseBatches(request);
-                if (task.Type == TaskType.Inference && await OnnxCompilerAdmission.SelectAsync(_context, task,
+                if (_scope?.Region == null && task.Type == TaskType.Inference && await OnnxCompilerAdmission.SelectAsync(_context, task,
                         _scope, price, request.Partitioning, resources.InputBytes, 1, _dispatch, _inference,
                         cancellationToken, resources.OnnxPackage, autoBatches, kernelProfile) is { } compiler)
                 {
@@ -175,7 +194,7 @@ public class CreateTaskCommandHandler
                     work.RequiredVideoMemoryBytes = 0;
                     work.RequiresGpu = work.RequiresNpu = false;
                 }
-                else if (OnnxCompilerAdmission.DeferredSpec(task, request.Partitioning, resources.InputBytes, 1, _inference,
+                else if (_scope?.Region == null && OnnxCompilerAdmission.DeferredSpec(task, request.Partitioning, resources.InputBytes, 1, _inference,
                     autoBatches, kernelProfile) is { } pending)
                 {
                     initialSubtasks.Single().ExecutionSpecJson = pending;
@@ -187,12 +206,18 @@ public class CreateTaskCommandHandler
         {
             throw new InsufficientFundsException();
         }
+        catch (AdmissionException e) when (e.Status == 409 && _scope?.Region != null)
+        {
+            var winner = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken);
+            if (winner?.ExistingDigest == null) throw;
+            return await ReplayAsync(request, digest, winner.ExistingDigest, cancellationToken);
+        }
         catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
         {
             // SaveChanges rolled back the aggregate. Only the transaction that won the race dispatches.
             _context.ChangeTracker.Clear();
             var winner = await TaskAccounts.Submission(_context, request.UserId, request.TaskId, cancellationToken);
-            return await ReplayAsync(request, digest, winner?.ExistingDigest, pricedBody, cancellationToken);
+            return await ReplayAsync(request, digest, winner?.ExistingDigest, cancellationToken);
         }
 
         if (initialSubtasks.Count > 0)
@@ -205,15 +230,12 @@ public class CreateTaskCommandHandler
         return MapTaskDto(task, initialSubtasks.Count == 0);
     }
 
-    private FrozenPrice Price(CreateTaskCommand request, long ram, bool gpu, bool npu)
+    private FrozenPrice Price(CreateTaskCommand request, long ram)
     {
         if (request.Type != TaskType.Train)
-            return _rates.Compute(1, ram, gpu ? ram : 0, gpu, npu);
+            return _rates.Compute(1, ram, 0, false, false);
         var training = request.Training ?? throw new ArgumentException("Training settings are required.");
-        if (training.MaxTrainingSteps == null && training.MaxCostUsd == null && training.QuoteId == null && training.SampleCount == null)
-            return _rates.Compute(training.Epochs, ram, gpu ? ram : 0, gpu, npu, training: true);
-
-        if (gpu || npu || training.MaxTrainingSteps is not { } steps || training.SampleCount is <= 0 ||
+        if (training.MaxTrainingSteps is not { } steps || training.SampleCount is <= 0 ||
             training.BatchSize > 0 && training.SampleCount == null ||
             training.Distributed is { Enabled: true } distributed && training.SampleCount < distributed.WorkerCount)
             throw new ArgumentException("Check the CPU training limit and the number of examples.");
@@ -234,16 +256,14 @@ public class CreateTaskCommandHandler
             return TrainingShardPlanner.FirstRound(training.Epochs, training.Distributed!.LocalEpochs,
                 training.Distributed.AggregationStrategy, training.BatchSize, request.TaskId)
                 with { ExpectedSamples = training.SampleCount };
-        if (training.MaxTrainingSteps == null) return null;
         return TrainingShardPlanner.FirstRound(training.Epochs, training.Epochs)
             with { TaskId = request.TaskId, ExpectedSamples = training.SampleCount };
     }
 
     private async Task<TaskDto> ReplayAsync(CreateTaskCommand request, string digest, string? stored,
-        byte[]? pricedBody, CancellationToken ct)
+        CancellationToken ct)
     {
-        if (!string.Equals(digest, stored, StringComparison.Ordinal) &&
-            (pricedBody == null || !MaximumCostIdentity.MatchesOtherScale(stored, pricedBody, "MaxCostUsd"u8, "Training"u8)))
+        if (!string.Equals(digest, stored, StringComparison.Ordinal))
             throw new SubmissionConflictException();
         var existing = await TaskReadStore.Detail(_context, request.UserId, request.TaskId, _scope?.KeyId, true, ct);
         if (existing == null || existing.Personal != (_scope?.Personal == true) || existing.Mixed != (_scope?.Mixed == true))
@@ -252,7 +272,7 @@ public class CreateTaskCommandHandler
     }
 
     private Subtask CreateInitialSubtask(TaskEntity task, CreateTaskCommand request, DateTime createdAtUtc,
-        int shardIndex, int shardCount, Guid? batchGroupId, KernelProfileDto? kernelProfile)
+        int shardIndex, int shardCount, Guid? batchGroupId, KernelProfileDto? kernelProfile, string? portableProfile)
     {
         if (request.Training?.CapturedSgd != null)
             return CapturedProgramPlan.Start(task, request, createdAtUtc, _inference);
@@ -281,7 +301,12 @@ public class CreateTaskCommandHandler
         {
             runMode = executionSpecRunMode,
             kernelProfile,
-            trainingProtocol = task.Type == TaskType.Train ? HardwareCapabilitiesDto.CaptureProtocol : (int?)null,
+            portableProfile,
+            // Every provider needs the immutable source identity when the attempt is replaced.
+            // This grants no permission to retain files after completion.
+            regionReuse = _scope?.Region?.Reuse,
+            regionSources = _scope?.Region?.Sources,
+            regionPhase = _scope?.Region is { Unit.TrainingPhases: true } region ? region.Workload?.Phase : null,
             onnxModelUrl = task.OnnxModelBlobUri,
             optimizerModelUrl = task.OptimizerModelBlobUri,
             checkpointUrl = task.CheckpointBlobUri,

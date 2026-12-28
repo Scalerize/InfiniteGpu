@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import type { ReactNode } from "react";
 import { Landmark, Plus, Wallet } from "lucide-react";
 import { taskCost } from "../../../shared/utils/taskDisplay";
@@ -54,6 +55,7 @@ export function WalletSummary({ summary, stale, onTopUp, onWithdraw }: WalletSum
   // Older servers only returned the total. A zero from the new API is authoritative.
   const reserved = summary.reservedUsd ?? 0;
   const available = summary.availableBalance ?? (balance - reserved);
+  const settlement = !host.mobile && host.acceptsMethod("OpenStripeConnect");
   const canWithdraw = Number.isFinite(withdrawableBalance) && Number.isFinite(minimumSettlementUsd) &&
     withdrawableBalance >= minimumSettlementUsd;
 
@@ -63,7 +65,7 @@ export function WalletSummary({ summary, stale, onTopUp, onWithdraw }: WalletSum
         title="Available balance"
         amount={available}
         icon={<Wallet aria-hidden className="size-5 shrink-0 text-indigo-600 dark:text-indigo-400" />}
-        action={
+        action={!host.mobile &&
           <button type="button" onClick={onTopUp} disabled={stale || !Number.isFinite(available)}
             className={`${actionStyle} bg-indigo-600 text-white hover:bg-indigo-700`}>
             <Plus aria-hidden className="size-4" /> Top Up
@@ -76,14 +78,14 @@ export function WalletSummary({ summary, stale, onTopUp, onWithdraw }: WalletSum
         title="Eligible for withdrawal"
         amount={withdrawableBalance}
         icon={<Landmark aria-hidden className="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />}
-        action={
+        action={settlement &&
           <button type="button" onClick={onWithdraw} disabled={stale || !canWithdraw}
             className={`${actionStyle} border border-slate-300 text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}>
             New Settlement
           </button>
         }
         details={[["Minimum withdrawal", minimumSettlementUsd], ["Next payout", nextPayout?.amount ?? null]]}
-        helper={paymentMode === "test" ? "Test mode. Top-ups and withdrawals simulate payments." :
+        helper={!settlement ? "Payments and withdrawals are unavailable on this device." : paymentMode === "test" ? "Test mode. Top-ups and withdrawals simulate payments." :
           "You can withdraw settled earnings. Top-ups fund future tasks."}
       />
     </div>

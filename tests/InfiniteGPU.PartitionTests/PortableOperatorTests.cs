@@ -140,6 +140,23 @@ public sealed class PortableOperatorTests
         var admission = new ExecutionAdmission(source, 1 << 20, 1 << 20, default);
         Assert.Equal(lowered.ToByteArray(), admission.Executable);
         long peak = admission.Verify(data, default);
+        if (model.Graph.Node.Any(op => op.OpType == "RNN"))
+        {
+            // The common RNN program is optional. Losing one byte must evict it while
+            // retaining a feasible native execution. The mandatory graph has its own strict limit.
+            var program = Assert.IsType<byte[]>(admission.CommonModel);
+            var native = new ExecutionAdmission(source, peak - 1, 1 << 20, default);
+            long required = native.Verify(data, default);
+            Assert.Null(native.CommonModel);
+            Assert.True(required <= peak - program.Length);
+            Assert.Equal(admission.Executable, native.Executable);
+            var common = Inference.Run(program, data);
+            var baseline = Inference.Run(native.Executable, data);
+            Assert.Equal(baseline.Keys, common.Keys);
+            foreach (var (key, tensor) in baseline)
+                Assert.Equal(tensor.AsTensor<float>().ToArray(), common[key].AsTensor<float>().ToArray());
+            peak = required;
+        }
         Assert.Throws<InsufficientMemoryException>(() =>
             new ExecutionAdmission(source, peak - 1, 1 << 20, default).Verify(data, default));
         var full = Inference.Run(admission.Executable, data);

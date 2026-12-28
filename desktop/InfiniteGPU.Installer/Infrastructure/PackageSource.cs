@@ -26,11 +26,8 @@ internal sealed class PackageSource : IPackageSource
             throw new InvalidDataException("A legacy pipeline runtime was found. Publish the .NET workers into a clean folder.");
         if (paths.Length > 32767 || paths.Distinct(WindowsNames).Count() != paths.Length)
             throw new InvalidDataException("Too many files or conflicting Windows paths.");
-        var executables = paths.Where(p => WindowsNames.Equals(p, Product.Executable)
-            || WindowsNames.Equals(p, Product.LegacyExecutable)).ToArray();
-        if (executables.Length != 1)
-            throw new InvalidDataException($"Publish exactly one of {Product.Executable} and {Product.LegacyExecutable}.");
-        string executable = executables.Single();
+        var executable = paths.SingleOrDefault(p => WindowsNames.Equals(p, Product.Executable))
+            ?? throw new InvalidDataException($"Missing application executable {Product.Executable}.");
         ValidateExecutable(Path.Combine(root, executable));
         var names = new ShortNames(paths);
         var folders = BuildFolders(paths, names);
@@ -50,7 +47,7 @@ internal sealed class PackageSource : IPackageSource
             files.Add(new Payload(full, path, names.Allocate(Path.GetFileName(path)),
                 main ? "MainExe" : Product.Identifier("F", path),
                 main ? "MainExeComponent" : Product.Identifier("C", path),
-                WindowsNames.Equals(path, Product.LegacyExecutable) ? Product.LegacyMainCode : Product.StableCode("File", path),
+                Product.StableCode("File", path),
                 parent.Length == 0 ? Product.InstallFolder : Product.Identifier("D", parent),
                 (int)stream.Length, sequence, Convert.ToHexString(SHA256.HashData(stream)),
                 metadata.Version, metadata.Language, metadata.Hash));
@@ -58,7 +55,7 @@ internal sealed class PackageSource : IPackageSource
         var app = files.Single(f => f.Id == "MainExe");
         if (!Version.TryParse(app.Version, out var version))
             throw new InvalidDataException("The desktop executable lacks a numeric FileVersion.");
-        Product.ValidateVersion(version, Product.LastLegacy);
+        Product.ValidateVersion(version);
         var icon = files.SingleOrDefault(f => WindowsNames.Equals(f.Path, Product.Icon))
             ?? throw new InvalidDataException($"Missing application icon {Product.Icon}.");
         if (icon.Size < 22 || !files.Any(f => WindowsNames.Equals(f.Path, @"Assets\ErrorPage.html") && f.Size > 0))

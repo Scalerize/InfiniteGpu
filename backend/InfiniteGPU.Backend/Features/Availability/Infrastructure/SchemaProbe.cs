@@ -7,7 +7,8 @@ internal static class SchemaProbe
 {
     private sealed record Schema(bool PersonalOnly, bool Personal, bool Mixed, long Capacity, string? Runtime, string? Digest, DateTime? Release,
         DateTime? Reservation, Guid? Retry, Guid? Pending, Guid? Direct, string? Offer,
-        int Kind, Guid Studio, Guid Turn, int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix);
+        int Kind, Guid Studio, Guid Turn, int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix,
+        decimal RegionHold, DateTime? RegionExpiry, long? RegionOutput, DateTime? PendingReview);
 
     // TOP (0) requires SQL Server to resolve the columns and permissions, even on a new,
     // empty database. It never fetches a device, task, lease or payment record.
@@ -33,7 +34,11 @@ internal static class SchemaProbe
                 db.TemplateVersions.OrderBy(t => t.TemplateId).Select(t => t.Version).FirstOrDefault(),
                 db.TemplateUploads.OrderBy(u => u.Id).Select(u => u.TaskId).FirstOrDefault(),
                 db.TaskItems.OrderBy(i => i.TaskId).Select(i => i.ResultSubtaskId).FirstOrDefault(),
-                db.ApiKeys.OrderBy(k => k.Id).Select(k => k.Prefix).FirstOrDefault())).Take(0));
+                db.ApiKeys.OrderBy(k => k.Id).Select(k => k.Prefix).FirstOrDefault(),
+                db.RegionSessions.OrderBy(s => s.Id).Select(s => s.ReservedUsd).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.RegionExpiresAtUtc).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.RegionMaxOutputBytes).FirstOrDefault(),
+                db.ReviewRequests.OrderBy(r => r.Id).Select(r => r.NextAttemptUtc).FirstOrDefault())).Take(0));
 
     internal static async Task VerifyAsync(AppDbContext db, CancellationToken ct)
     {

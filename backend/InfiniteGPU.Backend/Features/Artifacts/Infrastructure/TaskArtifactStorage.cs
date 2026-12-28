@@ -45,20 +45,28 @@ public sealed partial class TaskArtifactStorage : IDisposable
 
     internal static bool IsSource(TaskUploadFileType type) => type is TaskUploadFileType.Model or TaskUploadFileType.Input;
 
+    private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string OwnerPrefix(string owner)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        return $"v2/{Hash(owner)}/";
+    }
+
     private BlobClient Resolve(ArtifactAddress key, string owner, Guid? lease)
     {
         // The URL in SQL is stable. The object behind an output is immutable and private to its producing attempt.
         // Hash arbitrary ONNX names as-is: "layer/a", "layer:a" and "layer-a" must never share storage.
-        static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
         string scope = IsSource(key.FileType) ? "source" : Hash((lease ?? throw new UnauthorizedAccessException()).ToString("N"));
-        var path = $"v2/{Hash(owner)}/{key.TaskId:N}/{key.SubtaskId:N}/{scope}/{(int)key.FileType}/{Hash(key.InputName)}.{key.FileExtension}";
+        var path = $"{OwnerPrefix(owner)}{key.TaskId:N}/{key.SubtaskId:N}/{scope}/{(int)key.FileType}/{Hash(key.InputName)}.{key.FileExtension}";
         return _container.GetBlobClient(path);
     }
 
     internal async Task<long> SizeAsync(ArtifactAddress key, string owner, CancellationToken ct) =>
         (await DescribeAsync(key, owner, ct)).Bytes;
 
-    internal readonly record struct Source(long Bytes, OnnxPackageDto? Package);
+    internal readonly record struct Source(long Bytes, OnnxPackageDto? Package, string? ETag = null,
+        DateTimeOffset? Expires = null);
 
     internal async Task<Source> DescribeAsync(ArtifactAddress key, string owner, CancellationToken ct)
     {
@@ -70,7 +78,9 @@ public sealed partial class TaskArtifactStorage : IDisposable
                 throw new ArgumentException("An ONNX artifact is empty or too large. Use sharded weights for larger models.");
             long bytes = response.Value.ContentLength;
             if (!response.Value.Metadata.TryGetValue(OnnxPackageDto.MetadataKey, out var metadata))
-                return new(bytes, null);
+            {
+                return Versioned(response);
+            }
             if (key.FileType != TaskUploadFileType.Model || key.InputName != "model" ||
                 !key.FileExtension.Equals("onnx", StringComparison.OrdinalIgnoreCase) || metadata.Length > 4096)
                 throw new ArgumentException("Expected ONNX source metadata.");
@@ -89,11 +99,24 @@ public sealed partial class TaskArtifactStorage : IDisposable
         }
     }
 
-    internal async Task ConfirmAsync(ArtifactAddress key, string owner, Guid lease, long? expectedBytes, CancellationToken ct)
+    private static Source Versioned(Azure.Response<BlobProperties> response)
+    {
+        // BlobProperties.ExpiresOn is non-nullable even without an expiry header.
+        DateTimeOffset? expiry = response.GetRawResponse().Headers.Contains("x-ms-expiry-time")
+            ? response.Value.ExpiresOn : null;
+        return new(response.Value.ContentLength, null, response.Value.ETag.ToString(), expiry);
+    }
+
+    internal async Task<long> ConfirmAsync(ArtifactAddress key, string owner, Guid lease, long? expectedBytes, CancellationToken ct) =>
+        (await ConfirmVersionAsync(key, owner, lease, expectedBytes, ct)).Bytes;
+
+    internal async Task<Source> ConfirmVersionAsync(
+        ArtifactAddress key, string owner, Guid lease, long? expectedBytes, CancellationToken ct)
     {
         var properties = await Resolve(key, owner, lease).GetPropertiesAsync(cancellationToken: ct);
         if (properties.Value.ContentLength <= 0 || expectedBytes.HasValue && properties.Value.ContentLength != expectedBytes.Value)
             throw new InvalidDataException("A provider artifact is missing or incomplete.");
+        return Versioned(properties);
     }
 
     internal async Task<(Uri Uri, DateTimeOffset Expires)> UploadAsync(ArtifactAddress key, string owner, Guid? lease, CancellationToken ct)
@@ -103,8 +126,13 @@ public sealed partial class TaskArtifactStorage : IDisposable
         return (Sign(Resolve(key, owner, lease), expires, BlobSasPermissions.Create), expires);
     }
 
-    internal Uri Read(ArtifactAddress key, string owner, Guid? lease) =>
-        Sign(Resolve(key, owner, lease), DateTimeOffset.UtcNow + _readTtl, BlobSasPermissions.Read, key);
+    internal Uri Read(ArtifactAddress key, string owner, Guid? lease, DateTimeOffset? deadline = null)
+    {
+        var expires = DateTimeOffset.UtcNow + _readTtl;
+        if (deadline is { } stop && stop < expires) expires = stop;
+        if (expires <= DateTimeOffset.UtcNow) throw new UnauthorizedAccessException();
+        return Sign(Resolve(key, owner, lease), expires, BlobSasPermissions.Read, key);
+    }
 
     private Uri Sign(BlobClient blob, DateTimeOffset expires, BlobSasPermissions permissions, ArtifactAddress? file = null)
     {

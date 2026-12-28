@@ -96,7 +96,7 @@ internal static class OperationEvidenceChecks
             replay.Bundle.CacheKey != cached.CacheKey || cached.Supports(Token))
             throw new InvalidDataException("A pinned template could not recover its previous label operation.");
         await RefusedAsync(() => inspector.InspectAsync("owner", new(Model, Revision, Token), default));
-        Console.WriteLine("PASS Studio operations, isolated V5 labels, deferred protocol, V1 template and unsupported new request.");
+        Console.WriteLine("PASS Studio operations, isolated component labels, deferred protocol, V1 template and unsupported new request.");
     }
 
     private static async Task RefusedAsync(Func<Task> action, string message = TensorProgram.WrongTask)

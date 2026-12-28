@@ -4,7 +4,7 @@ import { ProgressBar } from "../../shared/components/ProgressBar";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, RotateCcw, Square, Pencil } from "lucide-react";
+import { Flag, Loader2, RotateCcw, Square, Pencil } from "lucide-react";
 import { apiRequest } from "../../shared/utils/apiClient";
 import type { TemplateDefinition } from "../access/contracts";
 import { iconAction, shortDate, utc } from "../access/presentation";
@@ -45,6 +45,11 @@ export function Exchange({
   const cache = useQueryClient();
   const base = path(id, thread);
   const url = base + "/turns/" + turn.taskId;
+  const report = useMutation({
+    mutationKey: ["studio-report", account, turn.taskId],
+    mutationFn: () => post(url + "/report", {}),
+    retry: false,
+  });
   const key = ["studio-result", account, turn.taskId];
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ["studios", account, id] });
@@ -195,6 +200,14 @@ export function Exchange({
       )}
       <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
         {text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
+        {data?.terminal && outputs.length > 0 && (
+          report.isSuccess
+            ? <span role="status" className="px-2">Reported for review</span>
+            : <button type="button" className={iconAction} disabled={report.isPending} onClick={() => report.mutate()}>
+                <Flag size={14} aria-hidden />
+                {report.isPending ? "Reporting…" : report.isError ? "Retry report" : "Report content"}
+              </button>
+        )}
         {data?.terminal && reuse && (
           <button className={iconAction} disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
             <RotateCcw size={14} />

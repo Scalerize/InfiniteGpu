@@ -3,9 +3,9 @@
 .SYNOPSIS
     Publish the self-contained Windows x64 desktop and its workers, then verify the MSI.
 .EXAMPLE
-    .\build-installer.ps1 -PreviousMsi 'C:\Releases\1.0.16.0\ScalerizeInfiniteGpuDesktopSetup.msi'
+    .\build-installer.ps1 -Configuration Release
 .EXAMPLE
-    .\build-installer.ps1 -OutputDirectory 'D:\Releases\InfiniteGPU 1.1.0.0' -WhatIf
+    .\build-installer.ps1 -OutputDirectory 'D:\Releases\InfiniteGPU 2.0.0.0' -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -110,33 +110,50 @@ Assert-InfiniteFile $publish 'Capture\Runtime\RUNTIME-NOTICES.txt'
 Assert-InfiniteFile $publish 'Capture\runtime.index'
 Assert-InfiniteFile $publish 'Capture\runtime.sha256'
 
-if ([version]$version -ge [version]'1.1.2.0') {
-    # Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
-    $updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
-    $helper = Join-Path $installer "bin\$Configuration\updater\$version-$session"
-    Invoke-InfiniteDotNet (@('publish', $updater, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
-        '-p:PublishAot=true', "-p:Version=$version", "-p:FileVersion=$version", '-o', $helper) + $common)
-    Assert-InfiniteFile $helper 'InfiniteGPU.Updater.exe'
-    [System.IO.File]::Copy((Join-Path $helper 'InfiniteGPU.Updater.exe'), (Join-Path $publish 'InfiniteGPU.Updater.exe'))
-}
+# Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
+$updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
+$helper = Join-Path $installer "bin\$Configuration\updater\$version-$session"
+Invoke-InfiniteDotNet (@('publish', $updater, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+    '-p:PublishAot=true', "-p:Version=$version", "-p:FileVersion=$version", '-o', $helper) + $common)
+Assert-InfiniteFile $helper 'InfiniteGPU.Updater.exe'
+[System.IO.File]::Copy((Join-Path $helper 'InfiniteGPU.Updater.exe'), (Join-Path $publish 'InfiniteGPU.Updater.exe'))
 
 foreach ($hostPath in 'InfiniteGPU.Desktop', 'InfiniteGPU.Inference.Worker',
-    'Training\InfiniteGPU.Training.Worker', 'Language\InfiniteGPU.Node') {
+    'Training\InfiniteGPU.Training.Worker', 'Language\InfiniteGPU.Node', 'Python\InfiniteGPU.Python.Worker') {
     foreach ($suffix in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') {
         Assert-InfiniteFile $publish "$hostPath$suffix"
     }
 }
 foreach ($required in @(
     'Assets\logo-blue.ico', 'Assets\ErrorPage.html', 'appsettings.json', 'License.rtf',
+    'InfiniteGPU.WindowsRelease.dll', 'InfiniteGPU.Desktop.Execution.dll', 'InfiniteGPU.Desktop.Models.dll',
+    'InfiniteGPU.Desktop.Workers.dll', 'InfiniteGPU.Desktop.Windows.dll',
     'coreclr.dll', 'Microsoft.ui.xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'WinRT.Runtime.dll',
     'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Core.Projection.dll',
     'DirectML.dll', 'Microsoft.ML.OnnxRuntime.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
     'InfiniteGPU.Inference.Worker.Cpu.dll', 'InfiniteGPU.Inference.Worker.Cpu.LICENSE.txt',
     'InfiniteGPU.Inference.Worker.Cpu.ThirdPartyNotices.txt',
     'OpenCvSharp.dll', 'OpenCvSharpExtern.dll',
+    'InfiniteGPU.Isolation.Worker.dll', 'InfiniteGPU.Isolation.Windows.dll',
+    'InfiniteGPU.Runtime.Training.dll', 'Training\InfiniteGPU.Runtime.Training.dll',
+    'Training\InfiniteGPU.ModelContracts.dll', 'Training\InfiniteGPU.Runtime.dll', 'Training\InfiniteGPU.Operators.dll',
+    'Training\InfiniteGPU.Formats.Checkpoints.dll',
+    'Training\InfiniteGPU.Isolation.Worker.dll', 'Python\InfiniteGPU.Isolation.Worker.dll',
+    'Language\InfiniteGPU.Isolation.Worker.dll', 'Language\InfiniteGPU.Isolation.Windows.dll',
     'Training\coreclr.dll', 'Training\Microsoft.ML.OnnxRuntime.dll',
+    'Python\coreclr.dll', 'Python\InfiniteGPU.PythonBridge.dll', 'Python\InfiniteGPU.Runtime.PyTorch.dll',
+    'InfiniteGPU.Formats.Media.dll', 'InfiniteGPU.Runtime.Media.dll',
+    'InfiniteGPU.Runtime.Dxgi.dll', 'InfiniteGPU.Runtime.Windows.dll', 'InfiniteGPU.Isolation.PyTorch.dll',
+    'InfiniteGPU.Formats.HuggingFace.dll', 'InfiniteGPU.Formats.Tokenizers.dll',
+    'InfiniteGPU.Operators.dll', 'InfiniteGPU.Formats.Checkpoints.dll', 'InfiniteGPU.Formats.PyTorch.dll',
+    'InfiniteGPU.Formats.Onnx.Graph.dll', 'InfiniteGPU.Runtime.OnnxRuntime.Admission.dll',
+    'InfiniteGPU.ClientBridge.dll', 'InfiniteGPU.Formats.Onnx.Training.dll', 'Google.FlatBuffers.dll',
+    'InfiniteGPU.Runtime.Delegation.dll', 'InfiniteGPU.Runtime.PyTorch.dll', 'InfiniteGPU.Runtime.OnnxRuntime.dll',
     'Training\onnxruntime.dll', 'Training\onnxruntime_providers_shared.dll',
     'Language\coreclr.dll', 'Language\InfiniteGPU.DirectX.dll', 'Language\InfiniteGPU.Language.dll',
+    'Language\InfiniteGPU.Formats.Media.dll', 'Language\InfiniteGPU.Runtime.Media.dll',
+    'Language\InfiniteGPU.Runtime.Tokenizers.dll', 'Language\InfiniteGPU.Formats.Tokenizers.dll',
+    'Language\InfiniteGPU.Formats.HuggingFace.dll', 'Language\InfiniteGPU.Formats.Checkpoints.dll',
     'Language\InfiniteGPU.Compute.dll', 'Language\InfiniteGPU.Peer.dll',
     'Language\OpenCvSharp.dll', 'Language\OpenCvSharpExtern.dll', 'Language\SkiaSharp.dll', 'Language\libSkiaSharp.dll',
     'Language\torch_cpu.dll', 'Language\torch.dll', 'Language\LibTorchSharp.dll', 'Language\c10.dll',
@@ -166,14 +183,12 @@ Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-usrsctp.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-Protobuf.txt'
 Assert-InfiniteFile $publish 'ThirdPartyNotices\LICENSE-MIT.txt'
 
-if ([version]$version -ge [version]'1.1.2.0') {
-    $runtimeArgs = @($builder, 'vc-runtime', '--source', $publish)
-    if (-not [string]::IsNullOrWhiteSpace($env:INFINITEGPU_VC_REDIST_VSIX)) {
-        $runtimeArgs += @('--archive', $env:INFINITEGPU_VC_REDIST_VSIX)
-    }
-    Invoke-InfiniteDotNet $runtimeArgs
-    Assert-InfiniteFile $publish 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt'
+$runtimeArgs = @($builder, 'vc-runtime', '--source', $publish)
+if (-not [string]::IsNullOrWhiteSpace($env:INFINITEGPU_VC_REDIST_VSIX)) {
+    $runtimeArgs += @('--archive', $env:INFINITEGPU_VC_REDIST_VSIX)
 }
+Invoke-InfiniteDotNet $runtimeArgs
+Assert-InfiniteFile $publish 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt'
 
 Invoke-InfiniteDotNet (@($builder, 'build', '--source', $publish, '--output', $stagedRelease) + $previous)
 $fileName = "InfiniteGPU.Desktop-$version-x64.msi"

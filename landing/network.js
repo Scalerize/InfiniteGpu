@@ -22,8 +22,9 @@ async function readRates() {
       !prices.every(([, value]) => /^\d+(\.\d{1,12})?$/.test(value) && Number.isFinite(+value) && +value > 0)) return;
     const pitch = document.getElementById("provider-pitch");
     if (pitch) {
-      if (rates.payoutMode === "live") pitch.textContent = "Earn money when your PC completes AI tasks.";
-      if (rates.payoutMode === "test") pitch.textContent = "Earn test credits when your PC completes AI tasks.";
+      const device = document.getElementById("android-installer-note") ? "phone" : "PC";
+      if (rates.payoutMode === "live") pitch.textContent = `Earn money when your ${device} completes AI tasks.`;
+      if (rates.payoutMode === "test") pitch.textContent = `Earn test credits when your ${device} completes AI tasks.`;
       return;
     }
     const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 12 });

@@ -98,7 +98,7 @@ try {
     $lines = @("Mode=$Mode case=$Case date=$([DateTime]::UtcNow.ToString('O'))")
     foreach ($channel in @($stdout,$stderr)) {
         foreach ($line in ($channel.GetAwaiter().GetResult() -split '\r?\n')) {
-            if ($line -match '^(Ready:|Submitted |Verified |PASS |Working set|PID |PC |SignalR server |Request rejected |Unhandled exception\.|Batch [0-9]|Provider [0-9]+: Worker failure|   at InfiniteGPU\.)' -and
+            if ($line -match '^(Lease (progress|submission) failed \((result-rejected|lease-ended|SQL -?[0-9]{1,10}|cancelled|[A-Za-z0-9]{1,64}Exception)\)\.$|Ready:|Submitted |Verified |PASS |Working set|PID |PC |SignalR server |Request rejected |Unhandled exception\.|Batch [0-9]|Provider [0-9]+: Worker failure|   at InfiniteGPU\.)' -and
                 $line -notmatch 'https?://|Bearer|Ticket=|Sig=|Key=|Token=|Password|Authorization|SharedAccess|AccountKey|[?&](se|sv)=') {
                 $limit = if ($line.StartsWith('PC rank=')) { 1024 } else { 400 }
                 $lines += $line.Substring(0,[Math]::Min($limit,$line.Length))

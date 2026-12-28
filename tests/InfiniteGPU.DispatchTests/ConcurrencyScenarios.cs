@@ -50,7 +50,7 @@ internal sealed partial class DispatchScenarios
         // The clock is intentionally unchanged. Even a capacity drop in the exact tick of join
         // must retire the old profile, and neither member of the group can receive a lease.
         await ConflictAsync(async () => Require(await registry.UpdateCapacityAsync(left,
-            new AvailableCapacityDto(GiB, GiB, 32 * GiB, 80, 16, 23), _ct)));
+            new AvailableCapacityDto(GiB, 0, 32 * GiB, 80, 16, 23), _ct)));
         Require((await database.Service(updates).ReserveBatchAsync(devices, _ct)).Count == 0);
         Advance(1);
         left = await ConnectAsync(updates, "measurement-left", hardware: hardware);

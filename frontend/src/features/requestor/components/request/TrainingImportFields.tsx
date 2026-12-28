@@ -1,7 +1,6 @@
 import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
-import { DesktopUpdateRequired } from "../../../../shared/services/DesktopBridge";
 import type { OnnxDraft } from "../../requestDraft";
 import { trainingSignature } from "../../trainingImport";
 import { Advanced } from "./Fields";
@@ -19,9 +18,8 @@ export function TrainingImportFields({ file, value, onChange }: Props) {
   const objective = useId();
   const output = useId();
   const list = useId();
-  const { data: graph, isPending, error } = useQuery(trainingSignature(file));
+  const { data: graph, isPending } = useQuery(trainingSignature(file));
   if (isPending) return <p role="status" className={hintStyle}>Reading outputs and weights…</p>;
-  if (error instanceof DesktopUpdateRequired) return <p role="alert" className={hintStyle}>{error.message}</p>;
   if (!graph?.parameters?.length || !graph.outputs.length)
     return <p role="alert" className={hintStyle}>Choose a self-contained model with FP32 weights or use prepared training files.</p>;
   const parameters = graph.parameters;

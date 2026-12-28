@@ -9,6 +9,8 @@
   <ItemGroup>
     <Content Update="appsettings.Development.json;dotnet-tools.json" CopyToPublishDirectory="Never" />
     <InternalsVisibleTo Include="InfiniteGPU.ExecutionTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ServerFixtures" />
+    <InternalsVisibleTo Include="InfiniteGPU.Training.SqlTests" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.1" />
     <!-- SqlClient 7 loads the Azure SQL managed identity provider from a separate package. -->
     <PackageReference Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="7.1.2" />
@@ -32,6 +34,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\shared\InfiniteGPU.Contracts\InfiniteGPU.Contracts.csproj" />
     <ProjectReference Include="..\..\compute\InfiniteGPU.Compute\InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="..\..\compute\InfiniteGPU.Formats.HuggingFace\InfiniteGPU.Formats.HuggingFace.csproj" />
   </ItemGroup>
 
 </Project>

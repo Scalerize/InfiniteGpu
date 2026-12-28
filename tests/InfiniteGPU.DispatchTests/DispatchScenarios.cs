@@ -19,6 +19,7 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
     public async Task RunAsync()
     {
         Configuration();
+        DelegationSessionChecks.Run();
         await SeedAsync();
         await RegistrationAsync();
         await PersonalDispatchAsync();
@@ -59,15 +60,39 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
     }
 
     private static HardwareCapabilitiesDto Hardware(int slots = 1, long available = 16 * GiB,
-        int protocol = HardwareCapabilitiesDto.NativeDecoderProtocol, string execution = "cpu", double tops = 8, double latency = 25, bool language = false) => new()
+        int protocol = HardwareCapabilitiesDto.ProfileProtocol, string execution = "cpu", double tops = 8, double latency = 25, bool language = false) => new()
     {
         ProtocolVersion = protocol, SupportsLanguage = language, ExecutionProvider = execution, TotalRamBytes = 16 * GiB,
-        KernelRuntime = protocol >= HardwareCapabilitiesDto.KernelProtocol ? KernelRuntimeDto.Current : null,
+        DeviceKind = ClientDeviceKind.Desktop, OperatingSystem = DeviceOperatingSystem.Windows,
+        KernelRuntime = KernelRuntimeDto.Current,
+        Engines = new(WorkerEngineProfileDto.Revision)
+        {
+            OnnxInference = true, OnnxTraining = true, LoraTraining = language,
+            AcceleratorsAllowed = execution is "gpu" or "npu", GpuVerified = execution == "gpu",
+            Limits = new(16 * GiB, execution == "gpu" ? 8 * GiB : 0, 128 * GiB, null)
+        },
+        GpuName = execution == "gpu" ? "GPU" : null, GpuEstimatedTops = execution == "gpu" ? 8 : null,
+        NpuName = execution == "npu" ? "NPU" : null, NpuVerified = execution == "npu",
         LanguageMemoryBytes = language ? 16 * GiB : 0, LanguageCacheBytes = language ? 30 * GiB : 0,
         MaxConcurrentTasks = slots, AvailableRamBytes = available, CpuEstimatedTops = tops,
-        TotalVideoMemoryBytes = 8 * GiB, AvailableVideoMemoryBytes = 6 * GiB,
+        TotalVideoMemoryBytes = execution == "gpu" ? 8 * GiB : 0, AvailableVideoMemoryBytes = execution == "gpu" ? 6 * GiB : 0,
         TotalDiskBytes = 128 * GiB, AvailableDiskBytes = 32 * GiB,
         NetworkDownloadMbps = 90, NetworkUploadMbps = 40, NetworkLatencyMs = latency
+    };
+
+    private static HardwareCapabilitiesDto InferenceOnly()
+    {
+        var offer = Hardware();
+        return offer with { Engines = Present(offer.Engines) with { OnnxTraining = false } };
+    }
+
+    private static HardwareCapabilitiesDto DecoderOnly() => Hardware(language: true) with
+    {
+        KernelRuntime = null,
+        Engines = new(WorkerEngineProfileDto.Revision)
+        {
+            AcceleratorsAllowed = false, Limits = new(16 * GiB, 0, 128 * GiB, null)
+        }
     };
 
     private async Task<WorkerConnection> ConnectAsync(AppDbContext db, string name, string user = Provider,
@@ -137,12 +162,14 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         Require(await registry.JoinAsync(Other, "a", "unknown", Hardware(execution: "magic"), _ct) is null);
         Require(await registry.JoinAsync(Other, "a", "invalid", Hardware(latency: double.NaN), _ct) is null);
         Require(await registry.JoinAsync(Other, "a", "invalid", Hardware(tops: double.PositiveInfinity), _ct) is null);
-        var first = await ConnectAsync(db, "shared", hardware: Hardware(protocol: 2, language: true));
-        var legacy = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == first.Id, _ct);
-        Require(legacy.IsConnected && !legacy.SupportsLanguage && legacy.ProtocolVersion == 2);
+        foreach (var protocol in new[] { 2, 3, 4, 5, 7 })
+            Require(await registry.JoinAsync(Other, "retired", "other", Hardware(protocol: protocol), _ct) == null);
+        var first = await ConnectAsync(db, "shared");
+        var current = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == first.Id, _ct);
+        Require(current.IsConnected && !current.SupportsLanguage && current.ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol);
         var other = await ConnectAsync(db, "shared", Other);
         Advance(1);
-        var latest = await ConnectAsync(db, "shared");
+        var latest = await ConnectAsync(db, "shared", hardware: Hardware(execution: "gpu"));
         Require(first.Id == latest.Id && first.Id != other.Id);
         Require(!await registry.DisconnectAsync(first, _ct));
         Require(!await registry.ReplaceCachedModelsAsync(first, [Model], _ct));
@@ -169,7 +196,8 @@ internal sealed partial class DispatchScenarios(TestDatabase database)
         var large = Hardware(language: true) with
         {
             TotalRamBytes = 2048 * GiB, AvailableRamBytes = 2048 * GiB,
-            LanguageMemoryBytes = 2048 * GiB, LanguageCacheBytes = maximum
+            LanguageMemoryBytes = 2048 * GiB, LanguageCacheBytes = maximum,
+            Engines = Present(Hardware(language: true).Engines) with { Limits = new(2048 * GiB, 0, 128 * GiB, null) }
         };
         Require(await registry.JoinAsync(Other, "shared", "cache-overflow",
             large with { LanguageCacheBytes = maximum + 1 }, _ct) is null);

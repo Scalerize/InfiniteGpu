@@ -43,8 +43,7 @@ internal sealed partial class DispatchScenarios
         {
             using var http = HostClient(app);
             await using var worker = Socket(app, Provider, "api-files");
-            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct)
-                { PipelineProtocol = HardwareCapabilitiesDto.KernelProtocol };
+            var api = new FileScenarios(http, storage.Port, app, worker, database.Sql, _ct);
             await api.ConnectAsync();
             await api.DirectOnnxAsync();
             await api.TemplateOnnxAsync();
@@ -55,8 +54,14 @@ internal sealed partial class DispatchScenarios
             await api.PaginationAsync();
             await api.CooperativePaginationAsync();
             await api.JournalAsync(journal);
-            await api.StudioOnnxAsync();
+            var studio = await api.StudioOnnxAsync();
             await api.StudioChatAsync();
+            await api.PrimeSessionAsync();
+            await db.Users.Where(u => u.Id == Requester).ExecuteUpdateAsync(s => s.SetProperty(u => u.IsActive, false), _ct);
+            await api.VerifyClosedStudioAsync(studio.Thread, studio.TaskId);
+            await db.Users.Where(u => u.Id == Requester).ExecuteUpdateAsync(s =>
+                s.SetProperty(u => u.IsActive, true).SetProperty(u => u.SecurityStamp, Guid.NewGuid().ToString()), _ct);
+            await api.VerifyRevokedSessionAsync(studio.Thread);
         }
         finally { await app.StopAsync(CancellationToken.None); }
     }
@@ -102,15 +107,18 @@ internal sealed partial class DispatchScenarios
 
         internal bool DirectActivations { get; set; }
         internal int DecoderLimitMiB { get; set; }
-        internal int PipelineProtocol { get; set; } = 2;
         private Task RegisterProviderAsync(HubConnection connection, string user,
             long availableRam = 16 * GiB, long availableDisk = 32 * GiB) =>
-            connection.InvokeAsync("JoinAvailableTasks", user, "Provider", new HardwareCapabilitiesDto
+            connection.InvokeAsync("JoinProfiledTasks", new HardwareCapabilitiesDto
             {
-                ProtocolVersion = DecoderLimitMiB > 0
-                    ? Math.Max(HardwareCapabilitiesDto.NativeDecoderProtocol, PipelineProtocol) : PipelineProtocol,
-                KernelRuntime = PipelineProtocol >= HardwareCapabilitiesDto.KernelProtocol ? KernelRuntimeDto.Current : null,
-                SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = (long)DecoderLimitMiB << 20,
+                ProtocolVersion = HardwareCapabilitiesDto.ProfileProtocol,
+                DeviceKind = ClientDeviceKind.Desktop, OperatingSystem = DeviceOperatingSystem.Windows,
+                KernelRuntime = KernelRuntimeDto.Current,
+                Engines = new(WorkerEngineProfileDto.Revision)
+                {
+                    OnnxInference = true, AcceleratorsAllowed = false, Limits = new(16 * GiB, 0, 128 * GiB, null)
+                },
+                SupportsLanguage = DecoderLimitMiB > 0, LanguageMemoryBytes = DecoderLimitMiB > 0 ? (long)DecoderLimitMiB << 20 : availableRam,
                 LanguageCacheBytes = DecoderLimitMiB > 0 ? 32 * GiB : 0, MemoryBandwidthGBps = 12,
                 SupportsPipelines = true, PipelineRuntime = PipelineBundle.Runtime, DirectActivations = DirectActivations,
                 ExecutionProvider = "cpu", TotalRamBytes = 16 * GiB, AvailableRamBytes = availableRam, CpuEstimatedTops = 8,

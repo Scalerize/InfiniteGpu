@@ -89,7 +89,7 @@ internal static class ReferencePlans
                             stage.PredecessorIndices.Select(p => results[p]).Single(r => r.ContainsKey(name))[name]).ToArray();
                         var model = spec == null ? stage.ModelBytes : await PinnedOnnxPackage.ExpandAsync(hub, spec with
                             { MaxStageModelBytes = stage.MaterializedBytes }, stage.ModelBytes, ct);
-                        var admission = new ExecutionAdmission(model, stage.EstimatedMemoryBytes, Limit, ct);
+                        var admission = new ExecutionAdmission(model, stage.EstimatedMemoryBytes, Limit, ct, ExecutionAdmission.InstalledKernels);
                         admission.Verify(feeds, ct);
                         results.Add(stage.Index, Execute(admission.Executable, feeds));
                     }

@@ -1,4 +1,5 @@
 import { apiRequest } from '../../shared/utils/apiClient';
+import { recaptchaHeaders } from './recaptcha';
 
 interface AuthTokenResponse {
   token?: string;
@@ -28,6 +29,7 @@ const ensureToken = (context: 'login' | 'register', response: AuthTokenResponse)
 export const login = async ({ email, password }: LoginRequest): Promise<string> => {
   const response = await apiRequest<AuthTokenResponse, LoginRequest>('/api/auth/login', {
     method: 'POST',
+    headers: await recaptchaHeaders('login'),
     body: { email, password },
     authenticated: false
   });
@@ -35,8 +37,33 @@ export const login = async ({ email, password }: LoginRequest): Promise<string> 
   return ensureToken('login', response);
 };
 
-export const register = async (payload: RegisterRequest): Promise<string> => {
-  const response = await apiRequest<AuthTokenResponse, RegisterRequest>('/api/auth/register', {
+export interface RegistrationTicket {
+  challengeId: string;
+  resendSeconds: number;
+}
+
+export interface ConfirmRegistration {
+  account: RegisterRequest;
+  challengeId: string;
+  code: string;
+}
+
+export const requestCode = async (payload: RegisterRequest): Promise<RegistrationTicket> => {
+  const response = await apiRequest<RegistrationTicket, RegisterRequest>('/api/auth/register', {
+    method: 'POST',
+    headers: await recaptchaHeaders('register'),
+    body: payload,
+    authenticated: false
+  });
+  if (!response || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(response.challengeId) ||
+      !Number.isInteger(response.resendSeconds) || response.resendSeconds < 1 || response.resendSeconds > 180) {
+    throw new Error('Couldn’t send the code. Try again later.');
+  }
+  return response;
+};
+
+export const confirmRegistration = async (payload: ConfirmRegistration): Promise<string> => {
+  const response = await apiRequest<AuthTokenResponse, ConfirmRegistration>('/api/auth/register/confirm', {
     method: 'POST',
     body: payload,
     authenticated: false

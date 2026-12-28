@@ -4,7 +4,9 @@ using InfiniteGPU.Backend.Features.Newsletter.Infrastructure;
 using InfiniteGPU.Backend.Features.Auth.Application;
 using InfiniteGPU.Backend.Features.Auth.Handlers;
 using InfiniteGPU.Backend.Features.Auth.Infrastructure;
+using InfiniteGPU.Backend.Features.Auth.Recaptcha;
 using InfiniteGPU.Backend.Shared.Options;
+using InfiniteGPU.Backend.Shared.Services;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -20,9 +22,14 @@ public static class AuthExtensions
             .ValidateDataAnnotations()
             .Validate(o => o.MaxTrackedKeys >= o.ResetQueueCapacity,
                 "Auth:MaxTrackedKeys must cover Auth:ResetQueueCapacity.")
+            .Validate(o => o.RegistrationCooldownSeconds < 60 * o.RegistrationLifetimeMinutes &&
+                           o.RegistrationDeliveryTimeoutSeconds <= o.RegistrationCooldownSeconds,
+                "Invalid registration delivery, cooldown or expiry interval.")
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddDataProtection();
+        services.AddRecaptcha();
         services.AddOptions<ServiceKeyOptions>().BindConfiguration(ServiceKeyOptions.Section)
             .ValidateDataAnnotations()
             .Validate(o => o.MasterSecret == null && !o.MigrateLegacyOnStartup || ServiceKeyOptions.ValidSecret(o.MasterSecret),
@@ -37,6 +44,9 @@ public static class AuthExtensions
         services.TryAddSingleton<UnknownAccountCheck>();
         services.TryAddSingleton<RegistrationSignal>();
         services.TryAddSingleton<IRegistrationSignal>(sp => sp.GetRequiredService<RegistrationSignal>());
+        services.TryAddScoped<RegistrationCodes>();
+        services.TryAddScoped<Func<IEmailSender>>(provider => provider.GetRequiredService<IEmailSender>);
+        services.TryAddScoped<RegistrationDelivery>();
         services.TryAddScoped<AuthStore>();
         services.TryAddScoped<ResetDelivery>();
         services.TryAddScoped<LoginCommandHandler>();

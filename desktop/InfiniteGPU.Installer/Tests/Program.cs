@@ -9,19 +9,24 @@ if (args is ["--localized-upgrade", var publication])
     LocalizedUpgradeChecks.Run(publication);
     return;
 }
-if (args is ["--capture-layout", var image, var native, var priorMsi])
+if (args is ["--capture-layout", _, _] or ["--capture-layout", _, _, _])
 {
-    CaptureChecks.CheckInstallation(image, native, priorMsi);
+    CaptureChecks.CheckInstallation(args[1], args[2], args.Length == 4 ? args[3] : null);
     return;
 }
-if (args is ["--release-sessions", var source, var candidate, var former])
+if (args is ["--release-image", _, _, _] or ["--release-image", _, _, _, _])
 {
-    string currentPath = Path.GetFullPath(candidate);
-    string formerPath = Path.GetFullPath(former);
+    await ReleaseImageChecks.Run(args[1], args[2], args[3], args.Length == 5 ? args[4] : null);
+    return;
+}
+if (args is ["--release-sessions", _, _] or ["--release-sessions", _, _, _])
+{
+    string currentPath = Path.GetFullPath(args[2]);
+    string? formerPath = args.Length == 4 ? Path.GetFullPath(args[3]) : null;
     var verifier = new InstallerService(new PackageSource(), new WindowsPackage());
-    Console.WriteLine(verifier.Verify(Path.GetFullPath(source), currentPath, formerPath));
+    Console.WriteLine(verifier.Verify(Path.GetFullPath(args[1]), currentPath, formerPath));
     RestrictedSessionChecks.Run(currentPath);
-    RestrictedSessionChecks.Run(currentPath, formerPath);
+    if (formerPath != null) RestrictedSessionChecks.Run(currentPath, formerPath);
     return;
 }
 if (args.Length > 1) throw new ArgumentException("Expected an optional path to the previous MSI.");
@@ -38,10 +43,14 @@ var service = new InstallerService(reader, windows);
 string publish = Path.Combine(temporary.Root, "Publié 作品");
 string release = Path.Combine(temporary.Root, "Versión nouvelle");
 string app = Path.Combine(publish, Product.Executable);
-const string fileName = "InfiniteGPU.Desktop-1.1.0.0-x64.msi";
+const string fileName = "InfiniteGPU.Desktop-2.0.0.0-x64.msi";
 string msi = Path.Combine(release, fileName);
 Directory.CreateDirectory(Path.Combine(publish, "Assets"));
 Directory.CreateDirectory(Path.Combine(publish, "東京 – aperçu"));
+foreach (var folder in new[] { "Training", "Language", "ThirdPartyNotices" })
+    Directory.CreateDirectory(Path.Combine(publish, folder));
+string? archive = Environment.GetEnvironmentVariable("INFINITEGPU_VC_REDIST_VSIX");
+await VisualCppPackage.StageAsync(publish, string.IsNullOrWhiteSpace(archive) ? null : archive);
 File.Copy(Path.Combine(AppContext.BaseDirectory, "InfiniteGPU.Installer.Tests.exe"), app);
 File.Copy(Path.Combine(AppContext.BaseDirectory, "logo-blue.ico"), Path.Combine(publish, Product.Icon));
 File.WriteAllText(Path.Combine(publish, "Assets", "ErrorPage.html"), "<p>Example</p>");
@@ -58,7 +67,7 @@ File.WriteAllBytes(Path.Combine(release, "release.json.sig"), new byte[64]);
 Console.WriteLine(service.Verify(publish, msi, previous));
 string manifest = Path.Combine(release, Product.Manifest);
 var json = JsonDocument.Parse(File.ReadAllText(manifest)).RootElement;
-if (json.EnumerateObject().Count() != 4 || json.GetProperty("version").GetString() != "1.1.0.0" ||
+if (json.EnumerateObject().Count() != 4 || json.GetProperty("version").GetString() != "2.0.0.0" ||
     json.GetProperty("fileName").GetString() != fileName ||
     json.GetProperty("size").GetInt64() != new FileInfo(msi).Length ||
     !string.Equals(json.GetProperty("sha256").GetString(), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(msi))),
@@ -79,19 +88,16 @@ using (var database = new MsiDatabase(msi))
         database.Rows("_Tables", "Name").Any(r => r[0] == "CustomAction") ||
         !database.Rows("LaunchCondition", "Condition").Any(r => r[0].Contains("RollbackDisabled")))
         throw new InvalidDataException("Unsafe major-upgrade transaction.");
-    var required = database.Rows("Signature", "Signature", "FileName").ToDictionary(r => r[0], r => r[1]);
-    var runtime = new HashSet<string>(["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]);
-    var folders = database.Rows("DrLocator", "Signature_", "Path", "Depth").ToArray();
+    if (database.Rows("Signature", "Signature").Any() || database.Rows("_Tables", "Name").Any(r => r[0] == "DrLocator"))
+        throw new InvalidDataException("A bundled runtime must not require system-wide libraries.");
     var registry = database.Rows("RegLocator", "Signature_", "Root", "Key", "Name", "Type").ToArray();
     var webView = registry.Where(r => r[3] == "pv").ToArray();
     var search = database.Rows("AppSearch", "Property", "Signature_").ToDictionary(r => r[1], r => r[0]);
     var conditions = database.Rows("LaunchCondition", "Condition").Select(r => r[0]).ToArray();
-    if (!runtime.SetEquals(required.Values) || folders.Length != 4 ||
-        folders.Any(r => !required.ContainsKey(r[0]) || r[1] != "[System64Folder]" || r[2] != "0") ||
-        !webView.Select(r => r[1]).ToHashSet().SetEquals(["1", "2"]) || webView.Any(r =>
+    if (!webView.Select(r => r[1]).ToHashSet().SetEquals(["1", "2"]) || webView.Any(r =>
             !r[2].EndsWith(@"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", StringComparison.Ordinal)
             || r[4] != "2" || !search.ContainsKey(r[0])) ||
-        !required.Keys.All(search.ContainsKey) || search.Count != 8 ||
+        search.Count != 4 ||
         search.Values.Any(name => !conditions.Any(condition => condition.Contains(name, StringComparison.Ordinal))) ||
         conditions.Any(c => !c.StartsWith("Installed OR ", StringComparison.Ordinal)))
         throw new InvalidDataException("Incomplete native dependency checks or blocked uninstall.");
@@ -109,8 +115,8 @@ using (var database = new MsiDatabase(msi))
         throw new InvalidDataException("An ambiguous related product could be removed during an upgrade.");
     var upgrade = database.Rows("Upgrade", "VersionMin", "VersionMax", "Attributes", "ActionProperty")
         .ToDictionary(r => r[3]);
-    if (upgrade["INFINITE_OLDER"][1] != "1.1.0" || upgrade["INFINITE_OLDER"][2] != "1" ||
-        upgrade["INFINITE_NEWER"][0] != "1.1.0" || upgrade["INFINITE_NEWER"][2] != "258")
+    if (upgrade["INFINITE_OLDER"][1] != "2.0.0" || upgrade["INFINITE_OLDER"][2] != "1" ||
+        upgrade["INFINITE_NEWER"][0] != "2.0.0" || upgrade["INFINITE_NEWER"][2] != "258")
         throw new InvalidDataException("Invalid upgrade and downgrade boundaries.");
     var startup = database.Rows("Registry", "Root", "Key", "Name", "Value", "Component_")
         .Single(r => r[1] == @"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -143,7 +149,7 @@ for (int group = 0; group < 32; group++)
 }
 string largeMsi = Path.Combine(temporary.Root, "many.msi");
 var largePlan = reader.Read(publish);
-if (largePlan.Files.Count != 2087 || largePlan.Cabinets.Count != 2)
+if (largePlan.Files.Count != plan.Files.Count + 32 * 65 || largePlan.Cabinets.Count != 2)
     throw new InvalidDataException("A publication or cabinet omitted files.");
 var tables = PackageTables.Create(largePlan);
 var features = tables.Single(t => t.Name == "Feature").Rows;
@@ -158,7 +164,7 @@ windows.Build(largePlan, largeMsi);
 windows.Verify(largePlan, largeMsi, previous);
 RestrictedSessionChecks.Run(largeMsi);
 Directory.Move(many, Path.Combine(temporary.Root, "saved-files"));
-Console.WriteLine("Verified 2087 files in two embedded cabinets.");
+Console.WriteLine($"Verified {largePlan.Files.Count} files in two embedded cabinets.");
 
 ExpectFailure(() => service.Build(publish, release, previous));
 ExpectFailure(() => service.Build(publish, Path.Combine(publish, "output"), previous));
@@ -166,9 +172,11 @@ ExpectFailure(() => service.Verify(publish, msi, msi));
 string rejected = Path.Combine(temporary.Root, "rejected");
 ExpectFailure(() => service.Build(publish, rejected, msi));
 if (Directory.Exists(rejected)) throw new IOException("An invalid build left a release behind.");
-ExpectFailure(() => Product.ValidateVersion(new Version(1, 0, 16, 1), Product.LastLegacy));
-ExpectFailure(() => Product.ValidateVersion(new Version(1, 0, 15, 0), Product.LastLegacy));
-ExpectFailure(() => Product.ValidateVersion(new Version(256, 1, 0, 0), Product.LastLegacy));
+Product.ValidateVersion(new Version(2, 0, 0, 0));
+ExpectFailure(() => Product.ValidateVersion(new Version(1, 99, 99, 0)));
+ExpectFailure(() => Product.ValidateVersion(new Version(2, 0, 0, 1), new Version(2, 0, 0, 0)));
+ExpectFailure(() => Product.ValidateVersion(new Version(2, 0, 0, 0), new Version(2, 0, 1, 0)));
+ExpectFailure(() => Product.ValidateVersion(new Version(256, 1, 0, 0)));
 foreach (string name in new[] { "local.PFX", ".env", ".env.local", "secrets.json", "export.bacpac" })
 {
     string fixture = Path.Combine(publish, "Assets", name);
@@ -176,16 +184,12 @@ foreach (string name in new[] { "local.PFX", ".env", ".env.local", "secrets.json
     ExpectFailure(() => reader.Read(publish));
     File.Delete(fixture);
 }
-string legacy = Path.Combine(publish, Product.LegacyExecutable);
-File.Copy(app, legacy);
+string renamed = Path.Combine(publish, "RenamedDesktop.exe");
+File.Move(app, renamed);
 ExpectFailure(() => reader.Read(publish));
-File.Delete(app);
-var renamed = reader.Read(publish);
-if (renamed.Files.Single(f => f.Id == "MainExe").ComponentCode != Product.LegacyMainCode)
-    throw new InvalidDataException("Legacy executable identity changed.");
-File.Move(legacy, app);
+File.Move(renamed, app);
 string metadata = File.ReadAllText(manifest);
-File.WriteAllText(manifest, metadata.Replace("{", "{\"version\":\"1.1.0.0\",", StringComparison.Ordinal));
+File.WriteAllText(manifest, metadata.Replace("{", "{\"version\":\"2.0.0.0\",", StringComparison.Ordinal));
 ExpectFailure(() => service.Verify(publish, msi, previous));
 File.WriteAllText(manifest, metadata);
 string data = File.ReadAllText(unicode);

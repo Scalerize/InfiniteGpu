@@ -32,13 +32,10 @@ internal static partial class TensorPlacementScenarios
                 { SupportsTensorTraining = i >= 8 }).ToArray();
         var offers = WorkerProfile.Window(profiles, 4).Select(p => p.ToOffer("", shape.Layers)).ToArray();
         Require(offers.Length == 12 && offers.Count(o => o.SupportsTensorWork(work)) == 4);
-        Require(DecoderPlacement.MinimumProtocol(shape, work, false) == 3 &&
-            DecoderPlacement.Online(shape, work, offers, false) == 12);
-        Require(DecoderPlacement.MinimumProtocol(shape, work, true) == 5 &&
-            DecoderPlacement.Online(shape, work, offers, true) == 4);
+        Require(DecoderPlacement.Online(shape, work, offers, false) == 12);
+        Require(DecoderPlacement.Online(shape, work, offers, true) == 4);
         var inference = work with { TrainingOnly = false, InferenceOnly = true };
-        Require(DecoderPlacement.MinimumProtocol(shape, inference, true) == 4 &&
-            DecoderPlacement.Online(shape, inference, offers, true) == 8);
+        Require(DecoderPlacement.Online(shape, inference, offers, true) == 8);
         PlacementAttempt Fit(WorkerOffer[] candidates, int count) =>
             DecoderPlacement.Fit(model, work, candidates, count, routing, false, policy, null, default);
         Require(Fit(offers[..11], 4).Placement == null);
@@ -76,7 +73,7 @@ internal static partial class TensorPlacementScenarios
         directOnly[2] = directOnly[2] with { DirectLanguage = false };
         Require(Route(directOnly).Placement == null && Fit(directOnly, 4).Placement is { Stages.Count: 4 });
         var described = LanguageStages.Describe(model, fit.Workload, stages, offers);
-        Require(described.All(s => s.Tensor is { MinimumProtocol: 5, GradientReduction: "sum", ProjectionReduction: "sum" }));
+        Require(described.All(s => s.Tensor is { MinimumProtocol: HardwareCapabilitiesDto.ProfileProtocol, GradientReduction: "sum", ProjectionReduction: "sum" }));
         Require(described.Sum(s => s.Tensor!.Heads) == shape.Heads &&
             described.Sum(s => s.Tensor!.Neurons) == shape.Expansion);
         var queued = PipelinePlanner.WaitingStages(shape, work, [], 4, 4).Select(s => s.Layers).ToArray();
@@ -137,7 +134,7 @@ internal static partial class TensorPlacementScenarios
         foreach (bool direct in new[] { false, true })
         foreach (int bytes in new[] { 4, 2 })
             TrainingReceipts(job with { Layers = queued, Workload = work with { WeightBytes = bytes } }, direct);
-        Console.WriteLine("PASS LoRA v5 placement, protocol windows, bounded gradients, receipts and relay budgets.");
+        Console.WriteLine("PASS LoRA placement, engine capabilities, bounded gradients, receipts and relay budgets.");
     }
 
     private static void TrainingReceipts(ClusterJob job, bool direct)

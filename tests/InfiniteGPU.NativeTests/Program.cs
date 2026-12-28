@@ -66,6 +66,11 @@ if (args is ["conditional-text", .. var textConditional])
     await ConditionalTextChecks.VerifyAsync(textConditional, CancellationToken.None);
     return;
 }
+if (args is ["whisper-tiny", var whisperSource])
+{
+    await MediaPromptChecks.WhisperTinyAsync(whisperSource, CancellationToken.None);
+    return;
+}
 if (args is ["conditional-checks", .. var conditionalArgs])
 {
     await MediaPromptChecks.ConditionalAsync(conditionalArgs, CancellationToken.None);

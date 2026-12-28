@@ -4,6 +4,10 @@ if (args is ["--protocol-checks"])
     await TrainingPipeChecks.RunAsync();
 else if (args is ["--sgd", var fixtures])
     await SgdArtifactTests.VerifyAsync(fixtures);
+else if (args is ["--sgd-compiled", var compiled])
+    await SgdArtifactTests.VerifyAsync(compiled, compile: true);
+else if (args is ["--sgd-derived", var sources])
+    await SgdArtifactTests.DeriveAsync(sources);
 else if (args is ["--sgd-plan", var plans])
     await SgdPlanTests.VerifyAsync(plans);
 else if (args is ["--sandbox-smoke"])

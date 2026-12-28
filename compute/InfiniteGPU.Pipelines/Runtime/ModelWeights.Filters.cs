@@ -36,20 +36,14 @@ internal sealed partial class ModelWeights
             shape = [shape[0], shape[3], shape[1], shape[2]];
         else if (layout != KernelLayout.OutputInputSpatial)
             throw new InvalidDataException("A streamed filter requires output channels first.");
-        if (shape.Length is not (3 or 4 or 5) || input.ndim != shape.Length || groups < 1 ||
-            shape[0] < 1 || shape[0] % groups != 0 || shape[1] < 1 || input.size(1) != checked(shape[1] * groups) ||
-            strides.Length != shape.Length - 2 || padding.Length != strides.Length ||
+        if (strides.Length != shape.Length - 2 || padding.Length != strides.Length ||
             dilation != null && dilation.Length != strides.Length)
             throw new InvalidDataException("Mismatched convolution dimensions.");
-        long plane = input.size(0);
-        for (int i = 0; i < strides.Length; i++)
-        {
-            long spacing = dilation?[i] ?? 1;
-            long available = checked(input.size(i + 2) + 2 * padding[i] - (shape[i + 2] - 1) * spacing - 1);
-            if (strides[i] <= 0 || spacing <= 0 || shape[i + 2] <= 0 || available < 0 || padding[i] < 0)
-                throw new InvalidDataException("Invalid convolution stride or padding.");
-            plane = checked(plane * (available / strides[i] + 1));
-        }
+        var operation = new Compute.Operators.Convolution(strides.Length, groups,
+            hasBias ?? Has(name + ".bias"), strides, padding, dilation);
+        var output = operation.OutputShape(input.shape, shape);
+        long plane = output[0];
+        foreach (long axis in output.AsSpan(2)) plane = checked(plane * axis);
         return Filters(name, plane, groups, hasBias, (kernel, bias, firstGroup, groupCount) =>
         {
             var x = groupCount == groups ? input :

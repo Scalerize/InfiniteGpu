@@ -31,7 +31,7 @@ internal sealed partial class DispatchScenarios
         var queue = new WaitingInference(db, database.Clock, new DeferredCatalog(bundle), reader,
             database.Options, Options.Create(new InferenceOptions()));
         var service = database.Service(db);
-        var legacy = await ConnectAsync(db, "legacy-voice", Other, ActivationHardware() with { AvailableRamBytes = 4 * GiB });
+        var unqualified = await ConnectAsync(db, "unqualified-voice", Other, Hardware(available: 4 * GiB));
         foreach (var (join, requested, maximum) in new[] { (false, 0, 64), (true, 0, 5), (true, 2, 8) })
         {
             var definition = new TemplateDefinition("huggingface", bundle.Repository,
@@ -71,9 +71,9 @@ internal sealed partial class DispatchScenarios
             db.ChangeTracker.Clear();
             var before = await PipelineRows(db, id).ToArrayAsync(_ct);
             Require(before.All(row => row.Stage == null && row.Group == null));
-            Require((await service.ReserveBatchAsync([pc.Id, legacy.Id], _ct)).Count == 0);
+            Require((await service.ReserveBatchAsync([pc.Id, unqualified.Id], _ct)).Count == 0);
             LiveWorkers.Remove(pc);
-            LiveWorkers.Register(legacy);
+            LiveWorkers.Register(unqualified);
             try
             {
                 Require(await queue.RefitAsync(Guid.Empty, _ct) == (before[0].Id, false));
@@ -82,7 +82,7 @@ internal sealed partial class DispatchScenarios
             }
             finally
             {
-                LiveWorkers.Remove(legacy);
+                LiveWorkers.Remove(unqualified);
                 LiveWorkers.Register(pc);
             }
             database.Sql.Reset();
@@ -99,7 +99,7 @@ internal sealed partial class DispatchScenarios
                 if (join) Require(data.Partition?.Stages.Length == Math.Max(1, requested) &&
                     row.Stage != null && row.Group != null);
             }
-            Require(await service.AcceptSubtaskAsync(after[0].Id, legacy.ProviderId, legacy.Id, _ct) == null);
+            Require(await service.AcceptSubtaskAsync(after[0].Id, unqualified.ProviderId, unqualified.Id, _ct) == null);
             int runs = 0;
             var audio = new Dictionary<int, string>();
             var assembled = new HashSet<int>();

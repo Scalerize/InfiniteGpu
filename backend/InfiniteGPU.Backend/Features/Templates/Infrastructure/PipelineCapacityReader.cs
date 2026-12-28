@@ -26,9 +26,8 @@ internal sealed class PipelineCapacityReader(AppDbContext db, TimeProvider clock
             var device = new PipelineDevice(item.Id, ram, (long)(item.Disk * PipelineSchedule.Safety), item.Bandwidth ?? 8,
                 item.Network ?? 20, item.Latency ?? 50, item.Cached != null)
                 {
-                    SupportsTensorSections = item.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol,
-                    SupportsGuidance = requiresComponents && item.ProtocolVersion >= HardwareCapabilitiesDto.ComponentProtocol &&
-                        LiveWorkers.SupportsGuidance(item.Id)
+                    SupportsTensorSections = true,
+                    SupportsGuidance = requiresComponents && LiveWorkers.SupportsGuidance(item.Id)
                 };
             result.Add(new(device, item.Owner == owner ? 0m : item.MinimumHourly));
         }

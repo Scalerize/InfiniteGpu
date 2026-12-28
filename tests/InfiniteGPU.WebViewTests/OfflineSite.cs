@@ -97,7 +97,7 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
                 }
             }
             else if (replay != null && method == "GET" && path == "/api/task-limits") data = replay.Limits;
-            else if (requests != null && method == "GET" && path == "/api/subtasks/devices")
+            else if (method == "GET" && path == "/api/subtasks/devices")
                 data = new { items = new[] { new { id = "test-pc", displayName = "Offline PC", connected = true, isCurrent = true } } };
             else if (requests != null && method == "POST" && path.StartsWith("/api/", StringComparison.Ordinal))
                 data = requests.Post(path, request);
@@ -156,10 +156,17 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
     {
         if (pending == null) throw new SmokeFailure("No pending model inspection.");
         await desktop.Aborted.Task.WaitAsync(TimeSpan.FromSeconds(8));
-        Dispose();
+        CompleteInspection();
     }
 
     public void Dispose()
+    {
+        desktop.Dispose();
+        core.WebResourceRequested -= Serve;
+        CompleteInspection();
+    }
+
+    private void CompleteInspection()
     {
         var held = pending;
         pending = null;

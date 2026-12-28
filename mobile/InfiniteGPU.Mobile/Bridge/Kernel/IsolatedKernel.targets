@@ -1,0 +1,36 @@
+<Project>
+  <!-- The APK also targets pre-37 Android. Only the API 37 service loads this library. -->
+  <PropertyGroup>
+    <_KernelProject>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../InfiniteGPU.MobileKernel'))</_KernelProject>
+    <_KernelArch Condition="'$(RuntimeIdentifier)' == 'android-arm64'">arm64</_KernelArch>
+    <_KernelArch Condition="'$(RuntimeIdentifier)' == 'android-x64'">x64</_KernelArch>
+    <_KernelAbi Condition="'$(_KernelArch)' == 'arm64'">arm64-v8a</_KernelAbi>
+    <_KernelAbi Condition="'$(_KernelArch)' == 'x64'">x86_64</_KernelAbi>
+    <_KernelBuild>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)native-kernel', '$(MSBuildProjectDirectory)'))</_KernelBuild>
+    <_KernelOutput>$(_KernelBuild)/dist/$(_KernelAbi)</_KernelOutput>
+    <_KernelBinary>$(_KernelOutput)/libig_region_kernel.so</_KernelBinary>
+  </PropertyGroup>
+  <ItemGroup>
+    <AndroidNativeLibrary Include="$(_KernelBinary)" />
+    <AndroidAsset Include="$(_KernelOutput)/LICENSE.TXT" LogicalName="licenses/NativeAOT.txt" />
+    <AndroidAsset Include="$(_KernelOutput)/THIRD-PARTY-NOTICES.TXT" LogicalName="licenses/NativeAOT-third-party.txt" />
+  </ItemGroup>
+  <Target Name="BuildIsolatedKernel" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_KernelNdkHost Condition="$([MSBuild]::IsOSPlatform('Windows'))">windows-x86_64</_KernelNdkHost>
+      <_KernelNdkHost Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux-x86_64</_KernelNdkHost>
+      <_KernelNdkHost Condition="$([MSBuild]::IsOSPlatform('OSX'))">darwin-x86_64</_KernelNdkHost>
+      <_KernelSdk Condition="'$(AndroidSdkDirectory)' != ''">$(AndroidSdkDirectory)</_KernelSdk>
+      <_KernelSdk Condition="'$(_KernelSdk)' == ''">$(ANDROID_HOME)</_KernelSdk>
+      <_KernelTools>$(_KernelSdk)/ndk/27.1.12297006/toolchains/llvm/prebuilt/$(_KernelNdkHost)/bin</_KernelTools>
+      <_KernelPath>$(_KernelTools)$([System.IO.Path]::PathSeparator)$(PATH)</_KernelPath>
+    </PropertyGroup>
+    <Error Condition="'$(_KernelAbi)' == ''" Text="The isolated Android kernel requires a supported 64-bit ABI." />
+    <Error Condition="!Exists('$(_KernelTools)/clang.exe') and !Exists('$(_KernelTools)/clang')"
+           Text="Install Android NDK 27.1.12297006 under the Android SDK." />
+    <!-- A separate RID and restore tree prevent desktop/Android reference and runtime packs from mixing. -->
+    <Exec WorkingDirectory="$(_KernelProject)" EnvironmentVariables="PATH=$([MSBuild]::Escape('$(_KernelPath)'))"
+          Command="dotnet publish InfiniteGPU.MobileKernel.csproj -c Release -r linux-bionic-$(_KernelArch) --artifacts-path &quot;$(_KernelBuild)/art&quot; -o &quot;$(_KernelOutput)&quot; -m:1 --disable-build-servers -p:RestoreDisableParallel=true -p:UseSharedCompilation=false -p:PublishAotUsingRuntimePack=true -p:NuGetAudit=$(NuGetAudit)" />
+    <Error Condition="!Exists('$(_KernelBinary)')" Text="The isolated kernel was not produced." />
+  </Target>
+</Project>

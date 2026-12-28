@@ -33,20 +33,18 @@ internal sealed partial class BrokerScenarios
         using var cache = new QuoteCache(Options.Create(new QuoteSettings()));
         try
         {
-            var partial = await LoRaTrainingAsync(app, limits, cache, 4, quoted: true);
-            var full = await LoRaTrainingAsync(app, limits, cache, LoRaLimit, quoted: true);
-            var legacy = await LoRaTrainingAsync(app, limits, cache, 4, quoted: false);
+            var partial = await LoRaTrainingAsync(app, limits, cache, 4);
+            var full = await LoRaTrainingAsync(app, limits, cache, LoRaLimit);
             // Same model, two PCs and memory counters. Only the validated number of updates changes.
             const decimal scale = .000000000001m;
             Require(partial < full && Math.Abs(2m * partial - full) <= scale);
-            Require(legacy < partial && Math.Abs(2m * legacy - partial) <= scale);
-            Console.WriteLine("PASS LoRA charges 4 or 8 accepted optimizer steps once across two PCs, legacy still uses 2 epochs.");
+            Console.WriteLine("PASS LoRA charges 4 or 8 accepted optimizer steps once across two PCs, unquoted training refused.");
         }
         finally { await app.StopAsync(CancellationToken.None); }
     }
 
     private async Task<decimal> LoRaTrainingAsync(WebApplication app, LanguageOptions limits, QuoteCache cache,
-        int actual, bool quoted)
+        int actual)
     {
         var rates = Options.Create(new RateCard());
         var settings = Options.Create(limits);
@@ -55,14 +53,14 @@ internal sealed partial class BrokerScenarios
             rates, settings, Options.Create(new InferenceOptions()), context);
         QuoteDto Issue(string owner = ApiOwner, string source = "language") =>
             Prices(new RunContext()).Issue(owner, new TrainingQuoteRequest(id, source, LoRaLimit));
-        var quote = quoted ? Issue() : null;
+        var quote = Issue();
         var request = new LanguageTaskRequest
         {
             TaskId = id, Type = TaskType.Train, Model = Model, Revision = CompletionModel.All.Single(m => m.Id == Model).Revision,
             Prompt = "local training example", Epochs = LoRaEpochs, WorkerCount = 2, AdapterRank = 4, LearningRate = .01,
             ContextTokens = 64, Precision = "float32", SequencesPerStep = 1,
-            MaxTrainingSteps = quoted ? LoRaLimit : null, QuoteId = quote?.QuoteId,
-            MaxCostUsd = quoted ? decimal.Parse(Present(quote).MaximumUsd, CultureInfo.InvariantCulture) : null
+            MaxTrainingSteps = LoRaLimit, QuoteId = quote.QuoteId,
+            MaxCostUsd = decimal.Parse(quote.MaximumUsd, CultureInfo.InvariantCulture)
         };
         async Task<TaskDto> SubmitAsync(LanguageTaskRequest input)
         {
@@ -82,35 +80,37 @@ internal sealed partial class BrokerScenarios
             throw new InvalidOperationException("An incompatible LoRA quote was accepted.");
         }
 
-        if (quoted)
         {
+            await ThrowsAsync<ArgumentException>(() => SubmitAsync(request with
+            {
+                MaxTrainingSteps = null, QuoteId = null, MaxCostUsd = null
+            }));
             await RejectAsync(request with { MaxCostUsd = request.MaxCostUsd - .000000000001m }, 402);
             await RejectAsync(request with { QuoteId = Issue("other-owner").QuoteId }, 409);
             await RejectAsync(request with { QuoteId = Issue(source: "onnx").QuoteId }, 409);
             await RejectAsync(request with { MaxTrainingSteps = LoRaLimit - 1 }, 409);
             await ThrowsAsync<ArgumentException>(() => SubmitAsync(request with { MaxTrainingSteps = 1 }));
             await ThrowsAsync<ArgumentException>(() => SubmitAsync(request with { QuoteId = null }));
+            await ThrowsAsync<ArgumentException>(() => SubmitAsync(request with { MaxCostUsd = null }));
             await using var check = database.Open();
             Require(await CompletionReceipt(check, id, _ct) == null);
         }
         Require((await SubmitAsync(request)).Id == id);
-        if (quoted)
-        {
-            Require((await SubmitAsync(request with { QuoteId = Issue().QuoteId })).Id == id);
-            await ThrowsAsync<LanguageReplayConflict>(() => SubmitAsync(request with { MaxTrainingSteps = LoRaLimit - 1 }));
-            await ThrowsAsync<LanguageReplayConflict>(() => SubmitAsync(request with { MaxCostUsd = request.MaxCostUsd + 1m }));
-        }
+        await ThrowsAsync<ArgumentException>(() => SubmitAsync(request with { QuoteId = null }));
+        Require((await SubmitAsync(request with { QuoteId = Issue().QuoteId })).Id == id);
+        await ThrowsAsync<LanguageReplayConflict>(() => SubmitAsync(request with { MaxTrainingSteps = LoRaLimit - 1 }));
+        await ThrowsAsync<LanguageReplayConflict>(() => SubmitAsync(request with { MaxCostUsd = request.MaxCostUsd + 1m }));
         var group = await AssignAsync(app, 2);
         var job = group.Job;
         Require(job.TaskId == id && job.Epochs == LoRaEpochs && job.Layers.Length == 2 &&
-            job.MaxTrainingSteps == (quoted ? LoRaLimit : limits.MaxTrainingSteps));
+            job.MaxTrainingSteps == LoRaLimit);
         job.ValidatePurpose();
         Require(job.Workload.TrainingOnly && job.Workload.EvaluationSlots == 0 &&
             job.Workload.AttentionPageTokens == 0);
         await using var db = database.Open();
         var holds = Present(await CompletionReceipt(db, id, _ct));
         Require(holds is { Charged: null, Priced: true, Reserved: > 0 } &&
-            (!quoted || holds.Reserved == request.MaxCostUsd));
+            holds.Reserved == request.MaxCostUsd);
         var evidence = new TaskEvidence(db, new RunContext());
         var pending = Present(await evidence.ReceiptAsync(ApiOwner, id, _ct));
         Require(pending.MaxTrainingSteps == request.MaxTrainingSteps && pending.BilledTrainingSteps == null);
@@ -164,16 +164,16 @@ internal sealed partial class BrokerScenarios
         var charge = decimal.Parse(receipt.ChargedUsd, CultureInfo.InvariantCulture);
         Require(receipt.Lines.Count == 2 && receipt.Lines.Sum(l => l.InputUnits) == actual &&
             receipt.Lines.Single(l => l.SubtaskId == lease.SubtaskId).InputUnits == actual);
-        Require(receipt.MaxTrainingSteps == request.MaxTrainingSteps && receipt.BilledTrainingSteps == (quoted ? actual : null));
+        Require(receipt.MaxTrainingSteps == request.MaxTrainingSteps && receipt.BilledTrainingSteps == actual);
         Require(receipt.ReservedUsd == "0" && charge > 0 && charge <= holds.Reserved &&
-            (!quoted || actual == LoRaLimit || charge < holds.Reserved));
+            (actual == LoRaLimit || charge < holds.Reserved));
         Require(receipt.Lines.Sum(l => l.NormalizedSeconds) ==
-            rates.Value.TrainingSecondsPerStep * (quoted ? actual : LoRaEpochs));
-        if (quoted) Require((await SubmitAsync(request)).Id == id);
+            rates.Value.TrainingSecondsPerStep * actual);
+        Require((await SubmitAsync(request)).Id == id);
         Require(Present(await CompletionReceipt(db, id, _ct)).Charged == charge);
         if (files != null) await VerifyAdapterExportAsync(store, group, members, files);
         Console.WriteLine(FormattableString.Invariant(
-            $"PASS quoted={quoted}, actual steps={actual}, charged={charge}, ceiling={holds.Reserved}, 1 SQL cohort, 2 SQL receipt."));
+            $"PASS quoted LoRA, actual steps={actual}, charged={charge}, ceiling={holds.Reserved}, 1 SQL cohort, 2 SQL receipt."));
         return charge;
     }
 

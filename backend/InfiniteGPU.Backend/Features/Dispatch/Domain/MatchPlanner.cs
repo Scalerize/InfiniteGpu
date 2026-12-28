@@ -5,8 +5,23 @@ internal sealed record Candidate(
     int Active, int Slots, double Tops, double Mbps, double Latency,
     Guid Id, Guid TaskId, Guid? BatchGroupId, DateTime CreatedAt, bool Retry, int CachePreference,
     long Ram, long Video, long Disk, decimal Safety, bool Cooperative, int ShardIndex, int ShardCount,
-    DateTime MeasuredAt = default, int ProtocolVersion = 0, bool LegacyArchive = false,
-    bool UnifiedMemory = false, double RequiredMbps = 0);
+    DateTime MeasuredAt = default, int ProtocolVersion = HardwareCapabilitiesDto.ProfileProtocol,
+    bool UnifiedMemory = false, double RequiredMbps = 0, double RequiredTops = 0,
+    bool AutomaticOnnx = false, bool NeedsRegionElection = false, bool HasGraphWork = false, bool MixedOwner = false,
+    string? Primary = null, double UsedTops = 0, string? RequiredChip = null)
+{
+    // A processor required solely to meet this lease's minimum is not a request flag.
+    // Charge its driver separately, exactly like the SQL usage aggregate.
+    internal string? PinnedChip { get; init; }
+    internal decimal HostReservation => decimal.Ceiling(Ram / Safety) +
+        (PinnedChip != null ? decimal.Ceiling(OnnxMemory.AcceleratorOverhead / Safety) : 0) +
+        (UnifiedMemory ? decimal.Ceiling(Video / Safety) : 0);
+
+    // Same tie-break as RegionPlacement. When there is no useful measurement
+    // or two devices cost the same time, prefer the owner's unbilled capacity.
+    internal double GraphRate { get; init; }
+    internal (double Rate, bool Free) GraphRank => (GraphRate, HasGraphWork && MixedOwner);
+}
 
 /// <summary>One row per eligible device and job. Never materializes model data or tensor payloads.</summary>
 internal static class MatchPlanner
@@ -14,7 +29,8 @@ internal static class MatchPlanner
     public static List<Candidate> Select(IReadOnlyCollection<Candidate> pairs, int budget, int freeSessions = int.MaxValue)
     {
         if (pairs.Count == 0 || budget < 1) return [];
-        var candidates = pairs.GroupBy(p => (p.Cooperative, Id: p.Cooperative ? p.TaskId : p.Id))
+        var candidates = pairs.Where(p => !p.NeedsRegionElection)
+            .GroupBy(p => (p.Cooperative, Id: p.Cooperative ? p.TaskId : p.Id))
             .OrderByDescending(group => group.First().Retry)
             .ThenBy(group => group.First().CreatedAt)
             .ThenBy(group => group.Count())
@@ -124,8 +140,8 @@ internal static class MatchPlanner
 
     // Parallel windows should keep spreading after every PC has one. A one-stage pipeline
     // has no execution plan, so its independent rows use the task itself as the batch.
-    private static (int, int, int, double, double, double, long, Guid) Rank(Candidate pair, Reservation reserved)
-        => (-reserved.Load(pair),
+    private static (int, (double, bool), int, int, double, double, double, long, Guid) Rank(Candidate pair, Reservation reserved)
+        => (-reserved.Load(pair), pair.GraphRank,
             pair.CachePreference, -(pair.Active + reserved.Count), SpeedScore(pair), pair.Mbps,
             -pair.Latency, pair.AvailableRam - reserved.Ram, pair.DeviceId);
 
@@ -148,6 +164,7 @@ internal static class MatchPlanner
         private long Video { get; set; }
         private long Disk { get; set; }
         private double Network { get; set; }
+        private double Compute { get; set; }
         private readonly Dictionary<Guid, int> _batches = [];
 
         private static Guid? Batch(Candidate job) => job.BatchGroupId ?? (job.ShardCount > 1 ? job.TaskId : null);
@@ -155,21 +172,24 @@ internal static class MatchPlanner
         public int Load(Candidate job) => Batch(job) is { } batch ? _batches.GetValueOrDefault(batch) : 0;
 
         public bool Fits(Candidate job) =>
-            Count < job.Slots && !(job.Cooperative && _languageBusy) &&
-            (decimal)job.Ram + (job.UnifiedMemory ? job.Video : 0) <= (job.AvailableRam - Ram) * job.Safety &&
+            Count < job.Slots && !(job.Cooperative && _languageBusy) && job.Safety > 0 &&
+            // SQL charges each allocation separately. Rounding a combined amount can admit one
+            // byte more than the remaining unified pool when both reservations are fractional.
+            job.HostReservation <= job.AvailableRam - Ram &&
             job.Video <= (job.AvailableVideo - Video) * job.Safety &&
             (job.RequiredMbps <= 0 || job.RequiredMbps <= job.Mbps - Network) &&
+            (job.RequiredTops <= 0 || job.RequiredTops <= job.Tops - Compute) &&
             job.Disk <= (job.AvailableDisk - Disk) * job.Safety;
 
         public void Reserve(Candidate job)
         {
             Count++;
             _languageBusy |= job.Cooperative;
-            Ram += (long)decimal.Ceiling(job.Ram / job.Safety);
+            Ram += (long)job.HostReservation;
             long video = (long)decimal.Ceiling(job.Video / job.Safety);
             Video += video;
-            if (job.UnifiedMemory) Ram += video;
             Network += job.RequiredMbps;
+            Compute += job.RequiredTops;
             Disk += (long)decimal.Ceiling(job.Disk / job.Safety);
             if (Batch(job) is { } batch) _batches[batch] = _batches.GetValueOrDefault(batch) + 1;
         }

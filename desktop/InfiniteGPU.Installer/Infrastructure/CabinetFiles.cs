@@ -69,7 +69,8 @@ internal static class CabinetFiles
     }
 
     /// <summary>Extract only the expected opaque IDs, in order, and compare every uncompressed byte by SHA-256.</summary>
-    internal static void Verify(string cabinetFile, Cabinet expected, string work)
+    internal static void Verify(string cabinetFile, Cabinet expected, string work,
+        Action<Payload, Stream>? onVerifiedFile = null)
     {
         int index = 0;
         Exception? error = null;
@@ -84,6 +85,11 @@ internal static class CabinetFiles
             {
                 if (stream.Length != payload.Size || Convert.ToHexString(SHA256.HashData(stream)) != payload.Sha256)
                     throw new InvalidDataException($"Extracted content differs for {payload.Path}.");
+                if (onVerifiedFile != null)
+                {
+                    stream.Position = 0;
+                    onVerifiedFile(payload, stream);
+                }
             }
             File.Delete(path);
         }

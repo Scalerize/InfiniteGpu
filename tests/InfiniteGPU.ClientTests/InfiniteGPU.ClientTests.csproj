@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <!-- The test host provides its own picker and dispatcher. Use the headless DirectML target. -->
+    <TargetFramework>net11.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Nullable>enable</Nullable>
@@ -9,9 +10,11 @@
     <Desktop>../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop</Desktop>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Execution/InfiniteGPU.Desktop.Execution.csproj" />
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop.Windows/InfiniteGPU.Desktop.Windows.csproj" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
-    <PackageReference Include="System.Management" Version="11.0.1" />
-    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.Windows/InfiniteGPU.Runtime.Windows.csproj" />
     <PackageReference Include="Google.Protobuf" Version="3.33.2" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
@@ -19,17 +22,12 @@
     <ProjectReference Include="../../shared/InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="$(Desktop)/Proto/Generated/Proto/Onnx.cs" Link="Proto/Onnx.cs" />
-    <Compile Include="$(Desktop)/Services/ModelCacheService.cs" Link="Services/ModelCacheService.cs" />
-    <Compile Include="$(Desktop)/Services/Sharing*.cs" Link="Services/%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/Updates/*.cs" Link="Services/Updates/%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/InstallerAttribution.cs" Link="Services/InstallerAttribution.cs" />
-    <Compile Include="../../desktop/InfiniteGPU.Installer/Domain/Package.cs" Link="Installer/Package.cs" />
-    <Compile Include="$(Desktop)/../InfiniteGPU.Updater/InstallerWindow.cs;$(Desktop)/../InfiniteGPU.Updater/Installation.cs" Link="Updater/%(Filename)%(Extension)" />
-    <Compile Include="$(Desktop)/Services/BridgeOrigin.cs;$(Desktop)/Services/WebViewCommunicationService.cs" Link="Services/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
+    <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
+    <ProjectReference Include="$(Desktop)/../InfiniteGPU.Updater/InfiniteGPU.Updater.csproj" />
+    <Compile Include="$(Desktop)/Services/WebViewCommunicationService.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/MainWindow.Files.cs" Link="MainWindow.Files.cs" />
-    <EmbeddedResource Include="../../desktop/InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
-    <Compile Include="$(Desktop)/Services/HardwareMetricsService.cs;$(Desktop)/Services/Hardware/*.cs;$(Desktop)/Services/ArtifactClient.cs;$(Desktop)/Services/ExecutionHeartbeat.cs;$(Desktop)/Services/Inference/InferenceDevices.cs" Link="Services/%(Filename)%(Extension)" />
     <None Include="$(Desktop)/appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest"/>
   </ItemGroup>
 </Project>

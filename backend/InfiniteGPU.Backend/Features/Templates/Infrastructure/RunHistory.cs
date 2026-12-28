@@ -22,7 +22,7 @@ internal sealed class RunHistory(AppDbContext db, TaskArtifactStorage storage, T
     private static readonly Func<AppDbContext, string, Guid?, Guid, int, int, IAsyncEnumerable<StoredOutput>> ResultsPage =
         EF.CompileAsyncQuery((AppDbContext d, string user, Guid? key, Guid id, int offset, int take) =>
             d.Subtasks.TagWith("ProgrammaticAccess.ResultsPage").Where(s => s.TaskId == id && s.Task.UserId == user && s.Task.BillingKeyId == key &&
-                    s.Task.Status == State.Completed && s.Status == SubtaskStatus.Completed &&
+                    s.Task.User.IsActive && s.Task.Status == State.Completed && s.Status == SubtaskStatus.Completed &&
                     (s.Cooperative && s.ShardIndex == 0 && (offset == 0 || s.Task.Items.Any(i => i.Position == offset)) ||
                         !s.Cooperative && s.ShardIndex >= offset) &&
                     (s.ExecutionStageId == null && !s.Task.ExecutionPlans.Any() || s.ExecutionStage!.IsTerminal))
@@ -35,13 +35,13 @@ internal sealed class RunHistory(AppDbContext db, TaskArtifactStorage storage, T
         EF.CompileAsyncQuery((AppDbContext d, string user, Guid? key, Guid id) =>
             d.Subtasks.TagWith("ProgrammaticAccess.TrainingResult").Where(PublishedCheckpoints.FinalOrOther)
                 .Where(s => s.TaskId == id && s.Task.UserId == user && s.Task.BillingKeyId == key &&
-                    s.Task.Status == State.Completed && s.Status == SubtaskStatus.Completed && s.ReplacedById == null &&
+                    s.Task.User.IsActive && s.Task.Status == State.Completed && s.Status == SubtaskStatus.Completed && s.ReplacedById == null &&
                     s.Task.Type == TaskType.Train && !s.Cooperative)
                 .OrderBy(s => s.Id).Take(2).Select(Accepted));
 
     private static readonly Func<AppDbContext, string, Guid?, Guid?, int, IAsyncEnumerable<StoredActivity>> Runs =
         EF.CompileAsyncQuery((AppDbContext d, string user, Guid? template, Guid? key, int offset) =>
-            d.Tasks.TagWith("ProgrammaticAccess.Runs").Where(t => t.UserId == user && t.BillingKeyId != null &&
+            d.Tasks.TagWith("ProgrammaticAccess.Runs").Where(t => t.UserId == user && t.User.IsActive && t.BillingKeyId != null &&
                     (template == null || t.TemplateId == template) && (key == null || t.BillingKeyId == key))
                 .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id).Skip(offset).Take(51)
                 .Select(t => new StoredActivity(t.Id, t.Name, t.TemplateId, t.TemplateVersion, t.BillingKeyId, t.Synthetic,

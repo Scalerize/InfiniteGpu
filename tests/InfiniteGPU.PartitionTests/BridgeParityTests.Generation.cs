@@ -53,6 +53,9 @@ public sealed partial class BridgeParityTests
             .Take(oracle.RootElement.GetProperty("generated_length").GetProperty("values")[0].GetInt32())
             .Select(id => checked((int)id)).ToArray();
         text.Write(directory, ids, default);
+        var staged = TextDecoding.ReadVerified(directory);
+        Assert.Equal(ids, staged.Ids);
+        Assert.Equal(Path.Combine(directory, "processor"), staged.Directory);
         using var control = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "request.json")));
         Assert.Equal(ids, control.RootElement.GetProperty("decode").GetProperty("tokenIds").Deserialize<int[]>());
         Assert.Equal(["config.json"], Directory.GetFiles(Path.Combine(directory, "snapshot")).Select(Path.GetFileName));

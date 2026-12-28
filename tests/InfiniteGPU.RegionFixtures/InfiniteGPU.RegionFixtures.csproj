@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.RuntimeTests" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.PyTorch/InfiniteGPU.Isolation.PyTorch.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Formats.PyTorch/InfiniteGPU.Formats.PyTorch.csproj" />
+    <EmbeddedResource Include="../../tools/model_bridge/tests/multimodal.py" LogicalName="ReviewedFixture" />
+    <EmbeddedResource Include="../../tools/model_bridge/tests/fixtures.py" LogicalName="TwinHeadFixture" />
+    <EmbeddedResource Include="../../tools/model_bridge/tests/local_headers.py" LogicalName="LinearFixture" />
+  </ItemGroup>
+</Project>

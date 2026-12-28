@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Data.Entities;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.Subtasks;
@@ -17,9 +18,15 @@ internal static class SubtaskMapping
         decimal? requesterDebit = null, bool allowIterationReuse = false)
     {
         var task = subtask.Task ?? throw new InvalidOperationException("Subtask.Task must be included");
+        // Only this provider sees a hardware requirement arising from the current grant.
+        // Do not change the stored job, the owner's budget or a subsequent assignment.
+        var state = isRequestorView ? null : subtask.ExecutionStateJson;
+        bool gpu = state?.StartsWith(AutomaticOnnx.PinnedGpuPrefix, StringComparison.Ordinal) == true;
+        bool npu = state?.StartsWith(AutomaticOnnx.PinnedNpuPrefix, StringComparison.Ordinal) == true;
         var spec = ParseExecutionSpec(subtask.ExecutionSpecJson, subtask.OnnxModelBlobUri, compact,
             !isRequestorView && allowIterationReuse,
-            !isRequestorView && KernelProfileDto.ReservesAccelerator(task.RequiresGpu, task.RequiresNpu, task.RequiredVideoMemoryBytes));
+            !isRequestorView && KernelProfileDto.ReservesAccelerator(task.RequiresGpu, task.RequiresNpu, task.RequiredVideoMemoryBytes),
+            !isRequestorView && !compact && subtask.AssignedProviderId != null);
 
         return new SubtaskDto
         {
@@ -46,16 +53,16 @@ internal static class SubtaskMapping
             AssignedProviderId = isRequestorView ? null : subtask.AssignedProviderId,
             DeviceId = isRequestorView ? null : subtask.DeviceId,
             ExecutionSpec = spec,
-            ExecutionState = ParseExecutionState(subtask.ExecutionStateJson),
-            ResourceRequirements = new TaskResourceRequirementsDto
+            ExecutionState = ParseExecutionState(subtask.ExecutionStateJson, gpu || npu),
+            ResourceRequirements = new AssignedResourcesDto
             {
-                RamBytes = subtask.RequiredRamBytes,
-                VideoMemoryBytes = subtask.RequiredVideoMemoryBytes,
+                RamBytes = checked(subtask.RequiredRamBytes + (gpu || npu ? OnnxMemory.AcceleratorOverhead : 0)),
+                VideoMemoryBytes = gpu ? subtask.RequiredRamBytes : subtask.RequiredVideoMemoryBytes,
                 DiskBytes = subtask.RequiredDiskBytes,
                 MinimumComputeTops = subtask.RequiredComputeTops,
                 MinimumNetworkMbps = subtask.RequiredNetworkMbps,
-                RequiresGpu = subtask.RequiresGpu,
-                RequiresNpu = subtask.RequiresNpu,
+                RequiresGpu = subtask.RequiresGpu || gpu,
+                RequiresNpu = subtask.RequiresNpu || npu,
                 SafetyFactor = subtask.ResourceSafetyFactor
             },
             EstimatedEarnings = isRequestorView ? null : subtask.CostUsd ?? 0,
@@ -111,7 +118,7 @@ internal static class SubtaskMapping
     }
 
     private static SubtaskDto.ExecutionSpecDto? ParseExecutionSpec(string? executionSpecJson, string? onnxModelBlobUri,
-        bool compact, bool allowIterationReuse, bool compilerRequiresAccelerator)
+        bool compact, bool allowIterationReuse, bool compilerRequiresAccelerator, bool providerAssignment)
     {
         ExecutionSpecModel? spec = null;
 
@@ -170,6 +177,9 @@ internal static class SubtaskMapping
             Partitioning = spec?.Partitioning,
             Compilation = spec?.Compilation,
             KernelProfile = spec?.KernelProfile,
+            PortableProfile = spec?.PortableProfile,
+            RegionReuse = providerAssignment ? spec?.RegionReuse : null,
+            RegionPhase = spec?.RegionPhase,
             Partition = spec?.Partition,
             SliceInputNames = spec?.SliceInputNames ?? Array.Empty<string>(),
             CanReplicateInputs = spec is { RunMode: "compile", Partitioning.Enabled: true } &&
@@ -180,7 +190,7 @@ internal static class SubtaskMapping
         };
     }
 
-    private static SubtaskDto.ExecutionStateDto? ParseExecutionState(string? executionStateJson)
+    private static SubtaskDto.ExecutionStateDto? ParseExecutionState(string? executionStateJson, bool pinned)
     {
         if (string.IsNullOrWhiteSpace(executionStateJson))
         {
@@ -197,6 +207,7 @@ internal static class SubtaskMapping
 
             return new SubtaskDto.ExecutionStateDto
             {
+                AutomaticOnnx = pinned ? null : state.AutomaticOnnx,
                 Phase = state.Phase ?? "pending",
                 Message = state.Message,
                 ProviderUserId = state.ProviderUserId,
@@ -309,6 +320,9 @@ internal static class SubtaskMapping
         public PartitioningOptionsDto? Partitioning { get; set; }
         public OnnxCompilationDto? Compilation { get; set; }
         public KernelProfileDto? KernelProfile { get; set; }
+        public string? PortableProfile { get; set; }
+        public RegionReuseDto? RegionReuse { get; set; }
+        public string? RegionPhase { get; set; }
         public SubtaskDto.PartitionDto? Partition { get; set; }
         public bool SliceInputs { get; set; }
 
@@ -334,6 +348,7 @@ internal static class SubtaskMapping
 
     private sealed class ExecutionStateModel
     {
+        public AutomaticOnnxDto? AutomaticOnnx { get; set; }
         public string? Phase { get; set; }
         public string? Message { get; set; }
         public string? ProviderUserId { get; set; }

@@ -10,13 +10,6 @@ internal sealed partial class SelectorScenario(Keyboard keys, OfflineSite site, 
 
     internal async Task RunAsync()
     {
-        if (proof.UpdateTarget != null)
-        {
-            await keys.FindAsync("button", "Restart to update", observe: "Simulated update is ready");
-            await keys.FindAsync("StaticText", proof.UpdateTarget);
-            if (!proof.Methods.Contains("updates:start")) throw new SmokeFailure("The prior client missed the update.");
-            proof.Pass("Old client offers the required version without opening an installer");
-        }
         await OpenModelAsync();
         await keys.FocusAsync("textbox", Model);
         await keys.PressAsync("Tab");
@@ -39,16 +32,6 @@ internal sealed partial class SelectorScenario(Keyboard keys, OfflineSite site, 
         await keys.ActivateAsync("ONNX file", "radio");
         await keys.UntilAsync("ONNX source", nodes => nodes.Any(item => item.Name == "ONNX model") &&
             !nodes.Any(item => item.Role == "textbox" && item.Name == Model));
-        if (proof.UpdateTarget != null && Version.Parse(proof.Desktop!) < new Version(1, 2, 12, 0))
-        {
-            await keys.ActivateAsync("Use a local Python model", "DisclosureTriangle");
-            await keys.ActivateAsync("Export to ONNX");
-            await keys.FindAsync("StaticText", "Finish updating InfiniteGPU Desktop to use this feature.",
-                observe: "Unsupported command remains local");
-            if (proof.Methods.Any(name => name.StartsWith("runtime:", StringComparison.Ordinal)))
-                throw new SmokeFailure("The old desktop received an unsupported model command.");
-            proof.Pass("Unsupported export is stopped before contacting the previous client");
-        }
         await keys.ActivateAsync("Hugging Face", "radio");
         string other = "offline-lab/Architecture-" + proof.Sha256["index.html"][..10];
         await keys.FillAsync(Model, other);
@@ -72,6 +55,9 @@ internal sealed partial class SelectorScenario(Keyboard keys, OfflineSite site, 
             throw new SmokeFailure("Unexpected inspections or duplicate traffic after a task switch.");
         await keys.UntilAsync("dismissed request", nodes => !nodes.Any(item => item.Role == "dialog"));
         proof.Pass("Cancel aborts pending inspection and restores opener focus");
+        await PythonInputsAsync("InfiniteGPU network", "network");
+        await PythonInputsAsync("My PCs", "personal");
+        await PythonInputsAsync("Mixed", "mixed");
     }
 
     private async Task OpenModelAsync(string destination = "InfiniteGPU network")

@@ -10,7 +10,13 @@ internal sealed record TaskReceiptDto(Guid TaskId, State Status, Guid? TemplateI
 
 internal sealed record ReceiptLineDto(Guid SubtaskId, string? Engine, string? Phase, int? InputUnits,
     int? OutputUnits, long? RamBytes, long? VideoBytes, decimal? ActiveSeconds, decimal? NormalizedSeconds,
-    decimal? Speed, decimal? MemoryFactor, decimal? Weight, string ChargedUsd, string ProviderUsd, bool OwnDevice);
+    decimal? Speed, decimal? MemoryFactor, decimal? Weight, string ChargedUsd, string ProviderUsd, bool OwnDevice)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PortableProfile { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RegionPhase { get; init; }
+}
 
 [JsonConverter(typeof(JsonStringEnumConverter<ExecutionIncident>))]
 internal enum ExecutionIncident { Error, Interrupted, Cancelled, Stopped }
@@ -24,4 +30,5 @@ internal sealed record ExecutionNodeDto(Guid SubtaskId, string? Pc, SubtaskStatu
     string Phase, int Level, int? FirstLayer, int? LastLayer, int? Round, int? Stage, int ItemIndex, int ItemCount,
     Guid? ReplacedBy, int Attempt, IReadOnlyList<Guid> Predecessors, double? DurationSeconds, string ChargedUsd,
     ExecutionIncident? Incident,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DecoderNodeDto? Decoder = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DecoderNodeDto? Decoder = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RegionPhase = null);

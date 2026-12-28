@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
 using InfiniteGPU.Compute.Transport;
@@ -28,7 +29,9 @@ public static class PipelineRunner
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static async Task<int> ServeAsync(CancellationToken ct)
+    public static Task<int> ServeAsync(CancellationToken ct) => ServeAsync(ct, null);
+
+    internal static async Task<int> ServeAsync(CancellationToken ct, ProjectionFactory? projections)
     {
         PipelineReply result;
         try
@@ -38,7 +41,7 @@ public static class PipelineRunner
                 ?? throw new InvalidDataException("Missing request.");
             await using var guidance = request.Parameters.GuidanceSeat == null ? null :
                 new GuidancePipe(Console.OpenStandardInput(), Console.OpenStandardOutput());
-            result = Run(Environment.CurrentDirectory, request, ct, guidance);
+            result = Run(Environment.CurrentDirectory, request, ct, guidance, projections);
         }
         catch (Exception e)
         {
@@ -63,7 +66,8 @@ public static class PipelineRunner
     public static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct = default) =>
         Run(directory, request, ct, null);
 
-    private static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct, IMessageChannel? guidance)
+    private static PipelineReply Run(string directory, PipelineRequest request, CancellationToken ct,
+        IMessageChannel? guidance, ProjectionFactory? projections = null)
     {
         var parameters = request.Parameters;
         var limits = parameters.Pipeline.Limits ?? new PipelineRuntimeLimits();
@@ -78,12 +82,13 @@ public static class PipelineRunner
             return joined with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
         }
         var model = Path.Combine(directory, "model");
-        return RunModel(directory, model, parameters, limits, request.Threads, ct, guidance: guidance);
+        return RunModel(directory, model, parameters, limits, request.Threads, ct, guidance: guidance,
+            adapter: request.Projection, projections: projections);
     }
 
     internal static PipelineReply RunModel(string directory, string model, PipelineParameters parameters,
         PipelineRuntimeLimits limits, int threads, CancellationToken ct, SafeTensorArchive? archive = null,
-        IMessageChannel? guidance = null)
+        IMessageChannel? guidance = null, ProjectionAdapter? adapter = null, ProjectionFactory? projections = null)
     {
         ct.ThrowIfCancellationRequested();
         var start = Stopwatch.GetTimestamp();
@@ -106,11 +111,22 @@ public static class PipelineRunner
         if (reserved < 0 || reserved > (long)limits.MatrixWorkspaceMiB << 20 || streamFrom < 0 ||
             streamFrom > 0 && reserved != 0)
             throw new InvalidDataException("Invalid matrix workspace.");
-        using var matrix = reserved > 0 && limits.MatrixRelativeTolerance > 0 ?
+        // The native projection cache and CPU matrix optimizer cannot spend the same workspace twice.
+        // Use dimensions from the header only. Streaming and quantized readers keep their own budgets.
+        int width = adapter == null || projections == null || reserved <= 0 || streamFrom != 0 ? 0 :
+            (int)archive.Tensors.Where(s => s.DType is "F32" or "F16" or "BF16" &&
+                s.Dimensions is [>= 128 and <= 65536, >= 128 and <= 65536] &&
+                s.Name.EndsWith(".weight", StringComparison.Ordinal))
+                .Select(s => Math.Min(s.Dimensions[0], s.Dimensions[1])).DefaultIfEmpty().Max();
+        long probeStart = Stopwatch.GetTimestamp();
+        using var projection = width > 0 ? projections!(adapter!, reserved, width, ct) : null;
+        long probeTime = Stopwatch.GetTimestamp() - probeStart;
+        using var matrix = projection == null && reserved > 0 && limits.MatrixRelativeTolerance > 0 ?
             new AdaptiveMatrix(reserved, limits.MatrixRelativeTolerance) : null;
         var packed = ReadProjections(model, archive);
         using var weights = new ModelWeights(archive, ct, matrix: matrix, streamFromBytes: streamFrom,
-            compressed: packed, extendedStreaming: parameters.Pipeline.ExtendedStreaming);
+            compressed: packed, extendedStreaming: parameters.Pipeline.ExtendedStreaming)
+            { Projection = projection?.Device };
         var stage = new StageContext(directory, model, weights, parameters, limits, ct);
         var exchange = GuidanceExchange.Bind(stage, guidance);
         if (exchange != null)
@@ -120,9 +136,9 @@ public static class PipelineRunner
             stage = stage with { Guidance = exchange };
         }
         if (File.Exists(Path.Combine(model, "model_index.json")))
-            return DiffusionRun.Execute(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+            return Finish(DiffusionRun.Execute(stage));
         if (assignment?.Tensor != null)
-            return RunSection(stage) with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+            return Finish(RunSection(stage));
         var architecture = Configuration.Read<ModelType>(model).ModelTypeName;
         var reply = (architecture, stage.Task) switch
         {
@@ -198,7 +214,13 @@ public static class PipelineRunner
         };
         if (stage.FrameEnds != null)
             reply = reply with { Windows = ActivationStream.Split(stage) };
-        return reply with { Seconds = Stopwatch.GetElapsedTime(start).TotalSeconds };
+        return Finish(reply);
+
+        PipelineReply Finish(PipelineReply response) => response with
+        {
+            Seconds = Stopwatch.GetElapsedTime(start + probeTime).TotalSeconds,
+            Accelerator = projection?.Usage
+        };
     }
 
     internal static BlockMatrixIndex? ReadProjections(string model, SafeTensorArchive archive)

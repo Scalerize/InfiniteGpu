@@ -20,6 +20,7 @@ using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Templates.Application;
 using InfiniteGPU.Backend.Features.Templates.Infrastructure;
 using InfiniteGPU.Backend.Shared.Options;
+using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.Compute.Hub;
 using Microsoft.AspNetCore.Http.Metadata;
 using State = InfiniteGPU.Contracts.Models.TaskStatus;
@@ -46,6 +47,7 @@ public static partial class ProgrammaticAccess
             .ValidateOnStart();
         services.AddScoped<TaskEvidence>();
         services.AddOptions<QuoteSettings>().BindConfiguration("Pricing:Quotes")
+            .Validate(q => q.RegionQuotesPerOwner is >= 1 and <= 1024, "Check Pricing:Quotes:RegionQuotesPerOwner.")
             .Validate(q => q.Capacity is >= 1 and <= 100000 && q.LifetimeMinutes is >= 1 and <= 60,
                 "Check Pricing:Quotes:Capacity and Pricing:Quotes:LifetimeMinutes.")
             .ValidateOnStart();
@@ -72,6 +74,7 @@ public static partial class ProgrammaticAccess
         services.AddScoped<ManageTemplates>();
         services.AddScoped<ModelInputs>();
         services.AddScoped<ModelRuns>();
+        services.AddScoped<InfiniteGPU.Backend.Features.Studio.ReviewInbox>();
         services.AddScoped<RunResults>();
         var origins = config.GetRequiredSection("Frontend").Get<FrontendOptions>()!.NetworkStatsOrigins;
         services.AddCors(options => options.AddPolicy(BrowserPolicy, policy => policy.WithOrigins(origins)
@@ -363,28 +366,18 @@ public static partial class ProgrammaticAccess
         HttpContext http, Guid id, TaskEvidence evidence, CancellationToken ct) =>
         await evidence.ReceiptAsync(Owner(http), id, ct) is { } receipt ? TypedResults.Ok(receipt) : TypedResults.NotFound();
 
-    [LoggerMessage(4703, LogLevel.Information, "Starting {Operation} on trace {TraceId}")]
-    private static partial void Starting(ILogger logger, string operation, string traceId);
-
-    [LoggerMessage(4704, LogLevel.Information,
-        "{Operation} on trace {TraceId} ended with {Outcome} ({StatusCode}) in {ElapsedMs} ms")]
-    private static partial void Finished(ILogger logger, string operation, string traceId, string outcome,
-        int? statusCode, double elapsedMs);
-
     private static async ValueTask<object?> TranslateAsync(EndpointFilterInvocationContext call, EndpointFilterDelegate next)
     {
         call.HttpContext.Response.Headers.CacheControl = "private, no-store";
         call.HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
         var mutation = call.HttpContext.GetEndpoint()?.Metadata.GetMetadata<Mutation>();
-        var start = System.Diagnostics.Stopwatch.GetTimestamp();
         var logger = call.HttpContext.RequestServices.GetRequiredService<ILogger<ModelRuns>>();
-        var trace = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? call.HttpContext.TraceIdentifier;
-        if (mutation != null) Starting(logger, mutation.Operation, trace);
+        var telemetry = new RequestTelemetry(logger, mutation?.Operation);
         int? status = null;
         try
         {
             var result = await next(call);
-            status = (result as IStatusCodeHttpResult)?.StatusCode ?? call.HttpContext.Response.StatusCode;
+            status = RequestTelemetry.Status(result, call.HttpContext.Response);
             return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !call.HttpContext.RequestAborted.IsCancellationRequested)
@@ -404,7 +397,7 @@ public static partial class ProgrammaticAccess
             };
             status = error.Item1;
             if (status >= 500) logger.LogError(new EventId(4701, "ModelRequestFailed"),
-                "Model request failed with {Type} ({StatusCode}) on trace {TraceId}", ex.GetType().Name, status, trace);
+                "Model request failed with {Type} ({StatusCode}) on trace {TraceId}", ex.GetType().Name, status, telemetry.TraceId);
             var body = ex is ModelLoadException model
                 ? new ErrorDto(error.Item2,
                     System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(model.Failure.ToString()), model.Alternatives)
@@ -413,12 +406,7 @@ public static partial class ProgrammaticAccess
         }
         finally
         {
-            if (mutation != null)
-            {
-                var outcome = status switch { null => "Cancelled", >= 500 => "Failed", >= 400 => "Rejected", _ => "Succeeded" };
-                Finished(logger, mutation.Operation, trace, outcome, status,
-                    System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-            }
+            telemetry.Complete(status);
         }
     }
 }

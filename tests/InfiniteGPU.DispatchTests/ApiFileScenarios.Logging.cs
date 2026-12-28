@@ -26,11 +26,13 @@ internal sealed partial class DispatchScenarios
     private sealed class ApiJournal : ILoggerProvider, ILogger
     {
         private sealed record Entry(int Id, LogLevel Level, string? Trace, string? Operation, string? Outcome,
-            int? StatusCode, string Message);
+            int? StatusCode, double? Elapsed, string Message, bool Restricted);
         private readonly ConcurrentQueue<Entry> _entries = new();
 
-        public ILogger CreateLogger(string categoryName) => categoryName.StartsWith(
-            "InfiniteGPU.Backend.Features.Templates.", StringComparison.Ordinal) ? this : NullLogger.Instance;
+        public ILogger CreateLogger(string categoryName) =>
+            categoryName.StartsWith("InfiniteGPU.Backend.Features.Templates.", StringComparison.Ordinal) ||
+            categoryName.StartsWith("InfiniteGPU.Backend.Features.Delegation.", StringComparison.Ordinal)
+                ? this : NullLogger.Instance;
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
@@ -43,7 +45,26 @@ internal sealed partial class DispatchScenarios
             var values = (IReadOnlyList<KeyValuePair<string, object?>>)state!;
             object? Value(string name) => values.FirstOrDefault(e => e.Key == name).Value;
             _entries.Enqueue(new Entry(eventId.Id, level, Value("TraceId") as string, Value("Operation") as string,
-                Value("Outcome") as string, Value("StatusCode") as int?, formatter(state, error) + error?.Message));
+                Value("Outcome") as string, Value("StatusCode") as int?, Value("ElapsedMs") as double?,
+                formatter(state, error) + error?.Message,
+                error == null && values.All(v => v.Key is "{OriginalFormat}" or "Operation" or "TraceId" or
+                    "Outcome" or "StatusCode" or "ElapsedMs")));
+        }
+
+        internal void VerifyRegions(params string[] secrets)
+        {
+            var entries = _entries.ToArray();
+            Require(entries.All(e => e.Restricted && e.Trace is { Length: 32 } && e.Trace.All(char.IsAsciiHexDigit) &&
+                secrets.All(value => !e.Message.Contains(value, StringComparison.Ordinal))));
+            foreach (var operation in new[] { "QuoteRegion", "SubmitRegion", "CloseRegion" })
+            {
+                Require(entries.Any(e => e.Operation == operation && e.Id == 4704 &&
+                    e is { Outcome: "Succeeded", StatusCode: >= 200 and < 300, Elapsed: >= 0 }));
+            }
+            Require(entries.Any(e => e is { Operation: "QuoteRegion", Outcome: "Rejected", StatusCode: 422 }));
+            Require(entries.Any(e => e is { Operation: "SubmitRegion", Outcome: "Rejected", StatusCode: 409 }));
+            foreach (var span in entries.GroupBy(e => (e.Trace, e.Operation)))
+                Require(span.Select(e => e.Id).SequenceEqual([4703, 4704]));
         }
 
         internal void Verify(params string[] secrets)

@@ -34,6 +34,11 @@ export function storageUrl(value: string, local = false): URL | undefined {
   if (typeof value !== "string" || !URL.canParse(value)) return;
   const url = new URL(value);
   if (url.username || url.password || url.hash) return;
+  // Injected by the packaged WebView before React starts. Isolated builds never address production storage.
+  const api = typeof window !== "undefined" ? window.DesktopBridge?.apiOrigin : undefined;
+  if (api && /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+test$/.test(api)) {
+    return url.origin === `https://storage.${new URL(api).hostname}` ? url : undefined;
+  }
   if (url.origin === "https://infinitegpu.blob.core.windows.net") return url;
   if (local && (url.origin === "http://127.0.0.1:10000" || url.origin === "http://localhost:10000") &&
     url.pathname.startsWith("/devstoreaccount1/")) return url;

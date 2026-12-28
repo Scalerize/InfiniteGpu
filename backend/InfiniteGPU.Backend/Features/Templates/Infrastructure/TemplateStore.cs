@@ -18,6 +18,7 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
             (from t in d.RequestTemplates
              from v in t.Versions
              where t.Id == id && t.UserId == user && t.State == TemplateState.Published &&
+                d.Users.Any(u => u.Id == user && u.IsActive) &&
                 t.PublishedVersion == v.Version && t.ApiKeyId == key && t.Kind == (key == null ? TemplateKind.Studio : TemplateKind.Api)
              select new VersionRow(t.Name, v.Version, v.DefinitionJson, t.LegacyTaskId == t.Id)).SingleOrDefault());
 
@@ -29,12 +30,13 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
 
     private static readonly Func<AppDbContext, string, Guid?, string, CancellationToken, Task<RunTicket?>> ByReplay =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, string replay, CancellationToken ct) =>
-            d.Tasks.Where(t => t.UserId == owner && t.BillingKeyId == key && t.ReplayKey == replay)
+            d.Tasks.Where(t => t.UserId == owner && t.User.IsActive && t.BillingKeyId == key && t.ReplayKey == replay)
                 .Select(Ticket).SingleOrDefault());
 
     private static readonly Func<AppDbContext, string, Guid?, Guid, CancellationToken, Task<RunTicket?>> ById =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, Guid id, CancellationToken ct) =>
-            d.Tasks.TagWith("ProgrammaticAccess.Ticket").Where(t => t.Id == id && t.UserId == owner && t.BillingKeyId == key)
+            d.Tasks.TagWith("ProgrammaticAccess.Ticket").Where(t => t.Id == id && t.UserId == owner &&
+                t.User.IsActive && t.BillingKeyId == key)
                 .Select(Ticket).SingleOrDefault());
 
     public async Task<Blueprint> ResolveAsync(string owner, Guid id, CancellationToken ct)
@@ -83,7 +85,6 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
             {
                 RamBytes = job.RequiredRamBytes, DiskBytes = job.RequiredDiskBytes, OnnxPackage = package,
                 KernelProfile = kernelProfile,
-                RequiresGpu = job.RequiresGpu, RequiresNpu = job.RequiresNpu, VideoMemoryBytes = job.RequiredVideoMemoryBytes,
                 MinimumComputeTops = job.RequiredComputeTops, MinimumNetworkMbps = job.RequiredNetworkMbps,
                 SafetyFactor = job.ResourceSafetyFactor
             });

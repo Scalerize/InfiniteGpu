@@ -37,13 +37,11 @@ public sealed class WorkerRegistry(
     {
         if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(identifier) || identifier.Length > 128 ||
             string.IsNullOrWhiteSpace(connectionId) || connectionId.Length > 128 ||
-            (capabilities.DeviceKind, capabilities.OperatingSystem) is not ((null, null) or
-                (ClientDeviceKind.Desktop, DeviceOperatingSystem.Windows) or
-                (ClientDeviceKind.Phone, DeviceOperatingSystem.Android or DeviceOperatingSystem.Ios)) ||
+            capabilities.DeviceKind == ClientDeviceKind.Phone && (capabilities.PersonalOnly || !store.PhoneSharingEnabled) ||
             capabilities.MinimumGrossHourly is < 0 or > 10000 ||
             capabilities.PipelineRuntime?.Length > 48 ||
             capabilities.SupportsPipelines && string.IsNullOrWhiteSpace(capabilities.PipelineRuntime) ||
-            capabilities.ProtocolVersion < 2 || capabilities.AvailableRamBytes <= 0 ||
+            capabilities.AvailableRamBytes <= 0 ||
             capabilities.TotalRamBytes < capabilities.AvailableRamBytes ||
             !ValidMetric(capabilities.MemoryBandwidthGBps) || capabilities.MemoryBandwidthGBps > 10000 ||
             capabilities.SupportsPipelines && capabilities.LanguageMemoryBytes is < 0 or > MaximumNodeBytes ||
@@ -59,22 +57,7 @@ public sealed class WorkerRegistry(
             capabilities.NpuName?.Length > 256 || !ValidMeasurements(capabilities.Measurements) ||
             capabilities.MaxConcurrentTasks < 1 || !WorkerEngines.Valid(capabilities)) return null;
 
-        // Older desktops can keep serving their other workloads during a rolling update.
-        // They would otherwise ignore streamed placements and allocate the full checkpoint.
-        if (capabilities.SupportsLanguage && capabilities.ProtocolVersion < HardwareCapabilitiesDto.NativeDecoderProtocol)
-            capabilities = capabilities with { SupportsLanguage = false };
-
-        // Protocol 5 is a fixed baseline. Reject a partial claim while keeping earlier workloads
-        // available. The normalized version is the indexed discriminator for all subsequent offers.
-        if (capabilities.ProtocolVersion < HardwareCapabilitiesDto.KernelProtocol ||
-            capabilities.ProtocolVersion == HardwareCapabilitiesDto.KernelProtocol &&
-            capabilities.KernelRuntime != KernelRuntimeDto.Current)
-            capabilities = capabilities with
-            {
-                ProtocolVersion = Math.Min(capabilities.ProtocolVersion, HardwareCapabilitiesDto.TensorProtocol),
-                KernelRuntime = null
-            };
-
+        capabilities = WorkerEngines.ApplyLimits(capabilities);
         var now = store.Now;
         var worker = Describe(providerId, identifier, connectionId, capabilities, now);
         WorkerConnection? joined;
@@ -101,14 +84,31 @@ public sealed class WorkerRegistry(
 
     public async Task<bool> UpdateCapacityAsync(WorkerConnection worker, AvailableCapacityDto sample, CancellationToken ct)
     {
+        if (worker.Capabilities?.DeviceKind == ClientDeviceKind.Phone && !store.PhoneSharingEnabled) return false;
         if (sample.RamBytes < 0 || sample.VideoBytes < 0 || sample.DiskBytes < 0 || !ValidMeasurements(sample.Measurements) ||
             !ValidMetric(sample.UploadMbps) || !ValidMetric(sample.DownloadMbps) || !ValidMetric(sample.ApiLatencyMs) ||
             sample.UploadMbps > 100000 || sample.DownloadMbps > 100000 || sample.ApiLatencyMs > 10000)
             return false;
+        if (worker.Capabilities is not { ProtocolVersion: HardwareCapabilitiesDto.ProfileProtocol,
+            Engines.Limits: not null } offer) return false;
+        if (sample.RamBytes > offer.TotalRamBytes || sample.VideoBytes > offer.TotalVideoMemoryBytes ||
+            sample.DiskBytes > offer.TotalDiskBytes) return false;
+        var limited = WorkerEngines.ApplyLimits(offer with
+        {
+            AvailableRamBytes = sample.RamBytes, AvailableVideoMemoryBytes = sample.VideoBytes,
+            AvailableDiskBytes = sample.DiskBytes, NetworkDownloadMbps = sample.DownloadMbps,
+            NetworkUploadMbps = sample.UploadMbps
+        });
+        sample = sample with
+        {
+            RamBytes = limited.AvailableRamBytes, VideoBytes = limited.AvailableVideoMemoryBytes,
+            DiskBytes = limited.AvailableDiskBytes, DownloadMbps = limited.NetworkDownloadMbps,
+            UploadMbps = limited.NetworkUploadMbps
+        };
         var link = EffectiveMbps(sample.DownloadMbps, sample.UploadMbps);
         // Preserve the registered dispatch capabilities without a read before each capacity update.
-        var snapshot = sample.Measurements != null && worker.Capabilities is { } registered
-            ? JsonSerializer.Serialize(registered with { Measurements = sample.Measurements }, JsonSerializerOptions.Web)
+        var snapshot = sample.Measurements != null
+            ? JsonSerializer.Serialize(offer with { Measurements = sample.Measurements }, JsonSerializerOptions.Web)
             : null;
         var now = store.Now;
         var changed = await Connected(worker).Where(d => d.Provider.IsActive && sample.RamBytes <= d.TotalRamBytes)
@@ -128,11 +128,9 @@ public sealed class WorkerRegistry(
         return changed == 1;
     }
 
-    private static double? EffectiveMbps(double? down, double? up)
-    {
-        double? rate = down.HasValue && up.HasValue ? Math.Min(down.Value, up.Value) : up ?? down;
-        return rate > 0 ? rate : null;
-    }
+    // A transfer path is only as fast as its slower measured direction.
+    private static double? EffectiveMbps(double? down, double? up) =>
+        down is > 0 && up is > 0 ? Math.Min(down.Value, up.Value) : null;
 
     private Task<WorkerConnection?> RegisterAsync(Device worker, CancellationToken ct) =>
         store.AtomicAsync<WorkerConnection>(async token =>
@@ -186,9 +184,8 @@ public sealed class WorkerRegistry(
 
     private Device Describe(string provider, string identifier, string connection, HardwareCapabilitiesDto input, DateTime now)
     {
-        var video = Math.Max(0, input.TotalVideoMemoryBytes);
-        var disk = input.TotalDiskBytes > 0
-            ? Math.Clamp(input.AvailableDiskBytes, 0, input.TotalDiskBytes) : Math.Max(0, input.AvailableDiskBytes);
+        var video = input.TotalVideoMemoryBytes;
+        var disk = input.AvailableDiskBytes;
         var tops = input.ExecutionProvider!.ToLowerInvariant() switch
         {
             "gpu" => input.GpuEstimatedTops,
@@ -196,6 +193,8 @@ public sealed class WorkerRegistry(
             _ => input.CpuEstimatedTops
         };
         var bandwidth = EffectiveMbps(input.NetworkDownloadMbps, input.NetworkUploadMbps);
+        bool permitsAccelerators = input.Engines is { OnnxInference: true, AcceleratorsAllowed: true } ||
+            input.AutomaticOnnx && input.Engines is { PortableRegions: true, AcceleratorsAllowed: true };
         return new Device
         {
             ProviderUserId = provider, DeviceIdentifier = identifier, LastConnectionId = connection,
@@ -212,15 +211,27 @@ public sealed class WorkerRegistry(
             AvailableVideoMemoryBytes = Math.Clamp(input.AvailableVideoMemoryBytes, 0, video),
             AvailableDiskBytes = disk, ComputeTops = tops,
             NetworkMbps = bandwidth > 0 ? bandwidth : null, NetworkLatencyMs = input.NetworkLatencyMs >= 0 ? input.NetworkLatencyMs : null,
-            HasGpu = input.Engines?.GpuVerified ??
-                (video > 0 || input.GpuEstimatedTops > 0 || !string.IsNullOrWhiteSpace(input.GpuName)),
-            HasNpu = input.NpuVerified && !string.IsNullOrWhiteSpace(input.NpuName) ||
-                input.Engines == null && input.ExecutionProvider.Equals("npu", StringComparison.OrdinalIgnoreCase) &&
-                input.NpuEstimatedTops > 0,
+            HasGpu = permitsAccelerators && input.Engines!.GpuVerified,
+            HasNpu = permitsAccelerators && input.NpuVerified,
             ExecutionProvider = input.ExecutionProvider!.ToLowerInvariant(),
             MaxConcurrentTasks = Math.Min(input.MaxConcurrentTasks, _limits.MaxParallelPerDevice),
             HardwareCapabilitiesJson = JsonSerializer.Serialize(input, JsonSerializerOptions.Web)
         };
+    }
+
+    internal async Task<int> DisconnectDisabledPhonesAsync(CancellationToken ct)
+    {
+        if (store.PhoneSharingEnabled) return 0;
+        var phones = Application.LiveWorkers.Phones(_limits.BatchSize);
+        foreach (var phone in phones)
+        {
+            if (store.PhoneSharingEnabled) break;
+            // Keep the connection available for a later sweep if SQL fails. Both the database
+            // and LiveWorkers compare the connection identity, preserving a concurrent rejoin.
+            await DisconnectAsync(phone, ct);
+            Application.LiveWorkers.Remove(phone);
+        }
+        return phones.Length;
     }
 
     public async Task<bool> DisconnectAsync(WorkerConnection worker, CancellationToken ct)
@@ -253,7 +264,8 @@ public sealed class WorkerRegistry(
     public async Task<bool> ReplaceCachedModelsAsync(WorkerConnection worker, IReadOnlyList<string> models,
         CancellationToken ct)
     {
-        var distinct = models.Where(IsSafeCacheKey).Distinct(StringComparer.OrdinalIgnoreCase)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var distinct = models.Where(IsSafeCacheKey).Where(seen.Add)
             .Take(_limits.CacheEntries).ToArray();
         var result = await store.AtomicAsync<WorkerConnection>(async token =>
         {
@@ -263,9 +275,11 @@ public sealed class WorkerRegistry(
             if (changed != 1) return null;
 
             await db.DeviceModelCaches.Where(m => m.DeviceId == worker.Id).ExecuteDeleteAsync(token);
-            db.DeviceModelCaches.AddRange(distinct.Select(model => new DeviceModelCache
+            // Inventory is most recent first. Preserve its order at datetime2 precision:
+            // an older whole-layer entry must not hide a warm tensor slice on the same revision.
+            db.DeviceModelCaches.AddRange(distinct.Select((model, rank) => new DeviceModelCache
             {
-                DeviceId = worker.Id, ModelUrl = model, CachedAtUtc = now, LastAccessedAtUtc = now
+                DeviceId = worker.Id, ModelUrl = model, CachedAtUtc = now, LastAccessedAtUtc = now.AddTicks(-rank)
             }));
             return worker;
         }, ct);

@@ -19,7 +19,7 @@ public sealed partial class DispatchStore
     // Compilation in the stored spec selects a different path for disk-backed
     // models. A lease-only cap also applies to ordinary in-memory compilers.
     internal static int? CompilerTensorLimit(int? maxInputMiB, int protocol) =>
-        protocol >= HardwareCapabilitiesDto.CaptureProtocol && maxInputMiB is int value &&
+        protocol == HardwareCapabilitiesDto.ProfileProtocol && maxInputMiB is int value &&
         value < StagePorts.MaximumMiB ? StagePorts.Bytes(value) : null;
 
     private async Task<Dictionary<Guid, CompilerWindow>?> CompilerCapacitiesAsync(
@@ -43,21 +43,14 @@ public sealed partial class DispatchStore
         var task = row.Parent;
         var safety = row.Work.ResourceSafetyFactor;
         var mode = JsonSerializer.Deserialize<Mode>(row.Work.ExecutionSpecJson, Json);
-        var package = mode?.Compilation?.Package;
-        int protocol = package?.Captured == true || mode?.CapturedSgd != null ||
-            mode?.Partitioning?.TensorParallel == true || mode?.KernelProfile != null ||
-            KernelProfileDto.ReservesAccelerator(task.RequiresGpu, task.RequiresNpu, task.RequiredVideoMemoryBytes)
-            ? HardwareCapabilitiesDto.CaptureProtocol :
-            package != null ? HardwareCapabilitiesDto.TensorProtocol : 2;
         var options = new List<StageCapacityDto>();
-        var current = task.Type == TaskType.Inference && row.Work.ShardCount == 1 &&
-            IterationProgram.Allowed(mode?.Partitioning) && PlanGraph.HasExplicitOutputs(row.Work.Params)
-                ? new List<StageCapacityDto>() : null;
+        bool canRepeat = task.Type == TaskType.Inference && row.Work.ShardCount == 1 &&
+            IterationProgram.Allowed(mode?.Partitioning) && PlanGraph.HasExplicitOutputs(row.Work.Params);
         foreach (var pc in offers)
         {
-            if (pc.ProtocolVersion < protocol || task.Type == TaskType.Train && !pc.OnnxTraining ||
+            if (task.Type == TaskType.Train && !pc.OnnxTraining ||
                 !pc.Eligible(task.UserId, task.Personal, task.Mixed, task.ReferenceHourly)) continue;
-            if (OnnxCompilerAdmission.Capacity(task, pc, safety) is not { } capacity) continue;
+            if (OnnxCompilerAdmission.Capacity(task, pc, safety, mode?.KernelProfile) is not { } capacity) continue;
             if (mode?.CapturedSgd != null)
             {
                 // Earlier stages only need their own ranges. One worker has to
@@ -71,17 +64,10 @@ public sealed partial class DispatchStore
                 };
             }
             options.Add(capacity);
-            if (pc.ProtocolVersion >= HardwareCapabilitiesDto.CaptureProtocol) current?.Add(capacity);
         }
         var window = CapacityWindow(options, _limits.OfferLimit);
-        // A legacy PC must not enlarge the memory/disk envelope granted to a
-        // repeating program. The ordinary planner still sees every valid offer.
-        return new(window, current != null && Covers(current, window));
+        return new(window, canRepeat && window.Length > 0);
     }
-
-    internal static bool Covers(IReadOnlyCollection<StageCapacityDto> current, IReadOnlyList<StageCapacityDto> window) =>
-        window.Count > 0 && window.All(required => current.Any(pc => pc.MemoryBytes >= required.MemoryBytes &&
-            pc.DiskBytes >= required.DiskBytes));
 
     // Keep an actual optimizer candidate even when its RAM is lower than every
     // ordinary stage candidate in a truncated window. A PC with no scratch disk

@@ -51,6 +51,11 @@ public sealed class TrainingCaptureTests
         var files = await hub.ReadTrainingWeightsAsync(snapshot, limit, default);
         var (signature, verified) = OnnxTrainingCapture.Verify(Read("model.onnx"), Read("manifest.json"),
             Read("training.onnx"), Read("optimizer.onnx"), Read("initial.ckpt"), SnapshotIdentity.Complete(files), null, default);
+        var managed = OnnxTrainingCapture.Assemble(new(Read("model.onnx"), Read("manifest.json")), limit, default);
+        var artifacts = Assert.IsType<CapturedFiles>(managed.Files);
+        var compiled = OnnxTrainingCapture.Verify(managed.Graph, managed.Manifest, artifacts.Training,
+            artifacts.Optimizer, artifacts.Checkpoint, SnapshotIdentity.Complete(files), null, default);
+        Assert.Equal(verified.TrainingArtifacts!.Parameters, compiled.Manifest.TrainingArtifacts!.Parameters);
         var selected = source.Validate(verified, goal);
         Assert.Contains(signature.Inputs, p => p.Name == selected.Target);
         Assert.Equal(new[] { "classifier.weight", "classifier.bias" }, selected.Parameters);
@@ -96,6 +101,21 @@ public sealed class TrainingCaptureTests
             var spec = request.RootElement.GetProperty("training");
             Assert.Equal(kind != "loss", spec.TryGetProperty("objective", out _));
             Assert.Equal(kind == "loss", spec.TryGetProperty("loss", out _));
+            Assert.False(spec.TryGetProperty("artifacts", out _));
+            const int maximum = 16 << 20;
+            var derivative = objective.Derive(source, objective.Request(source, default), maximum, default);
+            var assembled = OnnxTrainingCapture.Assemble(new(derivative.Graph, derivative.Manifest), maximum, default);
+            var generated = Assert.IsType<CapturedFiles>(assembled.Files);
+            var managed = OnnxTrainingCapture.Verify(assembled.Graph, assembled.Manifest, generated.Training,
+                generated.Optimizer, generated.Checkpoint, digest, objective, default);
+            Assert.Throws<InvalidDataException>(() => OnnxTrainingCapture.Assemble(assembled, maximum, default));
+            Assert.Throws<InvalidDataException>(() => OnnxTrainingCapture.Assemble(
+                new(derivative.Graph, derivative.Manifest, Processor: request.RootElement), maximum, default));
+            Assert.Equal(manifest.TrainingArtifacts!.Inputs.Select(i => i.Name),
+                managed.Manifest.TrainingArtifacts!.Inputs.Select(i => i.Name));
+            managed.Manifest.VerifyRequest(objective.Request(source, default));
+            Assert.Throws<InvalidDataException>(() =>
+                SgdCompiler.Compile(derivative.Graph, derivative.Manifest, derivative.Graph.Length - 1, default));
             var mismatch = objective with { Parameters = ["unknown"] };
             Assert.Throws<InvalidDataException>(() => mismatch.Request(source, default));
         }

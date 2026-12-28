@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Planning;
@@ -38,6 +40,23 @@ public sealed class WeightCatalog
     private readonly Dictionary<string, WeightDescriptor> _byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WeightSlice> _byHash = new(StringComparer.Ordinal);
     public long UniqueBytes => _byHash.Values.Sum(x => x.Length);
+
+    // Hash the logical tensor inventory, independent of file names, shard boundaries,
+    // process count or byte offsets. Each descriptor includes its data SHA-256.
+    public string BaseSha256()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData("InfiniteGPU.LoRA.Base.v1"u8);
+        Span<byte> size = stackalloc byte[sizeof(int)];
+        foreach (var descriptor in _byName.Values.OrderBy(w => w.Name, StringComparer.Ordinal))
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(descriptor);
+            BinaryPrimitives.WriteInt32LittleEndian(size, bytes.Length);
+            hash.AppendData(size);
+            hash.AppendData(bytes);
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
 
     public static async Task<WeightCatalog> BuildAsync(IWeights source, TransformerShape shape, CancellationToken ct)
     {

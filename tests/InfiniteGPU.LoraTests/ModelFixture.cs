@@ -116,6 +116,12 @@ internal sealed class ModelFixture : IWeights, IDisposable
 
     public WeightSlice Resolve(string name) => _slices[name];
 
+    internal string Fingerprint()
+    {
+        using var source = File.OpenRead(_file);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(source));
+    }
+
     internal (DecoderPipeline Pipeline, StageProbe[] Stages, PipelineProbe Probe) Open(int count, int window,
         bool projectFirst, bool inferenceOnly = false, int chunk = 16, bool stream = false, bool checkpoint = false,
         string? checkpointPattern = null)

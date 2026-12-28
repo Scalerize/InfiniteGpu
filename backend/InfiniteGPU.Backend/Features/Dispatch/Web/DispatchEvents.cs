@@ -13,7 +13,7 @@ internal static class DispatchEvents
     {
         var job = assignment.Subtask;
         // Never fan out a lease: several PCs belonging to the same provider may be connected at once.
-        await clients.Client(assignment.ConnectionId).OnExecutionRequested(new ExecutionRequestedDto
+        var payload = new ExecutionRequestedDto
         {
             LeaseId = assignment.LeaseId,
             CompilerCapacities = assignment.CompilerCapacities,
@@ -25,7 +25,9 @@ internal static class DispatchEvents
             ProviderUserId = job.AssignedProviderId!,
             RequestedAtUtc = job.AssignedAt ?? DateTime.UtcNow,
             Subtask = SubtaskMapping.CreateDto(job, allowIterationReuse: assignment.AllowIterationReuse)
-        });
+        };
+        LiveWorkers.TrackRegion(job.Task.UserId, assignment.ConnectionId, payload);
+        await clients.Client(assignment.ConnectionId).OnExecutionRequested(payload);
         await Task.WhenAll(
             clients.Group(TaskHub.TaskGroupName(job.TaskId)).OnSubtaskAccepted(TaskHub.CreateAvailabilityDto(job)),
             clients.Group(TaskHub.UserGroupName(job.Task.UserId)).TaskUpdated(TaskHub.BuildTaskDto(job.Task, assignment.Siblings)),

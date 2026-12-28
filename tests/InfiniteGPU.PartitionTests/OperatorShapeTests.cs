@@ -35,7 +35,18 @@ public sealed partial class OperatorShapeTests
         byte[] source = model.ToByteArray();
         var stages = Compiler.Compile(source, data, 1 << 20, 2);
         Assert.Equal(2, stages.Count);
-        Assert.Contains("hidden", stages[1].InputNames);
+        // A portable rewrite may split the arithmetic producing "hidden" across the two
+        // stages. Check the inferred shape at the original port and the actual cut separately.
+        var inferred = new OnnxGraph(model, TensorLayout.ReadInputs(data), new OnnxWeights(null), default);
+        Assert.Equal(Array.ConvertAll(expected, static n => (long)n), inferred["hidden"].Layout.Dimensions);
+        Assert.NotEmpty(stages[0].OutputNames);
+        Assert.All(stages[0].OutputNames, name => Assert.Contains(name, stages[1].InputNames));
+        var last = ModelProto.Parser.ParseFrom(stages[1].ModelBytes).Graph;
+        var activation = Assert.Single(last.Node, node => node.Output.Contains("output"));
+        Assert.Equal("hidden", Assert.Single(activation.Input));
+        if (inferred.Nodes.Length == 2) Assert.Contains("hidden", stages[1].InputNames);
+        else Assert.Single(stages.SelectMany(stage => ModelProto.Parser.ParseFrom(stage.ModelBytes).Graph.Node),
+            node => node.Output.Contains("hidden"));
         var result = Inference.Compare(source, stages, data)["output"].AsTensor<float>();
         Assert.Equal(expected, result.Dimensions.ToArray());
     }

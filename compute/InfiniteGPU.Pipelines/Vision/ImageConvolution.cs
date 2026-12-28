@@ -1,4 +1,5 @@
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Compute.Operators;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 
@@ -7,15 +8,21 @@ namespace InfiniteGPU.Pipelines.Vision;
 /// <summary>Dense and grouped image projections with optional inference batch normalization.</summary>
 internal static class ImageConvolution
 {
-    internal static Tensor Apply(ModelWeights weights, Tensor input, ImageLayer layer)
+    internal static Tensor Apply(ModelWeights weights, Tensor input, ImageLayer layer, Convolution operation)
     {
         using var scope = NewDisposeScope();
+        if (operation.Padding != PaddingMode.Explicit || operation.Axes.Length != 2 ||
+            operation.Axes.Any(axis => axis.Before != axis.After))
+            throw new NotSupportedException("The image kernel requires symmetric 2D padding.");
+        long[] stride = operation.Axes.Select(axis => axis.Stride).ToArray();
+        long[] padding = operation.Axes.Select(axis => axis.Before).ToArray();
+        long[] dilation = operation.Axes.Select(axis => axis.Dilation).ToArray();
         if (layer.Kernel is { Layout: KernelLayout.OutputInputSpatial or KernelLayout.OutputSpatialInput } filter)
-            return weights.Convolve(input, filter.Module, layer.Stride.Values(), layer.Padding.Values(),
-                layer.Dilation.Values(), layer.Groups, filter.Bias, filter.Layout).MoveToOuterDisposeScope();
+            return weights.Convolve(input, filter.Module, stride, padding,
+                dilation, operation.Groups, operation.HasBias, filter.Layout).MoveToOuterDisposeScope();
         var (kernel, bias) = weights.Kernel(layer.Kernel!);
-        return nn.functional.conv2d(input, kernel, bias, layer.Stride.Values(), layer.Padding.Values(),
-            layer.Dilation.Values(), layer.Groups).MoveToOuterDisposeScope();
+        return nn.functional.conv2d(input, kernel, bias, stride, padding,
+            dilation, operation.Groups).MoveToOuterDisposeScope();
     }
 
     internal static Tensor Apply(ModelWeights weights, Tensor input, string main, string? norm, int stride = 1,

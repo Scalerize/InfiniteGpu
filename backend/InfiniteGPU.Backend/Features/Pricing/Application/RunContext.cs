@@ -7,6 +7,7 @@ namespace InfiniteGPU.Backend.Features.Pricing.Application;
 public sealed class RunContext
 {
     internal RunTarget Target { get; set; }
+    internal Delegation.Infrastructure.RegionGrant? Region { get; set; }
     // A direct API key can submit an uninspected graph through either public endpoint.
     // Saved templates and the desktop keep their declared compatibility requirements.
     internal KernelProfileDto? DefaultGraphProfile =>

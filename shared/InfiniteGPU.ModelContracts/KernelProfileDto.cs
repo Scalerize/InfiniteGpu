@@ -10,8 +10,23 @@ public sealed record KernelProfileDto(
 {
     public const int Revision = 1;
 
+    public static KernelProfileDto ManagedRegion { get; } =
+        new(Revision, SpecializedShapes, 0) { CpuOnly = true };
+
     [JsonPropertyName("cpuOnly"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CpuOnly { get; init; }
+    // Optional on tasks only. Strip this when projecting graph requirements onto
+    // another program, which can have very different arithmetic and tensor sizes.
+    [JsonPropertyName("work"), JsonPropertyOrder(-1), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphWorkloadDto? Work { get; init; }
+
+    public static KernelProfileDto? WithWork(KernelProfileDto? profile, GraphWorkloadDto? work)
+    {
+        if (work == null || profile?.CpuOnly == true)
+            return profile?.Work == null ? profile : profile with { Work = null };
+        // Even when there are no special kernels, the estimate uses shape specialization.
+        return (profile ?? new(Revision, SpecializedShapes, 0)) with { Work = work };
+    }
     public const string Marker = "\"kernelProfile\":{";
 
     public const int Capture = 1;
@@ -32,7 +47,8 @@ public sealed record KernelProfileDto(
 
     public bool IsValid() => Version == Revision && Operators != 0 &&
         (Operators & ~Supported) == 0 && (Types & ~TransferTypes) == 0 &&
-        (!CpuOnly || (Operators & SpecializedShapes) != 0);
+        (!CpuOnly || (Operators & SpecializedShapes) != 0) &&
+        (Work == null || !CpuOnly && Work.Valid);
 
     public static bool ReservesAccelerator(bool gpu, bool npu, long videoBytes) => gpu || npu || videoBytes > 0;
     public bool AllowsPlacement(bool gpu, bool npu) => AllowsPlacement(gpu, npu, 0);

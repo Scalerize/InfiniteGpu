@@ -8,7 +8,7 @@ namespace InfiniteGPU.TrainingTests;
 
 internal static partial class SgdArtifactTests
 {
-    internal static async Task VerifyAsync(string fixtures)
+    internal static async Task VerifyAsync(string fixtures, bool compile = false)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         using var clients = new TrainingClients(3);
@@ -18,7 +18,8 @@ internal static partial class SgdArtifactTests
         bool validated = false;
         foreach (var directory in directories)
         {
-            var fixture = new SgdFixture(directory);
+            Console.WriteLine($"Preparing {Path.GetFileName(directory)} ({(compile ? "C# compiler" : "prebuilt")}).");
+            var fixture = new SgdFixture(directory, compile: compile);
             if (fixture.UpdateOnly)
             {
                 await fixture.RefuseDirectTrainingAsync(limit.Token);

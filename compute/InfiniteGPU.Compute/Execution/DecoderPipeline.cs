@@ -12,6 +12,7 @@ public sealed record AdapterSnapshot(int Version, IReadOnlyList<byte[]> Stages);
 public sealed partial class DecoderPipeline : IAsyncDisposable
 {
     private readonly IDecoderStage[] _stages;
+    private readonly IDecoderStage[] _participants;
     private readonly LookupRouting? _lookups;
     private readonly int _loopEntry, _loopExit;
     private readonly Workload _workload;
@@ -31,6 +32,7 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(initialVersion);
         _version = initialVersion;
         _stages = stages.ToArray();
+        _participants = _stages;
         if (_stages.Length == 0) throw new ArgumentException("At least one stage is required.");
         _workload = _stages[0].Definition.Workload;
         _config = _stages[0].Definition.Config;
@@ -144,6 +146,9 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
             tokens = checked(tokens + (sequence.Length - 1));
         }
 
+        // Verify every physical rank (including ranks behind a single tensor stage)
+        // before any remote call, retained activation or provisional update.
+        foreach (var stage in _participants) stage.TrainingProfile.RequireStep();
         await _slots.WaitAsync(ct).ConfigureAwait(false);
         var session = Guid.NewGuid();
         var committing = false;
@@ -182,6 +187,7 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
     public async Task<AdapterSnapshot> SnapshotAsync(CancellationToken ct = default)
     {
         if (!_workload.Training) throw new InvalidOperationException("No adapters in this job.");
+        foreach (var stage in _participants) stage.TrainingProfile.Require(DecoderOp.Snapshot);
         await _slots.WaitAsync(ct);
         try
         {
@@ -201,6 +207,8 @@ public sealed partial class DecoderPipeline : IAsyncDisposable
             snapshot is not { Version: >= 0, Stages: not null } ||
             snapshot.Stages.Count != _stages.Length || snapshot.Stages.Any(s => s is not { Length: > 0 }))
             throw new ArgumentException("Invalid training checkpoint.");
+        if (_workload.Training)
+            foreach (var stage in _participants) stage.TrainingProfile.Require(DecoderOp.Restore);
         var acquired = 0;
         try
         {

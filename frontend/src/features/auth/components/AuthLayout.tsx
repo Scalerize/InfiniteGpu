@@ -1,3 +1,4 @@
+import { host } from "../../../shared/host";
 import type { ReactNode } from "react";
 import { Network, Power } from "lucide-react";
 import scalerize from "../../../assets/logo-blue.png";
@@ -48,7 +49,7 @@ export const AuthLayout = ({
             </div>
 
             <div className="grid gap-4 text-sm text-indigo-100">
-              <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur">
+              {!host.mobile && <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur">
                 <Power className="mt-0.5 h-5 w-5 shrink-0 text-emerald-300" />
                 <div>
                   <p className="font-semibold text-indigo-50">
@@ -58,7 +59,7 @@ export const AuthLayout = ({
                     Choose when to share and track your earnings from completed work.
                   </p>
                 </div>
-              </div>
+              </div>}
               <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur">
                 <Network className="mt-0.5 h-5 w-5 shrink-0 text-sky-300" />
                 <div>

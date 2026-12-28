@@ -17,11 +17,17 @@ using InfiniteGPU.Backend.Shared.Services;
 
 namespace InfiniteGPU.Backend.Features.Tasks.Endpoints;
 
-public static class TaskEndpoints
+public static partial class TaskEndpoints
 {
     public static IServiceCollection AddTaskHandlers(this IServiceCollection services)
     {
         services.TryAddScoped<RunContext>();
+        services.AddScoped<Delegation.Infrastructure.RegionStore>();
+        services.AddOptions<Delegation.Infrastructure.PythonLimits>()
+            .BindConfiguration("TaskLimits:Python", binder => binder.ErrorOnUnknownConfiguration = true)
+            .ValidateDataAnnotations()
+            .Validate(p => p.MaxOperations >= p.MaxCalls, "Each Python call requires at least one operation.")
+            .ValidateOnStart();
         services.AddMemoryCache();
         services.AddScoped<ITaskHistory, TaskReadStore>();
         services.AddScoped<ITaskResultStore, TaskResultStore>();
@@ -42,11 +48,13 @@ public static class TaskEndpoints
             var destination = endpoints.MapDesktopRuns($"/api/{prefix}/tasks", target).WithTags("Tasks");
             destination.MapPost("/create", CreateTaskAsync);
             destination.MapPost("/upload-url", GenerateTaskUploadUrlAsync);
+            MapRegionEndpoints(destination);
         }
 
         var group = endpoints.MapGroup("/api/tasks")
             .WithTags("Tasks")
             .RequireAuthorization();
+        MapRegionEndpoints(group);
 
         group.MapPost("/create", CreateTaskAsync)
             .WithName("CreateTask")

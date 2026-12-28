@@ -182,9 +182,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
                     var request = InferenceRequest.Create(model, items,
                         limits.Value.MaxBodyMiB << 20, limits.Value.MaxBinaryFiles);
                     var modelBytes = await editor.OnnxWorkloadAsync(owner, definition, ct);
-                    var gpu = definition.Resources?.RequiresGpu == true;
-                    var price = card.Compute(count, checked((modelBytes + data.MaxBinaryBytes) * count),
-                        gpu ? checked(modelBytes * count) : 0, gpu, definition.Resources?.RequiresNpu == true);
+                    var price = card.Compute(count, checked((modelBytes + data.MaxBinaryBytes) * count), 0, false, false);
                     if (quote) return new RunDecision(quotes.Issue(price, binding));
                     await writer.OnnxAsync(owner, id, name, definition, request,
                         new OnnxWorkingSet(modelBytes, data.MaxBinaryBytes), price, ct);

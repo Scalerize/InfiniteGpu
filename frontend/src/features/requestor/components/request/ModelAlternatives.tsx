@@ -5,7 +5,7 @@ import { DesktopBridge } from "../../../../shared/services/DesktopBridge";
 import { chooseAdapter, chooseCapture, choosePipelineAdapter, chooseGeneration, chooseImport, chooseLibraryComponent, chooseProgram, chooseVariant, type ModelAlternatives } from "../../modelSelection";
 import { generationTasks } from "../../generation";
 import type { LibraryChoice } from "../../importGraph";
-import { changeModelSource, type RequestDraft } from "../../requestDraft";
+import type { RequestDraft } from "../../requestDraft";
 import { hintStyle, labelStyle } from "./formStyles";
 import { ComponentChoices } from "./ComponentChoices";
 import { Advanced } from "./Fields";
@@ -100,7 +100,7 @@ export function ImportChoices({ problem, draft, onChange }: ImportChoiceProps & 
         onClick={() => onChange(chooseProgram(draft, data, definition))}>
         Connect a local model definition
       </button>
-      <p className={hintStyle}>Review your code on this PC and connect it to <span className="break-all">{definition}</span>.
+      <p className={hintStyle}>Connect your model to <span className="break-all">{definition}</span>.
         {" "}The Python files stay on this PC.</p>
     </div>}
     {data?.canCombine && <AdapterChoices data={data} draft={draft} canConvert={canConvert} onChange={onChange} />}
@@ -139,9 +139,5 @@ export function ImportChoices({ problem, draft, onChange }: ImportChoiceProps & 
         onValueChange={file => onChange(chooseProgram(draft, data, file))} />
       <p className={hintStyle}>Use a local model definition that matches the saved weights. You’ll review it on this PC.</p>
     </Advanced>}
-    {!graph && <button type="button" className="font-medium underline underline-offset-2"
-      onClick={() => onChange(changeModelSource(draft, "onnx"))}>
-      Use a local ONNX export
-    </button>}
   </div>;
 }

@@ -13,7 +13,7 @@ internal sealed class ActivationLinkBudget(TaskArtifactStorage storage) : IActiv
         // IDs and owner hashes have a fixed printed length. The only variable part of the escaped
         // query is the SAS signature. Use an inert address and retain only the measured length.
         var key = new ArtifactAddress(Guid.Empty, Guid.Empty, TaskUploadFileType.Output, "activation", "igpa");
-        return MaximumBytes(storage.Read(key, "", Guid.Empty));
+        return MaximumBytes(storage.Read(key, nameof(ActivationLinkBudget), Guid.Empty));
     });
 
     public int MaximumJsonBytes => _bytes.Value;

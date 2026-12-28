@@ -112,7 +112,7 @@ internal sealed partial class DispatchScenarios
                     }
                     catch (StageLimitException)
                     {
-                        Console.WriteLine($"    BLOCKED maximum stages={pending.DeferredPipeline.Policy.MaxStages}");
+                        Console.WriteLine($"    BLOCKED maximum stages={Present(pending.DeferredPipeline).Policy.MaxStages}");
                         expected = null;
                     }
                     Require(result == (initial.Step, expected != null));

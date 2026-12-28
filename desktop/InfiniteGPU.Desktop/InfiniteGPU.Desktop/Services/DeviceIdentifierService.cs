@@ -11,7 +11,7 @@ namespace InfiniteGPU.Desktop.Services
     /// Provides a persistent, deterministic device identifier for the desktop application instance.
     /// The identifier is generated once and stored on disk to ensure stability across restarts.
     /// </summary>
-    public sealed class DeviceIdentifierService
+    public sealed class DeviceIdentifierService : IProviderIdentity
     {
         private const string DeviceIdFileName = "device-id.txt";
         private static readonly Encoding FileEncoding = new UTF8Encoding(false);

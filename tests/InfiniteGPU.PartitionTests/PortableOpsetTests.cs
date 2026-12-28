@@ -71,6 +71,36 @@ public sealed class PortableOpsetTests
         Assert.Throws<NotSupportedException>(() => MicroBatches.Inspect(graph, layouts, true));
     }
 
+    [Theory]
+    [InlineData(18, 18)]
+    [InlineData(22, 21)]
+    public void MaxRoiPoolKeepsTheOriginalFp32Contract(int version, int compatibleVersion)
+    {
+        var model = Model();
+        model.OpsetImport[0].Version = version;
+        model.Graph.Input.Add(Tensor("x", 1, 1, 1, 2, 2));
+        model.Graph.Input.Add(Tensor("boxes", 1, 1, 5));
+        model.Graph.Output.Add(Tensor("y", 1, 1, 1, 1, 1));
+        var node = Op("MaxRoiPool", ["x", "boxes"], "y");
+        node.Attribute.Add(new AttributeProto
+        {
+            Name = "pooled_shape", Type = AttributeProto.Types.AttributeType.Ints, Ints = { 1, 1 }
+        });
+        model.Graph.Node.Add(node);
+        var source = model.ToByteArray();
+        var compatible = PortableKernels.Lower(model, default);
+        Assert.Equal(compatibleVersion, compatible.OpsetImport.Single().Version);
+        Assert.Equal(source, model.ToByteArray());
+        var admission = new ExecutionAdmission(source, 1 << 20, 1 << 20, default);
+        NamedOnnxValue[] data = [Input("x", new[] { 1f, 4f, 2f, 3f }, 1, 1, 2, 2),
+            Input("boxes", new[] { 0f, 0, 0, 1, 1 }, 1, 5)];
+        admission.Verify(data, default);
+        Assert.Equal(compatible.ToByteArray(), admission.Executable);
+        var values = Inference.Run(admission.Executable, data)["y"];
+        Assert.Equal(4f, Assert.Single(values.AsTensor<float>()));
+        admission.VerifyOutputs([InferenceTensors.Copy(values, 1 << 20)]);
+    }
+
     private static ModelProto Roi(int ratio)
     {
         var model = Model();

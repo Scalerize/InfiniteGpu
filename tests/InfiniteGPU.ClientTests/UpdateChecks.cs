@@ -30,7 +30,7 @@ internal static partial class UpdateChecks
             var fixture = new Fixture(key);
             using var http = new HttpClient(fixture);
             var policy = new Attachment();
-            var installed = new Version(1, 0, 16, 0);
+            var installed = new Version(2, 0, 0, 0);
             var spki = key.ExportSubjectPublicKeyInfo();
             var embedded = ReleaseManifest.EmbeddedKey();
             var package = fixture.Description;
@@ -48,8 +48,8 @@ internal static partial class UpdateChecks
                 JsonSerializer.SerializeToUtf8Bytes(package with { Size = -1 }, JsonSerializerOptions.Web),
                 JsonSerializer.SerializeToUtf8Bytes(package with { Size = 2147483648 }, JsonSerializerOptions.Web),
                 JsonSerializer.SerializeToUtf8Bytes(package with { Sha256 = new string('z', 64) }, JsonSerializerOptions.Web),
-                JsonSerializer.SerializeToUtf8Bytes(package with { Version = "1.0.16.2", FileName = "InfiniteGPU.Desktop-1.0.16.2-x64.msi" }, JsonSerializerOptions.Web),
-                JsonSerializer.SerializeToUtf8Bytes(package with { Version = "1.0.15.0", FileName = "InfiniteGPU.Desktop-1.0.15.0-x64.msi" }, JsonSerializerOptions.Web),
+                JsonSerializer.SerializeToUtf8Bytes(package with { Version = "2.0.0.2", FileName = "InfiniteGPU.Desktop-2.0.0.2-x64.msi" }, JsonSerializerOptions.Web),
+                JsonSerializer.SerializeToUtf8Bytes(package with { Version = "1.99.0.0", FileName = "InfiniteGPU.Desktop-1.99.0.0-x64.msi" }, JsonSerializerOptions.Web),
                 JsonSerializer.SerializeToUtf8Bytes(package with { Version = "01.3.2.0", FileName = "InfiniteGPU.Desktop-01.3.2.0-x64.msi" }, JsonSerializerOptions.Web),
                 Encoding.UTF8.GetBytes("{\"size\":42," + Encoding.UTF8.GetString(original)[1..]),
                 Encoding.UTF8.GetBytes("{\"command\":\"malformed\"," + Encoding.UTF8.GetString(original)[1..]),
@@ -97,7 +97,7 @@ internal static partial class UpdateChecks
             fixture.Issue = "";
             Parallel.For(0, 12, _ => updates.Start());
             await ready.Task.WaitAsync(ct);
-            Require(fixture.Packages == before + 1 && updates.State is { Phase: "ready", Version: "1.1.0.0" },
+            Require(fixture.Packages == before + 1 && updates.State is { Phase: "ready", Version: "2.1.0.0" },
                 "Duplicate fetch or missing ready state.");
             var cached = await manager.FetchAsync((_, _, _) => { }, ct) ?? throw new InvalidOperationException();
             Require(fixture.Packages == before + 1 && directory.GetFiles().Length == 1, "Failed package reuse.");
@@ -138,7 +138,7 @@ internal static partial class UpdateChecks
     private static async Task CheckCurrentAsync(HttpClient http, Attachment policy, Fixture fixture,
         DirectoryInfo directory, byte[] key, CancellationToken ct)
     {
-        foreach (var version in new[] { Version.Parse(fixture.Description.Version), new Version(1, 2, 0, 0) })
+        foreach (var version in new[] { Version.Parse(fixture.Description.Version), new Version(2, 2, 0, 0) })
         {
             var client = new UpdateClient(http, policy, version, directory.FullName, key);
             var completion = new TaskCompletionSource<UpdateState>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -239,7 +239,7 @@ internal static partial class UpdateChecks
         public string Issue = "";
         public int Packages;
         public readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public ReleaseManifest Description => new("1.1.0.0", "InfiniteGPU.Desktop-1.1.0.0-x64.msi",
+        public ReleaseManifest Description => new("2.1.0.0", "InfiniteGPU.Desktop-2.1.0.0-x64.msi",
             _payload.Length, Convert.ToHexStringLower(SHA256.HashData(_payload)));
         public byte[] Manifest => JsonSerializer.SerializeToUtf8Bytes(Description, JsonSerializerOptions.Web);
 

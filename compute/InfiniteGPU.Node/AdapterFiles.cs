@@ -12,11 +12,14 @@ namespace InfiniteGPU.Node;
 internal static class AdapterFiles
 {
     private sealed record FileEntry(string Name, LayerRange Layers, string Sha256);
-    private sealed record Metadata(int Version, DecoderConfig Model, Workload Job, FileEntry[] Files, string? Origin);
+    private sealed record Metadata(int Version, DecoderConfig Model, Workload Job, FileEntry[] Files,
+        string? Origin, string BaseSha256);
 
     public static async Task<int> RestoreAsync(string path, DecoderConfig model, Workload job,
-        IReadOnlyList<IDecoderStage> stages, long memory, string? origin, CancellationToken ct)
+        IReadOnlyList<IDecoderStage> stages, long memory, string? origin, string baseSha256, CancellationToken ct)
     {
+        if (job.Training)
+            foreach (var stage in stages) stage.TrainingProfile.Require(DecoderOp.Restore);
         var root = Path.GetFullPath(path);
         var manifest = new FileInfo(Path.Combine(root, "manifest.json"));
         if (!manifest.Exists || manifest.Length <= 0 || manifest.Length > memory ||
@@ -27,7 +30,8 @@ internal static class AdapterFiles
         if (meta is not { Model: not null, Job: not null, Files.Length: > 0 } ||
             meta.Files.Length > model.NumHiddenLayers || meta.Version < 0 ||
             meta.Job.AdapterRank != job.AdapterRank || job.AdapterRank < 1 ||
-            meta.Origin != null && !string.Equals(meta.Origin, origin, StringComparison.Ordinal))
+            !WeightDescriptor.ValidKey(baseSha256) || meta.BaseSha256 != baseSha256 ||
+            !string.Equals(meta.Origin, origin, StringComparison.Ordinal))
             throw new InvalidDataException("Checkpoint model or rank mismatch.");
         meta.Model.Validate();
         if (meta.Model.Shape != model.Shape || meta.Model.ModelType != model.ModelType)
@@ -74,8 +78,11 @@ internal static class AdapterFiles
     }
 
     public static async Task SaveAsync(string path, DecoderConfig model, Workload job,
-        IReadOnlyList<IDecoderStage> stages, int version, string? origin, CancellationToken ct)
+        IReadOnlyList<IDecoderStage> stages, int version, string? origin, string baseSha256, CancellationToken ct)
     {
+        if (!job.Training || stages.Count == 0 || !WeightDescriptor.ValidKey(baseSha256))
+            throw new InvalidDataException("A verified decoder base is required to save an adapter.");
+        foreach (var stage in stages) stage.TrainingProfile.Require(DecoderOp.Snapshot);
         var root = Path.GetFullPath(path);
         if (Directory.Exists(root) || File.Exists(root)) throw new IOException("A checkpoint with this name already exists.");
         var staging = root + "." + Guid.NewGuid().ToString("N") + ".partial";
@@ -103,7 +110,7 @@ internal static class AdapterFiles
                 }
                 files.Add(new(name, stage.Definition.Layers, sha));
             }
-            var manifest = new Metadata(version, model, job, files.ToArray(), origin);
+            var manifest = new Metadata(version, model, job, files.ToArray(), origin, baseSha256);
             await using (var output = File.Create(Path.Combine(staging, "manifest.json")))
                 await JsonSerializer.SerializeAsync(output, manifest, NodeApplication.Protocol, ct);
             ct.ThrowIfCancellationRequested();

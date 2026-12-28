@@ -87,8 +87,14 @@ internal sealed partial class DispatchWorker(
                 if (clock.GetUtcNow() >= next)
                 {
                     next = clock.GetUtcNow() + interval;
+                    if (scope.ServiceProvider.GetService<Infrastructure.WorkerRegistry>() is { } registry &&
+                        await registry.DisconnectDisabledPhonesAsync(stoppingToken) >= _limits.BatchSize)
+                        next = clock.GetUtcNow();
                     var recovered = await assignments.RecoverExpiredAsync(stoppingToken);
                     if (recovered.Count >= _limits.BatchSize) next = clock.GetUtcNow();
+                    if (scope.ServiceProvider.GetService<Infrastructure.DispatchStore>() is { } store &&
+                        await store.ExpireRegionsAsync(stoppingToken) >= _limits.BatchSize)
+                        next = clock.GetUtcNow();
                     await Task.WhenAll(recovered.Select(item =>
                         DispatchEvents.FailedAsync(hub.Clients, item, item.Subtask.AssignedProviderId ?? "")))
                         .WaitAsync(interval, stoppingToken);

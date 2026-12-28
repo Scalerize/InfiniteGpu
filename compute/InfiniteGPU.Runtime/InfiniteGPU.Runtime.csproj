@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="InfiniteGPU.RuntimeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.Runtime.Delegation" />
+    <InternalsVisibleTo Include="InfiniteGPU.Formats.Onnx" />
+    <InternalsVisibleTo Include="InfiniteGPU.Runtime.OnnxRuntime" />
+    <InternalsVisibleTo Include="InfiniteGPU.Runtime.OnnxRuntime.Admission" />
+    <ProjectReference Include="../InfiniteGPU.Operators/InfiniteGPU.Operators.csproj" />
+    <PackageReference Include="CommunityToolkit.HighPerformance" Version="8.4.2" />
+    <PackageReference Include="System.Numerics.Tensors" Version="11.0.1" />
+  </ItemGroup>
+</Project>

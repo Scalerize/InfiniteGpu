@@ -132,10 +132,10 @@ import { adapterSource, languageReport, visibleOutputs, workLabel } from "../src
 import { recordProgress } from "../src/features/requestor/taskActivity.ts";
 import { inspectDataset } from "../src/features/requestor/datasetDigest.ts";
 import { flattenPages } from "../src/shared/utils/flattenPages.ts";
-import { DesktopBridge, DesktopUpdateRequired, normalizeHardwareMetrics, normalizeSharingStatus } from "../src/shared/services/DesktopBridge.ts";
+import { DesktopBridge, normalizeHardwareMetrics, normalizeSharingStatus } from "../src/shared/services/DesktopBridge.ts";
 import { validJsonTensor } from "../src/features/requestor/jsonTensor.ts";
 
-test("startup version check guards model commands and file transfers even before the shell replies", async t => {
+test("a canceled request cannot submit a model command or attach any file", async t => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "window");
   t.after(() => {
     if (saved) Object.defineProperty(globalThis, "window", saved);
@@ -144,54 +144,31 @@ test("startup version check guards model commands and file transfers even before
   const calls = [];
   const file = new File(["sample"], "never-upload.onnx");
   const task = { taskId: "local" };
-  const host = response => ({
-    async invoke(method) {
-      calls.push(method);
-      if (method === "app:getVersion") return response;
-      throw new Error("Unexpected native command");
-    },
-  });
-  const first = Promise.withResolvers();
   globalThis.window = {
-    DesktopBridge: host(first.promise),
+    DesktopBridge: { invoke(method) { calls.push(method); } },
     chrome: { webview: { postMessageWithAdditionalObjects() { calls.push("sent"); } } },
   };
-  const probe = DesktopBridge.invoke("app:getVersion");
-  const capture = DesktopBridge.invoke("runtime:importOnnx", { capture: true });
-  const transfer = DesktopBridge.importMediaGraph(file, task, new AbortController().signal);
-  assert.deepEqual(calls, ["app:getVersion"]);
-  first.resolve({ version: "1.2.11.0" });
-  await Promise.all([
-    probe, assert.rejects(capture, DesktopUpdateRequired), assert.rejects(transfer, DesktopUpdateRequired),
-  ]);
-  assert.deepEqual(calls, ["app:getVersion"]);
-
-  const second = Promise.withResolvers();
-  globalThis.window.DesktopBridge = host(second.promise);
   const operations = [
     ["importOnnx", signal => DesktopBridge.invoke("runtime:importOnnx", { ...task, capture: true }, signal)],
     ["prepareHubTraining", signal => DesktopBridge.invoke("runtime:prepareHubTraining", task, signal)],
     ["prepareModuleTraining", signal => DesktopBridge.invoke("runtime:prepareModuleTraining", task, signal)],
     ["decodeText", signal => DesktopBridge.invoke("runtime:decodeText", task, signal)],
-    ...["export", "run"].map(mode => ["localModule " + mode,
-      signal => DesktopBridge.invoke("runtime:localModule", { ...task, mode }, signal)]),
+    ["localModule", signal => DesktopBridge.invoke("runtime:localModule", task, signal)],
     ["importMediaGraph", signal => DesktopBridge.importMediaGraph(file, task, signal)],
     ["prepareTraining", signal => DesktopBridge.prepareTraining(file, task, signal)],
     ["listParameters", signal => DesktopBridge.parseOnnxModel(file, signal, true)],
   ];
   const canceled = operations.map(([name, start]) => {
     const controller = new AbortController();
-    const pending = start(controller.signal);
     controller.abort();
+    const pending = start(controller.signal);
     return assert.rejects(pending, { name: "AbortError" }, name);
   });
-  assert.deepEqual(calls, ["app:getVersion", "app:getVersion"]);
-  second.resolve({ version: "1.2.12.0" });
   await Promise.all(canceled);
-  assert.deepEqual(calls, ["app:getVersion", "app:getVersion"]);
+  assert.deepEqual(calls, []);
 });
 
-test("known older desktops reject capture before sending commands or files and keep historical imports and updates", async t => {
+test("current desktop attaches each file to the requested native import only", async t => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "window");
   t.after(() => {
     if (saved) Object.defineProperty(globalThis, "window", saved);
@@ -199,10 +176,8 @@ test("known older desktops reject capture before sending commands or files and k
   });
   const calls = [];
   const transfers = [];
-  let version = "1.2.11.0";
   const bridge = {
     async invoke(method) {
-      if (method === "app:getVersion") return { version };
       calls.push(method);
       return "sent";
     },
@@ -221,32 +196,17 @@ test("known older desktops reject capture before sending commands or files and k
   const model = new File(["sample"], "model.onnx");
   const signal = new AbortController().signal;
   const request = { taskId: "local" };
-  await DesktopBridge.invoke("app:getVersion");
-  for (const method of ["runtime:localModule", "runtime:prepareHubTraining", "runtime:prepareModuleTraining", "runtime:decodeText"])
-    await assert.rejects(DesktopBridge.invoke(method, request), DesktopUpdateRequired);
-  await assert.rejects(DesktopBridge.invoke("runtime:importOnnx", { ...request, capture: true }), DesktopUpdateRequired);
-  await assert.rejects(DesktopBridge.prepareTraining(model, request, signal), DesktopUpdateRequired);
-  await assert.rejects(DesktopBridge.importMediaGraph(model, request, signal), DesktopUpdateRequired);
-  await assert.rejects(DesktopBridge.parseOnnxModel(model, signal, true), DesktopUpdateRequired);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(transfers, []);
   await DesktopBridge.invoke("runtime:importOnnx", { ...request, capture: undefined, file: "model.onnx" });
   await DesktopBridge.invoke("updates:status");
   assert.deepEqual(calls, ["runtime:importOnnx", "updates:status"]);
   for (const training of [false, true])
     assert.equal(await DesktopBridge.parseOnnxModel(model, signal, false, training), signature);
   assert.deepEqual(transfers, [["runtime:parseOnnxModel", model], ["runtime:parseOnnxModel", model]]);
-
-  for (version of [undefined, "unknown", "0.0.0", "1.2.12", "1.2.12.0", "1.2.100.0"]) {
-    globalThis.window.DesktopBridge = { ...bridge };
-    await DesktopBridge.invoke("app:getVersion");
-    assert.equal(await DesktopBridge.invoke("runtime:importOnnx", { ...request, capture: true }), "sent");
-    assert.equal(await DesktopBridge.importMediaGraph(model, request, signal), signature);
-  }
-  globalThis.window.DesktopBridge = bridge;
-  await assert.rejects(DesktopBridge.invoke("runtime:localModule", request), DesktopUpdateRequired);
-  await DesktopBridge.invoke("app:getVersion");
+  assert.equal(await DesktopBridge.invoke("runtime:importOnnx", { ...request, capture: true }), "sent");
+  assert.equal(await DesktopBridge.importMediaGraph(model, request, signal), signature);
+  assert.deepEqual(transfers.at(-1), ["runtime:importMediaGraph", model]);
   assert.equal(await DesktopBridge.invoke("runtime:localModule", request), "sent");
+  assert.deepEqual(calls, ["runtime:importOnnx", "updates:status", "runtime:importOnnx", "runtime:localModule"]);
 });
 
 test("custom library signatures preserve the selected output and scalar objectives", () => {
@@ -447,7 +407,7 @@ test("guidance quotes require an explicit plan or an allowed fallback", () => {
     { ...pair, duplicatedWeightBytes: 1.5 }]) assert.throws(() => validateGuidance(1, plan));
 });
 
-test("Windows 1.2.2 sharing replies omit ready, including after saving limits", () => {
+test("sharing capacity honors native refusals and memory and storage thresholds", () => {
   const capacity = { ramGiB: 8, cacheGiB: 84, threads: 7 };
   const status = {
     signedIn: true, enabled: false, connected: false, direct: false, completedLastHour: 0,
@@ -606,8 +566,8 @@ test("pipeline labels use strings without changing ONNX tensors named labels or 
   assert.deepEqual(exampleInputs(saved), { labels: [[1, 2]] });
 });
 
-test("editing a template preserves placement, tensor limits and precision without uploading a second model", async () => {
-  const resources = { requiresGpu: true, ramBytes: 512 * 1048576, diskBytes: 2 * 1073741824, minimumComputeTops: 5 };
+test("editing a template preserves tensor limits and precision without uploading a second model", async () => {
+  const resources = { ramBytes: 512 * 1048576, diskBytes: 2 * 1073741824, minimumComputeTops: 5 };
   const saved = { source: "onnx", model: "saved-graph", maxItems: 1, resources,
     partitioning: { enabled: true, targetStageMemoryBytes: 209715200, requestedStageCount: 2,
       microBatchCount: 3, warmReplicaCount: 2 },
@@ -618,8 +578,9 @@ test("editing a template preserves placement, tensor limits and precision withou
   const prepared = await prepareModel(draft, taskId, assert.fail);
   assert.equal(prepared.request, undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(prepared.definition)), saved);
-  draft.onnx.requiresGpu = false;
-  assert.equal((await prepareModel(draft, taskId, assert.fail)).definition.resources, undefined);
+  const extra = { ...saved, resources: { ...resources, requiresGpu: true, requiresNpu: true, videoMemoryBytes: 47 } };
+  const clean = await prepareModel(templateDraft({ definition: extra, template }), taskId, assert.fail);
+  assert.deepEqual(clean.definition.resources, resources);
   const text = { source: "language", model: "test/qwen", pipeline: "text-generation", maxItems: 1,
     precision: "bfloat16", inputs: [{ name: "prompt", kind: "text" }], outputs: [{ name: "text", kind: "text" }] };
   const another = templateDraft({ definition: text, template });
@@ -1353,9 +1314,7 @@ test("kernel requirements follow a graph through direct submission, template edi
   const { definition } = await prepareModel(draft, taskId, async () => "public");
   assert.deepEqual(definition.resources, { kernelProfile });
   const restored = templateDraft({ template: { name: "Kernel" }, definition });
-  restored.onnx.requiresGpu = true;
-  assert.deepEqual((await prepareModel(restored, taskId, assert.fail)).definition.resources,
-    { kernelProfile, requiresGpu: true });
+  assert.deepEqual((await prepareModel(restored, taskId, assert.fail)).definition.resources, { kernelProfile });
   Object.assign(restored.onnx, inferTensors("inference", graph));
   assert.equal(restored.onnx.kernelProfile, undefined);
 });
@@ -1527,19 +1486,13 @@ test("encoded images require a matching kernel profile, a dense byte vector and 
   }
 });
 
-test("CPU-only graph requirements keep the selected device visible until the user changes it", async () => {
+test("CPU-only graph requirements survive submission and template editing without a hardware choice", async () => {
   const kernelProfile = { version: 1, operators: 256, types: 2, cpuOnly: true };
   assert.ok(isKernelProfile(kernelProfile));
   assert.ok(!isKernelProfile({ ...kernelProfile, cpuOnly: "yes" }));
   assert.ok(!isKernelProfile({ ...kernelProfile, operators: 1 }));
   const draft = onnx();
   draft.onnx.kernelProfile = kernelProfile;
-  for (const key of ["requiresGpu", "requiresNpu"]) {
-    draft.onnx[key] = true;
-    await assert.rejects(() => buildOnnxRequest(draft, taskId, subtaskId, assert.fail), /Choose CPU/);
-    assert.equal(draft.onnx[key], true);
-    draft.onnx[key] = false;
-  }
   assert.deepEqual((await buildOnnxRequest(draft, taskId, subtaskId, upload)).resources, { kernelProfile });
   draft.onnx.fillBindingsViaApi = true;
   const { definition } = await prepareModel(draft, taskId, async () => "public");
@@ -1559,13 +1512,13 @@ test("explicit tensor inference persists its branch count through the template a
   assert.equal(templateDraft({ template: { name: "A" }, definition: parsed.definition }).onnx.tensorParallel, true);
 });
 
-test("ONNX pipeline emits stage budgets, microbatches and an explicit GPU reservation", async () => {
+test("ONNX pipeline emits stage budgets and microbatches without device requirements", async () => {
   const draft = onnx();
   draft.onnx.partition = true;
   assert.equal(draft.onnx.stageMiB, "");
   const automatic = await buildOnnxRequest(draft, taskId, subtaskId, upload);
   assert.equal(automatic.partitioning.targetStageMemoryBytes, 0);
-  Object.assign(draft.onnx, { stageMiB: "-1", stageCount: "256", microBatches: "17", requiresGpu: true });
+  Object.assign(draft.onnx, { stageMiB: "-1", stageCount: "256", microBatches: "17" });
   assert.match(validateDraft(draft), /whole number/);
   draft.onnx.stageMiB = "128";
   assert.match(validateDraft(draft), /4,096/);
@@ -1573,23 +1526,22 @@ test("ONNX pipeline emits stage budgets, microbatches and an explicit GPU reserv
   draft.onnx.inputs[0].payloadType = "Binary";
   const result = await buildOnnxRequest(draft, taskId, subtaskId, upload);
   assert.deepEqual(result.partitioning, { enabled: true, requestedStageCount: 3, microBatchCount: 17, targetStageMemoryBytes: 128 * 1048576 });
-  assert.deepEqual(result.resources, { requiresGpu: true });
+  assert.equal(result.resources, undefined);
   assert.equal(result.inference.bindings[0].fileUrl, reference(1, "x", "npy"));
   assert.equal(result.inference.bindings[1].payload, "[[1, 2]]");
 });
 
-test("NPU reservations apply only to ONNX inference and never leak into CPU training", async () => {
-  for (const fillBindingsViaApi of [false, true]) {
-    const request = onnx();
-    Object.assign(request.onnx, { requiresNpu: true, fillBindingsViaApi });
-    const result = await buildOnnxRequest(request, taskId, subtaskId, upload);
-    assert.deepEqual(result.resources, { requiresNpu: true });
-    request.onnx.requiresNpu = false;
-    assert.equal((await buildOnnxRequest(request, taskId, subtaskId, upload)).resources, undefined);
+test("request bodies leave placement to the engine in every execution mode", async () => {
+  for (const mode of ["inference", "training"]) {
+    for (const fillBindingsViaApi of mode === "training" ? [false] : [false, true]) {
+      const request = onnx(mode);
+      request.onnx.fillBindingsViaApi = fillBindingsViaApi;
+      for (const field of ["requiresGpu", "requiresNpu", "videoMemoryBytes", "automatic"])
+        assert.equal(Object.hasOwn(request.onnx, field), false);
+      const built = await buildOnnxRequest(request, taskId, subtaskId, upload);
+      assert.equal(built.resources, undefined);
+    }
   }
-  const training = onnx("training");
-  training.onnx.requiresNpu = true;
-  assert.equal((await buildOnnxRequest(training, taskId, subtaskId, upload)).resources, undefined);
 });
 
 test("API-bound inference sends no stale manual data and never uploads input files", async () => {
@@ -1801,12 +1753,14 @@ test("mobile metrics require a matching platform and verified NPU placement", ()
   const phone = platformOf({ operatingSystem: "android", deviceKind: "phone" });
   assert.equal(tech(phone, true).npuName, "Verified accelerator");
   assert.equal(tech(phone, false).npuName, null);
+  assert.equal(tech(phone, true, "LiteRT").npuName, "Verified accelerator");
+  assert.equal(tech(phone, false, "LiteRT").npuName, null);
   assert.equal(tech({ deviceKind: "phone", operatingSystem: "ios" }, true).npuName, null);
   assert.equal(platformOf({ operatingSystem: "windows", deviceKind: "phone" }), undefined);
   assert.equal(platformOf({ operatingSystem: "android", deviceKind: "desktop" }), undefined);
-  function tech(platform, verified) {
+  function tech(platform, verified, npuProvider = "QNNExecutionProvider") {
     return normalizeHardwareMetrics({
-      metricsVersion: 2, calibratedAt: "2026-12-21T18:30:00Z", npuProvider: "QNNExecutionProvider",
+      metricsVersion: 2, calibratedAt: "2026-12-21T18:30:00Z", npuProvider,
       npuName: "Verified accelerator", npuVerified: verified,
     }, platform);
   }

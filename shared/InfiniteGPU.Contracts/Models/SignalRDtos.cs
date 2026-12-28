@@ -12,19 +12,6 @@ public sealed class SubtaskProgressUpdateDto
     // Backend uses DateTime.UtcNow. DTO has DateTime? LastHeartbeatAtUtc.
 }
 
-/// <summary>Usable resources on a single worker, after reservations and safety margins. No device ID is shared.</summary>
-public sealed record StageCapacityDto(long MemoryBytes, long DiskBytes)
-{
-    /// <summary>Paired capacity of the same PC after accounting for the SGD
-    /// checkpoint and gradient barrier. Null for ordinary inference offers.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public long? OptimizerMemoryBytes { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public long? OptimizerDiskBytes { get; init; }
-
-    public static long RequiredDisk(long modelBytes) => Math.Max(checked(modelBytes * 2), 64L << 20);
-}
-
 /// <summary>One end of a single, private WebRTC rendezvous. Never persisted in pipeline parameters.</summary>
 public sealed record ActivationLinkDto(Guid SourceId, Guid ReceiverId, int OutputIndex, int InputIndex,
     string Ticket, int NegotiationSeconds, Guid? Receipt = null);

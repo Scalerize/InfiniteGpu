@@ -11,7 +11,7 @@ internal sealed record PlanVertex(
     string[] Inputs, string[] Outputs, int[] Parents, bool Terminal);
 
 internal sealed record CompilerMetadata(OnnxPackageDto? Package, IReadOnlySet<string>? SliceInputNames,
-    KernelProfileDto? KernelProfile = null);
+    KernelProfileDto? KernelProfile = null, GraphWorkloadDto?[]? StageWork = null);
 
 internal sealed record PlanContext(Guid PlanId, Guid TaskId, Guid? StageId, int Batch,
     int Batches, ExecutionPlanStatus Status, string Parameters, bool Gpu, bool Npu,
@@ -32,32 +32,35 @@ internal static class PlanGraph
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record Arguments(CreateTaskCommand.InferenceParameters? Inference);
     private sealed record CompileSpec(string RunMode, PartitioningOptionsDto? Partitioning, OnnxCompilationDto? Compilation,
-        CapturedSgdDto? CapturedSgd, string[]? CompiledInputSlices, KernelProfileDto? KernelProfile)
-    {
-        // A PC can reconnect under an earlier desktop version after assignment.
-        // Recheck the live version even if the requested batch count is unchanged.
-        internal int MinimumProtocol =>
-            KernelProfile != null || Partitioning?.TensorParallel == true || CapturedSgd != null || Compilation?.Package?.Captured == true
-                ? HardwareCapabilitiesDto.CaptureProtocol
-                : Compilation != null ? HardwareCapabilitiesDto.TensorProtocol : 0;
-    }
+        CapturedSgdDto? CapturedSgd, string[]? CompiledInputSlices, KernelProfileDto? KernelProfile,
+        GraphWorkloadDto?[]? StageWork);
 
     internal static CompilerMetadata Metadata(string compilerSpec)
     {
         var spec = JsonSerializer.Deserialize<CompileSpec>(compilerSpec, Json);
         return new(spec?.Compilation?.Package, spec?.CompiledInputSlices?.ToHashSet(StringComparer.Ordinal),
-            spec?.KernelProfile);
+            spec?.KernelProfile, spec?.StageWork);
     }
 
     // Store the proven subset on the compiler, never in the requester's parameters.
     // A replacement lease must also clear any selector left by an unstarted plan.
     internal static string? BindSlices(string compilerSpec, IReadOnlyList<string>? slices,
-        KernelProfileDto? observed = null)
+        KernelProfileDto? observed = null, IReadOnlyList<ExecutionStageSubmissionDto>? stages = null)
     {
         const string key = "compiledInputSlices";
-        if (slices == null && observed == null && !compilerSpec.Contains(key, StringComparison.Ordinal)) return null;
+        const string workKey = "stageWork";
+        var costs = stages?.Any(s => s.Work != null) == true;
+        if (slices == null && observed == null && !costs && !compilerSpec.Contains(key, StringComparison.Ordinal) &&
+            !compilerSpec.Contains(workKey, StringComparison.Ordinal)) return null;
         var spec = JsonNode.Parse(compilerSpec)!.AsObject();
         bool changed = slices != null || spec.Remove(key);
+        // A compiler retry may change every cut. Never retain a previous program's costs.
+        changed |= spec.Remove(workKey);
+        if (costs)
+        {
+            spec[workKey] = JsonSerializer.SerializeToNode(stages!.OrderBy(s => s.Index).Select(s => s.Work).ToArray(), Json);
+            changed = true;
+        }
         if (slices != null) spec[key] = JsonSerializer.SerializeToNode(slices, Json);
         if (observed != null)
         {
@@ -90,13 +93,12 @@ internal static class PlanGraph
             string.Equals(o.FileFormat, "npy", StringComparison.OrdinalIgnoreCase));
 
     public static void ValidateContract(ExecutionPlanSubmissionDto plan, string compilerSpec, string parameters,
-        int compilerProtocol = 0, int examples = 1, bool requiresAccelerator = false)
+        int compilerProtocol, int examples = 1, bool requiresAccelerator = false)
     {
         var spec = JsonSerializer.Deserialize<CompileSpec>(compilerSpec, Json);
         if (spec is not { RunMode: "compile", Partitioning: { Enabled: true } options } ||
-            compilerProtocol < spec.MinimumProtocol || spec.KernelProfile?.IsValid() == false ||
-            plan.SourceKernelProfile is { } source && (spec.CapturedSgd != null ||
-                compilerProtocol < HardwareCapabilitiesDto.CaptureProtocol || !source.IsValid()) ||
+            compilerProtocol != HardwareCapabilitiesDto.ProfileProtocol || spec.KernelProfile?.IsValid() == false ||
+            plan.SourceKernelProfile is { } source && (spec.CapturedSgd != null || !source.IsValid()) ||
             requiresAccelerator && (spec.KernelProfile?.CpuOnly == true || plan.SourceKernelProfile is not { CpuOnly: false }) ||
             spec.Compilation is { } limits && (plan.Stages.Count > limits.MaxStages ||
                 limits.CanChooseBatches && (long)plan.Stages.Count * plan.MicroBatchCount > limits.MaxStageRuns ||
@@ -115,9 +117,8 @@ internal static class PlanGraph
         var inference = ReadParameters(parameters);
         if (options.MicroBatchCount != plan.MicroBatchCount)
         {
-            // Only a new desktop request can grant the compiler a non-trivial
-            // range. Never reinterpret a user count or an API item's index.
-            if (compilerProtocol < HardwareCapabilitiesDto.CaptureProtocol || examples != 1 ||
+            // Batch count may change only within the range granted by the request.
+            if (examples != 1 ||
                 spec.CapturedSgd != null || options is not { MicroBatchCount: 1, WarmReplicaCount: 0,
                     TensorParallel: false, RequestedStageCount: 0 } ||
                 spec.Compilation is not { CanChooseBatches: true } bounds ||
@@ -131,14 +132,13 @@ internal static class PlanGraph
         if (plan.SliceInputNames is { } slices)
         {
             var selected = slices.ToHashSet(StringComparer.Ordinal);
-            if (compilerProtocol < HardwareCapabilitiesDto.CaptureProtocol || examples != 1 ||
+            if (examples != 1 ||
                 plan.MicroBatchCount < 2 || slices.Count != selected.Count ||
                 !selected.IsProperSubsetOf(original) || !selected.Overlaps(stages.SelectMany(s => s.InputNames)))
                 throw new ArgumentException("Only a subset of the original feeds may be sliced into microbatches.");
         }
         bool repeats = IterationProgram.Validate(stages, original,
-            compilerProtocol >= HardwareCapabilitiesDto.CaptureProtocol && spec.CapturedSgd == null &&
-            examples == 1 && IterationProgram.Allowed(options));
+            spec.CapturedSgd == null && examples == 1 && IterationProgram.Allowed(options));
         if (repeats && (inference.Outputs is not { Count: > 0 } || inference.Outputs.Any(o =>
             o.TensorName == stages[1].OutputNames[^1] || o.TensorName == stages[1].OutputNames[^2])))
             throw new ArgumentException("Recurrent stages require explicit outputs separate from the iteration controls.");
@@ -147,6 +147,8 @@ internal static class PlanGraph
             throw new ArgumentException("Recurrent stages exceed the package transfer limit.");
         foreach (var stage in stages)
         {
+            if (stage.Work != null && (!stage.Work.Valid || spec.CapturedSgd != null))
+                throw new ArgumentException("Invalid inference stage workload.");
             int program = repeats && stage.Index > 1 ? 1 : stage.Index;
             if (!ArtifactReference.IsFor(stage.ModelBlobUri, plan.TaskId, plan.CompilerSubtaskId,
                     TaskUploadFileType.PlanStage, $"stage-{program}", "onnx"))

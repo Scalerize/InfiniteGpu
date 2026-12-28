@@ -39,8 +39,14 @@ internal sealed partial class DispatchScenarios
         await SeedAsync();
         await using var db = database.Open();
         Require(await db.Users.ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, InitialStamp), _ct) == 5);
+        var quoteClock = new TestClock();
+        var model = db.Model;
         await using var app = await StartHostAsync(new FakeGateway(), true, replace: services =>
         {
+            // HTTP admission and manual SQL recovery must bind the same compiled queries.
+            services.ConfigureDbContext<AppDbContext>(o => o.UseModel(model));
+            services.Remove(services.Single(s => s.ImplementationType == typeof(DispatchWorker)));
+            FixtureTrainingQuotes.UseQuoteClock(services, quoteClock);
             services.RemoveAll<ITaskResourceEstimator>();
             services.AddSingleton<ITaskResourceEstimator, TrainingResourcesFixture>();
         });
@@ -50,8 +56,6 @@ internal sealed partial class DispatchScenarios
         var distributed = TrainingInput(5, 1, 4, 1, true);
         var personal = TrainingInput(5, 1, 4, 1, true);
         var accumulated = TrainingInput(11, 2, 4, 2, false);
-        var legacy = TrainingInput(11, 2, 4, 2, false);
-        legacy = legacy with { Training = legacy.Training with { MaxTrainingSteps = null, SampleCount = null } };
         var rates = app.Services.GetRequiredService<IOptions<RateCard>>().Value;
         decimal Reference(int steps) => rates.Compute(steps, GiB, 0, false, false, training: true).Maximum;
         try
@@ -63,6 +67,27 @@ internal sealed partial class DispatchScenarios
                          request with { Source = "language", MaxTrainingSteps = 10_000_000 } })
                 await StatusAsync(owner, TrainingQuoteRoute, invalid, HttpStatusCode.UnprocessableEntity);
 
+            foreach (var route in new[] { "/api/tasks/", "/api/mixed/tasks/", "/api/personal/tasks/" })
+            {
+                using var offer = await HostRequestAsync(http, route + "training/quote", owner, request);
+                Require(offer.StatusCode == HttpStatusCode.OK);
+                var expiring = Present(await offer.Content.ReadFromJsonAsync<QuoteDto>(_ct));
+                var original = Accepted(single, expiring);
+                if (Price(expiring) > 0)
+                {
+                    await SetBalanceAsync(db, Price(expiring) - SmallestUsd);
+                    await StatusAsync(owner, route + "create", original, HttpStatusCode.PaymentRequired);
+                    Require((await FinancialStateAsync(db)).Reserved == 0);
+                    await SetBalanceAsync(db, 100m);
+                }
+                var expires = expiring.ExpiresAtUtc!.Value;
+                quoteClock.Advance(checked((int)(expires - quoteClock.GetUtcNow()).TotalSeconds));
+                Require(quoteClock.GetUtcNow() == expires);
+                await StatusAsync(owner, route + "create", original, HttpStatusCode.Conflict);
+                Require((await FinancialStateAsync(db)).Reserved == 0);
+                Require(await new TaskEvidence(db, new RunContext()).ReceiptAsync(Requester, single.TaskId, _ct) == null);
+            }
+            Console.WriteLine("PASS ONNX training exact quote expiry on three destinations and insufficient funds on paid routes, no hold.");
             var approved = await QuoteAsync(owner, request);
             const string mixedCreate = "/api/mixed/tasks/create";
             using var mixedResponse = await HostRequestAsync(http, "/api/mixed/tasks/training/quote", owner, request);
@@ -84,10 +109,21 @@ internal sealed partial class DispatchScenarios
             await RejectAsync(single.Training with { SampleCount = null }, HttpStatusCode.BadRequest);
             await RejectAsync(single.Training with { QuoteId = null }, HttpStatusCode.BadRequest);
             await RejectAsync(single.Training with { MaxCostUsd = null }, HttpStatusCode.BadRequest);
+            var unquoted = single with
+            {
+                Training = single.Training with
+                {
+                    MaxTrainingSteps = null, QuoteId = null, MaxCostUsd = null, SampleCount = null
+                }
+            };
+            foreach (var route in new[] { CreateTrainingRoute, "/api/mixed/tasks/create", "/api/personal/tasks/create" })
+                await StatusAsync(owner, route, unquoted, HttpStatusCode.BadRequest);
+            Console.WriteLine("PASS unquoted ONNX training refused before reservation on all three destinations.");
             Require(await new TaskEvidence(db, new RunContext()).ReceiptAsync(Requester, single.TaskId, _ct) == null);
             Require((await FinancialStateAsync(db)).Reserved == 0m);
 
             var first = await CreateAsync(single);
+            await RejectAsync(single.Training with { QuoteId = null }, HttpStatusCode.BadRequest);
             var repeated = await CreateAsync(single);
             var refreshed = await CreateAsync(Accepted(single, await QuoteAsync(owner, request)));
             Require(first == repeated && repeated == refreshed && first.SubtasksCount == 1 && first.EstimatedCost == Reference(2));
@@ -96,8 +132,6 @@ internal sealed partial class DispatchScenarios
             var second = await CreateAsync(Accepted(accumulated,
                 await QuoteAsync(owner, new TrainingQuoteRequest(accumulated.TaskId, "onnx", 4))));
             Require(second.EstimatedCost == Reference(4) && second.SubtasksCount == 1);
-            var historical = await CreateAsync(legacy);
-            Require(historical.EstimatedCost == Reference(2) && historical.EstimatedCost < second.EstimatedCost);
             using var splitResponse = await HostRequestAsync(http, "/api/mixed/tasks/training/quote", owner,
                 request with { TaskId = distributed.TaskId });
             distributed = Accepted(distributed, Present(await splitResponse.Content.ReadFromJsonAsync<QuoteDto>(_ct)));
@@ -105,7 +139,7 @@ internal sealed partial class DispatchScenarios
             Require(split.Mixed && !split.Personal);
             await StatusAsync(owner, CreateTrainingRoute, distributed, HttpStatusCode.Conflict);
             Require(split.SubtasksCount == 2 && split.EstimatedCost == first.EstimatedCost);
-            Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 3 + second.EstimatedCost);
+            Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 2 + second.EstimatedCost);
             var personalRequest = request with { TaskId = personal.TaskId };
             const string privateQuote = "/api/personal/tasks/training/quote";
             const string privateCreate = "/api/personal/tasks/create";
@@ -122,29 +156,29 @@ internal sealed partial class DispatchScenarios
             var accepted = await CreateAsync(personal, privateCreate);
             Require(accepted is { Personal: true, EstimatedCost: 0, SubtasksCount: 2 });
             Require(await CreateAsync(personal, privateCreate) == accepted);
-            await StatusAsync(owner, CreateTrainingRoute, personal, HttpStatusCode.Conflict);
-            Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 3 + second.EstimatedCost);
+            await StatusAsync(owner, CreateTrainingRoute, personal, HttpStatusCode.BadRequest);
+            await StatusAsync(owner, CreateTrainingRoute, Accepted(personal, paid), HttpStatusCode.Conflict);
+            Require((await FinancialStateAsync(db)).Reserved == first.EstimatedCost * 2 + second.EstimatedCost);
             Console.WriteLine("PASS authenticated training quotes, owner/task/source/step binding, ceiling and refreshed replay.");
         }
         finally { await app.StopAsync(CancellationToken.None); }
 
         var service = database.Service(db);
         var evidence = new TaskEvidence(db, new RunContext());
-        var prior = Present(await evidence.ReceiptAsync(Requester, legacy.TaskId, _ct));
-        Require(prior.MaxTrainingSteps == null && prior.BilledTrainingSteps == null);
-        Require(await service.CancelTaskAsync(legacy.TaskId, Requester, _ct));
-        var priorWorker = await ConnectAsync(db, "quote-legacy", hardware: Hardware(protocol: HardwareCapabilitiesDto.TensorProtocol));
-        var beforeLegacyAttempt = await FinancialStateAsync(db);
-        Require(await service.AcceptSubtaskAsync(single.InitialSubtaskId, priorWorker.ProviderId, priorWorker.Id, _ct) == null);
-        Require(await FinancialStateAsync(db) == beforeLegacyAttempt);
+        var inferenceOnly = await ConnectAsync(db, "quote-inference", hardware: InferenceOnly());
+        var beforeDeniedAttempt = await FinancialStateAsync(db);
+        Require(await service.AcceptSubtaskAsync(single.InitialSubtaskId, inferenceOnly.ProviderId, inferenceOnly.Id, _ct) == null);
+        Require(await FinancialStateAsync(db) == beforeDeniedAttempt);
 
-        var current = Hardware(protocol: HardwareCapabilitiesDto.CaptureProtocol);
+        var current = Hardware();
         var left = await ConnectAsync(db, "quote-left", hardware: current);
         var right = await ConnectAsync(db, "quote-right", Other, current);
         var before = await FinancialStateAsync(db);
         var singleDebit = await FinishSingleAsync(single);
         var accumulatedDebit = await FinishSingleAsync(accumulated);
-        await FinishPartialBatchAsync(db, left, right, distributed);
+        await FinishPartialBatchAsync(db, left, right, distributed,
+            beforeCommit: (grant, worker) => RecoverCheckpointAsync(grant, worker,
+                worker.Id == left.Id ? "quote-left" : "quote-right", distributed, RunTarget.Mixed));
         var distributedDebit = await VerifyTrainingReceiptAsync(db, distributed, 5);
         var after = await FinancialStateAsync(db);
         Require(singleDebit == distributedDebit && accumulatedDebit > singleDebit);
@@ -154,16 +188,34 @@ internal sealed partial class DispatchScenarios
 
         var ownLeft = await ConnectAsync(db, "own-left", Requester, current with { PersonalOnly = true });
         var ownRight = await ConnectAsync(db, "own-right", Requester, current);
-        await FinishPartialBatchAsync(db, ownLeft, ownRight, personal);
+        await FinishPartialBatchAsync(db, ownLeft, ownRight, personal,
+            beforeCommit: (grant, worker) => RecoverCheckpointAsync(grant, worker,
+                worker.Id == ownLeft.Id ? "own-left" : "own-right", personal, RunTarget.Personal));
         var zero = await SettlementForRun(db, Requester, personal.TaskId, _ct);
         Require(zero is { Charge: 0, Maximum: 0, Debited: 0, Paid: 0, Debits: 0, Credits: 0 });
         var receipt = Present(await evidence.ReceiptAsync(Requester, personal.TaskId, _ct));
         Require(receipt is { Status: TaskState.Completed, MaxTrainingSteps: 2, Lines.Count: 5, ReservedUsd: "0" });
         Console.WriteLine("PASS personal training on two PCs with different sharing states. No debits or credits.");
 
+        async Task<Assignment> RecoverCheckpointAsync(Assignment first, WorkerConnection device, string name,
+            TrainingPost input, RunTarget target)
+        {
+            var stale = CheckpointResult(first, input.Training.SampleCount!.Value);
+            var next = await RecoverOnnxLeaseAsync(db, service, first, device, name, Present(device.Capabilities));
+            Require(next.Subtask.TaskId == input.TaskId && next.Subtask.ShardIndex == first.Subtask.ShardIndex);
+            Require(await service.CompleteSubtaskAsync(Lease(first), stale, _ct) == null);
+            Console.WriteLine($"PASS ONNX training {target} worker disconnected, reduced profile rejected, timeout and stale checkpoint refused.");
+            return next;
+        }
+
         async Task<decimal> FinishSingleAsync(TrainingPost input)
         {
-            var grant = Present(await service.AcceptSubtaskAsync(input.InitialSubtaskId, left.ProviderId, left.Id, _ct));
+            var selected = left;
+            if (input == single)
+                selected = await ConnectAsync(db, "quote-timeout", hardware: current);
+            var grant = Present(await service.AcceptSubtaskAsync(input.InitialSubtaskId, selected.ProviderId, selected.Id, _ct));
+            if (input == single)
+                grant = await RecoverCheckpointAsync(grant, selected, "quote-timeout", input, RunTarget.Network);
             var job = grant.Subtask;
             var spec = Present(JsonSerializer.Deserialize<TrainingExecutionSpec>(job.ExecutionSpecJson, JsonSerializerOptions.Web));
             int samples = input.Training.SampleCount!.Value;
@@ -247,7 +299,8 @@ internal sealed partial class DispatchScenarios
     }
 
     private async Task FinishPartialBatchAsync(AppDbContext db, WorkerConnection left, WorkerConnection right, TrainingPost input,
-        Func<Assignment, Task<SubmitResultDto>>? finalCheckpoint = null)
+        Func<Assignment, Task<SubmitResultDto>>? finalCheckpoint = null,
+        Func<Assignment, WorkerConnection, Task<Assignment>>? beforeCommit = null)
     {
         var service = database.Service(db);
         WorkerConnection[] workers = [left, right];
@@ -267,6 +320,8 @@ internal sealed partial class DispatchScenarios
             workers = assigned;
             var merge = Present(await service.ClaimNextSubtaskAsync(workers[0].ProviderId, workers[0].Id, _ct));
             Require(merge.Subtask.TaskId == input.TaskId && merge.Subtask.ShardIndex == -1);
+            if (round == 1 && beforeCommit != null)
+                merge = await beforeCommit(merge, workers[0]);
             Advance(10);
             var report = round == 1 && finalCheckpoint != null
                 ? await finalCheckpoint(merge) : CheckpointResult(merge, 5);

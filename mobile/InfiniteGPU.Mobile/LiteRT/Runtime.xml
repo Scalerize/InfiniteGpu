@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- The C API enumerates signed plugins inside ApplicationInfo.NativeLibraryDir. -->
+  <application android:extractNativeLibs="true">
+    <uses-native-library android:name="libOpenCL.so" android:required="false" />
+    <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+    <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
+    <uses-native-library android:name="libQnnHtp.so" android:required="false" />
+    <uses-native-library android:name="libQnnSystem.so" android:required="false" />
+    <uses-native-library android:name="libneuronusdk_adapter.8.mtk.so" android:required="false" />
+    <uses-native-library android:name="libneuronusdk_adapter.10.mtk.so" android:required="false" />
+  </application>
+</manifest>

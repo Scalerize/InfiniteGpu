@@ -28,7 +28,7 @@ internal sealed partial class ModelWeights
         (Tensor, Tensor) values;
         if (trial.Begin(out long start))
         {
-            var combined = Linear(input, group.Matrix, group.Bias);
+            var combined = ProjectResident(input, group.Matrix, group.Bias);
             values = (combined.narrow(-1, 0, group.Parts[0]), combined.narrow(-1, group.Parts[0], group.Parts[1]));
         }
         else values = (Linear(input, first), Linear(input, second));
@@ -44,7 +44,7 @@ internal sealed partial class ModelWeights
         (Tensor, Tensor, Tensor) values;
         if (trial.Begin(out long start))
         {
-            var parts = Linear(input, group.Matrix, group.Bias).split(group.Parts, -1);
+            var parts = ProjectResident(input, group.Matrix, group.Bias).split(group.Parts, -1);
             values = (parts[0], parts[1], parts[2]);
         }
         else values = (Linear(input, first), Linear(input, second), Linear(input, third));

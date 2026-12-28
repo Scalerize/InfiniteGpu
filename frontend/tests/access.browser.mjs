@@ -713,25 +713,55 @@ async function captureGraph() {
   await hidden();
 }
 
+async function hubModelFields() {
+  for (const mode of ["Inference", "Training"]) {
+    await click("New request");
+    await chooseNetwork(dialog);
+    if (mode === "Training") {
+      await dialog.getByRole("combobox", { name: "Execution mode" }).click();
+      await page.getByRole("option", { name: mode, exact: true }).click();
+    }
+    await dialog.getByText("Hugging Face", { exact: true }).click();
+    await dialog.getByLabel("Hugging Face model ID").fill("Qwen/Qwen4-35B-A3B");
+    const revision = dialog.getByText("Model revision", { exact: true });
+    await revision.waitFor();
+    await shot("huggingface-" + mode.toLowerCase());
+    await revision.click();
+    await dialog.getByLabel("Commit hash").waitFor();
+    assert.equal(await dialog.getByLabel("Import an ONNX export").count(), 0);
+    assert.equal(await dialog.getByLabel("ONNX path (optional)").count(), 0);
+    assert.equal(await dialog.getByText("Use a local ONNX export", { exact: true }).count(), 0);
+    await shot("huggingface-" + mode.toLowerCase() + "-revision");
+    await checkMobile("huggingface-" + mode.toLowerCase() + "-revision");
+    await dialog.getByText("ONNX file", { exact: true }).click();
+    await dialog.locator('input[accept=".onnx"]').first().waitFor({ state: "attached" });
+    await click("Cancel", dialog);
+    await hidden();
+  }
+}
+
 async function importGraph() {
-  const start = async (auto = false) => {
+  const start = async () => {
     await click("New request");
     await chooseNetwork(dialog);
     await dialog.getByText("Hugging Face", { exact: true }).click();
     await dialog.getByLabel("Hugging Face model ID").fill("Xenova/all-MiniLM-L6-v2");
-    if (auto) {
-      state.graphOnly = true;
+    state.graphChoices = {
+      repository: "Xenova/all-MiniLM-L6-v2", revision: "a".repeat(40),
+      graphs: ["onnx/model_quantized.onnx"], variants: [], baseModels: [], canCapture: false,
+    };
+    state.graphOnly = true;
+    try {
       await click("Next");
       await click("Use ONNX inputs");
+    } finally {
       state.graphOnly = false;
-      assert.ok(await dialog.getByLabel("Import an ONNX export").isChecked());
-    } else {
-      await dialog.getByText("Model revision", { exact: true }).click();
-      await dialog.getByLabel("Import an ONNX export").check();
+      delete state.graphChoices;
     }
-    await dialog.getByLabel("ONNX path (optional)").fill("onnx/model_quantized.onnx");
+    await dialog.getByLabel("Commit hash").waitFor();
+    assert.equal(await dialog.getByLabel("ONNX path (optional)").count(), 0);
   };
-  await start(true);
+  await start();
   await checkMobile("hub-onnx");
   await page.evaluate(() => { window.fixtureRuntime.holdImport = true; });
   await click("Next");
@@ -793,7 +823,7 @@ async function mixedExports() {
   assert.equal(await model.inputValue(), "lab/export/family/small");
   if (!await commit.isVisible()) await dialog.getByText("Model revision", { exact: true }).click();
   assert.equal(await commit.inputValue(), revision);
-  assert.equal(await dialog.getByLabel("Import an ONNX export").isChecked(), false);
+  assert.equal(await dialog.getByLabel("Import an ONNX export").count(), 0);
   const inspection = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/models/inspect");
   await click("Next");
   assert.deepEqual((await inspection).postDataJSON(), { model: "lab/export/family/small", revision });
@@ -813,10 +843,10 @@ async function mixedExports() {
   await checkpoints.and(page.locator(":focus")).waitFor();
   assert.equal(await model.inputValue(), "lab/exports/family");
   await selectLast(exports, "family/quantized.onnx");
-  await dialog.getByLabel("ONNX path (optional)").waitFor();
+  await commit.waitFor();
   assert.equal(await model.inputValue(), "lab/exports");
   assert.equal(await commit.inputValue(), revision);
-  assert.equal(await dialog.getByLabel("ONNX path (optional)").inputValue(), "family/quantized.onnx");
+  assert.equal(await dialog.getByLabel("ONNX path (optional)").count(), 0);
   assert.equal(await checkpoints.count(), 0);
   await click("Next");
   await dialog.locator('input[value="input_ids"]').waitFor();
@@ -833,7 +863,7 @@ async function guidedInputs() {
   await click("New request");
   await chooseNetwork(dialog);
   const sources = dialog.getByRole("group", { name: "Model source" });
-  assert.deepEqual(await sources.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)), ["language", "onnx"]);
+  assert.deepEqual(await sources.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)), ["language", "onnx", "python"]);
   assert.ok(await sources.getByRole("radio", { name: "Hugging Face" }).isChecked());
   await click("Qwen4", dialog);
   assert.equal(await dialog.getByLabel("Hugging Face model ID").inputValue(), "Qwen/Qwen4-35B-A3B");
@@ -895,7 +925,13 @@ async function guidedInputs() {
 
 try {
   await page.setViewportSize({ width: 1400, height: 900 });
-  if (!process.argv.includes("--loading")) {
+  if (process.argv.includes("--hub-model")) {
+    await tab("Requests");
+    await hubModelFields();
+    await importGraph();
+    await mixedExports();
+    console.log("Hugging Face model fields, ONNX tab, repository selection and cancellation passed.");
+  } else if (!process.argv.includes("--loading")) {
     await keys();
     console.log("One-time reveal, per-key limits and scopes passed.");
     await templates();
@@ -905,6 +941,7 @@ try {
     await guidedInputs();
     await switchOperation();
     console.log("Pinned task selection, compatible fields, keyboard and focus passed.");
+    await hubModelFields();
     await importGraph();
     await mixedExports();
     console.log("ONNX exports and checkpoint folders coexist, with keyboard selection, cancellation and reset.");
@@ -923,7 +960,7 @@ try {
     console.log("Opt-in conversion preserves the exact revision and model folder.");
     console.log("Qwen prompt or image, PC capacity, document word boxes and zero-shot labels passed.");
   }
-  await checkLoadingThemes({ page, state, shot });
+  if (!process.argv.includes("--hub-model")) await checkLoadingThemes({ page, state, shot });
   assert.deepEqual(state.unexpected, []);
   assert.deepEqual(state.browserErrors, []);
 } catch (error) {

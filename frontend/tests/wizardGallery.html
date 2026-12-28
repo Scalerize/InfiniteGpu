@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InfiniteGPU · Parcours de création</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7fb;color:#142038;font:15px/1.5 "Segoe UI",sans-serif}
+main{width:min(1580px,93%);margin:32px auto}
+header,nav,.line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.brand{font-size:18px;font-weight:700;letter-spacing:-.4px;display:flex;align-items:center;gap:8px}
+.brand img{width:37px;height:auto}
+h1{font-size:clamp(25px,3vw,39px);line-height:1.15;letter-spacing:-1px;margin:21px 0 12px}
+p{margin:8px 0;color:#52637d}a{color:#493bce;text-underline-offset:4px}
+button,select{cursor:pointer;font:inherit;color:inherit;background:white;border:1px solid #d6dbe7;padding:8px 12px;border-radius:8px}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #6858ff;outline-offset:3px}
+button:hover{border-color:#6355f4;color:#493bce}
+button:disabled{opacity:.5;cursor:default}
+#filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:22px;align-items:end}
+#filters label{font-size:13px;font-weight:600;min-width:0}
+#filters select{display:block;width:100%;margin-top:5px;font-size:14px;font-weight:400;padding:9px}
+nav{margin:22px 0 16px}
+#total{font-weight:600;font-size:18px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:20px}
+.card{padding:0;text-align:left;overflow:hidden;border-radius:13px;box-shadow:0 3px 6px #14203806;display:flex;flex-direction:column}
+.frame{display:flex;justify-content:center;align-items:center;background:#e6eaf2;aspect-ratio:1280/850;width:100%}
+.frame:has(.narrow){aspect-ratio:1.05}
+.card img{height:100%;width:100%;object-fit:contain;display:block;min-height:0}
+.caption{padding:14px 16px;display:grid;gap:4px}
+.caption strong{font-size:16px}
+.caption small{color:#52637d;line-height:1.5}
+#more{margin:24px auto}
+#more:not([hidden]){display:block}
+dialog{background:#10182b;color:white;padding:0;border:none;border-radius:16px;width:fit-content;max-width:96vw;max-height:98dvh}
+dialog::backdrop{background:#07101de8}
+dialog .line{padding:10px 14px;max-width:95vw}
+dialog img{max-width:95vw;max-height:calc(95dvh - 163px);margin:auto;object-fit:contain;display:block}
+dialog a{color:#d8d6ff}dialog button{background:#1b2840;border-color:#48566d}
+dialog button:hover{color:white;border-color:white}
+#legend{font-size:14px;max-width:min(70vw,930px)}
+details{font-size:14px;color:#52637d;max-width:960px}summary{cursor:pointer}
+@media(max-width:600px){main{margin:14px auto}#filters{grid-template-columns:repeat(2,minmax(0,1fr))}#grid{gap:14px}#legend{max-width:59vw}dialog .line{font-size:13px;gap:6px}dialog button{padding:7px}dialog img{max-height:calc(95dvh - 225px)}}
+</style>
+<main>
+<header><div class="brand"><img alt="" src="data:image/svg+xml;base64,LOGO_DATA">InfiniteGPU</div><div class="line"><a href="couverture.tsv" download>Parcours</a><a href="captures.tsv" download>Liste des captures</a></div></header>
+<h1>Tâches, modèles de requête et studios</h1>
+<p id="summary"></p>
+<details><summary>Ce que montrent ces captures</summary>
+<p>Rendu du client desktop dans Playwright, avec des modèles, des prix, des appareils et des réponses du pont Windows simulés. Les captures n’attestent pas l’exécution sur une puce. La fenêtre étroite montre le bureau à 390 px. Android ne propose pas de création.</p>
+<p>Les studios et les modèles de requête s’utilisent en inférence. Pour Python, ils conservent le graphe ONNX préparé lors de l’import. Une tâche directe peut déléguer des opérations pendant l’inférence ou l’entraînement. Quand le modèle d’entraînement ne peut pas être exporté en entier, le PC émetteur pilote les étapes de calcul. Les dialogues natifs Windows sont hors de la WebView.</p>
+<p>Les vues identiques des premières étapes peuvent partager une image. Les formulaires longs comportent plusieurs vues après défilement. Les variantes décrivent les parcours testés, sans énumérer les valeurs libres.</p></details>
+<div id="filters"></div>
+<nav><span id="total" role="status"></span><div class="line"><button id="reset">Tout afficher</button><button id="torch">PyTorch · NPY</button><button id="json">PyTorch · JSON</button><button id="training">PyTorch · Entraînement</button><button id="template">PyTorch · Modèle de requête</button><button id="studio">PyTorch · Studio</button></div></nav>
+<div id="grid"></div><button id="more" hidden>Afficher la suite</button>
+</main>
+<dialog id="viewer" aria-label="Capture agrandie">
+<div class="line"><strong id="legend"></strong><button id="close">Fermer</button></div>
+<img id="photo" alt="">
+<div class="line"><button id="prev">← Précédente</button><span id="position" aria-live="polite"></span><a id="open" target="_blank" rel="noopener">PNG</a><button id="next">Suivante →</button></div>
+</dialog>
+<script>
+const { data, scenarios, images, preview } = /*DATA*/;
+const el = id => document.getElementById(id);
+const fmt = n => n.toLocaleString("fr-FR");
+el("summary").textContent = (preview ? "Aperçu en cours · " : "") + fmt(scenarios) + " variantes · " + fmt(images) + " captures · " + fmt(data.length) + " vues · Données simulées";
+const labels = { delivery:"Parcours", mode:"Mode", source:"Source", target:"Destination", option:"Configuration", step:"Étape", theme:"Thème", width:"Fenêtre" };
+const display = { "Light":"Clair", "Dark":"Sombre", "1280":"1280 × 850", "390":"390 × 844", Network:"Réseau", Mixed:"Mixte", "My PCs":"Mes PC", "Run now":"Exécution", Template:"Modèle de requête", Training:"Entraînement", Inference:"Inférence", Create:"Création", Edit:"Modification" };
+const nice = v => display[v] || String(v).replace("Scroll ", "Défilement ");
+const controls = Object.keys(labels);
+const defaults = { delivery:"Run now", mode:"Inference", source:"PyTorch", target:"Network", option:"NPY", theme:"Light", width:"1280" };
+let rows, index, visible;
+const viewer = el("viewer");
+for (const key of controls) {
+  const parent = document.createElement("label");
+  parent.textContent = labels[key];
+  const select = document.createElement("select");
+  select.id = key;
+  select.addEventListener("change", () => update(key));
+  parent.append(select);
+  el("filters").append(parent);
+}
+function update(changed, preset) {
+  rows = data;
+  for (const key of controls) {
+    const select = el(key);
+    const wanted = preset ? preset[key] || "" : changed && controls.indexOf(changed) < controls.indexOf(key) &&
+      ["option","step"].includes(key) ? "" : select.value;
+    const values = [...new Set(rows.map(r => String(r[key])))].sort((a,b) => a.localeCompare(b,"fr",{numeric:true}));
+    select.replaceChildren(new Option("Tous", ""));
+    for (const v of values) select.add(new Option(nice(v), v));
+    if (values.includes(wanted)) {
+      select.value = wanted;
+      rows = rows.filter(r => String(r[key]) === wanted);
+    }
+  }
+  visible = 0;
+  el("grid").replaceChildren();
+  el("total").textContent = fmt(rows.length) + (rows.length === 1 ? " vue" : " vues");
+  append();
+}
+const line = r => [nice(r.delivery),nice(r.mode),r.source,nice(r.target),nice(r.option),nice(r.theme),r.width+" px"].join(" · ");
+const title = r => [r.step, ...r.detail.split(" / ").map(nice)].filter(Boolean).join(" · ");
+function append() {
+  const limit = Math.min(visible + 36, rows.length);
+  for (; visible < limit; visible++) {
+    const i = visible, r = rows[i], c = document.createElement("button");
+    c.className = "card";
+    c.innerHTML = '<span class="frame"><img loading="lazy" decoding="async" alt=""></span><span class="caption"><strong></strong><small></small></span>';
+    const img = c.querySelector("img");
+    if (r.width === 390) img.className = "narrow";
+    img.src = r.file;
+    c.querySelector("strong").textContent = title(r);
+    c.querySelector("small").textContent = line(r);
+    c.onclick = () => show(i);
+    el("grid").append(c);
+  }
+  el("more").hidden = visible >= rows.length;
+}
+function show(i) {
+  if (i < 0 || i >= rows.length) return;
+  index = i;
+  const r = rows[i];
+  el("legend").textContent = title(r) + " · " + line(r);
+  el("photo").src = el("open").href = r.file;
+  el("photo").alt = title(r);
+  el("position").textContent = (i+1) + " / " + rows.length;
+  el("prev").disabled = i === 0;
+  el("next").disabled = i === rows.length - 1;
+  if (!viewer.open) viewer.showModal();
+}
+el("close").onclick = () => viewer.close();
+el("prev").onclick = () => show(index - 1);
+el("next").onclick = () => show(index + 1);
+viewer.onkeydown = e => {
+  if (e.key === "ArrowRight") show(index + 1);
+  if (e.key === "ArrowLeft") show(index - 1);
+};
+el("more").onclick = append;
+el("reset").onclick = () => update(null, {});
+for (const [id, preset] of Object.entries({
+  torch: {}, json: { option:"JSON" }, training: { mode:"Training", option:"PyTorch module" },
+  template: { delivery:"Template", option:"Create" }, studio: { delivery:"Studio", option:"Create" }
+})) el(id).onclick = () => update(null, {
+  ...defaults, target:el("target").value, theme:el("theme").value, width:el("width").value, ...preset
+});
+update(null, defaults);
+</script>
+</html>

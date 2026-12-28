@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using InfiniteGPU.Runtime;
 
 namespace InfiniteGPU.Backend.Features.Pricing.Domain;
 
@@ -37,19 +38,26 @@ public sealed class RateCard
         new[] { CpuHourly, GpuHourly, CpuSecondsPerItem, GpuSecondsPerItem, InputPerMillion, OutputPerMillion,
             PromptTokensPerSecond, GeneratedTokensPerSecond, TrainingSecondsPerStep }.All(x => x is >= .0001m and <= 100000m);
 
-    public FrozenPrice Compute(int units, long ram, long video, bool gpu, bool npu, bool training = false)
+    public FrozenPrice Compute(int units, long ram, long video, bool gpu, bool npu, bool training = false,
+        string trainingSource = "onnx")
     {
         if (units < 1 || units > 10_000_000) throw new ArgumentOutOfRangeException(nameof(units));
+        if (training && (video != 0 || !TrainingBilling.AllowsStep(
+            npu ? Processor.Npu : gpu ? Processor.Gpu : Processor.Cpu, trainingSource)))
+            throw new NotSupportedException("No verified training step price exists for this processor.");
         // A batch reserves one memory envelope per independent example. Repeating the same
         // request in a batch must not switch a small CPU workload to a high-memory profile.
         // Training steps reuse the same allocation.
         var highMemory = ram > StandardMemoryPerItem * (training ? 1 : units);
-        var profile = npu ? "unified" : gpu ? training ? "training-gpu" : "gpu" :
+        var profile = npu ? "unified" : gpu ? "gpu" :
             highMemory ? "memory" : "cpu";
         var seconds = training ? TrainingSecondsPerStep : gpu || npu ? GpuSecondsPerItem : CpuSecondsPerItem;
         var unit = (gpu || npu ? GpuHourly : CpuHourly) * seconds;
         return new FrozenPrice(Snapshot(), profile, training ? "step" : "item", units, 0,
-            Math.Max(1, ram), Math.Max(0, video), unit, 0, seconds, 0);
+            Math.Max(1, ram), Math.Max(0, video), unit, 0, seconds, 0)
+        {
+            TrainingSource = training ? trainingSource : null
+        };
     }
 
     public FrozenPrice Tokens(int prompt, int generated, long ram, bool cpuOnly = false)
@@ -70,9 +78,22 @@ public sealed class RateCard
 public sealed record FrozenPrice(RateCard Rates, string Profile, string Unit, int Limit, int OutputLimit,
     long RamBytes, long VideoBytes, decimal InputRate, decimal OutputRate, decimal InputTime, decimal OutputTime)
 {
-    // Older accepted jobs were reserved in epochs. Their frozen prices remain unchanged.
+    // A training price is bound to the engine family from quote through settlement.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TrainingSource { get; init; }
+
+    // Only the session ceiling carries this flag. Each physical task stores its concrete price.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int RegionVersion { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrainingPhases { get; init; }
+
+    // Bound only to the physical, immutable calculation of one phase. A session
+    // ceiling or a regular inference quote cannot settle a training region.
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? RegionPhase { get; init; }
 
     public static string Usd(decimal amount) => amount.ToString("0.############", CultureInfo.InvariantCulture);
     private decimal Base(int units, int outputs) => Rates.GlobalMultiplier * Rates.CustomerFactor *
@@ -87,7 +108,7 @@ public sealed record FrozenPrice(RateCard Rates, string Profile, string Unit, in
         {
             "cpu" or "decoder-cpu" => (.80m, .20m, 0m), "memory" => (.65m, .35m, 0m), "unified" => (.75m, .25m, 0m),
             "decoder" or "decoder-hybrid" => (.55m, .10m, .35m),
-            "training-gpu" => (.65m, .10m, .25m), _ => (.70m, .10m, .20m)
+            _ => (.70m, .10m, .20m)
         };
         return (compute * (Profile switch
         {

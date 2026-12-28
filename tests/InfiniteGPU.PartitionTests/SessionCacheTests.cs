@@ -1,6 +1,9 @@
 using Google.Protobuf;
+using InfiniteGPU.Runtime;
 using Microsoft.ML.OnnxRuntime;
 using InfiniteGPU.Desktop.Services.Inference;
+using InfiniteGPU.Runtime.OnnxRuntime.Admission;
+using Microsoft.ML.OnnxRuntime.Tensors;
 using Xunit;
 using static InfiniteGPU.PartitionTests.Graphs;
 
@@ -8,6 +11,84 @@ namespace InfiniteGPU.PartitionTests;
 
 public sealed class SessionCacheTests
 {
+    [Fact]
+    public void StrictOrtSessionsCannotAssignTheGraphToTheDefaultCpuProvider()
+    {
+        var model = InferenceDevices.ProbeModel();
+        using var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1 };
+        InferenceDevices.ApplyPlacementPolicy(options, strict: false);
+        using var permissive = new InferenceSession(model, options);
+        InferenceDevices.ApplyPlacementPolicy(options, strict: true);
+        Assert.Throws<OnnxRuntimeException>(() =>
+        {
+            using var forbidden = new InferenceSession(model, options);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VerifiedPermissivePlacementCannotSatisfyAStrictReservation(bool npu)
+    {
+        using var api = new ArtifactLoopback();
+        var created = new List<bool>();
+        InferenceSession Create(byte[] bytes, bool strict)
+        {
+            created.Add(strict);
+            return ArtifactLoopbackTests.CreateSession(bytes);
+        }
+        // Simulate positive accelerator I/O even when the permissive graph could contain CPU nodes.
+        using var sessions = new InferenceSessionCache(api.Settings, _ => throw new InvalidOperationException(),
+            createGpu: npu ? null : Create, createNpu: npu ? Create : null, verifyGpu: _ => true, verifyNpu: _ => true);
+        var model = Chain(1).ToByteArray();
+        var task = Guid.NewGuid();
+        var input = Input("x0", new float[64], 1, 64);
+        foreach (bool strict in new[] { false, false, true, true, false })
+        {
+            var result = await sessions.ExecuteAsync(model, [input], default, task,
+                allowGpu: !npu, allowNpu: npu, requireAccelerator: strict);
+            var attempt = Assert.Single(result.Attempts);
+            var expected = npu ? Processor.Npu : Processor.Gpu;
+            Assert.Equal(expected, attempt.Planned.Processor);
+            Assert.Equal(strict ? expected : Processor.Unverified, attempt.Observed.Processor);
+            Assert.Equal(strict ? npu ? "npu" : "gpu" : "cpu", result.Device);
+            Assert.Equal((256L, 256L), (attempt.InputBytes, attempt.OutputBytes));
+        }
+        Assert.Equal(new[] { false, true, false }, created);
+    }
+
+    [Fact]
+    public async Task RequiredNpuRejectsUnverifiedPlacementBeforeRunningAndNeverRetriesOnCpu()
+    {
+        using var api = new ArtifactLoopback();
+        var created = new List<bool>();
+        int cpu = 0;
+        using var sessions = new InferenceSessionCache(api.Settings, bytes =>
+        {
+            ++cpu;
+            return ArtifactLoopbackTests.CreateSession(bytes);
+        }, createNpu: (bytes, strict) =>
+        {
+            created.Add(strict);
+            if (created.Count == 1) return ArtifactLoopbackTests.CreateSession(bytes);
+            throw new NotSupportedException("No accelerator kernel.");
+        }, verifyNpu: _ => false);
+        var model = Chain(1).ToByteArray();
+        var task = Guid.NewGuid();
+        // If a strict call dispatches before checking placement, ORT will reject this tensor name.
+        var invalid = Input("missing", new float[64], 1, 64);
+        await Assert.ThrowsAsync<NotSupportedException>(() => sessions.ExecuteAsync(model, [invalid], default,
+            task, allowNpu: true, requireAccelerator: true));
+        var input = Input("x0", new float[64], 1, 64);
+        await Assert.ThrowsAsync<NotSupportedException>(() => sessions.ExecuteAsync(model, [input], default,
+            task, allowNpu: true, requireAccelerator: true));
+        Assert.Equal(0, cpu);
+        var fallback = await sessions.ExecuteAsync(model, [input], default, task, allowNpu: true);
+        Assert.Equal("cpu", fallback.Device);
+        Assert.Equal(1, cpu);
+        Assert.Equal(new[] { true, true, false }, created);
+    }
+
     [Fact]
     public async Task RequiredAcceleratorRejectsCpuCacheHitsAndSkipsTheCpuRetry()
     {
@@ -17,11 +98,11 @@ public sealed class SessionCacheTests
         {
             ++cpu;
             return ArtifactLoopbackTests.CreateSession(bytes);
-        }, _ =>
+        }, (_, _) =>
         {
             ++gpu;
             throw new NotSupportedException("Unavailable GPU.");
-        }, ArtifactLoopbackTests.CreateSession);
+        }, (bytes, _) => ArtifactLoopbackTests.CreateSession(bytes));
         var model = Chain(1).ToByteArray();
         var task = Guid.NewGuid();
         var input = Input("x0", new float[64], 1, 64);
@@ -55,7 +136,7 @@ public sealed class SessionCacheTests
     }
 
     [Fact]
-    public async Task NpuReservationKeepsCpuFallbackAndCannotUseOrBillTheGpu()
+    public async Task OptionalNpuKeepsCpuFallbackAndCannotUseOrBillTheGpu()
     {
         using var api = new ArtifactLoopback();
         int cpu = 0, gpu = 0, npu = 0;
@@ -63,11 +144,11 @@ public sealed class SessionCacheTests
         {
             ++cpu;
             return ArtifactLoopbackTests.CreateSession(bytes);
-        }, bytes =>
+        }, (bytes, _) =>
         {
             ++gpu;
             return ArtifactLoopbackTests.CreateSession(bytes);
-        }, bytes =>
+        }, (bytes, _) =>
         {
             if (++npu == 1) throw new NotSupportedException("Unsupported NPU graph.");
             // A successful Run on a CPU-only session is not an NPU receipt.
@@ -77,8 +158,17 @@ public sealed class SessionCacheTests
         var task = Guid.NewGuid();
         var input = Input("x0", new float[64], 1, 64);
         for (int i = 0; i < 2; i++)
-            Assert.Equal("cpu", (await sessions.ExecuteAsync(model, [input], default, task,
-                allowGpu: true, allowNpu: true)).Device);
+        {
+            var result = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true, allowNpu: true);
+            Assert.Equal("cpu", result.Device);
+            Assert.Collection(result.Attempts,
+                first =>
+                {
+                    Assert.Equal(Processor.Npu, first.Planned.Processor);
+                    Assert.Equal(RegionOutcome.CompilationUnavailable, first.Outcome);
+                },
+                last => Assert.Equal(Processor.Cpu, last.Observed.Processor));
+        }
         Assert.Equal((1, 0, 1), (cpu, gpu, npu));
         Assert.Equal("cpu", (await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true)).Device);
         Assert.Equal("cpu", (await sessions.ExecuteAsync(model, [input], default, task, allowNpu: true)).Device);
@@ -94,7 +184,7 @@ public sealed class SessionCacheTests
         {
             cpu++;
             return ArtifactLoopbackTests.CreateSession(bytes);
-        }, _ =>
+        }, (_, _) =>
         {
             gpu++;
             throw new NotSupportedException("Unsupported GPU graph.");
@@ -121,13 +211,13 @@ public sealed class SessionCacheTests
         Assert.True(InferenceDevices.Probe(adapter.Index), "No hardware DirectML assignment on the selected adapter.");
         using var api = new ArtifactLoopback();
         using var sessions = new InferenceSessionCache(api.Settings, ArtifactLoopbackTests.CreateSession,
-            bytes => InferenceDevices.CreateGpu(bytes, adapter.Index));
+            (bytes, strict) => InferenceDevices.CreateGpu(bytes, adapter.Index, strict));
         var model = Chain(2).ToByteArray();
         var task = Guid.NewGuid();
         var input = Input("x0", Enumerable.Range(-32, 64).Select(x => (float)x).ToArray(), 1, 64);
-        var accelerated = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true);
+        var accelerated = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true, requireAccelerator: true);
         Assert.Equal("gpu", accelerated.Device);
-        var cached = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true);
+        var cached = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: true, requireAccelerator: true);
         Assert.Equal("gpu", cached.Device);
         var cpu = await sessions.ExecuteAsync(model, [input], default, task, allowGpu: false);
         Assert.Equal("cpu", cpu.Device);
@@ -197,8 +287,54 @@ public sealed class SessionCacheTests
             sessions.ExecuteAsync(model, [Input("x0", data, 1, 64)], cancelled, task));
         Assert.Equal(8, created);
 
-        Task<InfiniteGPU.Desktop.Services.OnnxInferenceResult> Run(byte[] bytes, Guid? id) =>
+        Task<OnnxInferenceResult> Run(byte[] bytes, Guid? id) =>
             sessions.ExecuteAsync(bytes, [Input("x0", data, 1, 64)], default, id);
+    }
+
+    [Fact]
+    public async Task DynamicBatchAndFallbackAreScopedToOneConcreteInputLayout()
+    {
+        using var api = new ArtifactLoopback();
+        int compiled = 0, attempted = 0;
+        using var sessions = new InferenceSessionCache(api.Settings, bytes =>
+        {
+            compiled++;
+            return ArtifactLoopbackTests.CreateSession(bytes);
+        }, (bytes, _) =>
+        {
+            attempted++;
+            if (attempted == 1) throw new NotSupportedException("Unsupported batch.");
+            return ArtifactLoopbackTests.CreateSession(bytes);
+        }, verifyGpu: _ => true);
+        byte[] model = Chain(2).ToByteArray();
+        Guid task = Guid.NewGuid();
+        await Run(1);
+        await Run(1);
+        Assert.Equal((1, 1), (attempted, compiled));
+        await Run(2);
+        await Run(2);
+        Assert.Equal((2, 1), (attempted, compiled));
+        await Run(1);
+        Assert.Equal((3, 1), (attempted, compiled));
+
+        async Task Run(int batch)
+        {
+            float[] data = Enumerable.Repeat(1f, batch * 64).ToArray();
+            var result = await sessions.ExecuteAsync(model, [Input("x0", data, batch, 64)], default, task, allowGpu: true);
+            Assert.Equal(data, Assert.IsType<float[]>(result.Outputs.Single().Data));
+        }
+    }
+
+    [Fact]
+    public void LayoutSeparatesElementTypeShapeNameAndMemoryOrder()
+    {
+        var layout = new InferenceLayout([Input("x", new float[6], 2, 3)]);
+        Assert.True(layout.Matches([Input("x", new float[6], 2, 3)]));
+        Assert.False(layout.Matches([Input("x", new float[6], 3, 2)]));
+        Assert.False(layout.Matches([Input("x", new int[6], 2, 3)]));
+        Assert.False(layout.Matches([Input("y", new float[6], 2, 3)]));
+        Assert.False(layout.Matches([NamedOnnxValue.CreateFromTensor("x", new DenseTensor<float>(new float[6], [2, 3], true))]));
+        Assert.False(layout.Matches([]));
     }
 
     [Fact]
@@ -250,6 +386,7 @@ public sealed class SessionCacheTests
         var invalid = Input("missing", new float[64], 1, 64);
         await Assert.ThrowsAsync<OnnxRuntimeException>(() => sessions.ExecuteAsync(model, [invalid], default, task));
         await sessions.ExecuteAsync(model, [input], default, task);
-        Assert.Equal(3, created);
+        // The invalid name has its own layout, and its failed session must be discarded.
+        Assert.Equal(4, created);
     }
 }

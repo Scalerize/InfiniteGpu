@@ -2,6 +2,7 @@ using InfiniteGPU.Backend.Features.Artifacts.Domain;
 using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Training.Domain;
+using InfiniteGPU.Runtime;
 using System.Text;
 using System.Text.Json;
 
@@ -23,13 +24,22 @@ internal sealed record LeaseSnapshot(
     bool Pipeline = false, bool Intermediate = false, Guid? PendingActivationId = null, string? ActivationOfferJson = null, bool Mixed = false)
 {
     internal int ProtocolVersion { get; init; }
+    internal bool AutomaticClient { get; init; }
+    internal bool PinnedProcessor { get; init; }
+    internal bool AutomaticGpu { get; init; }
+    internal bool AutomaticNpu { get; init; }
+    internal DateTime? RegionExpiresAtUtc { get; init; }
+    internal long? RegionMaxOutputBytes { get; init; }
+    internal PhaseLease? TrainingRegion { get; init; }
     public bool Active(DateTime now) => Released is null && Expiry > now &&
+        (RegionExpiresAtUtc == null || RegionExpiresAtUtc > now) &&
         Status is SubtaskStatus.Executing or SubtaskStatus.Assigned;
 }
 
 internal sealed record AcceptedResult(string Json, double Seconds, decimal ProviderAmount, bool Compiler,
     string? MeterJson = null, decimal? Charge = null)
 {
+    internal string? RegionSpec { get; init; }
     public decimal RequesterAmount => Charge ?? ProviderAmount * 1.2m;
 }
 
@@ -90,6 +100,26 @@ internal static class CompletionPolicy
         }
     }
 
+    // Called only for a validated all-file region. Legacy ONNX workers omit the optional
+    // length. A supplied length must match the immutable blob as well as the total ceiling.
+    internal static bool BindRegionSizes(string json, ProviderArtifact[] files)
+    {
+        using var document = JsonDocument.Parse(json);
+        var outputs = document.RootElement.GetProperty("outputs");
+        if (outputs.GetArrayLength() != files.Length) return false;
+        var index = 0;
+        foreach (var output in outputs.EnumerateArray())
+        {
+            if (output.TryGetProperty("bytes", out var value) && value.ValueKind != JsonValueKind.Null)
+            {
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out long size) || size <= 0) return false;
+                files[index] = files[index] with { ExpectedBytes = size };
+            }
+            index++;
+        }
+        return true;
+    }
+
     private static bool ValidCounters(LeaseSnapshot work, ExecutionMetricsDto metrics, DateTime now)
     {
         if (!work.Active(now) || work.Ram <= 0 ||
@@ -120,7 +150,8 @@ internal static class CompletionPolicy
     }
 
     public static AcceptedResult? Validate(
-        LeaseSnapshot work, Guid subtaskId, ExecutionMetricsDto metrics, string json, DateTime now)
+        LeaseSnapshot work, Guid subtaskId, ExecutionMetricsDto metrics, string json, DateTime now,
+        bool phaseOutputsVerified = false)
     {
         if (work.PendingActivationId.HasValue || !ValidCounters(work, metrics, now)) return null;
 
@@ -128,11 +159,28 @@ internal static class CompletionPolicy
         {
             using var spec = JsonDocument.Parse(work.Spec);
             var mode = Field(spec.RootElement, "runMode");
+            var logicalPhase = Field(spec.RootElement, "regionPhase");
+            if (metrics.RegionPhase != logicalPhase || (work.TrainingRegion != null) != (logicalPhase != null) ||
+                logicalPhase != null &&
+                (logicalPhase is not ("forward" or "backward") || mode != "inference" ||
+                 work.TrainingRegion?.Allows(work, logicalPhase, metrics, Field(spec.RootElement, "portableProfile")) != true))
+                return null;
             if (work.Cooperative != (mode == "language-stage")) return null;
             var compiler = mode == "compile";
+            // Capture normalizes counters by engine. Reject incompatible source measurements
+            // before a CPU preparation report could lose accelerator or token fields.
+            if (compiler && (metrics.AcceleratorBytes != 0 || metrics.SharedMemory ||
+                metrics.InputUnits != 0 || metrics.OutputUnits != 0)) return null;
             var reported = metrics.Device?.Trim().ToLowerInvariant();
             var registered = work.ProviderType?.Trim().ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(reported)) return null;
+            if (work.PinnedProcessor && (work.AutomaticGpu == work.AutomaticNpu ||
+                reported != (work.AutomaticGpu ? "gpu" : "npu"))) return null;
+            if (!work.RequiresGpu && !work.RequiresNpu && work.ReservedVideoBytes == 0 &&
+                (work.AutomaticClient || work.AutomaticGpu || work.AutomaticNpu) &&
+                (reported == "gpu" && (!work.AutomaticGpu || metrics.AcceleratorBytes < 0 ||
+                    metrics.AcceleratorBytes > Math.Min(work.VideoBytes, work.ReservedRamBytes)) ||
+                 reported == "npu" && !work.AutomaticNpu)) return null;
 
             // Both the compiler and the parameter reducer use the CPU regardless of the ONNX inference backend.
             var device = (mode, reported) switch
@@ -145,10 +193,24 @@ internal static class CompletionPolicy
                 (_, "cpu") when !work.RequiresGpu && !work.RequiresNpu => "cpu",
                 (_, "gpu") when !work.RequiresNpu && registered == "gpu" && work.Gpu => "gpu",
                 (_, "npu") when !work.RequiresGpu && work.Npu &&
-                    (registered == "npu" || registered == "gpu" && work.RequiresNpu) => "npu",
+                    (registered == "npu" || registered == "gpu" && (work.RequiresNpu || work.AutomaticNpu)) => "npu",
                 _ => null
             };
             if (device is null) return null;
+            if (work.Type == TaskType.Train &&
+                (device != "cpu" || metrics.SharedMemory || metrics.AcceleratorBytes < 0 ||
+                 !work.Cooperative && metrics.AcceleratorBytes != 0 ||
+                 !TrainingBilling.AllowsStep(Processor.Cpu, work.Cooperative ? "language" : "onnx")))
+                return null;
+            // A portable assignment has no dedicated VRAM. A completed run must match
+            // the accelerator permission on this lease and the bounded tensor arena.
+            bool portable = work.RegionExpiresAtUtc != null &&
+                Field(spec.RootElement, "portableProfile") == WorkerEngineProfileDto.PortableRegionProfile;
+            if (portable &&
+                (device == "cpu" ? metrics.AcceleratorBytes != 0 :
+                    !metrics.SharedMemory || metrics.AcceleratorBytes is <= 0 or > WorkerEngineProfileDto.PortableTensorBytes ||
+                    device == "gpu" && !work.AutomaticGpu || device == "npu" && !work.AutomaticNpu))
+                return null;
             if (spec.RootElement.TryGetProperty("kernelProfile", out var profile) &&
                 profile.ValueKind == JsonValueKind.Object && profile.TryGetProperty("cpuOnly", out var cpuOnly) &&
                 cpuOnly.ValueKind == JsonValueKind.True && (device != "cpu" ||
@@ -206,8 +268,24 @@ internal static class CompletionPolicy
                 }
                 var ram = work.ReservedRamBytes > 0 ? Math.Min(work.Ram, work.ReservedRamBytes) : work.Ram;
                 var video = work.ReservedVideoBytes > 0 ? Math.Min(work.VideoBytes, work.ReservedVideoBytes) : work.VideoBytes;
+                if (logicalPhase != null && device == "npu") video = ram;
+                if (work.AutomaticGpu) video = Math.Min(video, work.ReservedRamBytes);
                 var meter = Meter.Capture(metrics, device, ram, video, work.Cooperative,
                     mode ?? "inference", effort);
+                // Preserve the validated profile before the lease state is cleared on completion.
+                // Never infer permission from the device name or a provider-supplied result field.
+                if (portable && !work.RequiresGpu && !work.RequiresNpu && work.ReservedVideoBytes == 0)
+                    meter = meter with
+                    {
+                        PortableProfile = WorkerEngineProfileDto.PortableRegionProfile,
+                        Shared = metrics.SharedMemory
+                    };
+                if (logicalPhase != null)
+                {
+                    if (meter.ActiveSeconds <= 0 || meter.RamBytes <= 0 || meter.VideoBytes != metrics.AcceleratorBytes)
+                        return null;
+                    meter = meter with { RegionPhase = logicalPhase, VerifiedRegionOutputs = phaseOutputsVerified };
+                }
                 return new AcceptedResult(json, metrics.DurationSeconds, 0, compiler, JsonSerializer.Serialize(meter));
             }
             var price = CalculateCost(TimeSpan.FromSeconds(metrics.DurationSeconds), device, (long)metrics.MemoryGBytes);
@@ -257,6 +335,9 @@ internal static class CompletionPolicy
             var name = Field(output, "tensorName");
             if (string.IsNullOrWhiteSpace(name) || !seen.TryAdd(name, output)) return false;
             var file = Field(output, "fileUrl");
+            if (work.RegionMaxOutputBytes.HasValue && (string.IsNullOrEmpty(file) || !PlanGraph.IsDigest(Field(output, "sha256")) ||
+                Field(output, "payloadType") != "Binary" || (Field(output, "format") ?? Field(output, "fileFormat")) != "npy" ||
+                output.TryGetProperty("payload", out var inline) && inline.ValueKind != JsonValueKind.Null)) return false;
             if (backward && (!PlanGraph.IsDigest(Field(output, "sha256")) ||
                 Field(output, "format") != "igt" || Field(output, "payloadType") != "Binary" ||
                 string.IsNullOrEmpty(file) || contribution && name != SgdMicroBatchDto.Output)) return false;
@@ -305,7 +386,7 @@ internal static class CompletionPolicy
             inference.ValueKind == JsonValueKind.Object &&
             inference.TryGetProperty("outputs", out var bindings) && bindings.ValueKind == JsonValueKind.Array)
         {
-            if (backward && bindings.GetArrayLength() != seen.Count) return false;
+            if ((backward || work.RegionMaxOutputBytes.HasValue) && bindings.GetArrayLength() != seen.Count) return false;
             foreach (var expected in bindings.EnumerateArray())
             {
                 if (Field(expected, "tensorName") is not { } expectedName || !seen.TryGetValue(expectedName, out var output))
@@ -313,6 +394,7 @@ internal static class CompletionPolicy
                 if (RequiresBinary(expected) && !MatchesBinary(expected, output)) return false;
             }
         }
+        else if (work.RegionMaxOutputBytes.HasValue) return false;
         return true;
     }
 

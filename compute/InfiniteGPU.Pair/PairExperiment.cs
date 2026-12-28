@@ -187,6 +187,7 @@ internal static class PairExperiment
     private sealed class Local(DecoderStage stage) : IDecoderStage
     {
         public StageDefinition Definition => stage.Definition;
+        public DecoderTrainingProfile TrainingProfile => stage.TrainingProfile;
         public ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken ct) => stage.RunAsync(request, ct);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

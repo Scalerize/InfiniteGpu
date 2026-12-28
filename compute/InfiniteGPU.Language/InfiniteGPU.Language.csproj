@@ -9,9 +9,12 @@
     <InternalsVisibleTo Include="InfiniteGPU.KernelTests" />
     <InternalsVisibleTo Include="InfiniteGPU.NativeTests" />
     <InternalsVisibleTo Include="InfiniteGPU.Pipelines" />
+    <InternalsVisibleTo Include="InfiniteGPU.Node" />
+    <InternalsVisibleTo Include="InfiniteGPU.DirectXTests" />
+    <ProjectReference Include="../InfiniteGPU.Runtime.Tokenizers/InfiniteGPU.Runtime.Tokenizers.csproj" />
     <ProjectReference Include="../InfiniteGPU.Compute/InfiniteGPU.Compute.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Runtime/InfiniteGPU.Runtime.csproj" />
     <PackageReference Include="CommunityToolkit.HighPerformance" Version="8.4.2" />
     <PackageReference Include="TorchSharp" Version="0.107.0" />
-    <PackageReference Include="Tokenizers.HuggingFace" Version="3.23.1" />
   </ItemGroup>
 </Project>

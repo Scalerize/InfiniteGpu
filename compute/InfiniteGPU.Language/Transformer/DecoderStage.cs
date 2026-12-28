@@ -41,6 +41,7 @@ public sealed partial class DecoderStage : IDecoderStage
     private float[]? _slidingFrequencies;
 
     public StageDefinition Definition { get; }
+    public DecoderTrainingProfile TrainingProfile { get; }
     public int MappedFiles => _weights.MappingCount;
 
     internal void AttachMedia(IDecoderMedia media)
@@ -66,6 +67,8 @@ public sealed partial class DecoderStage : IDecoderStage
         var shape = definition.Config.Shape;
         _groupLayers = PipelinePlanner.CheckpointLayers(shape, definition.Workload, definition.Layers);
         _device = device ?? CPU;
+        if (definition.Workload.Training)
+            TrainingProfile = QualifyTraining(definition, _device, ct);
         _scratchDirectory = scratchDirectory;
         _deviceExtension = deviceExtension;
         _factorTables = definition.Layers.Slice is { Heads: 0 } ? null : RotaryWeights.Read(shape, weights);
@@ -149,6 +152,7 @@ public sealed partial class DecoderStage : IDecoderStage
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Definition.Workload.Training) TrainingProfile.Require(restore ? DecoderOp.Restore : DecoderOp.Snapshot);
             if (version < 0 || _sequences.Count != 0 || _training.HasValue || Definition.Workload.AdapterRank == 0 ||
                 Definition.Layers.Slice != null && !Definition.Workload.Training &&
                     (!restore || version == 0 || _version != 0 || !Definition.Workload.InferenceOnly) ||
@@ -165,6 +169,7 @@ public sealed partial class DecoderStage : IDecoderStage
     {
         if (request.Session == Guid.Empty) throw new ArgumentException("Session id is required.");
         request.ValidatePacking();
+        if (Definition.Workload.Training) TrainingProfile.Require(request.Op);
         bool tensorTraining = Definition.Layers.Slice != null && Definition.Workload.Training;
         if (!tensorTraining && Definition.Layers.Slice != null && (request.Version != _version ||
             Definition.Workload.AdapterRank > 0 && _version == 0))

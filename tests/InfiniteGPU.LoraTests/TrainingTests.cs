@@ -18,6 +18,7 @@ internal static partial class TrainingTests
     internal static async Task RunAsync(CancellationToken ct)
     {
         torch.set_num_threads(1);
+        await VerifyTrainingProfilesAsync(ct);
         await VerifyWeightsAsync(tied: true, projectFirst: true, ct);
         await VerifyWeightsAsync(tied: true, projectFirst: false, ct);
         await VerifyWeightsAsync(tied: false, projectFirst: false, ct);

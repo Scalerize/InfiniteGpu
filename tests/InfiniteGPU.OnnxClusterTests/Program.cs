@@ -18,6 +18,7 @@ using InfiniteGPU.Backend.Features.Templates.Web;
 using InfiniteGPU.Backend.Shared.Options;
 using InfiniteGPU.Backend.Shared.Services;
 using InfiniteGPU.Backend.Shared.Hubs;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.DispatchTests;
 using InfiniteGPU.OnnxClusterTests;
 using InfiniteGPU.TrainingTests.Integration;
@@ -39,6 +40,8 @@ if (args is ["--public-pair", var pairDirectory])
 if (args is ["--tied-checkpoint", var tiedDirectory])
     return await TiedCheckpointCheck.RunAsync(tiedDirectory);
 
+bool phoneRecovery = args is ["--azurite", _, "--fixtures", _, "--regions", "--phone-recovery"];
+if (phoneRecovery) args = args[..^1];
 bool computeOnly = args is ["--compute-only", ..];
 if (computeOnly)
 {
@@ -46,8 +49,17 @@ if (computeOnly)
     args = args[1..];
 }
 
-// The online variant includes a verified Hub transfer. Offline runs keep the existing three-minute deadline.
+// The dynamic fixture also stages the verified runtime in its own AppContainer.
 bool training = args.Contains("--sgd");
+bool regions = args.Contains("--regions");
+bool wide = args.Contains("--wide");
+bool eager = args.Contains("--eager");
+bool delegatedTraining = args.Contains("--training");
+bool recoverTraining = args.Contains("--recover");
+bool outputReuse = args.Contains("--reuse-output");
+bool switchProvider = args.Contains("--switch-provider");
+bool reuse = args.Contains("--reuse") || outputReuse;
+bool overlap = args.Contains("--overlap");
 static bool FrozenFlag(string flag) => flag is "--frozen-text" or "--frozen-peft" or
     "--frozen-half" or "--frozen-bfloat" or "--frozen-explicit" or "--frozen-scalar" or
     "--frozen-module" or "--frozen-module-mse" or "--frozen-tokens" or "--frozen-diffusers";
@@ -59,11 +71,20 @@ static bool ProfileFlag(string flag) => flag is "--temporal" or "--chamfer" or "
     ArchitectureProfile.Generation(flag[2..]);
 string? profile = args.FirstOrDefault(ProfileFlag);
 if (matrix) System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(args.Contains("--external-minilm") || args.Contains("--pinned-minilm") ? 50 : args.Contains("--import-minilm") || args is ["--provider"] ? 15 : matrix ? 8 : 3));
+using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(args.Contains("--external-minilm") || args.Contains("--pinned-minilm") ? 50 : args.Contains("--import-minilm") || args is ["--provider"] ? 15 : matrix || regions ? 8 : 3));
 var ct = limit.Token;
 if (args is ["--provider"]) return await ProviderProcess.RunAsync(ct);
+if (args is ["--sharing-restart"]) return await ProviderProcess.VerifySharingRestartAsync(ct);
 if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
-    (profile != null ? args.Skip(4).Any(flag => flag is not ("--inference-matrix" or "--personal" or "--mixed") && !ProfileFlag(flag))
+    overlap && (!regions || !args.Contains("--mixed")) ||
+    reuse && (!regions || overlap || args.Contains("--gradients") || delegatedTraining) ||
+    wide && (!regions || overlap || reuse || args.Contains("--gradients") || delegatedTraining) ||
+    eager && (!regions || wide || overlap || reuse || delegatedTraining) ||
+    outputReuse && args.Contains("--reuse") ||
+    switchProvider && !outputReuse ||
+    delegatedTraining && (!regions || args.Contains("--gradients") || overlap) || recoverTraining && !delegatedTraining ||
+    (regions ? args.Skip(4).Any(flag => flag is not ("--regions" or "--personal" or "--mixed" or "--gradients" or "--training" or "--recover" or "--overlap" or "--reuse" or "--reuse-output" or "--switch-provider" or "--wide" or "--eager")) || computeOnly :
+        profile != null ? args.Skip(4).Any(flag => flag is not ("--inference-matrix" or "--personal" or "--mixed") && !ProfileFlag(flag))
         || !matrix || args.Count(ProfileFlag) != 1 :
         matrix ? args.Skip(4).Any(flag => !FrozenFlag(flag) && flag is not ("--sgd" or "--inference-matrix" or "--personal" or "--mixed" or "--onnx-source" or "--simple" or "--strategies" or "--adaptive" or "--queued" or "--collectives" or "--shared-inputs" or "--loss" or "--micro")) :
         args.Skip(4).Any(flag => flag is not ("--tiny" or "--minilm" or "--import-minilm" or "--external-minilm" or "--pinned-minilm" or "--projection" or "--check-ui" or "--template-api" or "--personal" or "--studio-mixed" or "--queued"))) ||
@@ -79,13 +100,14 @@ if (args is not ["--azurite", var script, "--fixtures", var fixtures, ..] ||
     args.Contains("--queued") && !args.Contains("--projection") && !args.Contains("--studio-mixed") && !args.Contains("--adaptive") ||
     args.Count(flag => flag is "--personal" or "--template-api" or "--studio-mixed") > 1)
     throw new ArgumentException("Expected --azurite <blob/main.js> --fixtures <offline directory> followed by " +
+        "--regions --phone-recovery or --regions (--wide | --reuse | --reuse-output [--switch-provider]) [--personal | --mixed] or --regions --training [--recover] [--personal | --mixed] or --regions [--eager] [--gradients] [--personal | --mixed [--overlap]] or " +
         "(--sgd [--micro] [--onnx-source | --shared-inputs [--loss] | --frozen-text | --frozen-peft] | --inference-matrix [--simple | --onnx-source] [--strategies | --adaptive [--queued] | --collectives | --shared-inputs | --temporal | --chamfer | --volume | --quantized | --quantized-packed | --quantized-packed-cpu | --recurrence | --recurrence-migration | --generation-causal | --generation-seq2seq | --generation-image | --generation-audio]) [--personal | --mixed] or " +
         "[--tiny | --minilm | --import-minilm | --external-minilm | --pinned-minilm | " +
         "--projection] [--check-ui] [--template-api | --personal | --studio-mixed] [--queued].");
 
 var personal = args.Contains("--personal");
 var mixed = args.Contains("--studio-mixed") || args.Contains("--mixed");
-var model = matrix ? null : mixed || args.Contains("--projection") ? ModelCase.Projection() :
+var model = matrix || regions ? null : mixed || args.Contains("--projection") ? ModelCase.Projection() :
     args.Contains("--pinned-minilm") ? (await ModelCase.ExternalMiniLmAsync(fixtures, ct)) with { Name = "PinnedMiniLM" } :
     args.Contains("--external-minilm") ? await ModelCase.ExternalMiniLmAsync(fixtures, ct) :
     args.Contains("--import-minilm") || args.Contains("--minilm") ? ModelCase.MiniLm(fixtures) :
@@ -98,6 +120,8 @@ var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("TestHost/appsettings.json", optional: false).Build();
 // The language service validates its worker limit against the dispatch batch at startup.
 settings["Dispatch:BatchSize"] = backend["Dispatch:BatchSize"];
+if (recoverTraining || phoneRecovery) settings["Dispatch:SweepSeconds"] = "2";
+if (phoneRecovery) settings["Dispatch:PhoneSharingEnabled"] = "true";
 string? frozenRoot = frozen == null ? null : Path.GetFullPath(Path.Combine(fixtures, frozen[2..]));
 if (frozenRoot != null) settings["Inference:MaxExternalModelGiB"] = "1";
 var rates = settings.GetRequiredSection("Pricing").Get<RateCard>() ?? throw new InvalidDataException("Pricing");
@@ -114,7 +138,8 @@ if (await db.Database.CanConnectAsync(ct) || !await db.Database.EnsureCreatedAsy
 try
 {
     const string requester = "onnx-requester";
-    var users = Enumerable.Range(1, 3).Select(i => $"onnx-provider-{i}").ToArray();
+    // Exactly one eligible provider at a time for reuse, without changing production scheduling.
+    var users = Enumerable.Range(1, switchProvider || phoneRecovery ? 2 : reuse ? 1 : 3).Select(i => $"onnx-provider-{i}").ToArray();
     db.Users.AddRange(users.Append(requester).Select(id => new User
     {
         Id = id, UserName = id, IsActive = true, Balance = personal && id == requester ? 0m : Requester.OpeningBalance
@@ -123,11 +148,13 @@ try
     db.ChangeTracker.Clear();
 
     await using var storage = await LocalStorage.StartAsync(script, ct);
-    var identity = new LoopbackIdentity(lifetimeMinutes: args.Contains("--import-minilm") || model?.Pinned == true ? 16 : matrix ? 9 : 4);
+    var identity = new LoopbackIdentity(lifetimeMinutes: args.Contains("--import-minilm") || model?.Pinned == true ? 16 : matrix || regions ? 9 : 4);
     var download = new FirstDownload();
     var timings = new LeaseTimings();
     var grants = new ComputeGrants();
     var pressure = new SgdCapacity();
+    var simultaneous = overlap ? new MixedRegionOverlap(options) : null;
+    var recovery = recoverTraining ? new RegionTrainingRecovery() : null;
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
     {
         identity.Configure(services);
@@ -137,6 +164,8 @@ try
         {
             options.AddFilter(timings);
             if (matrix) options.AddFilter(pressure);
+            if (simultaneous != null) options.AddFilter(simultaneous);
+            if (recovery != null) options.AddFilter(recovery);
         });
         services.AddIdentityCore<User>().AddEntityFrameworkStores<AppDbContext>();
         services.AddOptions<FrontendOptions>().BindConfiguration("Frontend");
@@ -167,41 +196,81 @@ try
     var providers = new List<ProviderProcess>();
     try
     {
+        if (phoneRecovery)
+        {
+            download.Resume();
+            using var phoneOwner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester), grants);
+            await phoneOwner.VerifyAnonymousDeniedAsync(ct);
+            await phoneOwner.RunPhoneRecoveryAsync(storage.Port, options, requester, users, id => identity.Issue(id), ct);
+            grants.Verify(timings.Submissions, personal, mixed, computeOnly, interrupted: true);
+            return 0;
+        }
         bool measure = combined || matrix && !training && !args.Any(flag =>
             flag is "--adaptive" or "--collectives" or "--shared-inputs" or "--simple");
         bool Local(string user) => personal || mixed && user == users[0];
         var workerTokens = users.Select(user => Local(user) ? requester : user).Distinct()
             .ToDictionary(user => user, user => identity.Issue(user), StringComparer.Ordinal);
+        ProviderProcess.Summary? retired = null;
         async Task StartProvidersAsync()
         {
-            foreach (var user in users)
+            string[] active = switchProvider ? [users[retired == null ? 0 : 1]] : users;
+            foreach (var user in active)
                 providers.Add(await ProviderProcess.StartAsync(host.BaseAddress, storage.Port, user,
                     workerTokens[Local(user) ? requester : user], Local(user), model?.Automatic == true ||
                         args.Contains("--adaptive") || !training && args.Contains("--shared-inputs"), measure, ct, frozenRoot,
-                        computeOnly));
+                        computeOnly, expectRelease: reuse && (!switchProvider || retired != null)));
             using var ready = CancellationTokenSource.CreateLinkedTokenSource(ct);
             ready.CancelAfter(TimeSpan.FromSeconds(15));
-            while (await ProviderProcess.Connected(db, true, ready.Token) < users.Count(Local) ||
-                   await ProviderProcess.Connected(db, false, ready.Token) < users.Length - users.Count(Local))
+            while (await ProviderProcess.Connected(db, true, ready.Token) < active.Count(Local) ||
+                   await ProviderProcess.Connected(db, false, ready.Token) < active.Length - active.Count(Local))
                 await Task.Delay(100, ready.Token);
-            if (providers.Select(p => p.Id).Distinct().Count() != 3)
+            if (providers.Select(p => p.Id).Distinct().Count() != active.Length)
                 throw new InvalidOperationException("Independent provider processes required.");
-            Console.WriteLine($"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
+            Console.WriteLine(reuse ? "Ready: authenticated desktop provider." :
+                $"Ready: three JWT desktop processes [{string.Join(", ", providers.Select(p => p.Id))}].");
+        }
+        async Task SwitchProviderAsync()
+        {
+            var first = providers.Single();
+            retired = await first.FinishAsync(ct);
+            await first.DisposeAsync();
+            providers.Clear();
+            using var until = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            until.CancelAfter(TimeSpan.FromSeconds(30));
+            while (await ProviderProcess.Connected(db, Local(users[0]), until.Token) != 0)
+                await Task.Delay(100, until.Token);
+            await StartProvidersAsync();
         }
         bool queued = args.Contains("--queued");
         if (!queued) await StartProvidersAsync();
         var measurements = measure ? await ArchitectureProfile.OpenAsync(profile?[2..], fixtures, providers, ct) : null;
         using var owner = new Requester(host.BaseAddress, storage.Port, identity.Issue(requester), grants,
-            personal ? identity.Issue(users[0]) : null, mixed ? requester : null);
+            personal ? identity.Issue(users[0]) : null, mixed ? requester : null, recovery);
         await owner.VerifyAnonymousDeniedAsync(ct);
         FrontendProbe? frontend = null;
         int expectedExecutions;
-        if (matrix)
+        long expectedReads = 0;
+        if (regions)
+        {
+            download.Resume();
+            bool gradients = args.Contains("--gradients");
+            if (wide) await owner.RunWideRegionsAsync(ct);
+            else if (delegatedTraining) await owner.RunTrainingRegionsAsync(fixtures, recovery, ct);
+            else if (reuse) expectedReads = await owner.RunRepeatedRegionAsync(outputReuse,
+                switchProvider ? SwitchProviderAsync : null, ct);
+            else if (simultaneous != null)
+                await simultaneous.RunAsync(token => owner.RunDelegatedAsync(fixtures, gradients, token),
+                    owner.RunIndependentRegionAsync, ct);
+            else await owner.RunDelegatedAsync(fixtures, gradients, ct, eager);
+            expectedExecutions = delegatedTraining ? Requester.TrainingRegions :
+                (wide ? 3 : Requester.BranchCalls(gradients, eager)) + (overlap ? 1 : 0);
+        }
+        else if (matrix)
         {
             download.Resume();
             expectedExecutions = training
                 ? await owner.RunSgdAsync(fixtures, args.Contains("--onnx-source"), args.Contains("--shared-inputs"),
-                    args.Contains("--loss"), db, pressure, ct, combined, frozenRoot, measurements)
+                    args.Contains("--loss"), db, pressure, ct, combined, frozenRoot, measurements, compile: computeOnly)
                 : await owner.RunInferenceMatrixAsync(fixtures, args.Contains("--simple"), args.Contains("--onnx-source"),
                     args.Contains("--strategies"), args.Contains("--adaptive"), args.Contains("--collectives"),
                     args.Contains("--shared-inputs"), db, pressure, measurements,
@@ -216,6 +285,7 @@ try
         using var current = Process.GetCurrentProcess();
         var bytes = current.WorkingSet64 + providers.Sum(p => p.WorkingSet) + storage.WorkingSet;
         var summaries = await Task.WhenAll(providers.Select(p => p.FinishAsync(ct)));
+        if (retired != null) summaries = [retired, .. summaries];
         measurements?.VerifyTotals(summaries);
         long isolated = summaries.Sum(s => s.IsolatedBytes);
         Console.WriteLine($"Working set after execution: API + requester + Azurite + providers + workers {(bytes + isolated) / 1048576d:F1} MiB, " +
@@ -223,13 +293,14 @@ try
         foreach (var summary in summaries)
         {
             // A dynamically quantized single batch is a strict chain. Idle PCs are legal in this case.
-            if ((matrix || model?.Batches == 1) && summary.Executions == 0 && summary.Reducers == 0) continue;
+            if ((matrix || regions || model?.Batches == 1) && summary.Executions == 0 && summary.Reducers == 0) continue;
             if (summary.Executions + summary.Reducers == 0 || summary.Sent == 0 || summary.Received == 0)
-                throw new InvalidOperationException("A provider did not perform inference.");
+                throw new InvalidOperationException("A provider did not perform computation.");
 #if ISOLATE_ONNX
-            if (!training && summary.Starts < 1 ||
-                summary.Starts + summary.Replacements + summary.Reuses + summary.Trainers != summary.Executions)
-                throw new InvalidOperationException("An inference job bypassed the isolated worker.");
+            int isolatedInferences = summary.Starts + summary.Replacements + summary.Reuses;
+            if (!training && summary.Starts < 1 || isolatedInferences + summary.Trainers != summary.Executions)
+                throw new InvalidOperationException($"Unexpected isolated worker counts. Acknowledged {summary.Executions}, " +
+                    $"isolated inferences {isolatedInferences}, trainers {summary.Trainers}.");
 #endif
             Console.WriteLine($"PID {summary.Id}: {summary.Executions - summary.Trainers} inference jobs, " +
                 $"{summary.Trainers} trainers, {summary.Reducers} reducers, {summary.Steps} gradient commits, {summary.Starts} process starts, " +
@@ -238,12 +309,30 @@ try
         }
         if (summaries.Sum(p => p.Executions) < expectedExecutions)
             throw new InvalidOperationException("Missing provider executions.");
+        if (outputReuse) grants.VerifyOutputReuse(switchProvider);
+        if (switchProvider)
+        {
+            if (summaries.Length != 2 || summaries.Any(s => s is not { Executions: 1, Starts: 1, Reuses: 0 } ||
+                s.Received != expectedReads) || summaries[1].IsolatedBytes != 0 || grants.RegionReleases != 1)
+                throw new InvalidOperationException("The replacement did not load exactly the confirmed physical sources.");
+            Console.WriteLine($"PASS region output, switched provider, two grants, read {expectedReads} bytes per provider, no sender retry.");
+        }
+        else if (reuse)
+        {
+            if (summaries is not [{ Executions: 2, Starts: 1, Replacements: 0, Reuses: 1, IsolatedBytes: 0 }] ||
+                grants.RegionReleases != 1 ||
+                summaries[0].Received != expectedReads)
+                throw new InvalidOperationException("Unexpected source transfers or isolated session reuse.");
+            Console.WriteLine($"PASS region same-provider reuse, 2 grants, 1 process, 1 compiled session, {expectedReads} bytes read.");
+            Console.WriteLine("PASS region one SignalR release retired the isolated worker before its idle deadline.");
+        }
         if (training && (summaries.Sum(p => p.Trainers) != (combined ? 0 : Requester.InputRanks(args.Contains("--shared-inputs"))) * Requester.TrainingRounds ||
             summaries.Sum(p => p.Reducers) != (combined ? 0 : Requester.TrainingRounds) ||
             summaries.Sum(p => p.Steps) != (combined ? 3 : 2) * Requester.TrainingRounds))
             throw new InvalidOperationException("Missing isolated training operations.");
         if (args.Contains("--check-ui")) await frontend!.VerifyAsync(host.BaseAddress, storage.Port, identity.Issue(requester), ct);
-        grants.Verify(timings.Submissions, personal, mixed, computeOnly);
+        grants.Verify(timings.Submissions, personal, mixed, computeOnly, recovery != null);
+        Console.WriteLine($"PASS worker protocol V{HardwareCapabilitiesDto.ProfileProtocol}, profiled registration.");
         Console.WriteLine("PASS ONNX desktop cluster, authenticated HTTP + SignalR + LocalDB + Azurite.");
     }
     finally

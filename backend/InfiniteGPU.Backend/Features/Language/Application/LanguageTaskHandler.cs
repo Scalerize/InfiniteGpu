@@ -42,28 +42,31 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
 
     public async Task<TaskDto> CreateAsync(LanguageTaskRequest request, string owner, CancellationToken ct)
     {
-        if (request.MaxTrainingSteps == null && request.QuoteId == null && request.MaxCostUsd == null)
+        if (request.Type == TaskType.Inference && request.MaxTrainingSteps == null && request.QuoteId == null && request.MaxCostUsd == null)
             return (await AdmitAsync(request, owner, null, ct)).Job;
-        if (request.Type != TaskType.Train || request.MaxTrainingSteps == null ||
+        if (request.Type != TaskType.Train || request.MaxTrainingSteps is not > 0 ||
             (store.Personal ? request.MaxCostUsd != 0 : request.MaxCostUsd is not > 0)
-            || string.IsNullOrEmpty(request.QuoteId))
+            || string.IsNullOrWhiteSpace(request.QuoteId))
             throw new ArgumentException("Supply the accepted training limit, price and quote.");
         // Reissuing an identical quote must not create another training run.
-        var pricedBody = JsonSerializer.SerializeToUtf8Bytes(request with { QuoteId = null }, LanguageStore.Json);
+        var pricedBody = JsonSerializer.SerializeToUtf8Bytes(request with
+        {
+            QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(request.MaxCostUsd)
+        }, LanguageStore.Json);
         var fingerprint = System.Security.Cryptography.SHA256.HashData(pricedBody);
-        return (await AdmitAsync(request, owner, Convert.ToHexString(fingerprint), ct, pricedBody: pricedBody)).Job;
+        return (await AdmitAsync(request, owner, Convert.ToHexString(fingerprint), ct)).Job;
     }
 
     internal async Task<(TaskDto Job, bool Replayed)> AdmitAsync(LanguageTaskRequest request, string owner,
-        string? submissionSha256, CancellationToken ct, PipelineDecoder? pipeline = null, byte[]? pricedBody = null)
+        string? submissionSha256, CancellationToken ct, PipelineDecoder? pipeline = null)
     {
         if (request.TaskId == Guid.Empty) throw new ArgumentException("Task ID is required.");
         var account = await TaskAccounts.Submission(db, owner, request.TaskId, ct) ?? throw new UnauthorizedAccessException();
         if (account.ExistingDigest != null)
         {
-            var accepted = ReplayDigest(account.ExistingDigest);
+            if (account.ExistingDigest != (submissionSha256 ?? "")) throw new LanguageReplayConflict();
             var existing = await store.FindAsync(request.TaskId, owner, ct) ?? throw new LanguageReplayConflict();
-            return (Replay(request, existing, accepted), true);
+            return (Replay(request, existing, submissionSha256), true);
         }
         if (!store.Personal && account.Balance <= 0) throw new InsufficientFundsException();
         var prepared = await PrepareAsync(request, owner, pipeline, ct);
@@ -90,15 +93,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         {
             db.ChangeTracker.Clear();
             if (await store.FindAsync(request.TaskId, owner, ct) is { } found)
-                return (Replay(request, found, ReplayDigest(found.SubmissionSha256)), true);
-            throw new LanguageReplayConflict();
-        }
-
-        string? ReplayDigest(string? stored)
-        {
-            if (stored == submissionSha256 || stored == "" && submissionSha256 == null) return submissionSha256;
-            if (pricedBody != null && MaximumCostIdentity.MatchesOtherScale(stored, pricedBody, "maxCostUsd"u8))
-                return stored;
+                return (Replay(request, found, submissionSha256), true);
             throw new LanguageReplayConflict();
         }
     }
@@ -132,8 +127,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         var prefix = LanguageStageDto.CacheRoot(model.Repository, model.Commit);
         var profiles = await store.CandidatesAsync(owner, prefix, _limits.OfferLimit, _limits.MaxProfileAgeMinutes, ct,
             hourly, training: training);
-        return profiles.Select(p => p.ToOffer(prefix, model.Config.NumHiddenLayers))
-            .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
+        return WorkerProfile.ForPlacement(profiles, prefix, model.Config.NumHiddenLayers);
     }
 
     private PlacementOptions Routing(int tokens, int sequences) =>
@@ -151,8 +145,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
         return (rate, ceiling) =>
         {
             var eligible = WorkerProfile.Window(profiles.Where(p => p.MinimumHourly <= rate), _limits.OfferLimit);
-            var offers = eligible.Select(p => p.ToOffer(prefix, budget.Model.Config.NumHiddenLayers))
-                .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
+            var offers = WorkerProfile.ForPlacement(eligible, prefix, budget.Model.Config.NumHiddenLayers);
             var sized = ceiling > 0 && (budget.TargetMemory <= 0 || ceiling < budget.TargetMemory)
                 ? budget with { TargetMemory = ceiling } : budget;
             return MediaDecoder.Place(task, sized, _limits, offers, routing, routes.Any ? routes.Direct : null, ct);
@@ -252,7 +245,7 @@ public sealed partial class LanguageTaskHandler(AppDbContext db, LanguageStore s
             work = work with { MatrixWorkspaceBytes = 0, ConcurrentSequences = training ? 1 : work.ConcurrentSequences };
         }
         var offers = await OffersAsync(model, owner, null, training, ct);
-        int online = DecoderPlacement.Online(shape, work, offers, requireTensor, model.RequiresZip64Reader);
+        int online = DecoderPlacement.Online(shape, work, offers, requireTensor);
         // Tokenization remains on the leader. This approximation affects ordering only, never admission or billing.
         var sourceBytes = request.DatasetBytes > 0 ? request.DatasetBytes : inputBytes;
         var inputTokens = (int)Math.Clamp((sourceBytes + 2L) / 3, 1, training ? int.MaxValue : context);

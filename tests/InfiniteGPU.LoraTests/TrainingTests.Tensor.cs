@@ -44,6 +44,12 @@ internal static partial class TrainingTests
                 AdapterWeights.Compare(AdapterWeights.Read(await reference.SnapshotAsync(ct)), AdapterWeights.Read(initial), 0);
                 if (bytes == 4 && (family == Family.Rotary && tied && !replay || state != null && !tied))
                 {
+                    var profile = peers[^1].TrainingProfile;
+                    peers[^1].TrainingProfile = default;
+                    peers[0].Before = (_, _) => throw new InvalidDataException("A missing rank was checked after dispatch.");
+                    await RejectAsync<NotSupportedException>(() => multi.TrainBatchAsync(Inputs, Rate, 1, ct));
+                    peers[0].Before = null;
+                    peers[^1].TrainingProfile = profile;
                     using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     peers[1].Before = (request, _) =>
                     {
@@ -126,6 +132,7 @@ internal static partial class TrainingTests
     private sealed class TensorWire(StageProbe worker) : IDecoderStage
     {
         public StageDefinition Definition => worker.Definition;
+        public DecoderTrainingProfile TrainingProfile { get => worker.TrainingProfile; set => worker.TrainingProfile = value; }
         internal Func<DecoderRequest, CancellationToken, Task>? Before { set => worker.Before = value; }
         private int _calls, _rows, _lengths;
         private long _requests, _replies;

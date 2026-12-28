@@ -18,8 +18,13 @@ try {
       });
       await route.fulfill({ status: 204 });
     });
+    const challengeId = crypto.randomUUID();
     await page.route("**/api/auth/register", async route => {
       registration = route.request().postDataJSON();
+      await route.fulfill({ status: 202, json: { challengeId, resendSeconds: 60 } });
+    });
+    await page.route("**/api/auth/register/confirm", async route => {
+      assert.deepEqual(route.request().postDataJSON(), { account: registration, challengeId, code: "012345" });
       await route.fulfill({ json: { token: state.token } });
     });
     if (mode === "linked" || mode === "open" || mode === "invalid") {
@@ -30,9 +35,11 @@ try {
     }
     assert.equal(await page.getByText(/ad code|ad performance|ad privacy/i).count(), 0);
     await page.locator("#userName").fill("Casey");
-    await page.locator("#email").fill("casey@example.test");
+    await page.locator("#email").fill("casey@fixtures.scalerize.fr");
     await page.locator("#password").fill("Only-for-tests-123!");
     await page.locator("#confirmPassword").fill("Only-for-tests-123!");
+    await button("Create account").click();
+    await page.locator("#verificationCode").fill("012345");
     await button("Create account").click();
     await page.waitForURL(origin + "/");
     assert.equal(registration.acquisitionCode, linked ? code : undefined, mode);

@@ -5,7 +5,6 @@ using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Inference;
 using InfiniteGPU.Desktop.Services.Isolation;
-using InfiniteGPU.Desktop.Services.Partitioning;
 using InfiniteGPU.PartitionTests;
 using Microsoft.ML.OnnxRuntime;
 using Onnx;

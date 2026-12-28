@@ -81,7 +81,7 @@ internal static partial class QwenExperiment
         limit.CancelAfter(TimeSpan.FromHours(6));
         var token = limit.Token;
         bool inspect = local && args.Contains("--layout-only");
-        using var cap = ProcessBudget.LimitWindowsWorker(inspect ? 1536 * MiB : hardLimit);
+        using var cap = Desktop.Services.WindowsWorkerJob.LimitCurrentProcess(inspect ? 1536 * MiB : hardLimit);
         Environment.SetEnvironmentVariable("OMP_NUM_THREADS", workers.ToString());
         Environment.SetEnvironmentVariable("MKL_NUM_THREADS", workers.ToString());
         Environment.SetEnvironmentVariable("ONEDNN_PRIMITIVE_CACHE_CAPACITY", "8");

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using InfiniteGPU.Backend.Data;
+using InfiniteGPU.Backend.Features.Dispatch.Application;
 using InfiniteGPU.Backend.Features.ExecutionPlans.Domain;
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Inference.Domain;
@@ -70,11 +71,11 @@ internal static partial class OnnxCompilerAdmission
                 job.RequiredNetworkMbps > (pc.Network ?? 0)) continue;
             long ram = (long)(pc.Ram * job.ResourceSafetyFactor);
             long disk = (long)(pc.Disk * job.ResourceSafetyFactor);
-            if ((options?.TensorParallel == true || kernelProfile != null) &&
-                pc.ProtocolVersion < HardwareCapabilitiesDto.CaptureProtocol) continue;
-            if (pc.ProtocolVersion >= HardwareCapabilitiesDto.TensorProtocol && disk >= job.RequiredDiskBytes)
-                compilerRam = Math.Max(compilerRam, ram);
-            if (Capacity(job, pc, job.ResourceSafetyFactor) == null) continue;
+            if (disk >= job.RequiredDiskBytes) compilerRam = Math.Max(compilerRam, ram);
+            if (Capacity(job, pc, job.ResourceSafetyFactor, kernelProfile) == null) continue;
+            if (job.RequiredComputeTops > 0 && !job.RequiresGpu && !job.RequiresNpu)
+                ram = Math.Min(ram, AutomaticBudget(job.RequiredComputeTops, pc, job.ResourceSafetyFactor,
+                    job.Type == TaskType.Inference, kernelProfile));
             canExecute = true;
             // Preserve direct execution and explicitly requested ordinary plans when
             // a complete reservation fits. Never assemble RAM and disk across PCs.
@@ -116,18 +117,28 @@ internal static partial class OnnxCompilerAdmission
         return Math.Min(maximum, checked(2 * package.WeightBytes + package.GraphBytes + (16L << 20)));
     }
 
-    internal static StageCapacityDto? Capacity(Job task, WorkerOffers.Offer pc, decimal safety) =>
+    internal static StageCapacityDto? Capacity(Job task, WorkerOffers.Offer pc, decimal safety,
+        KernelProfileDto? profile = null) =>
         Capacity(task.RequiredComputeTops, task.RequiredNetworkMbps, task.RequiresGpu, task.RequiresNpu, pc, safety,
-            task.RequiredVideoMemoryBytes);
+            task.RequiredVideoMemoryBytes, task.Type == TaskType.Inference, profile);
 
     internal static StageCapacityDto? Capacity(double tops, double network, bool gpu, bool npu, WorkerOffers.Offer pc,
-        decimal safety, long videoReservation = 0)
+        decimal safety, long videoReservation = 0, bool inference = true, KernelProfileDto? profile = null)
     {
-        if (tops > (pc.Tops ?? 0) || network > (pc.Network ?? 0)) return null;
+        if (network > (pc.Network ?? 0)) return null;
         if ((gpu || videoReservation > 0) && (npu || !pc.Gpu || pc.Provider != "gpu" || pc.Video <= 0 ||
             !gpu && videoReservation > pc.Video * safety)) return null;
-        if (npu && !(pc.Npu && (pc.Provider == "npu" || pc.Provider == "gpu" && tops <= 0))) return null;
+        if (npu && !(pc.Npu && pc.Provider is "npu" or "gpu")) return null;
         long budget = (long)(pc.Ram * safety);
+        if (tops > 0)
+        {
+            if (gpu || npu || videoReservation > 0)
+            {
+                var rate = Rates(pc, out _).For(npu ? "npu" : "gpu");
+                if (tops > rate) return null;
+            }
+            else budget = AutomaticBudget(tops, pc, safety, inference, profile);
+        }
         if (pc.UnifiedMemory && !gpu) budget -= videoReservation;
         long ram = OnnxMemory.GraphCapacity(budget, gpu || npu);
         if (gpu)
@@ -137,6 +148,35 @@ internal static partial class OnnxCompilerAdmission
         }
         long disk = (long)(pc.Disk * safety);
         return ram > 0 && disk >= StageCapacityDto.RequiredDisk(0) ? new(ram, disk) : null;
+    }
+
+    private static ComputeRates Rates(WorkerOffers.Offer pc, out HardwareCapabilitiesDto? live)
+    {
+        live = LiveWorkers.CapabilitiesFor(pc.Id, pc.Owner, pc.ConnectionId);
+        return ComputeRates.Remaining(live, pc.UsedTops, pc.Provider, pc.Tops ?? 0);
+    }
+
+    // Preliminary compiler window. Actual stage families are checked again at grant time.
+    // An acceleration-only fit must carry its driver and, for GPU, a full second arena.
+    private static long AutomaticBudget(double minimum, WorkerOffers.Offer pc, decimal safety, bool inference,
+        KernelProfileDto? profile)
+    {
+        var rates = Rates(pc, out var hardware);
+        if (rates.Cpu >= minimum) return (long)(pc.Ram * safety);
+        if (!inference || profile?.CpuOnly == true || hardware is not
+            { DeviceKind: ClientDeviceKind.Desktop, CpuEstimatedTops: > 0, AutomaticOnnx: true,
+              Engines: { OnnxInference: true, AcceleratorsAllowed: true, OnnxTimings: { Valid: true } timings } } ||
+            hardware.KernelRuntime != KernelRuntimeDto.Current)
+            return 0;
+        var free = pc.Ram - (long)decimal.Ceiling(OnnxMemory.AcceleratorOverhead / safety);
+        if (free <= 0) return 0;
+        if (pc.Npu && rates.Npu >= minimum && Usable(timings.Npu))
+            return (long)(free * safety);
+        if (pc.Gpu && pc.Provider == "gpu" && rates.Gpu >= minimum && Usable(timings.Gpu))
+            return (long)(Math.Min(pc.Video, pc.UnifiedMemory ? free / 2 : free) * safety);
+        return 0;
+
+        static bool Usable(KernelTiming[] timings) => timings.Any(t => t.SmallRun > 0 || t.LargeRun > 0);
     }
 
     // At most one extra allocation of the stage peak for GPU storage. The host process

@@ -337,11 +337,11 @@ internal static class InferenceScenarios
     private static async Task CompleteAsync(TestDatabase db, AppDbContext data, Client api, AcceptedRun job, Guid subtask)
     {
         var ct = db.Token;
-        var worker = Present(await db.Registry(data).JoinAsync(Provider, "onnx-worker", "local-onnx", new HardwareCapabilitiesDto
-        {
-            ProtocolVersion = 2, ExecutionProvider = "cpu", AvailableRamBytes = 4 * GiB, TotalRamBytes = 8 * GiB,
-            AvailableDiskBytes = 8 * GiB, TotalDiskBytes = 64 * GiB, MaxConcurrentTasks = 1, CpuEstimatedTops = 4
-        }, ct));
+        var worker = Present(await db.Registry(data).JoinAsync(Provider, "onnx-worker", "local-onnx",
+            TestWorker.Onnx(8 * GiB, 64 * GiB) with
+            {
+                AvailableRamBytes = 4 * GiB, AvailableDiskBytes = 8 * GiB, CpuEstimatedTops = 4
+            }, ct));
         var dispatcher = db.Service(data);
         var grant = Present(await dispatcher.AcceptSubtaskAsync(subtask, Provider, worker.Id, ct));
         var lease = new WorkerLease(subtask, grant.LeaseId, worker.Id, Provider, grant.ConnectionId);

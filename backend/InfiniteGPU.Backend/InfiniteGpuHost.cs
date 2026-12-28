@@ -141,6 +141,8 @@ public static class InfiniteGpuHost
         builder.Services.AddScoped<IExecutionPlanService, ExecutionPlanService>();
         builder.Services.AddScoped<IDistributedTrainingService, DistributedTrainingService>();
         builder.Services.AddSingleton<InfiniteGPU.Backend.Features.Artifacts.Infrastructure.TaskArtifactStorage>();
+        builder.Services.AddScoped<InfiniteGPU.Backend.Features.Artifacts.Infrastructure.RequesterCleanup>();
+        builder.Services.AddHostedService<InfiniteGPU.Backend.Features.Artifacts.Infrastructure.RequesterCleanupWorker>();
         builder.Services.AddScoped<ITaskResourceEstimator, TaskResourceEstimator>();
         builder.Services.AddDispatch(builder.Configuration);
         builder.Services.AddFinance(builder.Configuration);

@@ -11,10 +11,11 @@ interface SettingsProps {
   mode: Mode;
   value: OnnxDraft;
   onChange: (value: OnnxDraft) => void;
+  delegated?: boolean;
   samples?: ReturnType<typeof useTrainingSamples>;
 }
 
-export function ExecutionSettings({ limits, mode, value, onChange, samples }: SettingsProps) {
+export function ExecutionSettings({ limits, mode, value, onChange, samples, delegated }: SettingsProps) {
   const update = (patch: Partial<OnnxDraft>) => onChange({ ...value, ...patch });
   const strategyId = useId();
   const splitId = useId();
@@ -23,23 +24,17 @@ export function ExecutionSettings({ limits, mode, value, onChange, samples }: Se
   const replicas = partitioned && value.trainingSource?.split === "inputs";
   const usingMany = Number(value.workerCount) > 1;
   const sync = usingMany && value.strategy === "synchronous-sgd";
+  if (delegated) return (
+    <div className={splitGrid}>
+      <Field label="Epochs" min={1} max={Math.min(64, limits.maxEpochs)} value={value.epochs}
+        onChange={epochs => update({ epochs })} />
+      <Field label="Learning rate" step="any" min={1e-10} max={1} value={value.learningRate}
+        onChange={learningRate => update({ learningRate })} />
+    </div>
+  );
   if (mode === "inference") {
-    const cpuOnly = value.kernelProfile?.cpuOnly;
     return (
       <Advanced label={value.partition ? "Pipeline settings" : "Execution settings"}>
-        <div className="space-y-1.5">
-          <label htmlFor={strategyId} className={labelStyle}>Inference hardware</label>
-          <SelectDropdown<"cpu" | "gpu" | "npu"> id={strategyId}
-            value={value.requiresGpu ? "gpu" : value.requiresNpu ? "npu" : "cpu"}
-            onValueChange={device => update({ requiresGpu: device === "gpu", requiresNpu: device === "npu" })}
-            options={[
-              { value: "cpu", label: "CPU" },
-              { value: "gpu", label: "GPU (DirectML)", disabled: cpuOnly },
-              { value: "npu", label: "NPU (Windows ML)", disabled: cpuOnly },
-            ]} />
-          {cpuOnly ? <p className={hintStyle}>This graph uses operations available on CPU only. You can still split it across PCs.</p>
-            : value.requiresNpu && <p className={hintStyle}>Requires a verified NPU and a compatible ONNX graph.</p>}
-        </div>
         <>
           <label className={labelStyle}>
             <input type="checkbox" className="mr-2 accent-indigo-600" checked={value.partition}

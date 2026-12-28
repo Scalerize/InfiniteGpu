@@ -125,6 +125,7 @@ internal static class IndexedDecoding
     internal sealed class WireStage(DecoderStage stage) : IDecoderStage
     {
         public StageDefinition Definition => stage.Definition;
+        public DecoderTrainingProfile TrainingProfile => stage.TrainingProfile;
         public ValueTask DisposeAsync() => stage.DisposeAsync();
 
         public async ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken ct)

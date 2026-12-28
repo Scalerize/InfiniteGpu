@@ -15,7 +15,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<AcquisitionSession> AcquisitionSessions { get; set; }
     public DbSet<AcquisitionTouchpoint> AcquisitionTouchpoints { get; set; }
     public DbSet<AcquisitionEvent> AcquisitionEvents { get; set; }
+    internal DbSet<RegistrationChallenge> RegistrationChallenges => Set<RegistrationChallenge>();
     public DbSet<NewsletterRegistration> NewsletterRegistrations { get; set; }
+    public DbSet<ReviewRequest> ReviewRequests { get; set; }
     public DbSet<StudioConversation> StudioConversations { get; set; }
     public DbSet<StudioTurn> StudioTurns { get; set; }
     public DbSet<RequestTemplate> RequestTemplates { get; set; }
@@ -23,6 +25,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<TemplateUpload> TemplateUploads { get; set; }
     public DbSet<TaskItem> TaskItems { get; set; }
     public DbSet<TaskEntity> Tasks { get; set; }
+    public DbSet<RegionSession> RegionSessions { get; set; }
     public DbSet<Subtask> Subtasks { get; set; }
     public DbSet<Payment> Payments { get; set; }
     public DbSet<Earning> Earnings { get; set; }
@@ -56,6 +59,14 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         builder.Entity<AcquisitionTouchpoint>().ToTable("AcquisitionTouchpoint")
             .HasIndex(x => new { x.SessionId, x.ArrivedUtc });
 
+        builder.Entity<RegistrationChallenge>(entity =>
+        {
+            entity.ToTable("RegistrationChallenges");
+            entity.HasKey(r => r.AddressHash);
+            entity.Property(r => r.AddressHash).HasColumnType("binary(32)");
+            entity.Property(r => r.ProtectedCode).HasMaxLength(512);
+            entity.HasIndex(r => r.ExpiresUtc);
+        });
         builder.Entity<NewsletterRegistration>(entity =>
         {
             entity.HasKey(r => r.UserId);
@@ -97,6 +108,27 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasIndex(i => i.PublicId).IsUnique().HasFilter("[PublicId] IS NOT NULL");
             entity.HasIndex(i => i.ResultSubtaskId).HasFilter("[ResultSubtaskId] IS NOT NULL");
         });
+        builder.Entity<ReviewRequest>(entity =>
+        {
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(r => new { r.UserId, r.Kind, r.TaskId }).IsUnique().HasFilter("[ResolvedAtUtc] IS NULL");
+            entity.HasIndex(r => new { r.RequestedAtUtc, r.Id }).HasFilter("[ResolvedAtUtc] IS NULL");
+            entity.HasIndex(r => new { r.NextAttemptUtc, r.Id })
+                .HasFilter("[ResolvedAtUtc] IS NULL AND [ApprovedAtUtc] IS NOT NULL AND [Kind] = 1");
+            entity.ToTable(t => t.HasCheckConstraint("CK_ReviewRequests_Target",
+                "([Kind] = 1 AND [TaskId] IS NULL) OR ([Kind] = 2 AND [TaskId] IS NOT NULL)"));
+        });
+
+        builder.Entity<RegionSession>(entity =>
+        {
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(s => s.UserId);
+            entity.Property(s => s.ScopeSha256).HasMaxLength(64).IsUnicode(false);
+            entity.Property(s => s.ReservedUsd).HasPrecision(28, 12);
+            entity.HasIndex(s => new { s.UserId, s.ExpiresAtUtc }).IncludeProperties(s => new { s.ReservedUsd, s.ClosedAtUtc });
+            entity.HasIndex(s => new { s.ExpiresAtUtc, s.Id });
+            entity.HasIndex(s => s.LastTaskId).IsUnique().HasFilter("[LastTaskId] IS NOT NULL");
+        });
+
         builder.Entity<TaskEntity>(entity =>
         {
             entity.Property(t => t.Mixed).HasDefaultValue(false);

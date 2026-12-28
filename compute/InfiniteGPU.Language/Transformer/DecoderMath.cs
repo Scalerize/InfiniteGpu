@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Planning;
+using RotaryEmbedding = InfiniteGPU.Compute.Operators.RotaryEmbedding;
 using InfiniteGPU.Language.Numerics;
 using static TorchSharp.torch;
 using F = TorchSharp.torch.nn.functional;
@@ -129,8 +130,8 @@ internal sealed class RotaryTable
         long channels = 2 * cos.size(-1);
         var prefix = x.size(-1) == channels ? x : x.narrow(-1, 0, channels);
         var halves = prefix.chunk(2, -1);
-        var left = halves[0] * cos - halves[1] * sin;
-        var right = halves[1] * cos + halves[0] * sin;
+        var (left, right) = RotaryEmbedding.Rotate(halves[0], halves[1], cos, sin,
+            static (a, b) => a * b, static (a, b) => a - b, static (a, b) => a + b);
         return (x.size(-1) == channels ? cat([left, right], -1)
             : cat([left, right, x.narrow(-1, channels, x.size(-1) - channels)], -1)).MoveToOuterDisposeScope();
     }

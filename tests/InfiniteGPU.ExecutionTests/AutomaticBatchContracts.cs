@@ -14,8 +14,8 @@ internal static class AutomaticBatchContracts
     internal static void Verify()
     {
         Guid job = Guid.NewGuid(), compiler = Guid.NewGuid();
-        var legacy = new OnnxCompilationDto(1024, 4);
-        var grant = legacy with { MaxAutoMicroBatches = 3, MaxStageRuns = 3 };
+        var fixedBatch = new OnnxCompilationDto(1024, 4);
+        var grant = fixedBatch with { MaxAutoMicroBatches = 3, MaxStageRuns = 3 };
         var options = new PartitioningOptionsDto { Enabled = true };
         var inputs = new CreateTaskCommand.InferenceParameters
         {
@@ -32,31 +32,36 @@ internal static class AutomaticBatchContracts
             OnnxCompilerAdmission.CanChooseBatches(request with { Type = TaskType.Train }))
             throw new InvalidOperationException("The automatic batching grant escaped its owner.");
 
-        string old = JsonSerializer.Serialize(legacy, PlanGraph.Json);
+        string old = JsonSerializer.Serialize(fixedBatch, PlanGraph.Json);
         if (old.Contains("maxStageRuns") || old.Contains("maxAutoMicroBatches") || old.Contains("canChooseBatches"))
-            throw new InvalidOperationException("The legacy compiler specification changed.");
-        Check(1, legacy, protocol: 4);
-        Check(1, null, protocol: 3);
-        Reject(() => Check(1, legacy, protocol: 3));
-        Check(1, grant, protocol: 4);
+            throw new InvalidOperationException("The fixedBatch compiler specification changed.");
+        Check(1, fixedBatch);
+        Check(1, null);
+        Check(1, grant);
+        foreach (var unsupported in new[] { 0, 3, 4, 5, HardwareCapabilitiesDto.ProfileProtocol + 1 })
+        {
+            Reject(() => Check(1, fixedBatch, protocol: unsupported));
+            Reject(() => Check(1, null, protocol: unsupported));
+            Reject(() => Check(1, grant, protocol: unsupported));
+        }
         var profile = new KernelProfileDto(KernelProfileDto.Revision, KernelProfileDto.ControlFlow, 1 << 1);
-        Check(1, legacy, profile: profile);
-        Reject(() => Check(1, legacy, protocol: HardwareCapabilitiesDto.TensorProtocol, profile: profile));
-        Reject(() => Check(1, legacy, profile: profile with { Operators = profile.Operators | 1 << 30 }));
-        Reject(() => Check(1, legacy, profile: profile with { Types = 1 << 8 }));
-        Reject(() => Check(1, legacy, profile: profile with { Version = 2 }));
+        Check(1, fixedBatch, profile: profile);
+        Reject(() => Check(1, fixedBatch, protocol: 4, profile: profile));
+        Reject(() => Check(1, fixedBatch, profile: profile with { Operators = profile.Operators | 1 << 30 }));
+        Reject(() => Check(1, fixedBatch, profile: profile with { Types = 1 << 8 }));
+        Reject(() => Check(1, fixedBatch, profile: profile with { Version = 2 }));
         var cpu = new KernelProfileDto(KernelProfileDto.Revision, KernelProfileDto.SpecializedShapes, 1 << 7)
             { CpuOnly = true };
-        Check(1, legacy, observed: cpu);
-        Check(1, legacy, profile: cpu, observed: profile);
-        Check(1, legacy, profile: profile, observed: cpu);
-        Check(1, legacy, profile: profile, observed: profile, accelerated: true);
-        Reject(() => Check(1, legacy, observed: cpu, protocol: HardwareCapabilitiesDto.TensorProtocol));
-        Reject(() => Check(1, legacy, observed: cpu with { Types = 1 << 8 }));
-        Reject(() => Check(1, legacy, observed: cpu with { Operators = KernelProfileDto.ControlFlow }));
-        Reject(() => Check(1, legacy, profile: cpu, observed: profile, accelerated: true));
-        Reject(() => Check(1, legacy, profile: profile, observed: cpu, accelerated: true));
-        Reject(() => Check(1, legacy, profile: profile, accelerated: true));
+        Check(1, fixedBatch, observed: cpu);
+        Check(1, fixedBatch, profile: cpu, observed: profile);
+        Check(1, fixedBatch, profile: profile, observed: cpu);
+        Check(1, fixedBatch, profile: profile, observed: profile, accelerated: true);
+        Reject(() => Check(1, fixedBatch, observed: cpu, protocol: 4));
+        Reject(() => Check(1, fixedBatch, observed: cpu with { Types = 1 << 8 }));
+        Reject(() => Check(1, fixedBatch, observed: cpu with { Operators = KernelProfileDto.ControlFlow }));
+        Reject(() => Check(1, fixedBatch, profile: cpu, observed: profile, accelerated: true));
+        Reject(() => Check(1, fixedBatch, profile: profile, observed: cpu, accelerated: true));
+        Reject(() => Check(1, fixedBatch, profile: profile, accelerated: true));
         var accelerator = new WorkerOffers.Offer(Guid.NewGuid(), "pc", false, 0m,
             8L << 30, 1000, 8L << 30, 0, null, null, null, null, true, false, "gpu", 0, null, 5);
         if (OnnxCompilerAdmission.Capacity(0, 0, false, false, accelerator, 0.8m, 800) == null ||
@@ -68,8 +73,8 @@ internal static class AutomaticBatchContracts
         Check(3, grant);
         Check(1, grant, stages: 3);
         Check(2, grant with { MaxStageRuns = 4 }, stages: 2);
-        Check(2, null, choice: new PartitioningOptionsDto { Enabled = true, MicroBatchCount = 2 }, protocol: 4);
-        Reject(() => Check(2, legacy));
+        Check(2, null, choice: new PartitioningOptionsDto { Enabled = true, MicroBatchCount = 2 });
+        Reject(() => Check(2, fixedBatch));
         Reject(() => Check(2, null));
         Reject(() => Check(2, grant, protocol: 4));
         Reject(() => Check(2, grant, examples: 2));
@@ -86,12 +91,12 @@ internal static class AutomaticBatchContracts
         Reject(() => Check(3, grant, current: new InferenceOptions { MaxStageRuns = 2 }));
         Reject(() => Check(3, grant, current: new InferenceOptions { MaxMicroBatches = 2 }));
         var package = new OnnxPackageDto("test/weights", new string('b', 40), "model.onnx", 64, null, 128);
-        var pinned = legacy with { Package = package, MaxTransferBytes = 1024 };
-        Check(1, pinned, protocol: 4);
+        var pinned = fixedBatch with { Package = package, MaxTransferBytes = 1024 };
+        Check(1, pinned);
         Reject(() => Check(1, pinned, protocol: 3));
         Check(1, pinned with { Package = package with { Captured = true } });
         Reject(() => Check(1, pinned with { Package = package with { Captured = true } }, protocol: 4));
-        Check(2, pinned, protocol: 4, choice: new PartitioningOptionsDto { Enabled = true, MicroBatchCount = 2 });
+        Check(2, pinned, choice: new PartitioningOptionsDto { Enabled = true, MicroBatchCount = 2 });
         Check(2, grant with { Package = package, MaxTransferBytes = 2048 });
         Reject(() => Check(2, grant with { Package = package, MaxTransferBytes = 2047 }));
         var shared = inputs with
@@ -101,9 +106,9 @@ internal static class AutomaticBatchContracts
         };
         var exact = new PartitioningOptionsDto { Enabled = true, MicroBatchCount = 2 };
         Check(2, grant, inference: shared, slices: ["x"]);
-        Check(2, legacy, choice: exact, inference: shared, slices: ["x"]);
-        Reject(() => Check(2, legacy, choice: exact, inference: shared, protocol: 4, slices: ["x"]));
-        Reject(() => Check(2, legacy, choice: exact, inference: shared, examples: 2, slices: ["x"]));
+        Check(2, fixedBatch, choice: exact, inference: shared, slices: ["x"]);
+        Reject(() => Check(2, fixedBatch, choice: exact, inference: shared, protocol: 4, slices: ["x"]));
+        Reject(() => Check(2, fixedBatch, choice: exact, inference: shared, examples: 2, slices: ["x"]));
         Reject(() => Check(2, grant, inference: shared, slices: ["x", "x"]));
         Reject(() => Check(2, grant, inference: shared, slices: ["X"]));
         Reject(() => Check(2, grant, inference: shared, slices: ["bias"]));
@@ -131,11 +136,11 @@ internal static class AutomaticBatchContracts
             !PlanGraph.Metadata(changed).SliceInputNames!.SetEquals(["other"]) ||
             PlanGraph.BindSlices(changed, null) != original)
             throw new InvalidOperationException("The selected feeds escaped their compiler lease.");
-        Console.WriteLine("PASS automatic batch contracts, v4/v5, exact options, current and frozen limits, output format, repeated transfers.");
+        Console.WriteLine("PASS automatic batch contracts, v6, exact options, current and frozen limits, output format, repeated transfers.");
         Console.WriteLine("PASS shared inputs, explicit and automatic grants, selector validation and lease replacement.");
         Console.WriteLine("PASS CPU-only source proof, accelerator refusal, immutable profile across lease replacement.");
 
-        void Check(int count, OnnxCompilationDto? limits, int protocol = HardwareCapabilitiesDto.CaptureProtocol,
+        void Check(int count, OnnxCompilationDto? limits, int protocol = HardwareCapabilitiesDto.ProfileProtocol,
             int examples = 1, PartitioningOptionsDto? choice = null,
             CreateTaskCommand.InferenceParameters? inference = null, InferenceOptions? current = null, int stages = 1,
             IReadOnlyList<string>? slices = null, KernelProfileDto? profile = null,

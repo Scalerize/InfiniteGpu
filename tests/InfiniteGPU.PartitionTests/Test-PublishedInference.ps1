@@ -9,8 +9,16 @@ param(
 # Use only on a trusted local build. Loads the published probe directly, without
 # starting WinUI, signing in, contacting the API or registering a GPU provider.
 $ErrorActionPreference = 'Stop'
-$modelLibraries = @('InfiniteGPU.ModelContracts.dll', 'InfiniteGPU.Compute.dll')
-$managed = $modelLibraries + @('InfiniteGPU.Contracts.dll',
+$modelLibraries = @('InfiniteGPU.ModelContracts.dll', 'InfiniteGPU.Operators.dll', 'InfiniteGPU.Formats.Checkpoints.dll',
+    'InfiniteGPU.Isolation.Worker.dll', 'InfiniteGPU.Runtime.dll', 'InfiniteGPU.Formats.PyTorch.dll', 'InfiniteGPU.Formats.Tokenizers.dll',
+    'InfiniteGPU.Formats.Media.dll', 'InfiniteGPU.Compute.dll', 'InfiniteGPU.Formats.HuggingFace.dll')
+$managed = $modelLibraries + @('InfiniteGPU.Contracts.dll', 'InfiniteGPU.Isolation.Windows.dll',
+    'InfiniteGPU.Desktop.Execution.dll', 'InfiniteGPU.Desktop.Models.dll', 'InfiniteGPU.Desktop.Workers.dll',
+    'InfiniteGPU.Desktop.Windows.dll', 'InfiniteGPU.ClientBridge.dll', 'InfiniteGPU.WindowsRelease.dll',
+    'InfiniteGPU.Runtime.OnnxRuntime.dll', 'InfiniteGPU.Runtime.Delegation.dll', 'InfiniteGPU.Formats.Onnx.Training.dll',
+    'InfiniteGPU.Runtime.Media.dll', 'InfiniteGPU.Runtime.Training.dll', 'InfiniteGPU.Formats.Onnx.dll',
+    'InfiniteGPU.Formats.Onnx.Graph.dll', 'InfiniteGPU.Runtime.OnnxRuntime.Admission.dll',
+    'InfiniteGPU.Runtime.Dxgi.dll', 'InfiniteGPU.Runtime.Windows.dll',
     'Google.Protobuf.dll', 'System.Numerics.Tensors.dll', 'Microsoft.ML.OnnxRuntime.dll',
     'WinRT.Runtime.dll', 'SharpGen.Runtime.dll', 'SharpGen.Runtime.COM.dll',
     'Vortice.Mathematics.dll', 'Vortice.DirectX.dll', 'Vortice.DXGI.dll')
@@ -27,13 +35,16 @@ if ($PSCmdlet.ParameterSetName -eq 'Probe') {
     $hostPath = Join-Path $ProbeDirectory 'InfiniteGPU.Desktop.dll'
     $desktop = [System.Reflection.Assembly]::LoadFrom($hostPath)
     if ($desktop.Location -ine $hostPath) { throw 'Unexpected desktop assembly.' }
+    $workers = [System.Reflection.Assembly]::LoadFrom((Join-Path $ProbeDirectory 'InfiniteGPU.Desktop.Workers.dll'))
     $flags = [System.Reflection.BindingFlags]'Static,NonPublic,Public'
-    $selection = $desktop.GetType('InfiniteGPU.Desktop.Services.AcceleratorSelection', $true)
+    $hardware = [System.Reflection.Assembly]::LoadFrom((Join-Path $ProbeDirectory 'InfiniteGPU.Runtime.Windows.dll'))
+    $admission = [System.Reflection.Assembly]::LoadFrom((Join-Path $ProbeDirectory 'InfiniteGPU.Runtime.OnnxRuntime.Admission.dll'))
+    $selection = $hardware.GetType('InfiniteGPU.Desktop.Services.AcceleratorSelection', $true)
     $adapter = $selection.GetMethod('SelectGpu', $flags).Invoke($null, @([int]-2))
     if ($null -eq $adapter -or $adapter.Luid -eq 0 -or $adapter.Info.Gflops -le 0) {
         throw 'No verified physical DirectML adapter.'
     }
-    $devices = $desktop.GetType('InfiniteGPU.Desktop.Services.Inference.InferenceDevices', $true)
+    $devices = $admission.GetType('InfiniteGPU.Desktop.Services.Inference.InferenceDevices', $true)
     $probe = $devices.GetMethod('Probe', $flags)
     if (!$probe.Invoke($null, @([int]$adapter.Index))) { throw 'DirectML MatMul did not run on the selected adapter.' }
     $modules = [System.Diagnostics.Process]::GetCurrentProcess().Modules
@@ -44,7 +55,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Probe') {
         }
     }
     Write-Output "Published DirectML probe passed on DXGI $($adapter.Index) $($adapter.Info.Name)."
-    & (Join-Path $PSScriptRoot 'Test-PublishedWorker.ps1') -Assembly $desktop -Adapter $adapter -Directory $WorkerDirectory -BertPath $BertPath
+    & (Join-Path $PSScriptRoot 'Test-PublishedWorker.ps1') -Assembly $workers -Admission $admission -Adapter $adapter -Directory $WorkerDirectory -BertPath $BertPath
     return
 }
 
@@ -96,6 +107,19 @@ Assert-Amd64Image (Join-Path $inference 'onnxruntime.dll')
 if ((Get-Item -LiteralPath (Join-Path $inference 'onnxruntime.dll')).VersionInfo.FileVersion -notlike '1.24.*') {
     throw 'Unexpected isolated inference runtime.'
 }
+foreach ($folder in 'Training', 'Python') {
+    $payload = Join-Path $pub $folder
+    if (!(Test-Path -LiteralPath (Join-Path $payload 'InfiniteGPU.Isolation.Worker.dll') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $payload 'InfiniteGPU.Isolation.Windows.dll'))) {
+        throw "Unexpected isolation dependencies in $folder."
+    }
+}
+foreach ($library in 'InfiniteGPU.Runtime.Training', 'InfiniteGPU.ModelContracts', 'InfiniteGPU.Runtime',
+    'InfiniteGPU.Operators', 'InfiniteGPU.Formats.Checkpoints') {
+    if (!(Test-Path -LiteralPath (Join-Path $pub "Training/$library.dll") -PathType Leaf)) {
+        throw "Missing training dependency $library."
+    }
+}
 Assert-Amd64Image (Join-Path $pub 'Training/InfiniteGPU.Training.Worker.exe')
 $training = Join-Path $pub 'Training/onnxruntime.dll'
 Assert-Amd64Image $training
@@ -103,7 +127,8 @@ if ((Get-Item -LiteralPath $training).VersionInfo.FileVersion -notlike '1.19.*')
 foreach ($worker in @('InfiniteGPU.Node.exe', 'torch_cpu.dll', 'LibTorchSharp.dll', 'tokenizers_proto.dll')) {
     Assert-Amd64Image (Join-Path $pub "Language/$worker")
 }
-foreach ($library in @('InfiniteGPU.DirectX.dll', 'InfiniteGPU.Language.dll', 'InfiniteGPU.Peer.dll')) {
+foreach ($library in @('InfiniteGPU.DirectX.dll', 'InfiniteGPU.Language.dll', 'InfiniteGPU.Peer.dll',
+        'InfiniteGPU.Runtime.Media.dll', 'InfiniteGPU.Runtime.Tokenizers.dll', 'InfiniteGPU.Isolation.Windows.dll')) {
     if (!(Test-Path -LiteralPath (Join-Path $pub "Language/$library") -PathType Leaf)) {
         throw "Missing language worker dependency $library."
     }

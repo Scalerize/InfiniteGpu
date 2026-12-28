@@ -6,11 +6,9 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Compute.Hub;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Desktop.Services;
 using InfiniteGPU.Desktop.Services.Partitioning;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 
 namespace InfiniteGPU.Desktop;
@@ -26,15 +24,13 @@ public sealed partial class MainWindow
             JsonSerializer.SerializeToNode(new LocalModuleReply(value), JsonSerializerOptions.Web);
 
         // A web message never specifies a path, an approval, code, arguments or output bytes.
-        if (_isShuttingDown || !DispatcherQueue.HasThreadAccess || payload is not JsonObject { Count: 2 } request ||
+        if (_isShuttingDown || !DispatcherQueue.HasThreadAccess || payload is not JsonObject { Count: 1 } request ||
             request["taskId"] is not JsonValue id || !id.TryGetValue<string>(out string? text) ||
-            !Guid.TryParseExact(text, "D", out var taskId) || taskId == Guid.Empty ||
-            request["mode"] is not JsonValue action || !action.TryGetValue<string>(out string? mode) ||
-            mode is not ("export" or "run")) return Status("invalid");
+            !Guid.TryParseExact(text, "D", out var taskId) || taskId == Guid.Empty) return Status("invalid");
         if (Interlocked.Exchange(ref _consentOpen, 1) != 0) return Status("busy");
         try
         {
-            return await RunImportAsync(taskId, token => RunLocalModuleAsync(mode == "run", token));
+            return await RunImportAsync(taskId, ExportModuleAsync);
         }
         catch (OperationCanceledException) { return Status("canceled"); }
         catch (TimeoutException) { return Status("timeout"); }
@@ -47,36 +43,28 @@ public sealed partial class MainWindow
         finally { Volatile.Write(ref _consentOpen, 0); }
     }
 
-    private async Task<LocalModuleReply> RunLocalModuleAsync(bool dynamicRun, CancellationToken stop)
+    private async Task<LocalModuleReply> ExportModuleAsync(CancellationToken stop)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop, _downloads.Token);
         lifetime.CancelAfter(TimeSpan.FromMinutes(9));
         var ct = lifetime.Token;
-        var bundle = await PickModuleAsync(dynamicRun, null, ct);
+        var bundle = await PickModuleAsync(false, ct);
         if (bundle == null) return new("canceled");
 
-        var approval = new LocalModuleApproval(Convert.FromHexString(bundle.SourceSha256), dynamicRun);
-        var result = await CaptureWorker.RunLocalAsync(dir => bundle.Stage(dir, ct), approval,
+        var approval = new LocalModuleApproval(Convert.FromHexString(bundle.SourceSha256));
+        var model = await CaptureWorker.ExportModuleAsync(dir => bundle.Stage(dir, ct), approval,
             async (dir, token) =>
             {
                 Task<byte[]> Read(string file, long max, CancellationToken cancel) =>
                     CaptureFiles.ReadAsync(Path.Combine(dir, file), max, cancel);
                 var proof = await Read("manifest.json", 4 << 20, token).ConfigureAwait(false);
-                if (dynamicRun)
-                {
-                    var archive = await LocalModuleResults.ArchiveAsync(bundle, proof, Read, token)
-                        .ConfigureAwait(false);
-                    return (Graph: (LocalModuleGraph?)null, Archive: (byte[]?)archive);
-                }
                 var graph = await Read("model.onnx", LocalModuleBundle.MaximumGraphBytes, token)
                     .ConfigureAwait(false);
-                return (Graph: (LocalModuleGraph?)LocalModuleGraph.Verify(bundle, graph, proof, token),
-                    Archive: (byte[]?)null);
+                return LocalModuleGraph.Verify(bundle, graph, proof, token);
             }, ct);
         ct.ThrowIfCancellationRequested();
         if (_isShuttingDown) return new("canceled");
-        if (result.Graph is { } model) return new("ready", model.Graph, model.Signature, model.Sha256);
-        return await SaveModuleResultsAsync(result.Archive!, ct);
+        return new("ready", model.Graph, model.Signature, model.Sha256);
     }
 
     private async Task<JsonNode?> PrepareModuleTrainingAsync(JsonNode? payload)
@@ -87,10 +75,11 @@ public sealed partial class MainWindow
             throw new ArgumentException();
         bool pick = request.SubtaskId == null;
         if (pick && Interlocked.Exchange(ref _consentOpen, 1) != 0)
-            return new JsonObject { ["error"] = "Finish reviewing the current model first." };
+            return new JsonObject { ["error"] = "Finish choosing your model files first." };
         try
         {
-            return await RunImportAsync(request.TaskId, async ct =>
+            long account = PythonTasks.AccountGeneration;
+            return await RunImportAsync<object?>(request.TaskId, async ct =>
             {
                 var checkpoint = request.Checkpoint;
                 if (pick && checkpoint != null)
@@ -99,10 +88,19 @@ public sealed partial class MainWindow
                     checkpoint = await checkpoint.PinAsync(hub, ct);
                 }
                 var approved = pick
-                    ? await PickModuleAsync(false, checkpoint?.Description, ct, prepareTraining: true) : null;
+                    ? await PickModuleAsync(false, ct, prepareTraining: true, externalWeights: checkpoint != null) : null;
                 if (pick && approved == null) throw new OperationCanceledException();
                 var local = request with { Local = true, ApprovedProgram = approved, Checkpoint = checkpoint };
-                return await Task.Run(() => _backgroundWorkService.PrepareTrainingAsync(null, local, ct), ct);
+                try
+                {
+                    return await Task.Run(() => _backgroundWorkService.PrepareTrainingAsync(null, local, ct), ct);
+                }
+                catch (DynamicCaptureRequiredException) when (pick && checkpoint == null && PythonTasks.Available &&
+                    approved != null && payload?["delegation"] is JsonObject delegation)
+                {
+                    return await PythonTasks.PrepareTrainingAsync(delegation, request.TaskId, request.Personal,
+                        approved, account, ct);
+                }
             });
         }
         catch (OperationCanceledException)
@@ -116,81 +114,32 @@ public sealed partial class MainWindow
             return new JsonObject
             {
                 ["error"] = pick ? "Check the selected module, its weights and its SGD training settings." :
-                    "Could not reuse this preparation. Select and review your model again."
+                    "Could not reuse this preparation. Choose your model files again."
             };
         }
         finally { if (pick) Volatile.Write(ref _consentOpen, 0); }
     }
 
-    private async Task<LocalModuleBundle?> PickModuleAsync(bool dynamicRun, string? binding, CancellationToken ct,
-        bool prepareTraining = false)
+    private async Task<LocalModuleBundle?> PickModuleAsync(bool editableInputs, CancellationToken ct,
+        bool prepareTraining = false, bool externalWeights = false)
     {
         var picker = new FileOpenPicker(AppWindow.Id);
-        foreach (string extension in new[] { ".py", ".json", ".npy" })
-            picker.FileTypeFilter.Add(extension);
-        if (binding == null) picker.FileTypeFilter.Add(".safetensors");
+        picker.FileTypeFilter.Add(".py");
+        picker.FileTypeFilter.Add(".json");
+        if (!externalWeights) picker.FileTypeFilter.Add(".safetensors");
         var selected = await picker.PickMultipleFilesAsync().AsTask(ct);
         if (_isShuttingDown || selected == null || selected.Count == 0) return null;
         ct.ThrowIfCancellationRequested();
         string[] paths = selected.Select(file => file.Path).ToArray();
         var bundle = await Task.Run(() =>
-            LocalModuleBundle.ReadAsync(paths, dynamicRun, CaptureFiles.ReadAsync, ct, prepareTraining), ct);
+            LocalModuleBundle.ReadAsync(paths, editableInputs, CaptureFiles.ReadAsync, ct, prepareTraining,
+                editableInputs: editableInputs, omitSamples: !editableInputs), ct);
         ct.ThrowIfCancellationRequested();
-        if (prepareTraining && bundle.RequiresCheckpoint != (binding != null))
+        if (prepareTraining && bundle.RequiresCheckpoint != externalWeights)
             throw new InvalidDataException("Choose a public checkpoint only for training with frozen weights.");
-        if (_isShuttingDown || !await ApproveModuleAsync(bundle, binding, ct)) return null;
-        ct.ThrowIfCancellationRequested();
-        return bundle;
-    }
-
-    private async Task<bool> ApproveModuleAsync(LocalModuleBundle bundle, string? binding, CancellationToken ct)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = bundle.PreparesTraining ? "Prepare training on this PC?" :
-                bundle.Dynamic ? "Run Python on this PC?" : binding != null ? "Export and save this graph?" : "Export this Python model?",
-            DefaultButton = ContentDialogButton.Close,
-            PrimaryButtonText = bundle.RequiresCheckpoint ? "Approve both steps" : bundle.PreparesTraining ? "Prepare once" :
-                bundle.Dynamic ? "Run once" : binding != null ? "Export and save" : "Export once",
-            CloseButtonText = "Cancel",
-            IsPrimaryButtonEnabled = false
-        };
-        var description = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Text = "Only approve code you understand. It can read all the files below. " +
-                (bundle.RequiresCheckpoint
-                    ? "This code runs twice without network access, in separate isolated processes. The first selects weights by name. The second receives only those weights from the public checkpoint. "
-                    : binding != null && !bundle.PreparesTraining && !bundle.Dynamic
-                        ? "The app can reuse a verified graph on this PC for 30 minutes if the approved files and checkpoint are identical. Otherwise it runs this code once in isolation without network access. "
-                        : "It runs once in an isolated process without network access. ") +
-                (bundle.PreparesTraining ? $"Prepare SGD for {bundle.TrainingLabel}. The generated graphs and checkpoint can include data from the files. They are uploaded only when you submit the training request." :
-                bundle.Dynamic ? "Save the results on this PC. Nothing will be uploaded." :
-                    binding != null ? "The app will read the public weight headers and upload the exported ONNX graph to your account. The graph can contain data from the selected files." :
-                    "The ONNX file can contain weights and data from these files. You can review your request before submitting it.")
-        };
-        var review = new TextBox
-        {
-            Text = (binding == null ? "" : "Public checkpoint\r\n" + binding + "\r\n\r\n") +
-                (bundle.RequiresCheckpoint ? "Trainable parameters\r\n" + string.Join("\r\n", bundle.Parameters!) + "\r\n\r\n" : "") +
-                string.Join("\r\n", bundle.Files.Select(file =>
-                $"{file.Name} ({file.Bytes:N0} bytes)\r\nSHA-256 {file.Sha256}")) +
-                "\r\n\r\nmodel.py\r\n" + bundle.Code,
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.NoWrap,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
-            Height = 248
-        };
-        ScrollViewer.SetHorizontalScrollBarVisibility(review, ScrollBarVisibility.Auto);
-        ScrollViewer.SetVerticalScrollBarVisibility(review, ScrollBarVisibility.Auto);
-        var confirm = new CheckBox { Content = "I reviewed and trust this code and these files." };
-        confirm.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
-        confirm.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
-        dialog.Content = new StackPanel { Spacing = 12, Children = { description, review, confirm } };
-        return await dialog.ShowAsync().AsTask(ct) == ContentDialogResult.Primary && confirm.IsChecked == true;
+        // The native picker is the only source of model files. Keep the immutable
+        // snapshot across steps so a change on disk cannot change the selected code.
+        return _isShuttingDown ? null : bundle;
     }
 
     private async Task<LocalModuleReply> SaveModuleResultsAsync(byte[] archive, CancellationToken ct)

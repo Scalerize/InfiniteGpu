@@ -106,9 +106,13 @@ public static class FinanceEndpoints
         var http = context.HttpContext;
         http.Response.Headers.CacheControl = "private, no-store";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
-        if (http.Request.Headers.TryGetValue("Origin", out var origins) &&
-            (origins.Count != 1 || !http.RequestServices.GetRequiredService<IOptions<FrontendOptions>>().Value
-                .AllowedOrigins.Contains(origins[0], StringComparer.OrdinalIgnoreCase))) return Results.Forbid();
+        if (http.Request.Headers.TryGetValue("Origin", out var origins))
+        {
+            if (origins.Count != 1 || !http.RequestServices.GetRequiredService<IOptions<FrontendOptions>>().Value
+                .AllowedOrigins.Contains(origins[0], StringComparer.OrdinalIgnoreCase)) return Results.Forbid();
+            if (string.Equals(origins[0], FrontendOptions.AndroidOrigin, StringComparison.OrdinalIgnoreCase) &&
+                !HttpMethods.IsGet(http.Request.Method)) return Results.Forbid();
+        }
         if (HttpMethods.IsGet(http.Request.Method)) return await next(context);
         if (http.User.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } owner)
             return Results.Unauthorized();

@@ -1,0 +1,26 @@
+<Project>
+  <!-- Imported only by Build-Measurements. Capture the effective inputs before compilation, including linked sources. -->
+  <Target Name="RecordMeasurementInputs" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_CorpusInput Include="$(MSBuildProjectFullPath);@(Compile->'%(FullPath)');@(EmbeddedResource->'%(FullPath)');@(AdditionalFiles->'%(FullPath)')" />
+    </ItemGroup>
+    <GetFileHash Files="@(_CorpusInput)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_HashedCorpusInput" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)measurement-inputs.sha256"
+                      Lines="@(_HashedCorpusInput->'%(FileHash)  %(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+  </Target>
+  <Target Name="BuildPriorDecoder" AfterTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'InfiniteGPU.Language' and '$(MeasurementReference)' != ''">
+    <ItemGroup>
+      <_PriorSources Include="@(Compile)" Exclude="Numerics/FrozenMatrix.cs" />
+      <_PriorSources Include="$(MeasurementReference)/FrozenMatrix.cs" />
+    </ItemGroup>
+    <Csc Sources="@(_PriorSources)" References="@(ReferencePathWithRefAssemblies)"
+         OutputAssembly="$(MeasurementReference)/InfiniteGPU.Language.dll" TargetType="library"
+         NoStandardLib="true" Deterministic="true" Optimize="true" UseSharedCompilation="false"
+         Nullable="$(Nullable)" LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)"
+         DisabledWarnings="$(NoWarn)" TreatWarningsAsErrors="$(TreatWarningsAsErrors)"
+         WarningsAsErrors="$(WarningsAsErrors)" WarningsNotAsErrors="$(WarningsNotAsErrors)" />
+  </Target>
+</Project>

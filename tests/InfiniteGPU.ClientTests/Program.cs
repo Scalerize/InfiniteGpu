@@ -1,5 +1,12 @@
 using System.Net;
+using InfiniteGPU.ClientBridge;
 using InfiniteGPU.Desktop.Services;
+
+if (args is ["--offers"])
+{
+    await ProviderRefreshChecks.RunAsync();
+    return;
+}
 
 if (args is ["--signed-release", var folder, var current])
 {

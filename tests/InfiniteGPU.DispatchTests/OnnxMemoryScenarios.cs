@@ -24,18 +24,18 @@ internal sealed partial class DispatchScenarios
         Require(direct.PeakBytes == 960L << 20 &&
             OnnxWorkingSet.Estimate(long.MaxValue, binary).PeakBytes == long.MaxValue &&
             OnnxWorkingSet.Estimate(graph, long.MaxValue).PeakBytes == long.MaxValue);
-        foreach (bool gpu in new[] { false, true })
+        foreach (long requestedRam in new[] { modelOnly, 2 * GiB })
         {
             var id = Guid.NewGuid();
             var path = ArtifactReference.Create(id, Guid.NewGuid(), TaskUploadFileType.Input, "x", "npy");
             var definition = new TemplateDefinition("onnx", Model, [new("x", "binary", "npy")], [new("y", "json")],
                 Partitioning: new() { Enabled = false }, Resources: new TaskResourceRequirementsDto
                 {
-                    RamBytes = modelOnly, VideoMemoryBytes = gpu ? modelOnly : 0, RequiresGpu = gpu, DiskBytes = GiB
+                    RamBytes = requestedRam, DiskBytes = GiB
                 });
             var request = InferenceRequest.Create(OnnxRuns.Describe(id, definition),
                 [[new("x", InferencePayloadType.Binary, null, path)]], 65536, 1);
-            var quote = new RateCard().Compute(1, modelOnly + binary, gpu ? modelOnly : 0, gpu, false);
+            var quote = new RateCard().Compute(1, modelOnly + binary, 0, false, false);
             var writer = new OnnxRuns(db, database.Clock, new RunContext { Quote = quote }, database.Options,
                 Options.Create(limits));
             await writer.CreateAsync(Requester, "binary input", definition, request,
@@ -43,10 +43,10 @@ internal sealed partial class DispatchScenarios
             db.ChangeTracker.Clear();
             database.Sql.Reset();
             var actual = Present(await ReadBinaryReservation(db, id, _ct));
-            Require(database.Sql.Statements.Length == 1 && actual.Ram == direct.PeakBytes &&
-                actual.Video == (gpu ? direct.PeakBytes : 0) && actual.StageRam == actual.Ram &&
+            Require(database.Sql.Statements.Length == 1 && actual.Ram == Math.Max(direct.PeakBytes, requestedRam + binary) &&
+                actual.Video == 0 && actual.StageRam == actual.Ram &&
                 actual.StageVideo == actual.Video && actual.Price == quote.Freeze());
         }
-        Console.WriteLine("PASS 128 MiB binary input, matching ONNX CPU/GPU memory floors and unchanged quotes.");
+        Console.WriteLine("PASS 128 MiB binary input, automatic placement, ONNX memory floors and unchanged quotes.");
     }
 }

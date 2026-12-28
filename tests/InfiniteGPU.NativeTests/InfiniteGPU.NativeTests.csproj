@@ -8,11 +8,12 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/ProcessIo.cs" Link="Measurements/ProcessIo.cs" />
+    <ProjectReference Include="../InfiniteGPU.ModelFixtures/InfiniteGPU.ModelFixtures.csproj" />
+    <ProjectReference Include="../InfiniteGPU.MediaFixtures/InfiniteGPU.MediaFixtures.csproj" />
     <EmbeddedResource Include="Fixtures/NoiseReference.json" LogicalName="NoiseReference.json" />
     <EmbeddedResource Include="Fixtures/WanVideoHeaders.json.br" LogicalName="WanVideoHeaders.json.br" />
     <EmbeddedResource Include="Fixtures/VideoComponents.json.br" LogicalName="VideoComponents.json.br" />
-    <Compile Include="../InfiniteGPU.HubTests/LatentFixture.cs" Link="LatentFixture.cs" />
-    <Compile Include="../InfiniteGPU.HubTests/GgmlFixture*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <ProjectReference Include="../../compute/InfiniteGPU.Pipelines/InfiniteGPU.Pipelines.csproj" />
     <PackageReference Include="libtorch-cpu-$(RuntimeIdentifier)" Version="2.10.0" />
   </ItemGroup>

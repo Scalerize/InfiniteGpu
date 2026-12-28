@@ -7,6 +7,23 @@ namespace InfiniteGPU.PythonBridge.CPython;
 internal sealed class Frame : IDisposable
 {
     private readonly List<nint> _owned = [];
+    // Attribute intermediates stay referenced until the frame is released. Bound their
+    // cumulative cost even when a graph repeatedly expands the same list or string.
+    private int _remainingElements = 128 * 1024;
+    private int _remainingCharacters = 4 * 1024 * 1024;
+
+    internal void ReserveAttributes(int elements)
+    {
+        if ((uint)elements > (uint)_remainingElements) throw new NotSupportedException("Too many model values.");
+        _remainingElements -= elements;
+    }
+
+    internal nint AttributeString(string text)
+    {
+        if (text.Length > _remainingCharacters) throw new NotSupportedException("Too much model text.");
+        _remainingCharacters -= text.Length;
+        return String(text);
+    }
 
     internal nint Own(nint value)
     {
@@ -23,11 +40,20 @@ internal sealed class Frame : IDisposable
 
     internal nint Import(string name) => Own(PyImport_ImportModule(name));
     internal nint Attr(nint target, string name) => Own(PyObject_GetAttrString(target, name));
+    internal static void Set(nint target, string name, nint value)
+    {
+        if (PyObject_SetAttrString(target, name, value) != 0) throw Failed();
+    }
     internal nint Item(nint target, int index) => Own(PySequence_GetItem(target, index));
     internal nint Type(nint target) => Own(PyObject_Type(target));
     internal nint String(string value) => Own(PyUnicode_FromString(value));
     internal nint Integer(int value) => Own(PyLong_FromLong(value));
     internal nint Boolean(bool value) => Own(PyBool_FromLong(value ? 1 : 0));
+    internal unsafe nint Bytes(ReadOnlySpan<byte> buffer)
+    {
+        fixed (byte* bytes = buffer)
+            return Own(PyByteArray_FromStringAndSize(bytes, buffer.Length));
+    }
     internal nint Call(nint function, params ReadOnlySpan<nint> args) => Own(PyObject_Call(function, Tuple(args), 0));
     internal nint Invoke(nint target, string name, params ReadOnlySpan<nint> args) => Call(Attr(target, name), args);
 
@@ -66,17 +92,21 @@ internal sealed class Frame : IDisposable
         return checked((int)count);
     }
 
-    internal static int Int32(nint number)
+    internal static int Int32(nint number) => checked((int)Int64(number));
+
+    internal static long Int64(nint number)
     {
         var result = PyLong_AsLongLong(number);
         Check();
-        return checked((int)result);
+        return result;
     }
 
-    internal static string Name(nint value)
+    internal static string Name(nint value) => Text(value, 256);
+
+    internal static string Text(nint value, int maximumBytes)
     {
         var data = PyUnicode_AsUTF8AndSize(value, out var length);
-        if (data == 0 || length is < 0 or > 256) throw Failed();
+        if (data == 0 || length < 0 || length > maximumBytes) throw Failed();
         return Marshal.PtrToStringUTF8(data, (int)length);
     }
 
@@ -88,7 +118,6 @@ internal sealed class Frame : IDisposable
     internal static InvalidOperationException Failed()
     {
         // Never propagate an exception message from the model across the worker boundary.
-        PyErr_PrintEx(0);
         PyErr_Clear();
         return new InvalidOperationException("The Python runtime rejected a bridge operation.");
     }

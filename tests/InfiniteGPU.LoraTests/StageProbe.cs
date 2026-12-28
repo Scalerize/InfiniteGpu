@@ -45,6 +45,7 @@ internal sealed class StageProbe(IDecoderStage inner, PipelineProbe probe) : IDe
     internal Func<DecoderRequest, CancellationToken, Task>? Before { get; set; }
     internal bool DisableGradients { get; set; }
     public StageDefinition Definition => inner.Definition;
+    public DecoderTrainingProfile TrainingProfile { get; internal set; } = inner.TrainingProfile;
 
     public async ValueTask<DecoderReply> RunAsync(DecoderRequest request, CancellationToken cancellationToken)
     {

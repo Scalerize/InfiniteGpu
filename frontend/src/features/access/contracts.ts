@@ -59,7 +59,14 @@ export interface TemplateDefinition extends ModelSignature {
   maxNewTokens?: number;
   precision?: string;
   workerCount?: number;
-  resources?: { requiresGpu?: boolean; requiresNpu?: boolean; ramBytes?: number; kernelProfile?: KernelProfile };
+  resources?: {
+    ramBytes?: number;
+    diskBytes?: number;
+    minimumComputeTops?: number;
+    minimumNetworkMbps?: number;
+    safetyFactor?: number;
+    kernelProfile?: KernelProfile;
+  };
   partitioning?: Partitioning;
   maxItems: number;
   maxCostUsd?: number;

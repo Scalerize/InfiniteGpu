@@ -1,5 +1,5 @@
 import { host } from "../../../shared/host";
-import { DeviceIcon, deviceDescription } from "./DeviceIcon";
+import { DeviceIcon } from "./DeviceIcon";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useHardwareMetrics } from "../queries/useHardwareMetrics";
@@ -11,7 +11,7 @@ import { MeasurementGrid } from "../../../shared/components/MeasurementGrid";
 import { MeasurementTime } from "../../../shared/components/MeasurementTime";
 import { Message } from "../../../shared/components/Message";
 import { formatUtcToLocal } from "../../../shared/utils/dateTime";
-import { deviceName, type useProviderDevices } from "../queries/useProviderDevices";
+import { deviceDescription, deviceName, type useProviderDevices } from "../queries/useProviderDevices";
 import type { ProviderDevice } from "../types";
 import { detailLink, ProviderRow, ProviderStatus, rowHeading } from "./ProviderRow";
 
@@ -60,7 +60,7 @@ const columns = "grid-cols-[minmax(0,1fr)_auto_1rem] @2xl:grid-cols-[1.25fr_1.35
 function deviceState(pc?: ProviderDevice, sharing?: SharingStatus) {
   const connected = sharing ? sharing.connected : pc?.connected;
   if (connected && pc?.busy) return <ProviderStatus tone="active">Busy</ProviderStatus>;
-  if (connected) return <ProviderStatus tone="online">Sharing</ProviderStatus>;
+  if (connected) return <ProviderStatus tone="online">{(!sharing && pc?.personalOnly) ? "Personal" : "Sharing"}</ProviderStatus>;
   if (sharing?.suspensionReason) return <ProviderStatus tone="muted">Paused</ProviderStatus>;
   if (sharing?.enabled) return <ProviderStatus tone="active">{sharing.capacity.ready ? "Connecting" : "Waiting"}</ProviderStatus>;
   return <ProviderStatus tone="muted">{sharing ? "Sharing off" : pc ? "Offline" : "Unavailable"}</ProviderStatus>;
@@ -88,15 +88,16 @@ function DeviceDetails({ pc, current, metrics, loading, failed }: {
         description={current ? "Measurements will appear when the app reports them."
           : "This device hasn’t reported its hardware yet. Check again after it connects."} />}
     {hasMeasurements && <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-      {(pc ?? host).deviceKind === "phone"
-        ? metrics.calibratedAt ? <>Device calibration · <MeasurementTime value={metrics.calibratedAt} /></> : "Waiting for device calibration."
-        : metrics.measured
+      {metrics.measured && metrics.calibratedAt &&
+        (metrics.cpuGflops != null || metrics.gpuGflops != null || metrics.npuGflops != null)
         ? <>
             <span title="384 × 384 matrix multiplication including transfers. Median of seven runs after two warm-ups.">
               FP32 matrix test
             </span> · <MeasurementTime value={metrics.calibratedAt} />
-            <br />Network rates use completed transfers from the last 15 minutes.
+            {(metrics.networkDownlinkMbps != null || metrics.networkUplinkMbps != null) &&
+              <><br />Network rates use completed transfers from the last 15 minutes.</>}
           </>
+        : (pc ?? host).deviceKind === "phone" || metrics.measured ? null
         : "Update the Windows app to measure compute speed and network transfers."}
     </p>}
     <Link to={current ? "/tasks?device=this" : `/tasks?device=${pc?.id}`} className={detailLink}>
@@ -135,14 +136,14 @@ export function MyDevices({ roster, sharing }: {
           <span className="min-w-0">
             <span className="block truncate font-semibold" title={deviceName(pc)}>{deviceName(pc)}</span>
             <span className="block text-xs text-slate-600 dark:text-slate-400">
-              {current && pc && <>{host.currentDevice} · </>}{deviceDescription(platform)}
+              {current && pc && <>{host.currentDevice} · </>}{deviceDescription(platform, current)}
             </span>
             <span className="mt-0.5 block truncate text-xs text-slate-600 @2xl:hidden dark:text-slate-400" title={graphics}>{graphics}</span>
           </span>
         </span>
         <span className="hidden min-w-0 truncate @2xl:block" title={graphics}>{graphics}</span>
         <span className="hidden tabular-nums @2xl:block">{vram}</span>
-        {deviceState(pc, current ? sharing : undefined)}
+        {current && host.mobile && !sharing ? <span aria-hidden /> : deviceState(pc, current ? sharing : undefined)}
       </>}>
       <DeviceDetails pc={pc} metrics={metrics} current={current}
         loading={current && hardware.isLoading} failed={current && hardware.isError} />

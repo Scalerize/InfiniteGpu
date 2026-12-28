@@ -22,8 +22,8 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
     {
         var count = request.Jobs.Length;
         var resources = definition.Resources ?? new TaskResourceRequirementsDto();
-        var kernelProfile = resources.InferenceProfile(scope.DefaultGraphProfile);
-        if (!resources.CanPlaceInference(kernelProfile))
+        var kernelProfile = resources.KernelProfile ?? scope.DefaultGraphProfile;
+        if (kernelProfile?.IsValid() == false)
             throw new AdmissionException(422, "Unsupported graph runtime requirements.");
         // Published definitions omit the server's model working set. ModelRuns
         // has already measured it for the quote, independently of explicit minima.
@@ -35,10 +35,8 @@ internal sealed class OnnxRuns(AppDbContext db, TimeProvider time, RunContext sc
             UserId = owner, OnnxModelBlobUri = definition.Model,
             RequiredRamBytes = Math.Max(floor, checked(Math.Max(1, resources.RamBytes) + binaryBytes)),
             RequiredDiskBytes = checked(Math.Max(1, resources.DiskBytes) + binaryBytes),
-            RequiredVideoMemoryBytes = resources.RequiresGpu ? Math.Max(floor, resources.VideoMemoryBytes) : resources.VideoMemoryBytes,
             RequiredComputeTops = resources.MinimumComputeTops,
-            RequiredNetworkMbps = resources.MinimumNetworkMbps, RequiresGpu = resources.RequiresGpu,
-            RequiresNpu = resources.RequiresNpu, ResourceSafetyFactor = resources.SafetyFactor,
+            RequiredNetworkMbps = resources.MinimumNetworkMbps, ResourceSafetyFactor = resources.SafetyFactor,
             OutputBindings = definition.Outputs.Select(o => new Data.Entities.TaskOutputBinding
             {
                 TensorName = o.Name, PayloadType = Payload(o.Kind), FileFormat = o.Format

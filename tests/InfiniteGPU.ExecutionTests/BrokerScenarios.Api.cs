@@ -244,7 +244,6 @@ internal sealed partial class BrokerScenarios
     private async Task SeedApiAsync(bool tensor = false)
     {
         await using var db = database.Open();
-        int protocol = tensor ? HardwareCapabilitiesDto.TensorProtocol : HardwareCapabilitiesDto.NativeDecoderProtocol;
         void AddUser(string name, string key, decimal balance)
         {
             db.Users.Add(new Entity.ApplicationUser { Id = name, UserName = name, Balance = balance });
@@ -262,20 +261,19 @@ internal sealed partial class BrokerScenarios
         {
             string worker = $"api-provider-{i}";
             db.Users.Add(new Entity.ApplicationUser { Id = worker, UserName = worker });
-            db.Devices.Add(new Entity.Device
+            var device = new Entity.Device
             {
                 Id = _devices[i], ProviderUserId = worker, DeviceIdentifier = $"native-api-{i}", LastConnectionId = $"api-{i}",
                 TotalRamBytes = 16L << 30, AvailableRamBytes = 12L << 30, AvailableDiskBytes = 16L << 30,
                 LanguageMemoryBytes = 4L << 30, LanguageCacheBytes = tensor ? 510L << 10 : 8L << 30, MaxConcurrentTasks = 1,
-                SupportsLanguage = true, ProtocolVersion = protocol, IsConnected = true,
+                SupportsLanguage = true, IsConnected = true,
                 CapabilitiesMeasuredAtUtc = database.Clock.GetUtcNow().UtcDateTime
-            });
+            };
+            TestWorker.RecordLanguage(device);
+            db.Devices.Add(device);
             LiveWorkers.Register(new WorkerConnection(_devices[i], worker, $"api-{i}")
             {
-                Capabilities = new HardwareCapabilitiesDto
-                {
-                    SupportsLanguage = true, ProtocolVersion = protocol
-                }
+                Capabilities = TestWorker.Language(device)
             });
         }
         await db.SaveChangesAsync(_ct);

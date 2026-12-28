@@ -1,0 +1,30 @@
+<Project>
+  <!-- All profiles use the existing C# binding. Only the native C ABI is needed. The Java
+       archive includes an automatic initialization provider that must stay out of our manifests. -->
+  <PropertyGroup>
+    <_OrtAndroidVersion>1.32.0</_OrtAndroidVersion>
+    <_OrtAndroidPackage>$(NuGetPackageRoot)microsoft.ml.onnxruntime/$(_OrtAndroidVersion)</_OrtAndroidPackage>
+    <_OrtAndroidArchive>$(_OrtAndroidPackage)/runtimes/android/native/onnxruntime.aar</_OrtAndroidArchive>
+    <_OrtAndroidRoot>$(BaseIntermediateOutputPath)ort/$(_OrtAndroidVersion)/$(RuntimeIdentifier)</_OrtAndroidRoot>
+    <_OrtAndroidAbi Condition="'$(RuntimeIdentifier)' == 'android-arm64'">arm64-v8a</_OrtAndroidAbi>
+    <_OrtAndroidAbi Condition="'$(RuntimeIdentifier)' == 'android-x64'">x86_64</_OrtAndroidAbi>
+    <_OrtAndroidHash Condition="'$(_OrtAndroidAbi)' == 'arm64-v8a'">E19F4DE4DB144F316B5DD49B1EE9547132941AFE2D9278A15ECDF4D68DCC640D</_OrtAndroidHash>
+    <_OrtAndroidHash Condition="'$(_OrtAndroidAbi)' == 'x86_64'">088BFDDC5F4111A2C04758C08B3965DD7A33F4CAD02FA1FB6F622B1AE0372FA2</_OrtAndroidHash>
+    <_OrtAndroidEntry>$([System.IO.Path]::Combine('jni', '$(_OrtAndroidAbi)', 'libonnxruntime.so'))</_OrtAndroidEntry>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.ML.OnnxRuntime" Version="[$(_OrtAndroidVersion)]" />
+    <AndroidEnvironment Include="$(MSBuildThisFileDirectory)Environment.txt" />
+    <AndroidNativeLibrary Include="$(_OrtAndroidRoot)/$(_OrtAndroidEntry)" />
+    <AndroidAsset Include="$(_OrtAndroidPackage)/LICENSE" LogicalName="licenses/ONNXRuntime.txt" />
+    <AndroidAsset Include="$(_OrtAndroidPackage)/ThirdPartyNotices.txt" LogicalName="licenses/ONNXRuntime-third-party.txt" />
+  </ItemGroup>
+  <Target Name="PrepareAndroidOrt" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(_OrtAndroidAbi)' == ''" Text="Unsupported Android processor for ONNX Runtime." />
+    <VerifyFileHash File="$(_OrtAndroidArchive)" Algorithm="SHA256"
+                    Hash="23E074ABD1D05D366CE01D80181C9CB9DEF3B626665FC88FE7FBFF21BA2CE16E" />
+    <Unzip SourceFiles="$(_OrtAndroidArchive)" DestinationFolder="$(_OrtAndroidRoot)"
+           Include="$(_OrtAndroidEntry)" SkipUnchangedFiles="false" />
+    <VerifyFileHash File="$(_OrtAndroidRoot)/$(_OrtAndroidEntry)" Algorithm="SHA256" Hash="$(_OrtAndroidHash)" />
+  </Target>
+</Project>

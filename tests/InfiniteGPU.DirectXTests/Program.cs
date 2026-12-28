@@ -19,7 +19,7 @@ static void Require(bool expected, string message)
 
 using (var gpu = DirectXProjection.Open(null, 64 * MiB, 1, 8192))
 {
-    Console.WriteLine($"Testing hardware {gpu.Name}");
+    Console.WriteLine($"Testing hardware {gpu.Name} (LUID {gpu.Luid})");
     foreach (var dtype in new[] { ScalarType.Float32, ScalarType.BFloat16 })
     {
         foreach (int tokens in new[] { 1, 3, 5, 16, 33 })
@@ -51,6 +51,8 @@ using (var gpu = DirectXProjection.Open(null, 64 * MiB, 1, 8192))
         small.ReservedBytes <= MiB && small.Failure == null, "must reject over budget");
     Console.WriteLine("PASS GPU identity, memory ceiling, transpose, split matrices and reuse.");
 }
+
+ProjectionChecks.Run();
 
 if (args is ["--latent"])
 {

@@ -23,26 +23,12 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
 
-    // Historical rows predate the reader marker. Reconstruct the requirement
-    // from immutable source descriptors, without opening a repository.
-    internal static bool LegacyReaderAccepts(string spec)
-    {
-        if (spec.Contains(LanguageSpec.ReaderKey, StringComparison.Ordinal))
-            return !spec.Contains(LanguageSpec.Zip64Marker, StringComparison.Ordinal);
-        if (!spec.Contains(LanguageSpec.ArchiveSuffix, StringComparison.Ordinal)) return true;
-        try
-        {
-            return JsonSerializer.Deserialize<LanguageSpec>(spec, Json)?.Job?.Model is { RequiresZip64Reader: false };
-        }
-        catch (JsonException) { return false; }
-    }
-
     internal bool Mixed => scope?.Mixed == true;
     internal bool Personal => scope?.Personal == true;
 
     private static readonly Func<AppDbContext, Guid, string, Guid?, CancellationToken, Task<SavedTask?>> Existing =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, Guid? key, CancellationToken ct) =>
-            d.Tasks.Where(t => t.Id == job && t.UserId == owner && (key == null || t.BillingKeyId == key))
+            d.Tasks.Where(t => t.Id == job && t.UserId == owner && t.User.IsActive && (key == null || t.BillingKeyId == key))
                 .Select(t => new SavedTask(t.UserId, t.Id, t.Name, t.Type,
                 t.OnnxModelBlobUri, t.Status, t.CreatedAt, t.Subtasks.Count(),
                 t.Subtasks.Where(s => s.Cooperative && s.ShardIndex == 0).Select(s => s.ExecutionSpecJson).FirstOrDefault() ?? "",
@@ -57,7 +43,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         // if its connection and lease survived a capability change.
         internal bool Matches(ReservedMember member) =>
             Lease == member.Lease && Owner == member.Owner && Job == member.Assignment.Job.TaskId &&
-            (ProtocolVersion >= DecoderPlacement.Zip64Protocol || !member.Assignment.Job.Model.RequiresZip64Reader);
+            ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol;
     }
     private sealed record Slot(MemberRow Member, DateTime Expires, TaskType Type, bool ApiCompletion, double? NetworkMbps,
         int ProtocolVersion);
@@ -69,13 +55,9 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             (l.Subtask.Status == SubtaskStatus.Executing || l.Subtask.Status == SubtaskStatus.Assigned) &&
             l.Subtask.AssignedProviderId == l.ProviderUserId && l.Subtask.DeviceId == l.DeviceId &&
             l.Device.IsConnected && l.Device.ProviderUserId == l.ProviderUserId && l.Device.Provider.IsActive &&
-            l.Device.ProtocolVersion >= HardwareCapabilitiesDto.NativeDecoderProtocol && l.Device.SupportsLanguage &&
-            (l.Device.ProtocolVersion < HardwareCapabilitiesDto.ProfileProtocol || l.Subtask.Task.Type != TaskType.Train ||
-                l.Device.HardwareCapabilitiesJson != null && l.Device.HardwareCapabilitiesJson.Contains(WorkerEngines.Lora)) &&
-            (l.Device.ProtocolVersion >= (l.Subtask.Task.Type == TaskType.Train
-                ? HardwareCapabilitiesDto.TensorTrainingProtocol : HardwareCapabilitiesDto.TensorProtocol) ||
-                l.Subtask.OnnxModelBlobUri == null ||
-                !l.Subtask.OnnxModelBlobUri.Contains(LanguageStageDto.TensorMarker)) &&
+            l.Device.ProtocolVersion == HardwareCapabilitiesDto.ProfileProtocol && l.Device.SupportsLanguage &&
+            l.Device.HardwareCapabilitiesJson != null &&
+            (l.Subtask.Task.Type != TaskType.Train || l.Device.HardwareCapabilitiesJson.Contains(WorkerEngines.Lora)) &&
             l.Device.LastConnectionId != null && l.Device.LastConnectionId != "";
 
     // Both authorization and liveness are narrow reads. Never fetch the prompt or plan per arriving worker.
@@ -105,7 +87,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
     private static readonly Func<AppDbContext, Guid, string, Guid?, bool, IAsyncEnumerable<AdapterRow>> Checkpoints =
         EF.CompileAsyncQuery((AppDbContext d, Guid job, string owner, Guid? key, bool exactKey) =>
             d.Subtasks.TagWith("Language.Checkpoints")
-                .Where(s => s.TaskId == job && s.Task.UserId == owner &&
+                .Where(s => s.TaskId == job && s.Task.UserId == owner && s.Task.User.IsActive &&
                     (!exactKey && key == null || s.Task.BillingKeyId == key) && s.ReplacedById == null &&
                     (!exactKey || s.BatchGroupId == job && s.ResultsJson != null) &&
                     s.Task.Status == TaskState.Completed &&
@@ -125,7 +107,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
         var candidates = new List<WorkerProfile>();
         await foreach (var item in WorkerOffers.ReadAsync(db, since, [], selection, ct))
             if (!training || item.LoraTraining)
-                candidates.Add(item.LanguageProfile() with { MinimumHourly = item.Owner == owner ? 0m : item.MinimumHourly });
+                candidates.Add(item.LanguageProfile(owner));
         return WorkerProfile.Window(candidates.OrderByDescending(c => c.Cached != null)
             .ThenByDescending(c => c.Link ?? 0).ThenBy(c => c.Latency ?? 10000)
             .ThenByDescending(c => Math.Min(c.MemoryLimit, c.Ram)).ThenBy(c => c.Id), count);
@@ -207,8 +189,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                 throw new UnauthorizedAccessException();
             canonical ??= spec.Job;
             spec.Job.ValidatePurpose();
-            if (entries[i].ProtocolVersion < DecoderPlacement.Zip64Protocol &&
-                (canonical.Model.RequiresZip64Reader || spec.Job.Model.RequiresZip64Reader))
+            if (entries[i].ProtocolVersion != HardwareCapabilitiesDto.ProfileProtocol)
                 throw new UnauthorizedAccessException();
             var range = canonical.Layers[i];
             if (canonical.Model is not { Config: not null } || canonical.Workload == null ||
@@ -286,7 +267,7 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
             TaskType.Train when command.MaxTrainingSteps is { } limit =>
                 (trainingPrices ?? throw new AdmissionException(503, "Training prices unavailable."))
                     .Accept(user, command.TaskId, "language", limit, task.RequiredRamBytes, command.QuoteId, command.MaxCostUsd),
-            TaskType.Train => rates.Compute(Math.Max(1, job.Epochs), task.RequiredRamBytes, 0, false, false, true),
+            TaskType.Train => throw new ArgumentException("Supply the accepted training limit, price and quote."),
             _ => prepared.Plan.Inference(rates, job.MaxNewTokens, pipeline)
         };
         var leader = task.Subtasks.Single(s => s.ShardIndex == 0).Id;

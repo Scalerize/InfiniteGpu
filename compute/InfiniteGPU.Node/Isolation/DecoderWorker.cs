@@ -3,6 +3,7 @@ using InfiniteGPU.Compute.Cluster;
 using InfiniteGPU.Compute.Execution;
 using InfiniteGPU.Compute.Models;
 using InfiniteGPU.Compute.Transport;
+using InfiniteGPU.Contracts.Models;
 using InfiniteGPU.Language.Transformer;
 using InfiniteGPU.Pipelines.Text;
 using TorchSharp;
@@ -11,7 +12,8 @@ namespace InfiniteGPU.Node;
 
 internal sealed record IsolatedAssignment(StageDefinition Definition, bool Tokenizer, int FrameLimit, int Threads,
     string ProjectionDevice, int DirectXMiB, long? DirectXLuid, MediaInput[]? Media = null, long PhaseBytes = 0);
-internal sealed record IsolatedStatistics(ProjectionUsage? Accelerator, long ActiveTicks, long WorkingSet);
+internal sealed record IsolatedStatistics(ProjectionUsage? Accelerator, long ActiveTicks, long WorkingSet,
+    ProjectionTimingsDto? Projections = null);
 
 internal static class DecoderWorker
 {
@@ -56,7 +58,9 @@ internal static class DecoderWorker
         IWeights weights = phases ?? (IWeights)new SafeTensorArchive(Environment.CurrentDirectory,
             checked((int)Math.Min(int.MaxValue, memory)));
         torch.set_num_threads(options.Threads);
-        using var accelerator = ProjectionRuntime.Open(options, definition.Config, definition.Workload, definition.PeakBytes);
+        ProjectionTimingsDto? timings = null;
+        using var accelerator = ProjectionRuntime.Open(options, definition.Config, definition.Workload, definition.PeakBytes,
+            ct, result => timings = result);
         var device = options.ProjectionDevice == "cuda" ? torch.CUDA : torch.CPU;
         await using var stage = new DecoderStage(definition, weights, memory, device, ct, accelerator?.Device,
             Environment.CurrentDirectory);
@@ -70,8 +74,12 @@ internal static class DecoderWorker
         async Task ServeAsync()
         {
             long ticks = 0;
-            IsolatedStatistics Statistics() => new(accelerator?.Usage, Stopwatch.GetElapsedTime(0, ticks).Ticks,
-                Environment.WorkingSet);
+            IsolatedStatistics Statistics()
+            {
+                var usage = accelerator?.Usage;
+                return new(usage, Stopwatch.GetElapsedTime(0, ticks).Ticks,
+                    Environment.WorkingSet, usage?.Recovered == true ? null : timings);
+            }
             await pipe.SendJsonAsync(MessageKind.Ready, Statistics(), ct);
             while (true)
             {

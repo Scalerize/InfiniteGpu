@@ -1,6 +1,7 @@
 import { apiRequest } from '../../../shared/utils/apiClient';
 import { DesktopBridge } from '../../../shared/services/DesktopBridge';
 import { getAuthUser } from '../../auth/stores/authStore';
+import { host } from '../../../shared/host';
 
 export const paymentMode = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith('pk_live_') ? 'live' : 'test';
 
@@ -92,6 +93,7 @@ function operation(userId: string, kind: 'topup' | 'settlement', amount: number)
 }
 
 export async function processTopUp(userId: string, amount: number, confirm: (secret: string) => Promise<void>) {
+  requireDesktop();
   const request = operation(userId, 'topup', amount);
   let receipt = await apiRequest<PaymentReceipt>('/api/finance/topup', {
     method: 'POST',
@@ -115,6 +117,7 @@ export async function processTopUp(userId: string, amount: number, confirm: (sec
 }
 
 export async function setupPayout(userId: string, country?: string) {
+  requireDesktop();
   requireOwner(userId);
   const { ready, url } = await apiRequest<{ ready: boolean; url?: string }>('/api/finance/connect', {
     method: 'POST',
@@ -132,6 +135,7 @@ export async function setupPayout(userId: string, country?: string) {
 }
 
 export async function createSettlement(userId: string, amount: number) {
+  requireDesktop();
   const request = operation(userId, 'settlement', amount);
   const receipt = await apiRequest<{ settlementId: string; status: SettlementStatus }>('/api/finance/settlement', {
     method: 'POST',
@@ -140,4 +144,8 @@ export async function createSettlement(userId: string, amount: number) {
   if (receipt.settlementId !== request.body.requestId) throw new Error('Unexpected settlement');
   if (receipt.status === 'Completed' || receipt.status === 'Failed') request.finish();
   return receipt.status;
+}
+
+function requireDesktop() {
+  if (host.mobile) throw new Error('Payments are unavailable on this device.');
 }

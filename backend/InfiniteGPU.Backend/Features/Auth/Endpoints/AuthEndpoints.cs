@@ -5,7 +5,10 @@ using InfiniteGPU.Backend.Features.Auth.Commands;
 using InfiniteGPU.Backend.Features.Auth.Handlers;
 using InfiniteGPU.Backend.Features.Auth.Infrastructure;
 using InfiniteGPU.Backend.Features.Auth.Models;
+using InfiniteGPU.Backend.Features.Auth.Recaptcha;
+using InfiniteGPU.Backend.Features.Dispatch;
 using Microsoft.AspNetCore.Mvc;
+using InfiniteGPU.Backend.Shared.Services;
 using Microsoft.Extensions.Options;
 
 namespace InfiniteGPU.Backend.Features.Auth.Endpoints;
@@ -18,30 +21,57 @@ public static partial class AuthEndpoints
         var group = endpoints.MapGroup("/api/auth").WithTags("Auth")
             .WithMetadata(new RequestSizeLimitAttribute(options.MaxBodyBytes))
             .AddEndpointFilter(AuditAsync);
+        group.MapRecaptcha();
         var credentials = group.MapGroup("").AllowAnonymous().AddEndpointFilter(AdmitAsync);
-        credentials.MapPost("/register", RegisterAsync).WithName("Register");
-        credentials.MapPost("/login", LoginAsync).WithName("Login");
+        credentials.MapPost("/register", RegisterAsync).WithName("Register")
+            .RequireRecaptcha(RecaptchaAction.Register);
+        credentials.MapPost("/register/confirm", ConfirmAsync).WithName("ConfirmRegistration");
+        credentials.MapPost("/login", LoginAsync).WithName("Login")
+            .RequireRecaptcha(RecaptchaAction.Login);
         credentials.MapPost("/forgot-password", ForgotPasswordAsync).WithName("ForgotPassword");
         credentials.MapPost("/reset-password", ResetPasswordAsync).WithName("ResetPassword");
         group.MapPut("/user", UpdateProfileAsync).WithName("UpdateProfile").RequireAuthorization();
-        group.MapGet("/session", (ClaimsPrincipal principal, HttpResponse response) =>
+        group.MapGet("/session", (ClaimsPrincipal principal, HttpResponse response, IOptionsMonitor<DispatchOptions> dispatch) =>
         {
             response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(new { account = principal.FindFirstValue(ClaimTypes.NameIdentifier) });
+            return Results.Ok(new
+            {
+                account = principal.FindFirstValue(ClaimTypes.NameIdentifier),
+                phoneSharingEnabled = dispatch.CurrentValue.PhoneSharingEnabled
+            });
         }).WithName("DesktopSession").RequireAuthorization();
         MapApiKeyEndpoint(group);
         MapKeys(endpoints, options.MaxBodyBytes);
     }
 
     private static async Task<IResult> RegisterAsync([FromBody] RegisterCommand request,
-        IValidator<RegisterCommand> validator, RegisterCommandHandler handler, CancellationToken ct)
+        IValidator<RegisterCommand> validator, RegistrationDelivery delivery, CancellationToken ct)
     {
         var validation = await validator.ValidateAsync(request, ct);
         if (!validation.IsValid) return Error(validation.Errors[0].ErrorMessage);
-        var token = await handler.Handle(request, ct);
-        return token is null ? Error("Unable to create the account. Check your details or sign in.") :
-            Results.Ok(new { token });
+        if (!EmailAddressPolicy.TryNormalize(request.Email, out var address)) return Error("Enter a valid email address.");
+        var start = await delivery.StartAsync(request with { Email = address }, ct);
+        return start.Status switch
+        {
+            RegistrationStatus.Sent => Results.Accepted(value: new { start.ChallengeId, start.ResendSeconds }),
+            RegistrationStatus.Cooldown => TooMany(),
+            _ => Results.Json(new { error = "Couldn’t send the code. Try again later." }, statusCode: 503)
+        };
     }
+
+    private static async Task<IResult> ConfirmAsync([FromBody] ConfirmRegistration request,
+        IValidator<RegisterCommand> validator, RegisterCommandHandler handler, CancellationToken ct)
+    {
+        if (request.Account is null || request.ChallengeId == Guid.Empty ||
+            request.Code is not { Length: 6 } || !request.Code.All(char.IsAsciiDigit) ||
+            !(await validator.ValidateAsync(request.Account, ct)).IsValid ||
+            !EmailAddressPolicy.TryNormalize(request.Account.Email, out var address)) return InvalidCode();
+        var token = await handler.Handle(request with { Account = request.Account with { Email = address } }, ct);
+        return token is null ? InvalidCode() : Results.Ok(new { token });
+    }
+
+    private static IResult InvalidCode() =>
+        Error("Check the code or request a new one. If you already have an account, sign in.");
 
     private static async Task<IResult> LoginAsync([FromBody] LoginCommand request,
         IValidator<LoginCommand> validator, LoginCommandHandler handler, CancellationToken ct)

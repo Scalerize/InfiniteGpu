@@ -2,6 +2,20 @@
 
 Ce banc lance trois providers desktop et leurs workers Windows AppContainer sur un seul PC. Le calcul ONNX Runtime, les transferts HTTP signés, les baux SignalR et le règlement en base sont réels. Les capacités matérielles déclarées, les comptes et les soldes sont propres au test. L'API écoute sur la boucle locale et crée un catalogue SQL Server LocalDB unique, supprimé en sortie. Azurite reste en mémoire. Aucun accès à la plateforme ou à un moyen de paiement n'est requis.
 
+## Vérifier le redémarrage du partage
+
+Avec le SDK .NET 11, SQL Server LocalDB et le cache NuGet local déjà alimenté, lancer depuis la racine du dépôt
+
+```powershell
+dotnet restore tests/InfiniteGPU.OnnxClusterTests -m:1 --source "$HOME/.nuget/packages" -p:NuGetAudit=false
+dotnet build tests/InfiniteGPU.OnnxClusterTests -c Release -m:1 --no-restore --disable-build-servers
+dotnet run --project tests/InfiniteGPU.OnnxClusterTests -c Release --no-build -- --sharing-restart
+```
+
+Le [scénario de redémarrage](ProviderProcess.Restart.cs) lance cinq processus du fournisseur l’un après l’autre sur le même profil temporaire. Le premier enregistre les limites et ouvre le partage. Le deuxième se connecte avec un autre compte et doit rester en mode privé. Le troisième retrouve le partage du premier compte sans nouvel accord. Après une pause au quatrième lancement, le cinquième doit rester privé. Chaque arrêt doit fermer la connexion précédente en base.
+
+Les demandes de session et les annonces SignalR passent par une API locale et deux identités synthétiques. Le test vérifie les préférences conservées, les droits et les limites réellement annoncées. Il ne lance ni interface, ni calcul, ni Azurite. Il ne mesure pas l’installation du MSI ou la reprise après mise à jour du système.
+
 ## Préparer une machine Windows
 
 Prévoir le SDK .NET 11, SQL Server LocalDB avec l'instance `MSSQLLocalDB`, Node.js avec `--experimental-strip-types` et Azurite 3.35.0. Depuis la racine du dépôt, ces commandes PowerShell permettent de préparer les éléments manquants. Le script de fixtures télécharge les fichiers absents depuis les révisions Hugging Face épinglées, vérifie leur SHA-256 et exécute les tests de partitionnement.
@@ -19,6 +33,65 @@ if (@('bert.onnx','tinystories.onnx','tokenizer.json').Where({ !(Test-Path (Join
 ```
 
 ## Reproduire les scénarios
+
+### Délégation pendant un programme PyTorch
+
+Le [pont PyTorch](../../compute/InfiniteGPU.PythonBridge/README.md) laisse le contrôle du programme sur le poste émetteur. Le drapeau de test `--eager` désactive la compilation dans le processus isolé de recette pour vérifier les appels individuels du même module. Le banc attend cinq appels pour l’inférence, auxquels s’ajoutent neuf appels de retour en entraînement. Le nombre d’appels, les opérations et les résultats sont contrôlés après chaque transfert.
+
+Le scénario `--regions` utilise le modèle de test à branchement dont l’empreinte est épinglée. Le demandeur l’ouvre dans un AppContainer et lance deux appels consécutifs sur les fournisseurs de test. Le résultat du premier détermine la branche du second. Les processus partagent un PC. La validation sur deux machines physiques reste distincte.
+
+Fournir le chemin absolu vers le fichier vérifié `Capture/runtime.index` ou `Capture/runtime.zip` du desktop dans la variable d’environnement `INFINITEGPU_TEST_CAPTURE`. Les fichiers Hugging Face ne sont pas nécessaires pour ce scénario. Depuis la racine du dépôt avec Azurite installé comme indiqué plus haut, exécuter les trois variantes séparément.
+
+```powershell
+$project = 'tests/InfiniteGPU.OnnxClusterTests'
+dotnet build $project -c Release -m:1 -p:TestPythonRegions=true
+if ($LASTEXITCODE -ne 0) { throw 'Échec de compilation' }
+$exe = Join-Path $project 'bin/Release/net11.0/InfiniteGPU.OnnxClusterTests.exe'
+$options = @('--azurite', $azurite, '--fixtures', $env:INFINITEGPU_TEST_CAPTURE, '--regions')
+& $exe @options
+& $exe @options --personal
+& $exe @options --mixed --overlap
+& $exe @options --gradients
+& $exe @options --personal --gradients
+& $exe @options --mixed --gradients --overlap
+& $exe @options --eager
+& $exe @options --personal --eager
+& $exe @options --mixed --eager
+& $exe @options --eager --gradients
+& $exe @options --personal --eager --gradients
+& $exe @options --mixed --eager --gradients
+& $exe @options --wide
+& $exe @options --personal --wide
+& $exe @options --mixed --wide
+```
+
+Le scénario `--wide` isole le transport du graphe C# sans ouvrir l’interpréteur. Il produit 129 sorties dans l’ordre inverse des opérations. Le serveur attribue 128 sorties au premier bail, puis la dernière au second. Une valeur intermédiaire doit revenir au demandeur tout en servant d’entrée au second calcul. Le test exige cinq envois physiques au total et contrôle que la passe arrière dispose d’une autorisation distincte. La session consomme exactement trois appels et 130 opérations, puis libère toute réserve restante.
+
+Le scénario `--gradients` vérifie les dérivées du premier ordre par rapport à l’entrée et aux poids partagés. Il ne modifie aucun poids et ne lance pas d’optimiseur.
+
+Le scénario `--training` lance deux époques depuis le client desktop avec un interpréteur isolé par époque. Le demandeur délègue quatre régions de propagation avant et deux de propagation arrière. Il applique chaque mise à jour SGD en C# sur sa copie privée des poids. Le banc compare les sorties, la perte, les deux gradients et le point de contrôle final au calcul analytique. Il rouvre ensuite le point de contrôle avec le modèle d’origine et vérifie que le jeu de données reste à fournir.
+
+Utiliser l’arborescence du MSI avec `runtime.index`, `runtime.sha256` et `Runtime/` ou le paquet de test avec `runtime.zip` et `runtime.sha256`. Renseigner `INFINITEGPU_TEST_CAPTURE` avec le chemin absolu de l’index ou de l’archive vérifiés. Conserver un répertoire de sortie par format. Les options `--personal` et `--mixed` s’utilisent séparément. Par défaut, le banc choisit le réseau de test local.
+
+```powershell
+$capture = Split-Path -Parent $env:INFINITEGPU_TEST_CAPTURE
+dotnet build $project -c Release -m:1 "-p:TestInputCapture=$capture" -p:TestPythonRegions=true
+if ($LASTEXITCODE -ne 0) { throw 'Échec de compilation' }
+& $exe --azurite $azurite --fixtures $env:INFINITEGPU_TEST_CAPTURE --regions --training
+if ($LASTEXITCODE -ne 0) { throw 'Échec du test d’entraînement délégué' }
+```
+
+Avec `--training --recover`, le banc sépare les deux époques. Il reprend le point de contrôle avec un nouveau devis et les exemples dans un ordre différent. Il perd la réponse HTTP de la première admission après reprise, vérifie le refus d’un changement de destination et compare la réserve avant et après rejeu. Il coupe la connexion SignalR du fournisseur juste après la prise en charge du bail. Le balayage des baux a lieu toutes les deux secondes dans cet hôte de test. Un autre fournisseur reçoit le même calcul avec un nouveau bail. Le banc renvoie le résultat à l’identique et vérifie chaque reçu, le solde et l’absence de double débit. La coupure intervient avant la lecture des tenseurs par le premier fournisseur.
+
+Le scénario `--regions --reuse` envoie deux multiplications de matrices à un unique fournisseur. Il contrôle les octets reçus de chaque côté, le réemploi de la session native et la libération ciblée du processus isolé à la clôture du devis. Les options `--personal` et `--mixed` utilisent un seul PC du demandeur. Le scénario de reprise vérifie séparément le passage à un fournisseur externe en Mixed.
+
+Avec `--regions --reuse-output`, la sortie de la première multiplication sert d’entrée à la seconde. Le fournisseur doit faire valider son nouveau bail avant de relire ses données en mémoire. Le test vérifie les valeurs 6 puis 18, trois envois du demandeur au total et le maintien du plafond initial de transferts.
+
+Ajouter `--switch-provider` pour arrêter le premier fournisseur entre les deux calculs. Le suivant récupère le fichier produit via sa propre autorisation de lecture. En mode Mixed, le premier calcul utilise le PC du demandeur et le second donne lieu à un débit externe.
+
+En mode `--mixed --overlap`, le demandeur lance aussi une négation FP32 avec son propre devis pendant la première région du modèle à branchement. Le banc retient temporairement les deux réponses aux messages de progression et vérifie en base que les deux baux sont simultanément en cours, l’un chez le demandeur et l’autre sur le réseau. Les deux calculs suivent ensuite le circuit ordinaire et leurs sorties sont vérifiées séparément. Retirer `--overlap` permet d’observer le choix libre du fournisseur pour le seul modèle à branchement.
+
+### Inférence et entraînement ONNX
 
 Le banc vérifie les empreintes des modèles locaux avant le démarrage des providers. Les quatre exécutions sont indépendantes. Les lancer successivement dans la même fenêtre PowerShell.
 

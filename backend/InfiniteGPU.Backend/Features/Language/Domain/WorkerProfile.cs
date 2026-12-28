@@ -7,7 +7,12 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
     bool? DirectLanguage = null)
 {
     internal decimal MinimumHourly { get; init; }
+    internal bool Owned { get; init; }
     internal bool SupportsTensorTraining { get; init; }
+    internal ProjectionTimingsDto? ProjectionTimings { get; init; }
+    internal long ProjectionStageLimit { get; init; }
+    internal const decimal SafetyFactor = .8m;
+    internal static long Usable(long free) => free > 0 ? (long)decimal.Floor(free * SafetyFactor) : 0;
 
     // Reserve a bounded window per capability. During an upgrade a large older
     // fleet must not hide a complete tensor inference or training cohort.
@@ -28,6 +33,12 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
         }
         return result.ToArray();
     }
+
+    // The solver keeps the first feasible plan at exactly equal cost. Preserve
+    // measured ordering for the bounded search window before applying this tie-break.
+    internal static WorkerOffer[] ForPlacement(IEnumerable<WorkerProfile> eligible, string prefix, int layers) =>
+        eligible.OrderByDescending(p => p.Owned).Select(p => p.ToOffer(prefix, layers))
+            .Where(o => o.MemoryBytes > 0 && o.CacheLimitBytes > 0).ToArray();
 
     internal static Guid?[] Preferred(IReadOnlyList<StagePlacement> parts) =>
         parts.Select(p => Guid.TryParse(p.Worker, out var guid) ? guid : (Guid?)null).ToArray();
@@ -62,14 +73,15 @@ internal sealed record WorkerProfile(Guid Id, long Ram, long Disk, long MemoryLi
                     tensor = new(fields[1] == "1", head, heads, neuron, neurons, token, countTokens);
             }
         }
-        return new WorkerOffer(Id.ToString("N"), Math.Min(MemoryLimit, (long)(Ram * 0.8m)),
+        return new WorkerOffer(Id.ToString("N"), Math.Min(MemoryLimit, Usable(Ram)),
             Math.Clamp(MemoryBandwidth ?? 8, 0.1, 10000) * 1e9,
             Math.Clamp(Link ?? 20, 0.01, 100000) * 125000,
             Math.Clamp(Latency ?? 50, 0, 10000) / 1000, false, cached,
-            Math.Min(CacheLimit, (long)(Disk * 0.8m)))
+            Math.Min(CacheLimit, Usable(Disk)))
             {
                 SupportsTensorSlices = SupportsTensorSlices, SupportsTensorTraining = SupportsTensorTraining,
-                CachedTensor = tensor, DirectLanguage = DirectLanguage
+                CachedTensor = tensor, DirectLanguage = DirectLanguage, ProjectionTimings = ProjectionTimings,
+                ProjectionStageLimit = ProjectionStageLimit
             };
     }
 }

@@ -35,9 +35,11 @@ interface AuthFieldProps {
   onValue: (value: string) => void;
   autoComplete: ComponentProps<"input">["autoComplete"];
   action?: ReactNode;
+  placeholder?: string;
 }
 
-export function AuthField({ id, label, type, value, onValue, autoComplete, action }: AuthFieldProps) {
+export function AuthField({ id, label, type, value, onValue, autoComplete, action, placeholder }: AuthFieldProps) {
+  const code = autoComplete === "one-time-code";
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-sm font-medium">
@@ -45,7 +47,8 @@ export function AuthField({ id, label, type, value, onValue, autoComplete, actio
         {action}
       </div>
       <input id={id} type={type} value={value} onChange={event => onValue(event.target.value)} required
-        autoComplete={autoComplete} placeholder={type === "email" ? "you@example.com" : type === "password" ? "••••••••" : "johndoe"}
+          autoComplete={autoComplete} inputMode={code ? "numeric" : undefined} autoFocus={code}
+          placeholder={placeholder ?? (code ? undefined : type === "email" ? "you@example.com" : type === "password" ? "••••••••" : "johndoe")}
         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-indigo-500 dark:focus:ring-indigo-900/60" />
     </div>
   );

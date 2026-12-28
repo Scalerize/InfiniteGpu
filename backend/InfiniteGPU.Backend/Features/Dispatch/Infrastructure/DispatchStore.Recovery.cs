@@ -153,35 +153,17 @@ public sealed partial class DispatchStore
         }
 
         var ids = singles.Select(x => x.SubtaskId).ToArray();
-        var stopped = singles.Where(x => !x.Terminal && !x.UpgradeCompiler &&
+        var stopped = singles.Where(x => !x.Terminal &&
                 (!x.Api || x.CooperativeSize > 0) && x.Attempts >= _limits.MaxAttempts)
             .Select(x => x.TaskId).ToHashSet();
         if (stopAfterOutput != null)
             foreach (var group in groups.Values)
                 if (!group.Terminal && stopAfterOutput(group.TaskId)) stopped.Add(group.TaskId);
-        var retry = singles.Where(x => !x.Terminal && !x.UpgradeCompiler && !stopped.Contains(x.TaskId) &&
+        var retry = singles.Where(x => !x.Terminal && !stopped.Contains(x.TaskId) &&
             x.Attempts < _limits.MaxAttempts).Select(x => x.SubtaskId).ToHashSet();
 
         const string reason = "The worker stopped reporting progress";
         var replacements = await FailRowsAsync(retry.ToArray(), true, reason, now, null, ct, interrupted);
-        const string upgrade = "The accelerator plan needs a worker that can verify its graph";
-        HashSet<Guid>? upgradedIds = null;
-        if (singles.Any(x => x.UpgradeCompiler))
-        {
-            // This lease was invalidated by the server upgrade. Keep earlier
-            // failures, even when the interrupted lease was the last attempt.
-            var previous = singles.Where(x => x.UpgradeCompiler && !x.Terminal && !stopped.Contains(x.TaskId))
-                .ToDictionary(x => x.SubtaskId, x => Math.Max(0, x.Attempts - 1));
-            var upgraded = await FailRowsAsync(previous.Keys.ToArray(), true, upgrade, now, null, ct, [],
-                upgradeAttempts: previous);
-            Expect(upgraded.Count, previous.Count);
-            upgradedIds = upgraded.Values.ToHashSet();
-            foreach (var (oldId, nextId) in upgraded)
-            {
-                retry.Add(oldId);
-                replacements.Add(oldId, nextId);
-            }
-        }
         await FailRowsAsync(ids.Where(x => !retry.Contains(x)).ToArray(), false, reason, now, null, ct, interrupted);
         if (offers.Length > 0) await DiscardActivationsAsync(offers, ct);
         if (stopped.Count > 0) await StopTasksAsync(stopped.ToArray(), null, reason, now, ct);
@@ -193,8 +175,7 @@ public sealed partial class DispatchStore
             .Select(id => replacements.GetValueOrDefault(id, id)).ToArray();
         var rows = await DispatchQueries.CollectAsync(DispatchQueries.ByIds(db, current), ct);
         return rows.Select(row => new Failure(row.Attach(), row.Siblings,
-            retry.Contains(row.Work.Id), row.Parent.Status == TaskState.Failed,
-            upgradedIds?.Contains(row.Work.Id) == true ? upgrade : reason)).ToArray();
+            retry.Contains(row.Work.Id), row.Parent.Status == TaskState.Failed, reason)).ToArray();
     }
 
     private sealed record NextJob(Guid OldId, Subtask Job);
@@ -217,7 +198,7 @@ public sealed partial class DispatchStore
 
     private async Task<Dictionary<Guid, Guid>> FailRowsAsync(Guid[] ids, bool retry, string reason,
         DateTime now, byte[]? version, CancellationToken ct, HashSet<Guid> interrupted, bool settlementRefused = false,
-        bool sessionFault = false, IReadOnlyDictionary<Guid, int>? upgradeAttempts = null)
+        bool sessionFault = false)
     {
         if (ids.Length == 0) return [];
         // A new transport session needs a fresh grant, but surviving ranks keep their identity
@@ -265,7 +246,7 @@ public sealed partial class DispatchStore
         {
             // Keep the worker, lease, outputs and timeline on their original row. Only the logical
             // work description moves to the pending attempt. NEWID is evaluated once per SQL row.
-            var replace = upgradeAttempts == null ? jobs.Where(s => s.Task.PricingJson != null) : jobs;
+            var replace = jobs.Where(s => s.Task.PricingJson != null);
             var changed = await replace.ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.Status, SubtaskStatus.Failed)
                 .SetProperty(s => s.ReplacedById, s => Guid.NewGuid())
@@ -287,12 +268,6 @@ public sealed partial class DispatchStore
                     replacements.Add(oldId, job.Id);
                     Record(oldId, "replaced");
                     if (!inserted.Add(job.Id)) continue;
-                    if (upgradeAttempts != null)
-                    {
-                        job.PriorAttempts = upgradeAttempts[oldId];
-                        job.ExecutionSpecJson = PlanGraph.BindSlices(job.ExecutionSpecJson, null,
-                            KernelRuntimeDto.Current.Profile) ?? throw new ReservationConflictException();
-                    }
                     if (job.Pipeline && job.Params.StartsWith(GuidanceSeat.Marker, StringComparison.Ordinal))
                         ResetGuidanceAttempt(job, now);
                     job.CreatedAt = now;
@@ -351,6 +326,9 @@ public sealed partial class DispatchStore
                 .SetProperty(t => t.UpdatedAt, now), ct);
         if (changed == 0 && requester is not null) return null;
         Expect(changed, tasks.Length);
+        await db.RegionSessions.Where(s => s.LastTaskId.HasValue && tasks.Contains(s.LastTaskId.Value) && s.ClosedAtUtc == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.ReservedUsd, 0m)
+                .SetProperty(s => s.ClosedAtUtc, now), ct);
 
         await db.ExecutionLeases.Where(l => tasks.Contains(l.Subtask.TaskId) && l.ReleasedAtUtc == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(l => l.ReleasedAtUtc, now), ct);

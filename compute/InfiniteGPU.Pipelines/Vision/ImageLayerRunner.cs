@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
+using InfiniteGPU.Compute.Operators;
 using InfiniteGPU.Compute.Planning;
+using InfiniteGPU.Formats.HuggingFace;
 using InfiniteGPU.Pipelines.Runtime;
 using static TorchSharp.torch;
 using F = TorchSharp.torch.nn.functional;
@@ -45,28 +47,38 @@ internal sealed class ImageLayerRunner(StageContext stage, ImageLayerRunner.Conf
             using var batch = NewDisposeScope();
             var layer = graph.Layers[i];
             var x = values[i];
-            var result = layer.Operation switch
+            var common = ImageOperations.Normalize(layer,
+                layer.Operation == ImageOperation.Linear ? weights.Has(layer.Module + ".bias") : null);
+            var result = common switch
             {
-                ImageOperation.Convolution => ImageConvolution.Apply(weights, x, layer),
-                ImageOperation.MaxPool => F.max_pool2d(x, layer.Size.Values(), layer.Stride.Values(),
-                    layer.Padding.Values(), layer.Dilation.Values()),
-                ImageOperation.AveragePool => F.avg_pool2d(x, layer.Size.Values(), layer.Stride.Values(),
-                    layer.Padding.Values(), count_include_pad: layer.IncludePad),
-                ImageOperation.GlobalAveragePool => x.mean([2, 3], keepdim: !layer.Output.Vector),
-                ImageOperation.GlobalMaxPool => x.amax([2, 3], keepdim: !layer.Output.Vector),
-                ImageOperation.Flatten => x.flatten(1),
-                ImageOperation.Linear => weights.Linear(x, layer.Module),
-                ImageOperation.LayerNorm or ImageOperation.RmsNorm =>
-                    weights.Normalize(x, layer.Module, layer.Operation == ImageOperation.RmsNorm, layer.Epsilon),
-                ImageOperation.BatchNorm => ImageConvolution.Normalize(weights, x, layer.Module, layer.Epsilon),
-                ImageOperation.Add => x + values[layer.Source],
-                ImageOperation.Multiply => x * values[layer.Source],
-                ImageOperation.Concatenate => cat([x, values[layer.Source]], 1),
-                ImageOperation.Activation => x.alias(),
-                ImageOperation.Softmax => x.softmax(1),
+                Convolution filter => ImageConvolution.Apply(weights, x, layer, filter),
+                Gemm { TransposeLeft: false, TransposeRight: true, Alpha: 1, Beta: 1 } dense =>
+                    weights.Project(x, layer.Module, dense.HasBias ? weights[layer.Module + ".bias"] : null),
+                Normalization { Kind: OperationKind.BatchNormalization } norm =>
+                    ImageConvolution.Normalize(weights, x, layer.Module, norm.Epsilon),
+                Normalization { Axis: -1 } norm =>
+                    weights.Normalize(x, layer.Module, norm.Kind == OperationKind.RMSNormalization, norm.Epsilon),
+                Pooling pool => Pool(x, pool),
+                Gelu gelu => Neural.Activate(x, gelu.Approximate ? "gelu_new" : "gelu"),
+                Swish swish => swish.Alpha == 1 ? F.silu(x) : x * (x * swish.Alpha).sigmoid(),
+                ActivationOperation { Kind: OperationKind.Mish } => Neural.Activate(x, "mish"),
+                AxisOperation { Kind: OperationKind.Flatten } op => x.flatten(op.Axis),
+                AxisOperation { Kind: OperationKind.Concat } op => cat([x, values[layer.Source]], op.Axis),
+                AxisOperation { Kind: OperationKind.Softmax } op => x.softmax(op.Axis),
+                Reduction { Kind: OperationKind.ReduceMean } op => x.mean(op.Axes.ToArray(), keepdim: op.KeepDimensions),
+                Reduction { Kind: OperationKind.ReduceMax } op => x.amax(op.Axes.ToArray(), keepdim: op.KeepDimensions),
+                TensorOperation { Kind: OperationKind.Add } => x + values[layer.Source],
+                TensorOperation { Kind: OperationKind.Mul } => x * values[layer.Source],
+                TensorOperation { Kind: OperationKind.Relu } => x.relu(),
+                TensorOperation { Kind: OperationKind.Sigmoid } => x.sigmoid(),
+                TensorOperation { Kind: OperationKind.Tanh } => x.tanh(),
+                TensorOperation { Kind: OperationKind.Identity } => x.alias(),
+                null => Native(weights, x, layer),
                 _ => throw new InvalidDataException("Unrecognized layer operation.")
             };
-            var activated = layer.Activation == "softmax" ? result.softmax(1) : Neural.Activate(result, layer.Activation);
+            // An activation layer already produced its result. Other layers may have a fused activation.
+            var activated = common != null && layer.Operation == ImageOperation.Activation ? result :
+                layer.Activation == "softmax" ? result.softmax(1) : Neural.Activate(result, layer.Activation);
             Check(activated, layer.Output);
             values[i + 1] = activated.MoveToOuterDisposeScope();
             if (last[i] == i) x.Dispose();
@@ -74,6 +86,29 @@ internal sealed class ImageLayerRunner(StageContext stage, ImageLayerRunner.Conf
         }
         return values[^1].MoveToOuterDisposeScope();
     }
+
+    private static Tensor Pool(Tensor x, Pooling pool)
+    {
+        if (pool.Axes.Length != 2 || pool.Axes.Any(axis => axis.Before != axis.After))
+            throw new NotSupportedException("The native image pool requires symmetric two-dimensional padding.");
+        long[] kernel = pool.Axes.Select(a => a.Kernel).ToArray();
+        long[] strides = pool.Axes.Select(a => a.Stride).ToArray();
+        long[] padding = pool.Axes.Select(a => a.Before).ToArray();
+        if (pool.Kind == OperationKind.MaxPool)
+            return F.max_pool2d(x, kernel, strides, padding, pool.Axes.Select(a => a.Dilation).ToArray());
+        if (pool.Axes.Any(a => a.Dilation != 1))
+            throw new NotSupportedException("A dilated average pool requires a compatible backend.");
+        return F.avg_pool2d(x, kernel, strides, padding, count_include_pad: pool.IncludePad);
+    }
+
+    private static Tensor Native(ModelWeights weights, Tensor x, ImageLayer layer) => layer.Operation switch
+    {
+        ImageOperation.LayerNorm or ImageOperation.RmsNorm =>
+            weights.Normalize(x, layer.Module, layer.Operation == ImageOperation.RmsNorm, layer.Epsilon),
+        ImageOperation.BatchNorm => ImageConvolution.Normalize(weights, x, layer.Module, layer.Epsilon),
+        ImageOperation.Activation => x.alias(),
+        _ => throw new InvalidDataException("Unrecognized layer operation.")
+    };
 
     private static void Check(Tensor value, ImageDimensions shape)
     {

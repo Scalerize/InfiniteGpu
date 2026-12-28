@@ -1,0 +1,27 @@
+<Project>
+  <!-- The test host uses the same digest and per-file validation as the desktop.
+       Stage only the interpreter assets, never the rest of the install directory. -->
+  <Target Name="StageTestInputCapture" AfterTargets="Build">
+    <PropertyGroup>
+      <_CaptureIndex>$(TestInputCapture)/runtime.index</_CaptureIndex>
+      <_CaptureArchive>$(TestInputCapture)/runtime.zip</_CaptureArchive>
+      <_CaptureTarget>$(TargetDir)Capture/</_CaptureTarget>
+    </PropertyGroup>
+    <Error Condition="Exists('$(_CaptureIndex)') == Exists('$(_CaptureArchive)')"
+           Text="Supply one trusted Capture layout, either runtime.index or runtime.zip." />
+    <Error Condition="Exists('$(_CaptureArchive)') and Exists('$(_CaptureTarget)runtime.index')"
+           Text="Choose a separate artifacts path for the archived capture runtime." />
+    <ItemGroup>
+      <_CaptureEntry Include="$(TestInputCapture)/runtime.sha256" />
+      <_CaptureEntry Include="$(_CaptureIndex)" Condition="Exists('$(_CaptureIndex)')" />
+      <_CaptureEntry Include="$(_CaptureArchive)" Condition="Exists('$(_CaptureArchive)')" />
+      <_CaptureRuntime Include="$(TestInputCapture)/Runtime/**/*" Condition="Exists('$(_CaptureIndex)')" />
+    </ItemGroup>
+    <Error Condition="Exists('$(_CaptureIndex)') and '@(_CaptureRuntime->Count())' == '0'"
+           Text="Missing Capture/Runtime directory next to runtime.index." />
+    <Copy SourceFiles="@(_CaptureEntry)" DestinationFolder="$(_CaptureTarget)"
+          UseHardlinksIfPossible="true" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_CaptureRuntime)" DestinationFolder="$(_CaptureTarget)Runtime/%(RecursiveDir)"
+          UseHardlinksIfPossible="true" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -4,12 +4,16 @@ These integration tests start a loopback Kestrel broker and a disposable SQL Ser
 
 ## Offline tensor subdivision
 
-The local scenario generates a two-layer checkpoint and a tokenizer. A simulated HTTP repository populates each provider cache from the assigned tensor ranges. The native processes run the same batch first on one worker, twice on four workers, and then on three workers. One of those three providers reports a failure. The test verifies that the old leases cannot rejoin and that all three ranks receive fresh assignments. It also compares generated text, transfer sizes, cache reuse, position counts, calls and lease settlement. Finally, two workers train a LoRA adapter and the test compares inference on one and four workers loading that checkpoint. The temporary model, caches and SQL catalog are removed afterwards.
+The test generates a two-layer checkpoint and tokenizer. A simulated HTTP repository populates the private caches from assigned tensor ranges. Native processes run the same batch first on one worker, twice on four workers, and then on three workers. The last run loses a rank while the requester's monitoring connection is closed. Every rank must receive a fresh lease. The old tickets must be denied. Checks include text, transfer sizes, cache reuse, position counts and a token receipt bound to the workers that completed the run.
+
+LoRA trains on one, two and four workers. The test rejects an expired quote, checks a renewed quote, compares the factors and exercises read-only inference on one and four workers. An additional fault interrupts the four-to-three-rank resume before computation. The resulting adapter must match an independent two-worker continuation. The fixture checks the original weights, released leases and final charges before removing its synthetic files and SQL catalog.
 
 ```powershell
 dotnet build compute/InfiniteGPU.Node -c Release -r win-x64
 $worker = (Resolve-Path 'compute/InfiniteGPU.Node/bin/Release/net11.0/win-x64/InfiniteGPU.Node.exe').Path
 dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker
+dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker --personal
+dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker --mixed
 dotnet run --project tests/InfiniteGPU.ClusterTests -c Release -- --tensor-local $worker --direct
 ```
 
