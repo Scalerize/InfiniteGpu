@@ -26,7 +26,7 @@ const installStyle = actionStyle + " bg-indigo-600 text-white hover:bg-indigo-50
 const controlStyle = actionStyle + " text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950";
 const updateBar = "shrink-0 border-t border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 
-function InstallerDownload() {
+function InstallerDownload({ manual = false }: { manual?: boolean }) {
   const downloadStyle = controlStyle + " border border-indigo-200 dark:border-indigo-800";
   const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   const copied = copyState === "copied";
@@ -40,7 +40,9 @@ function InstallerDownload() {
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
         <div className="space-y-1 text-xs leading-4 sm:text-sm">
-          <div role="alert" className="font-medium text-slate-800 dark:text-slate-100"><p>{errors.install}</p></div>
+          <div role={manual ? "status" : "alert"} className="font-medium text-slate-800 dark:text-slate-100">
+            <p>{manual ? "Install this update manually" : errors.install}</p>
+          </div>
           <p>Quit InfiniteGPU from the system tray before opening the MSI.</p>
         </div>
         <div className="flex flex-wrap items-center gap-1 sm:ml-auto">
@@ -65,6 +67,12 @@ function InstallerDownload() {
   );
 }
 
+function ManualUpdate() {
+  return <section aria-label="InfiniteGPU update" className={updateBar + " max-h-[50dvh] overflow-auto px-4 py-3 sm:px-7"}>
+    <InstallerDownload manual />
+  </section>;
+}
+
 function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: boolean }) {
   const { state, version, visible, pending, action, disconnected, required } = useDesktopUpdate(current.version);
   const [expanded, setExpanded] = useState<boolean>();
@@ -79,6 +87,9 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
     Number.isSafeInteger(received) && received >= 0 && received <= total
     ? Math.floor(100 * received / total) : undefined;
   const reason = disconnected ? "unavailable" : state.error ?? (phase === "error" ? "unavailable" : null);
+  // These Windows background updaters could fail before launching MSI. Fixed in 1.2.2.0.
+  if (required && background && ["1.1.2.0", "1.2.0.0", "1.2.1.0"].includes(current.version) &&
+      (phase === "ready" || reason === "install")) return <ManualUpdate />;
   const error = reason && Object.hasOwn(errors, reason) ? errors[reason] : errors.unavailable;
   const showDetails = expanded ?? (Boolean(reason) || (!background && phase === "ready"));
   const label = {
@@ -159,5 +170,7 @@ export function UpdatePrompt() {
   const { pathname } = useLocation();
   const recovery = /^\/(?:auth\/)?(?:forgot|reset)-password\/?$/i.test(pathname);
   const current = useDesktopRelease(recovery);
-  return current ? <NativeDownload current={current} hidden={recovery} /> : null;
+  if (!current) return null;
+  if (current.nativeUpdates === true) return <NativeDownload current={current} hidden={recovery} />;
+  return recovery ? null : <ManualUpdate />;
 }

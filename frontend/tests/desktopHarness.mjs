@@ -119,7 +119,7 @@ export function installBridge({ role, token, retryAuth, legacy, release }) {
       if (method === "device:getIdentifier") return { identifier: "local-desktop" };
       if (method === "app:getVersion" && release?.missingVersion) throw new Error("Missing version response");
       if (method === "app:getVersion") return {
-        ...(!release?.mobile && {
+        ...(!release?.mobile && !release?.windowsV1 && {
           deviceKind: "desktop", operatingSystem: "windows", bridgeVersion: 1,
           pythonDelegationVersion: release?.pythonDelegationVersion,
         }),
