@@ -20,9 +20,12 @@ internal static class ScaleOracle
 
     private sealed record Scenario(FxTensor[] Input, FxTensor[] Expected, AtenArguments Args);
 
-    private static Scenario Case(bool list, int index)
+    private static Scenario Case(LibrarySchema schema, int index)
     {
-        if (list)
+        // Generated PyTorch 2.10 out variants write gradients or scale only.
+        // In-place operations and functional results carry the updated state.
+        bool destination = schema.Inputs[^1].Out;
+        if (AtenOperations.IsScaleList(schema))
         {
             float value = index == 0 ? 2 : index == 1 ? float.PositiveInfinity : float.MaxValue;
             float last = index == 1 ? float.NaN : -8;
@@ -30,15 +33,15 @@ internal static class ScaleOracle
             return new([Vector([2,2], -0f, value, -2, 4), Vector([3], 7, 0, last),
                 Scalar(index == 0 ? 1 : 0), Scalar(inv)],
                 [Vector([2,2], -0f, value * inv, -2 * inv, 4 * inv), Vector([3], 7 * inv, 0, last * inv),
-                Scalar(index == 2 ? 0 : 1)], new());
+                Scalar(index == 0 || !destination && index == 1 ? 1 : 0)], new());
         }
         var args = new AtenArguments(new AtenNumber("scale_growth_factor", 2),
             new AtenNumber("scale_backoff_factor", .5), new AtenInteger("growth_interval", 4));
         return index switch
         {
-            0 => new([Scalar(8),Counter(2),Scalar(0)], [Scalar(8),Counter(3)], args),
-            1 => new([Scalar(8),Counter(3),Scalar(0)], [Scalar(16),Counter(0)], args),
-            _ => new([Scalar(8),Counter(3),Scalar(1)], [Scalar(4),Counter(0)], args)
+            0 => new([Scalar(8),Counter(2),Scalar(0)], [Scalar(8),Counter(destination ? 2 : 3)], args),
+            1 => new([Scalar(8),Counter(3),Scalar(0)], [Scalar(16),Counter(destination ? 3 : 0)], args),
+            _ => new([Scalar(8),Counter(3),Scalar(1)], [Scalar(4),Counter(destination ? 3 : 0)], args)
         };
     }
 
@@ -74,7 +77,7 @@ internal static class ScaleOracle
     internal static void Exercise(IRegionExecutor runtime, LibrarySchema schema)
     {
         bool list = AtenOperations.IsScaleList(schema);
-        var sample = Case(list, 1);
+        var sample = Case(schema, 1);
         int n = sample.Input.Length;
         var steps = new List<FxStep>();
         int Clone(int src)
@@ -89,6 +92,15 @@ internal static class ScaleOracle
         var graph = new FxRegion(0, n, steps, outputs);
         Verify(schema, sample.Expected, new FxRegionExecutor(runtime, default, 1 << 20).Execute(graph, sample.Input, default));
         if (!list) Reject(graph, [sample.Input[0],Counter(4),sample.Input[2]]);
+        if (!list && schema.Inputs[^1].Out)
+        {
+            var binding = FxBinding.ForExecution(graph, sample.Input, 1 << 20, false, default);
+            // A different counter inside the interval is still an invalid out result.
+            bool rejected = false;
+            try { binding.ValidateOutputs([sample.Expected[0], Counter(1)]); }
+            catch (InvalidDataException) { rejected = true; }
+            if (!rejected) throw new InvalidDataException("A modified read-only scale counter was accepted.");
+        }
         if (schema.WritesState) Reject(graph with { Outputs = [.. outputs, group.Results[1][0]] }, sample.Input);
 
         static void Reject(FxRegion region, FxTensor[] input)
@@ -118,7 +130,7 @@ internal static class ScaleOracle
         {
             bool list = AtenOperations.IsScaleList(schema);
             int n = list ? 2 : 1;
-            var sample = Case(list, i);
+            var sample = Case(schema, i);
             var input = sample.Input;
             using var f = new Frame();
             var codec = new Tensors(f, torch);

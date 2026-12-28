@@ -179,19 +179,50 @@ internal static class LayerWrapperOracle
                         f.Invoke(f.Call(clone,values[p]),"copy_",f.Item(result,p)) : f.Item(result,p))];
                 }
 
+                nint Native(nint method,nint kwargs)
+                {
+                    var result = Api.PyObject_Call(method,f.Tuple([]),kwargs);
+                    if (result != 0) return f.Own(result);
+                    var error = f.Own(Api.PyErr_GetRaisedException());
+                    var message = Frame.Text(f.Call(f.Attr(f.Import("builtins"),"str"),error),1024);
+                    throw new InvalidDataException($"oneDNN recurrent reference failed for {id.Overload}: {message}");
+                }
+
                 nint Allocate(int p)
                 {
                     if (p < 3) return symbolic ? Node(clone,values[p]) : f.Call(clone,values[p]);
+                    if (!symbolic)
+                    {
+                        // Keep the reserve private and use the exact native layout.
+                        var pure = AtenOperations.Resolve(id.Name,"")!;
+                        var reference = Native(f.Attr(f.Attr(aten,id.Name),"default"),Arguments(f,torch,pure,values));
+                        var reserve = f.Item(reference,p);
+                        if (reserve == f.Attr(f.Import("builtins"),"None"))
+                            throw new InvalidDataException("oneDNN training returned an undefined LSTM reserve.");
+                        return f.Invoke(torch,"empty_like",reserve);
+                    }
                     var dtype = AtenOperations.ReserveType(id.Name,p);
                     var opts = f.Own(Api.PyDict_New());
                     Set(opts,"dtype",f.Attr(torch,dtype == ScalarType.UInt8 ? "uint8" : "float32"));
                     var args = f.Tuple([values[0],f.Tuple([f.Integer(1)])]);
-                    return symbolic ? f.Invoke(graph,"call_function",zeros,args,opts) :
-                        f.Own(Api.PyObject_Call(zeros,args,opts));
+                    return f.Invoke(graph,"call_function",zeros,args,opts);
                 }
-                var attributes = Arguments(f,torch,schema,values,Allocate);
-                nint tuple = symbolic ? f.Invoke(graph,"call_function",op,f.Tuple([]),attributes) :
-                    f.Own(Api.PyObject_Call(op,f.Tuple([]),attributes));
+                nint tuple;
+                if (symbolic)
+                    tuple = f.Invoke(graph,"call_function",op,f.Tuple([]),Arguments(f,torch,schema,values,Allocate));
+                else
+                {
+                    // PyTorchSession disables grad mode. oneDNN needs it as well as train=true
+                    // to materialize the workspace for both the layout probe and the out call.
+                    // Keep the inputs detached, as required by the native out overload.
+                    var previous = f.Invoke(torch,"is_grad_enabled");
+                    try
+                    {
+                        f.Invoke(torch,"set_grad_enabled",f.Boolean(true));
+                        tuple = Native(op,Arguments(f,torch,schema,values,Allocate));
+                    }
+                    finally { f.Invoke(torch,"set_grad_enabled",previous); }
+                }
                 return [.. Enumerable.Range(0,3).Select(p => symbolic ? Node(get,tuple,f.Integer(p)) : f.Item(tuple,p))];
             }
             f.Invoke(graph,"output",f.Tuple([.. Evaluate(true).Select(s => Node(clone,s))]));

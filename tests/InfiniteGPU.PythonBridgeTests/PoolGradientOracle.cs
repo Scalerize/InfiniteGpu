@@ -18,6 +18,9 @@ internal static class PoolGradientOracle
     internal static void Run(string runtime, string model, bool replayOnly = false) =>
         TensorOracle.Run(runtime, model, "indexed max-pool gradients", replayOnly ? ReplayCount : Count,
             schema => !schema.WritesState && AtenOperations.Kind(schema) == OperationKind.IndexedMaxPoolGradient &&
+                // FractionFixture provides the fractional windows. BlockedAdjointFixture
+                // supplies the matching oneDNN producer and layout for its gradients.
+                !TupleWriteOracle.IsFraction(schema) && !AtenOperations.IsBlockedLayout(schema.Name) &&
                 (!replayOnly || schema.Name == "max_pool2d_backward"), Cases);
 
     // The short ATen spelling is dispatched only on MPS at 2.10. Preserve the

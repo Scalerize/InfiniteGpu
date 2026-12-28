@@ -16,7 +16,9 @@ internal static class AverageGradientOracle
 
     internal static void Run(string runtime, string model) =>
         TensorOracle.Run(runtime, model, "average pooling backward", Count,
-            schema => !schema.WritesState && AtenOperations.Kind(schema) == OperationKind.AveragePoolGradient, Cases);
+            // BlockedLayoutOracle supplies the MKLDNN inputs and checks both backward overloads.
+            schema => !schema.WritesState && !AtenOperations.IsBlockedLayout(schema.Name) &&
+                AtenOperations.Kind(schema) == OperationKind.AveragePoolGradient, Cases);
 
     internal static void Gradients(string runtime, string model) =>
         TensorOracle.Run(runtime, model, "average pooling derivatives", GradientCalls,
