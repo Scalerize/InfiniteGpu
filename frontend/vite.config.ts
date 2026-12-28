@@ -4,7 +4,8 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig(({ command, mode }) => {
   const publicKeys = ['VITE_BACKEND_URL', 'VITE_STRIPE_PUBLISHABLE_KEY']
-  const settings = mode === 'test' ? {} as Record<string, string> : loadEnv(mode, '.', publicKeys)
+  // The mobile host provides the API origin. Card payments are desktop-only.
+  const settings = mode === 'test' || mode === 'mobile' ? {} as Record<string, string> : loadEnv(mode, '.', publicKeys)
   if (settings.VITE_STRIPE_PUBLISHABLE_KEY &&
       !/^pk_(test|live)_[A-Za-z0-9_]+$/.test(settings.VITE_STRIPE_PUBLISHABLE_KEY)) {
     throw new Error('VITE_STRIPE_PUBLISHABLE_KEY must be a public Stripe key or empty.')

@@ -11,8 +11,8 @@
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
     <ApplicationTitle>InfiniteGPU</ApplicationTitle>
     <ApplicationId>com.scalerize.infinitegpu</ApplicationId>
-    <ApplicationDisplayVersion>2.0.0.0</ApplicationDisplayVersion>
-    <ApplicationVersion>2000000</ApplicationVersion>
+    <ApplicationDisplayVersion>2.0.0.1</ApplicationDisplayVersion>
+    <ApplicationVersion>2000001</ApplicationVersion>
     <FrontendRoot>$(MSBuildProjectDirectory)/../../frontend</FrontendRoot>
     <WebRoot>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)$(Configuration)/web', '$(MSBuildProjectDirectory)'))</WebRoot>
     <BrandRoot>$(BaseIntermediateOutputPath)$(Configuration)/art</BrandRoot>
@@ -44,7 +44,7 @@
     <ProjectReference Include="../InfiniteGPU.MobileHardware/InfiniteGPU.MobileHardware.csproj" />
     <AndroidAsset Include="../InfiniteGPU.MobileHardware/Vulkan/Vortice.LICENSE.txt" LogicalName="licenses/Vortice.Vulkan.txt" />
     <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime/InfiniteGPU.Runtime.OnnxRuntime.csproj" />
-    <MauiIcon Include="Resources/AppIcon/appicon.svg" ForegroundFile="$(BrandRoot)/brandmark.svg" ForegroundScale="0.6" Color="#FFFFFF" />
+    <MauiIcon Include="Resources/AppIcon/appicon.svg" ForegroundFile="$(BrandRoot)/brandmark.svg" ForegroundScale="0.5" Color="#FFFFFF" />
     <MauiSplashScreen Include="$(BrandRoot)/brand.svg" Color="#FFFFFF" BaseSize="164,90" />
     <MauiImage Include="$(BrandRoot)/brandmark.svg" BaseSize="164,90" />
   </ItemGroup>
@@ -96,7 +96,7 @@
   <Target Name="BundleWebClient" DependsOnTargets="ListWebInputs"
           Inputs="@(WebInput);$(BaseIntermediateOutputPath)$(Configuration)/web-inputs.txt;$(MSBuildProjectFullPath)"
           Outputs="$(WebRoot)/index.html">
-    <Exec WorkingDirectory="$(FrontendRoot)" Command="npm exec --offline -- vite build --mode test --emptyOutDir --outDir &quot;$(WebRoot)&quot;" />
+    <Exec WorkingDirectory="$(FrontendRoot)" Command="npm exec --offline -- vite build --mode mobile --emptyOutDir --outDir &quot;$(WebRoot)&quot;" />
   </Target>
   <Target Name="IncludeWebClient" BeforeTargets="PrepareForBuild" DependsOnTargets="ValidateMobileProfile;BundleWebClient"
           Condition="'$(DiagnosticBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">

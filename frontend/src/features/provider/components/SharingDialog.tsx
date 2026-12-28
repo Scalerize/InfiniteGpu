@@ -128,7 +128,7 @@ export function SharingDialog({ status, edit, onDismiss, onApply, saving, failed
       </label>}
       <div className="flex gap-2.5 rounded-xl bg-emerald-50 px-3 py-3 text-xs leading-relaxed text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
         <Wallet size={16} className="mt-0.5 shrink-0" />
-        <p>{paymentMode === "test" ? "Test credits have no cash value." : "Earnings depend on the work available."}
+        <p>{!host.mobile && paymentMode === "test" ? "Test credits have no cash value." : "Earnings depend on the work available."}
           {" "}The disk cache grows as needed. Jobs use electricity and network data.</p>
       </div>
       <p className={hintStyle}>{host.mobile

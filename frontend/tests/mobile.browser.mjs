@@ -264,6 +264,8 @@ async function verifyPhone() {
 
     await button("Share this phone").click();
     await button("Start sharing").waitFor();
+    assert.equal(await dialog.getByText(/test credits|test mode/i).count(), 0);
+    await dialog.getByText(/Earnings depend on the work available\./).waitFor();
     assert.equal(await dialog.getByRole("radio").count(), 0);
     assert.equal(await dialog.getByText(/Who can use|Only me|Me and other/).count(), 0);
     const accelerators = dialog.getByRole("checkbox", { name: /Use my GPU or NPU/ });

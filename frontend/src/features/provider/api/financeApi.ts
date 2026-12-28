@@ -3,7 +3,9 @@ import { DesktopBridge } from '../../../shared/services/DesktopBridge';
 import { getAuthUser } from '../../auth/stores/authStore';
 import { host } from '../../../shared/host';
 
-export const paymentMode = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith('pk_live_') ? 'live' : 'test';
+const stripeKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY;
+export const paymentMode = stripeKey?.startsWith('pk_live_') ? 'live'
+  : stripeKey?.startsWith('pk_test_') ? 'test' : undefined;
 
 interface LedgerPage {
   ledgerEntries: LedgerEntry[];
@@ -94,6 +96,7 @@ function operation(userId: string, kind: 'topup' | 'settlement', amount: number)
 
 export async function processTopUp(userId: string, amount: number, confirm: (secret: string) => Promise<void>) {
   requireDesktop();
+  if (!paymentMode) throw new Error('Stripe is unavailable');
   const request = operation(userId, 'topup', amount);
   let receipt = await apiRequest<PaymentReceipt>('/api/finance/topup', {
     method: 'POST',
