@@ -27,23 +27,17 @@
     link.download = release.fileName;
     link.textContent = "Download for Android";
 
-    const details = document.createElement("a");
-    details.href = manifest;
-    details.textContent = "Release details";
     const hint = document.createElement("p");
     hint.className = "w-small";
     hint.id = "android-installer-note";
     const size = Math.max(0.1, Math.round(release.size / (1024 * 1024) * 10) / 10);
-    hint.append("APK · " + size + " MiB · ", details);
+    hint.textContent = "APK · " + size + " MiB";
 
     // Keep the original MSI element and its consent-aware download listener.
     windows.before(link);
     windows.removeAttribute("itemprop");
     windows.removeAttribute("aria-describedby");
-    windows.removeAttribute("class");
     windows.textContent = "Download for Windows";
-    note.prepend(windows, " · ");
-    note.before(hint);
 
     for (const element of document.querySelectorAll("[data-android-copy]"))
       element.textContent = element.dataset.androidCopy;
@@ -60,6 +54,8 @@
     }
     const title = document.getElementById("download-title");
     if (title) {
+      windows.className = "w-small";
+      windows.before(hint);
       title.lastChild.textContent = " for Android";
       document.querySelector('#download [itemprop="description"]').textContent =
         "Continue a conversation in Studio and check results from your phone.";
@@ -71,6 +67,9 @@
         appName.parentElement.querySelector("svg")?.remove();
       }
     } else {
+      windows.removeAttribute("class");
+      note.prepend(windows, " · ");
+      note.before(hint);
       const windowsOS = note.querySelector('[itemprop="operatingSystem"]');
       if (windowsOS) {
         windowsOS.removeAttribute("itemprop");

@@ -1169,6 +1169,8 @@ async function checkAndroidDownloads(origin, fixture) {
       const checkWindows = async () => {
         assert.equal(await msi.getAttribute("href"), msiPath);
         assert.ok(await msi.isVisible());
+        assert.equal(await page.locator('a[href$=".json"], a[href$=".json.sig"]').count(), 0);
+        assert.equal(await page.getByText(/^Release (details|manifest)$/i).count(), 0);
       };
       const downloadWindows = async () => {
         assert.deepEqual(tracked, [], "Android clicks must never count as Windows installs");
@@ -1193,7 +1195,8 @@ async function checkAndroidDownloads(origin, fixture) {
           assert.equal(await apk.getAttribute("href"), path + valid.fileName);
           assert.equal(await apk.getAttribute("download"), valid.fileName);
           const label = Math.max(0.1, Math.round(valid.size / 1048576 * 10) / 10);
-          assert.ok((await page.locator("#android-installer-note").textContent()).includes("APK · " + label + " MiB"));
+          const prefix = target === "/" ? "" : "Android " + valid.version + " · ";
+          assert.equal(await page.locator("#android-installer-note").textContent(), prefix + "APK · " + label + " MiB");
           assert.equal(await page.getByText("Start sharing on Windows →").count(), 0);
           assert.equal(await page.getByText("View Windows installation details").count(), 0);
           if (target === "/") {
