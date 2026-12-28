@@ -30,7 +30,7 @@ if ($BertPath) {
     # Deliberately favor the real GPU to exercise strict graph admission and automatic recovery.
     # These are test costs only. Selection on a client uses measured local rates.
     $rateType = $Admission.GetType("$ns.Isolation.AutomaticRates", $true)
-    $rates = [Activator]::CreateInstance($rateType, @([double]0.00001, [double]100, [double]0, [uint32]0))
+    $rates = [Activator]::CreateInstance($rateType, @([double]0.00001, [double]100, [double]0, [uint32]0, $null))
     $automatic = [Activator]::CreateInstance($device, @([Enum]::Parse($kind, 'Automatic'), $false, [int]$Adapter.Index,
         [long]$Adapter.Luid, [uint32]$Adapter.VendorId, [uint32]0, $null, [int]2, $rates))
     $strictRejected = $false

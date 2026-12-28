@@ -40,7 +40,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Probe') {
     $hardware = [System.Reflection.Assembly]::LoadFrom((Join-Path $ProbeDirectory 'InfiniteGPU.Runtime.Windows.dll'))
     $admission = [System.Reflection.Assembly]::LoadFrom((Join-Path $ProbeDirectory 'InfiniteGPU.Runtime.OnnxRuntime.Admission.dll'))
     $selection = $hardware.GetType('InfiniteGPU.Desktop.Services.AcceleratorSelection', $true)
-    $adapter = $selection.GetMethod('SelectGpu', $flags).Invoke($null, @([int]-2))
+    $adapter = $selection.GetMethod('SelectGpu', $flags).Invoke($null, @([int]-2, [Threading.CancellationToken]::None))
     if ($null -eq $adapter -or $adapter.Luid -eq 0 -or $adapter.Info.Gflops -le 0) {
         throw 'No verified physical DirectML adapter.'
     }

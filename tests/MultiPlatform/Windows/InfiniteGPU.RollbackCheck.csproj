@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ReleaseCode>../../../desktop/InfiniteGPU.Desktop/InfiniteGPU.WindowsRelease</ReleaseCode>
+    <InstallerCode>../../../desktop/InfiniteGPU.Installer</InstallerCode>
+  </PropertyGroup>
+  <!-- Compile the production readers without granting a test program access to
+       the application's internals or shipping a separate signature verifier. -->
+  <ItemGroup>
+    <Compile Include="$(ReleaseCode)/*.cs" Link="WindowsRelease/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(InstallerCode)/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
+    <Compile Include="$(InstallerCode)/Domain/Package.cs;$(InstallerCode)/Application/InstallerService.cs"
+             Link="Installer/%(Filename)%(Extension)" />
+    <Compile Include="$(InstallerCode)/Infrastructure/*.cs"
+             Exclude="$(InstallerCode)/Infrastructure/ThirdPartyNotices.cs;$(InstallerCode)/Infrastructure/VisualCppPackage.cs"
+             Link="Installer/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(InstallerCode)/Infrastructure/VisualCppRuntimeNotice.txt"
+                      LogicalName="VisualCppRuntimeNotice" />
+  </ItemGroup>
+</Project>
