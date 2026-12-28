@@ -13,8 +13,13 @@ namespace InfiniteGPU.Desktop.Constants
         internal static readonly string PreviewRoot = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProfileDirectory);
 #else
-        internal const string SingleInstanceKey = "InfiniteGPU.Desktop.Main";
-        public const string ProfileDirectory = "InfiniteGPU.Desktop";
+        // Keep protocol activations and upgrades routed to the original instance.
+        internal const string SingleInstanceKey = "Scalerize.InfiniteGpu.Desktop.Main";
+        // Existing WebView profiles and device IDs must survive the executable rename.
+        private const string LegacyProfile = "Scalerize.InfiniteGpu.Desktop";
+        public static readonly string ProfileDirectory = System.IO.Directory.Exists(System.IO.Path.Combine(
+            System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), LegacyProfile))
+            ? LegacyProfile : "InfiniteGPU.Desktop";
 #endif
 
 #if DEBUG || INFINITEGPU_LOCAL_PREVIEW
