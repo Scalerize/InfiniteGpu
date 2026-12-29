@@ -25,14 +25,14 @@ type Props = {
 };
 type Ticket = { taskId?: string; quoteId?: string };
 
-function LocalPreview({ file }: { file: File }) {
+function LocalPreview({ file, imageIcon }: { file: File; imageIcon?: boolean }) {
   const [url, set] = useState("");
   useEffect(() => {
     const value = URL.createObjectURL(file);
     set(value);
     return () => URL.revokeObjectURL(value);
   }, [file]);
-  return url ? <Preview url={url} format={extension(file)} /> : null;
+  return url ? <Preview url={url} format={extension(file)} imageIcon={imageIcon} /> : null;
 }
 
 function inline(field: ModelField, text: string) {
@@ -396,15 +396,36 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
           {binary.map((field) => {
             const file = draft.files[field.name],
               preview = draft.previews.find((p) => p.name === field.name);
+            const image = field.kind === "image" || field.encodedImage;
+            const name = file?.name ?? field.name;
             return file || preview ? (
-              <div key={field.name} className="flex items-center gap-2 text-xs">
-                <div className="max-w-48 [&_img]:max-h-24 [&_video]:max-h-24">
-                  {file ? <LocalPreview file={file} /> : preview && <Preview {...preview} />}
+              <div
+                key={field.name}
+                className={
+                  image
+                    ? "relative isolate flex w-fit max-w-[min(100%,18rem)] items-center gap-0.5 text-xs font-medium text-slate-700 dark:text-slate-100 " +
+                      "before:absolute before:inset-0 before:-z-10 before:rounded-full before:border before:border-slate-300 before:bg-slate-100 " +
+                      "dark:before:border-slate-600 dark:before:bg-slate-800 in-data-[device-kind=phone]:before:inset-y-1.5"
+                    : "flex items-center gap-2 text-xs"
+                }
+              >
+                <div
+                  className={
+                    image
+                      ? "shrink-0 [&_a]:inline-flex [&_a]:size-8 [&_a]:items-center [&_a]:justify-center [&_a]:rounded-full in-data-[device-kind=phone]:[&_a]:min-w-11"
+                      : "max-w-48 [&_img]:max-h-24 [&_video]:max-h-24"
+                  }
+                >
+                  {file ? <LocalPreview file={file} imageIcon={image} /> : preview && <Preview {...preview} imageIcon={image} />}
                 </div>
-                <span className="truncate">{file?.name ?? field.name}</span>
+                <span className="truncate" title={image ? name : undefined}>{name}</span>
                 <button
                   type="button"
-                  className={iconAction}
+                  className={
+                    image
+                      ? "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-slate-600 hover:text-slate-950 focus-visible:outline-indigo-500 dark:text-slate-300 dark:hover:text-white"
+                      : iconAction
+                  }
                   aria-label="Remove file"
                   onClick={() => remove(field.name)}
                 >

@@ -3,16 +3,20 @@ import { ProgressBar } from "../../shared/components/ProgressBar";
 import { lazy, Suspense, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, Download } from "lucide-react";
+import { Check, Copy, Download, Image as ImageIcon } from "lucide-react";
 import { iconAction } from "../access/presentation";
 import type { Inputs, Media } from "./api";
 
 const Geometry = lazy(() => import("./Geometry"));
-export function Preview({ url, format }: { url: string; format: string }) {
+export function Preview({ url, format, imageIcon }: { url: string; format: string; imageIcon?: boolean }) {
   if (/^(png|jpe?g|webp|gif)$/i.test(format))
     return (
-      <a target="_blank" rel="noreferrer" href={url}>
-        <img alt="Open full image" className="max-h-[28rem] rounded-xl object-contain" src={url} />
+      <a target="_blank" rel="noreferrer" href={url} aria-label={imageIcon ? "Open full image" : undefined}>
+        {imageIcon ? (
+          <ImageIcon size={15} aria-hidden />
+        ) : (
+          <img alt="Open full image" className="max-h-[28rem] rounded-xl object-contain" src={url} />
+        )}
       </a>
     );
   if (/^(wav|mp3|flac|ogg|m4a)$/i.test(format))
