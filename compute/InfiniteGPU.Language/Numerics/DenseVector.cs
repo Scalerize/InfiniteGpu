@@ -46,12 +46,45 @@ internal static class DenseVector
             var part = buffer[..(take * width)];
             matrix.ReadBFloat16Rows(first, take, part, ct);
             if (adjoint) AddRows(part, width, values.Slice(first, take), target, ct);
+            else if (width is 512 or 2048 && (take & 1) == 0 && width % Vector<ushort>.Count == 0)
+                DotPairs(part, width, values, target.Slice(first, take), ct);
             else DotRows(part, width, values, target.Slice(first, take), ct);
             first += take;
         }
         if (bias is not null) result.add_(bias);
         output = result.MoveToOuterDisposeScope();
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void DotPairs(ReadOnlySpan<ushort> weights, int width, ReadOnlySpan<float> input,
+        Span<float> output, CancellationToken ct)
+    {
+        var x = MemoryMarshal.Cast<float, Vector<float>>(input);
+        // Two independent reductions share the input loads and retain the original FP32 order.
+        for (int row = 0; row < output.Length; row += 2)
+        {
+            if ((row & 63) == 0) ct.ThrowIfCancellationRequested();
+            var pair = MemoryMarshal.Cast<ushort, Vector<ushort>>(weights.Slice(row * width, 2 * width));
+            int half = pair.Length / 2;
+            var lo0 = Vector<float>.Zero;
+            var hi0 = Vector<float>.Zero;
+            var lo1 = Vector<float>.Zero;
+            var hi1 = Vector<float>.Zero;
+            for (int j = 0; j < half; j++)
+            {
+                Vector.Widen(pair[j], out var a, out var b);
+                Vector.Widen(pair[half + j], out var c, out var d);
+                var left = x[2 * j];
+                var right = x[2 * j + 1];
+                lo0 = Vector.MultiplyAddEstimate(Vector.AsVectorSingle(a << 16), left, lo0);
+                hi0 = Vector.MultiplyAddEstimate(Vector.AsVectorSingle(b << 16), right, hi0);
+                lo1 = Vector.MultiplyAddEstimate(Vector.AsVectorSingle(c << 16), left, lo1);
+                hi1 = Vector.MultiplyAddEstimate(Vector.AsVectorSingle(d << 16), right, hi1);
+            }
+            output[row] = Vector.Sum(lo0 + hi0);
+            output[row + 1] = Vector.Sum(lo1 + hi1);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

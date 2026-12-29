@@ -1,3 +1,4 @@
+using InfiniteGPU.Language.Numerics;
 using static TorchSharp.torch;
 
 namespace InfiniteGPU.Language.Transformer;
@@ -16,7 +17,7 @@ internal sealed class ResidualMixer(IGatedWeights weights, string prefix, int hi
         using var scope = NewDisposeScope();
         var normalized = Normalize(state, weights[_normalization], hidden, epsilon);
         var input = Mix(normalized, ct);
-        var gate = weights.Project(normalized, _inject, ct).div_(streams).sigmoid().mul(2);
+        var gate = DecodeVectors.Injection(weights.Project(normalized, _inject, ct), streams);
         return (input.MoveToOuterDisposeScope(), gate.MoveToOuterDisposeScope());
     }
 
@@ -32,8 +33,7 @@ internal sealed class ResidualMixer(IGatedWeights weights, string prefix, int hi
         using var scope = NewDisposeScope();
         var rank = nn.functional.silu(weights.Project(normalized, _down, ct).div_(streams));
         var factors = weights.Project(rank, _up, ct).sigmoid();
-        var values = (factors * normalized).view(-1, streams, hidden);
-        return values.mean([1]).MoveToOuterDisposeScope();
+        return DecodeVectors.Mix(factors, normalized, streams, hidden).MoveToOuterDisposeScope();
     }
 
     internal static Tensor Merge(Tensor state, Tensor update, Tensor injection)
@@ -48,6 +48,8 @@ internal sealed class ResidualMixer(IGatedWeights weights, string prefix, int hi
     internal static Tensor Normalize(Tensor state, Tensor weight, int hidden, double epsilon)
     {
         using var scope = NewDisposeScope();
+        if (RmsNormalization.TryStreams(state, weight, hidden, epsilon) is { } direct)
+            return direct.MoveToOuterDisposeScope();
         var rows = state.reshape(-1, hidden).to_type(ScalarType.Float32);
         var output = DecoderBlock.Normalize(rows, null, epsilon).view(state.shape);
         return output.mul_(weight).to_type(state.dtype).MoveToOuterDisposeScope();

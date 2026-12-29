@@ -91,7 +91,8 @@ internal sealed class ExpertFeedForward
                 ct.ThrowIfCancellationRequested();
                 using var pass = NewDisposeScope();
                 var result = Apply((int)ids[i], input, ct, _previous != null);
-                output.add_((result * scores.narrow(0, i, 1)).to_type(input.dtype));
+                if (!DecodeVectors.TryAccumulate(output, result, scores, i))
+                    output.add_((result * scores.narrow(0, i, 1)).to_type(input.dtype));
             }
         }
         else Scatter(input, scores, ids, output, ct);
@@ -222,7 +223,12 @@ internal sealed class ExpertFeedForward
             var parts = left.chunk(2, -1);
             (left, right) = (parts[0], parts[1]);
         }
-        var product = Pointwise.Activate(left, _shape.Activation) * right;
+        // SiLU returns fresh storage even when the gate is a view into a stacked projection.
+        var activated = Pointwise.Activate(left, _shape.Activation);
+        var product = _shape.Activation == "silu" && !is_grad_enabled() && left.is_cpu() &&
+            left.dtype == right.dtype && left.ndim == 2 && right.ndim == 2 &&
+            left.size(0) == 1 && right.size(0) == 1 && left.size(1) == 512 && right.size(1) == 512
+            ? activated.mul_(right) : activated * right;
         return down.Project(product, null, ct, matrix, _device).MoveToOuterDisposeScope();
     }
 }

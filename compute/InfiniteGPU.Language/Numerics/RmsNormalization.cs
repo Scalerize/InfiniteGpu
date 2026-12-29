@@ -23,6 +23,17 @@ internal static class RmsNormalization
         return true;
     }
 
+    internal static Tensor? TryStreams(Tensor state, Tensor weight, int hidden, double epsilon)
+    {
+        if (hidden != 2048 || is_grad_enabled() || !Vector.IsHardwareAccelerated || !Supports(state) ||
+            !Supports(weight) || state.ndim != 2 || state.size(0) != 1 || state.size(1) != 4 * hidden ||
+            weight.ndim != 1 || weight.size(0) != 4 * hidden) return null;
+        var output = empty_like(state);
+        Compute(MemoryMarshal.Cast<byte, float>(state.bytes), default,
+            MemoryMarshal.Cast<byte, float>(output.bytes), hidden, epsilon);
+        return output.mul_(weight);
+    }
+
     private static bool Supports(Tensor x) => x.is_cpu() && x.dtype == ScalarType.Float32 &&
         x.is_contiguous() && x.numel() is > 0 and <= int.MaxValue / sizeof(float);
 
