@@ -152,6 +152,15 @@ label,
   min-width: 44px;
 }
 
+@layer base {
+  /* Center icon controls inside the larger phone touch targets. */
+  :root[data-device-kind="phone"] :where(button[aria-label], button[title], nav a[aria-label], fieldset a[aria-label]):where(:has(> svg):not(:has(> :not(svg, .sr-only, [hidden])))) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root[data-device-kind="phone"] *, :root[data-device-kind="phone"] *::before,
   :root[data-device-kind="phone"] *::after {

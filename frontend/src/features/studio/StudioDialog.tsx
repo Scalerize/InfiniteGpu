@@ -138,7 +138,7 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
                 )}
               </div>
               {data && (
-                <button aria-label="Settings" className={iconAction} onClick={() => edit("settings")}>
+                <button aria-label="Settings" className={iconAction + " justify-center"} onClick={() => edit("settings")}>
                   <Settings2 size={17} />
                   <span className="max-sm:hidden">Settings</span>
                 </button>

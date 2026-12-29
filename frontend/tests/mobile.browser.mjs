@@ -8,6 +8,18 @@ const { browser, files } = await launch();
 const directory = process.env.IG_SCREENSHOTS;
 if (directory) await mkdir(directory, { recursive: true });
 
+async function checkCenteredIcons(container, names) {
+  for (const name of names) {
+    const button = container.getByRole("button", { name, exact: true }).first();
+    const box = await button.boundingBox();
+    const icon = await button.locator("svg").boundingBox();
+    assert.ok(box && icon, name + " should show an icon");
+    const dx = icon.x + icon.width / 2 - (box.x + box.width / 2);
+    const dy = icon.y + icon.height / 2 - (box.y + box.height / 2);
+    assert.ok(Math.abs(dx) < 1 && Math.abs(dy) < 1, name + " icon should be centered");
+  }
+}
+
 async function phoneRequests(nativeFileSave) {
   const { context, page, state } = await mockedDesktop(browser, files, "Provider", "/requests", false,
     { mobile: true, version: "2.0.0.0", nativeFileSave });
@@ -21,6 +33,7 @@ async function phoneRequests(nativeFileSave) {
     await button("Image classifier").click();
     const checkpoint = button("Download checkpoint", dialog);
     await checkpoint.waitFor();
+    await checkCenteredIcons(dialog, ["Close subtasks dialog"]);
     await checkpoint.click();
     if (!nativeFileSave) {
       await dialog.getByText("Couldn’t save the file. Try again.", { exact: true }).waitFor();
@@ -447,6 +460,7 @@ async function verifyPhone() {
     const prompt = dialog.getByRole("textbox", { name: "prompt", exact: true });
     await prompt.fill("Hello");
     await checkWidth("android-studio-320");
+    await checkCenteredIcons(dialog, ["Toggle conversations", "Settings", "Back to studios", "Send"]);
     await prompt.press("Enter");
     await dialog.getByText("Quote unavailable. Try again.", { exact: true }).waitFor();
     assert.equal(await prompt.inputValue(), "Hello");
@@ -461,6 +475,7 @@ async function verifyPhone() {
     assert.equal(turns[0].requestId, quotes[0].requestId);
     await page.setViewportSize({ width: 740, height: 360 });
     await checkWidth("android-studio-landscape");
+    await checkCenteredIcons(dialog, ["Copy", "Download text", "Regenerate", "View task"]);
     await hostOnly();
     await page.setViewportSize({ width: 390, height: 844 });
     await prompt.fill("Make it shorter");
