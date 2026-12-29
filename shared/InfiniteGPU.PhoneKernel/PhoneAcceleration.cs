@@ -11,9 +11,7 @@ namespace InfiniteGPU.MobileProvider;
 /// <summary>Local evidence and fresh backend factory. Only synthetic data may be run more than once.</summary>
 public sealed class PhoneAcceleration
 {
-    internal const long SharedBudget = 64L << 20;
-    // Three synthetic frames, the real frame, two compiled programs and their staging copies.
-    private const int ProbeCopies = 8;
+    internal const long SharedBudget = WorkerEngineProfileDto.PortableAcceleratorBytes;
     private const int Trials = 3;
     private readonly HashSet<ExecutionTarget> _verified;
     private readonly Func<TensorRegion, Func<bool>, IEnumerable<IRegionBackend>> _resolve;
@@ -34,20 +32,6 @@ public sealed class PhoneAcceleration
     internal ExecutionTarget[] Granted(KernelLimits limits) =>
         _verified.Where(target => limits.Permits(target.Processor)).ToArray();
 
-    internal static bool Permitted(Processor processor, HardwareCapabilitiesDto offer, AutomaticOnnxDto? grant)
-    {
-        if (!offer.AutomaticOnnx || offer.Engines is not { PortableRegions: true, UnifiedMemory: true,
-            AcceleratorsAllowed: true, Limits: { RamBytes: >= SharedBudget } limits } profile ||
-            offer.AvailableRamBytes < SharedBudget) return false;
-        return processor switch
-        {
-            Processor.Gpu => grant?.Gpu == true && profile.GpuVerified &&
-                limits.VideoMemoryBytes == SharedBudget && offer.AvailableVideoMemoryBytes >= SharedBudget,
-            Processor.Npu => grant?.Npu == true && offer.NpuVerified,
-            _ => false
-        };
-    }
-
     internal RegionResult? TryExecute(TensorRegion region, byte[][] inputs, HardwareCapabilitiesDto offer,
         AutomaticOnnxDto? grant, CancellationToken ct, IRegionBackend? reference = null)
         => region.Phase != RegionPhase.Inference && !offer.LogicalRegionPhases
@@ -59,13 +43,13 @@ public sealed class PhoneAcceleration
         ct.ThrowIfCancellationRequested();
         if (!CanAccelerate(region) ||
             region.Steps.Length > WorkerEngineProfileDto.PortableSteps ||
-            region.TensorBytes > SharedBudget / ProbeCopies || !_available() ||
+            region.TensorBytes > WorkerEngineProfileDto.PortableProbeTensorBytes || !_available() ||
             !_verified.Any(t => policy.Permits(t.Processor)))
             return null;
 
         // PhoneKernel has validated the real inputs, including indexed writes, before placement.
         // Both candidate programs must fit with room for their private workspace and convolution scratch.
-        long deviceBudget = region.TensorBytes + (SharedBudget - ProbeCopies * region.TensorBytes) / 2
+        long deviceBudget = region.TensorBytes + (SharedBudget - WorkerEngineProfileDto.PortableProbeCopies * region.TensorBytes) / 2
             - PhoneKernel.ConvolutionScratch(region);
         if (deviceBudget < region.TensorBytes) return null;
 

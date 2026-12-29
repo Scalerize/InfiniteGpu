@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Features.Artifacts.Domain;
+using InfiniteGPU.Backend.Features.Delegation.Domain;
+using InfiniteGPU.Backend.Features.Delegation.Infrastructure;
+using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Subtasks;
 using InfiniteGPU.Backend.Features.Tasks.Application;
@@ -110,6 +113,11 @@ internal sealed partial class DispatchScenarios
         string token, HardwareCapabilitiesDto cpu, bool gpu, bool npu)
     {
         var hardware = AcceleratedPhone(cpu, gpu, npu);
+        // The PC beats this phone's CPU but loses a 384-square product to either accelerator.
+        bool compete = gpu != npu;
+        if (compete)
+            hardware = hardware with { CpuEstimatedTops = .001, LogicalRegionPhases = true,
+                Measurements = Present(hardware.Measurements) with { CpuGflops = 1 } };
         long shared = hardware.TotalVideoMemoryBytes;
         var profile = Present(hardware.Engines);
         foreach (var bad in new[]
@@ -123,7 +131,13 @@ internal sealed partial class DispatchScenarios
         var limits = new RegionQuoteRequest(1, 128, 300, new string('d', 64));
         using var offer = await HostRequestAsync(http, "/api/tasks/region-quote", token, limits);
         var quote = Present(await offer.Content.ReadFromJsonAsync<RegionQuoteDto>(_ct));
-        var hint = RegionHint() with { Steps = 2, Float32Only = gpu, PortableProfile = WorkerEngineProfileDto.PortableRegionProfile };
+        const long operations = 2L * 384 * 384 * 384;
+        var hint = RegionHint(operations) with
+        {
+            TensorBytes = 3L * 384 * 384 * sizeof(float), Float32Only = compete,
+            Arithmetic = compete ? new(operations, 0, 0, 0, 0) : default,
+            PortableProfile = WorkerEngineProfileDto.PortableRegionProfile
+        };
         var request = new RegionSubmission<RegionTask>(quote.QuoteId, 1, 32, NewRegion(), hint);
         string name = $"android-{gpu}-{npu}";
         var limited = await ConnectAsync(db, name, Provider, hardware with { MinimumGrossHourly = 1000 });
@@ -135,12 +149,19 @@ internal sealed partial class DispatchScenarios
         }
         finally { LiveWorkers.Remove(limited); }
         var phone = await ConnectAsync(db, name, Provider, hardware);
+        var pc = compete ? await ConnectAsync(db, "portable-competitor", Provider,
+            Hardware(tops: .003) with { LogicalRegionPhases = true }) : null;
+        if (pc != null) LiveWorkers.Register(pc);
         LiveWorkers.Register(phone);
         try
         {
+            if (pc != null) await CheckPhoneRankingAsync(db, phone, pc, hint);
             using var created = await HostRequestAsync(http, "/api/tasks/region", token, request);
             Require(created.StatusCode == HttpStatusCode.Created, $"Phone region creation returned {created.StatusCode}");
             var work = request.Task.InitialSubtaskId!.Value;
+            if (pc != null)
+                Require(await service.AcceptSubtaskAsync(work, Provider, pc.Id, _ct) == null,
+                    "The slower PC must not take the phone's region during lease election.");
             var grant = Present(await service.AcceptSubtaskAsync(work, Provider, phone.Id, _ct));
             var dto = SubtaskMapping.CreateDto(grant.Subtask);
             Require(dto.ExecutionState?.AutomaticOnnx == new AutomaticOnnxDto(gpu, npu) &&
@@ -167,7 +188,107 @@ internal sealed partial class DispatchScenarios
             Require((await FinancialStateAsync(db)).Reserved == 0);
             Console.WriteLine($"PASS Android GPU={gpu} NPU={npu}, consent, optional grant, CPU rate and engine receipt.");
         }
-        finally { LiveWorkers.Remove(phone); }
+        finally
+        {
+            LiveWorkers.Remove(phone);
+            if (pc != null) LiveWorkers.Remove(pc);
+        }
+    }
+
+    private async Task CheckPhoneRankingAsync(AppDbContext registry, WorkerConnection phone, WorkerConnection pc,
+        RegionWorkload work)
+    {
+        var device = Present(phone.Capabilities);
+        var peer = Hardware(execution: device.ExecutionProvider!, tops: device.CpuEstimatedTops!.Value);
+        var matching = await ConnectAsync(registry, $"matching-{device.ExecutionProvider}", Provider, peer with
+        {
+            GpuEstimatedTops = device.GpuEstimatedTops, NpuEstimatedTops = device.NpuEstimatedTops,
+            Engines = Present(peer.Engines) with { UnifiedMemory = true }
+        });
+        var trace = new SqlTrace { CaptureSelectTag = "Dispatch.Offers" };
+        await using var db = database.Open(trace);
+        var request = new WorkerOffers.Request(WorkerOffers.Engine.Region, Requester, RunTarget.Network, null, "");
+        var offers = await WorkerOffers.ReadAsync(db, Now.AddMinutes(-1), [], request, _ct, [phone.Id, pc.Id, matching.Id])
+            .ToArrayAsync(_ct);
+        Require(trace.Statements is [var sql] && sql.Contains("Dispatch.Offers"));
+        var mobile = offers.Single(o => o.Id == phone.Id);
+        var desktop = offers.Single(o => o.Id == pc.Id);
+        var card = new RateCard { GpuMultiplier = 2m, NpuMultiplier = 3m };
+        var cpu = card.Compute(1, GiB, 0, false, false);
+
+        RegionPlacement.Election Rank(WorkerOffers.Offer candidate, RegionWorkload workload,
+            KernelProfileDto? profile = null, double minimum = 0, bool sharing = true, RunTarget target = RunTarget.Network)
+        {
+            var owner = target == RunTarget.Personal ? Provider : Requester;
+            var election = new RegionPlacement.Election(new RunContext { Target = target },
+                owner, GiB, 0, 0, minimum, .8m, new RegionDemand(profile, GiB, 96, 32, 128, workload),
+                card, cpu.Maximum, sharing);
+            election.Consider(desktop);
+            election.Consider(candidate);
+            return election;
+        }
+
+        foreach (var target in new[] { RunTarget.Network, RunTarget.Personal, RunTarget.Mixed })
+        foreach (var phase in new[] { "inference", "forward", "backward" })
+        {
+            var ranked = Rank(mobile, work with { Phase = phase }, target: target);
+            Require(ranked.Best is { Gpu: false, Npu: false, Price.Profile: "cpu",
+                PortableProfile: WorkerEngineProfileDto.PortableRegionProfile } best && best.Device == phone.Id &&
+                best.Price.Maximum == (target == RunTarget.Personal ? 0m : cpu.Maximum) && ranked.AvailableTops == .001,
+                $"Expected optional phone acceleration at the CPU rate for {target} {phase}.");
+        }
+        Require(Rank(mobile, work with { Operations = 1024, Arithmetic = default, TensorBytes = 32 }).Best?.Device == pc.Id);
+        Require(Rank(mobile, work with { Float32Only = false }).Best?.Device == pc.Id);
+        Require(Rank(mobile, work with { TensorBytes = WorkerEngineProfileDto.PortableProbeTensorBytes + 1 }).Best?.Device == pc.Id);
+        Require(Rank(mobile, work, KernelProfileDto.ManagedRegion).Best?.Device == pc.Id);
+        Require(Rank(mobile, work, minimum: .002).Best?.Device == pc.Id);
+        Require(Rank(mobile, work, sharing: false).Best?.Device == pc.Id);
+        Require(Rank(mobile with { Gpu = false, Npu = false }, work).Best?.Device == pc.Id);
+        Require(Rank(mobile with { Busy = true }, work).Best?.Device == pc.Id);
+        long minimumRam = (long)(decimal.Ceiling(GiB / .8m) + decimal.Ceiling(OnnxMemory.AcceleratorOverhead / .8m) +
+            (mobile.Gpu ? decimal.Ceiling(WorkerEngineProfileDto.PortableTensorBytes / .8m) : 0));
+        Require(Rank(mobile with { Ram = minimumRam }, work).Best?.Device == phone.Id);
+        Require(Rank(mobile with { Ram = minimumRam - 1 }, work).Best?.Device == pc.Id);
+        Require(Rank(mobile with { Latency = 250 }, work).Best?.Device == pc.Id);
+        if (mobile.Gpu) Require(Rank(mobile with { Video = 0 }, work).Best?.Device == pc.Id);
+
+        LiveWorkers.Register(matching);
+        try { CheckEquivalentAccelerators(mobile, offers.Single(o => o.Id == matching.Id), work, card); }
+        finally { LiveWorkers.Remove(matching); }
+        Console.WriteLine($"PASS phone and PC {mobile.Provider} share ranking, both offer orders, 3 offers in 1 SQL.");
+    }
+
+    private static void CheckEquivalentAccelerators(WorkerOffers.Offer mobile, WorkerOffers.Offer desktop,
+        RegionWorkload work, RateCard card)
+    {
+        Require(desktop.Tops == mobile.Tops && desktop.Provider == mobile.Provider &&
+            desktop.UnifiedMemory && mobile.UnifiedMemory && desktop.Network == mobile.Network &&
+            desktop.Bandwidth == mobile.Bandwidth && desktop.Latency == mobile.Latency);
+        var cpu = card.Compute(1, GiB, 0, false, false);
+        var demand = new RegionDemand(null, GiB, 96, 32, 128, work);
+        foreach (bool reverse in new[] { false, true })
+        {
+            RegionPlacement.Election Rank(int latencyDelta, double minimum = 0, decimal ceiling = decimal.MaxValue)
+            {
+                var election = new RegionPlacement.Election(new RunContext { Target = RunTarget.Network },
+                    Requester, GiB, 0, 0, minimum, .8m, demand, card, ceiling, true);
+                var peer = desktop with { Latency = desktop.Latency + latencyDelta };
+                election.Consider(reverse ? mobile : peer);
+                election.Consider(reverse ? peer : mobile);
+                return election;
+            }
+
+            var faster = Rank(-1);
+            Require(faster.Best is { PortableProfile: null } best && best.Device == desktop.Id &&
+                best.Gpu == desktop.Gpu && best.Npu == desktop.Npu && best.Price.Maximum > cpu.Maximum &&
+                faster.AvailableTops == desktop.Tops, "Lower latency must win at identical compute speed.");
+            var tied = Rank(0);
+            Require(tied.Best is { Gpu: false, Npu: false, Price.Profile: "cpu" } cheap &&
+                cheap.Device == mobile.Id && tied.AvailableTops == .001, "Equal duration must favor lower cost.");
+            Require(Rank(1).Best?.Device == mobile.Id);
+            Require(Rank(-1, ceiling: cpu.Maximum).Best?.Device == mobile.Id);
+            Require(Rank(1, minimum: .002).Best?.Device == desktop.Id);
+        }
     }
 
     private async Task CheckPortableReceiptAsync(AppDbContext db, HttpClient http, string token, Guid task, Guid work,

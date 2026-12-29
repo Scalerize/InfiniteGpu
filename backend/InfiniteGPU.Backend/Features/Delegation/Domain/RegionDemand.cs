@@ -9,6 +9,26 @@ internal sealed record RegionDemand(KernelProfileDto? Profile, long Ram, long So
     long TransferBytes, RegionWorkload Work)
 {
     internal bool IsTraining => Work.Phase is "forward" or "backward";
+    internal KernelProfileDto RequiredProfile => Profile ?? KernelRuntimeDto.Current.Profile;
+
+    // Validate the program contract before comparing any processors. No ranking or pricing here.
+    internal bool Accepts(HardwareCapabilitiesDto hardware, bool phonesAllowed, out string? portableProfile)
+    {
+        portableProfile = null;
+        if (hardware.Engines is not { } engines) return false;
+        if (!engines.PortableRegions)
+            return engines.OnnxInference && hardware.KernelRuntime?.Supports(RequiredProfile) == true;
+
+        const long maxPayload = RegionProgramLimits.TensorBytes + RegionProgramLimits.Ports * 192;
+        if (!phonesAllowed || !FitsPortableProgram() || SourceBytes - InputBytes > RegionProgramLimits.GraphBytes ||
+            InputBytes > maxPayload || TransferBytes - SourceBytes > maxPayload) return false;
+        portableProfile = Work.PortableProfile;
+        return true;
+    }
+
+    private bool FitsPortableProgram() =>
+        Work.PortableProfile == WorkerEngineProfileDto.PortableRegionProfile && Work.FitsPortableRegion() &&
+        (Profile == null || Profile == KernelProfileDto.ManagedRegion);
 
     // The operator counts are hints, never authorization by themselves. A desktop
     // worker must have verified the same phase, chip and every requested family.
@@ -20,8 +40,7 @@ internal sealed record RegionDemand(KernelProfileDto? Profile, long Ram, long So
         {
             // A phone can accept the CPU rate. It may earn no accelerator premium.
             // Device-specific permission and a numerical check are separate from this quote.
-            return processor == Processor.Cpu && Work.PortableProfile == WorkerEngineProfileDto.PortableRegionProfile &&
-                Work.FitsPortableRegion() && (Profile == null || Profile == KernelProfileDto.ManagedRegion);
+            return processor == Processor.Cpu && FitsPortableProgram();
         }
         if (hardware is not { DeviceKind: ClientDeviceKind.Desktop,
                 Engines: { OnnxInference: true, OnnxTraining: true, PortableRegions: false } engines })

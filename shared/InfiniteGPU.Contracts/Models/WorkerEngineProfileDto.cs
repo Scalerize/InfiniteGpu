@@ -14,6 +14,10 @@ public sealed record WorkerEngineProfileDto(int Version)
     public const long PortableTensorBytes = RegionProgramLimits.TensorBytes;
     public const long PortableOperations = RegionProgramLimits.Operations;
     public const int PortableSteps = RegionProgramLimits.Steps;
+    public const long PortableAcceleratorBytes = 64L << 20;
+    // Three synthetic frames, the real frame, two compiled programs and their staging copies.
+    public const int PortableProbeCopies = 8;
+    public const long PortableProbeTensorBytes = PortableAcceleratorBytes / PortableProbeCopies;
 
     // Restricted to revalidated, canonical region graphs. Never implies general ONNX inference.
     [JsonPropertyName("portableRegions")]
@@ -55,3 +59,20 @@ public sealed record WorkerEngineProfileDto(int Version)
 
 /// <summary>Owner ceilings, applied on initial registration and every subsequent capacity report.</summary>
 public sealed record WorkerResourceLimitsDto(long RamBytes, long VideoMemoryBytes, long DiskBytes, double? NetworkMbps);
+
+/// <summary>Verified targets and execution limits derived from the running engine. A lease is still required.</summary>
+public readonly record struct WorkerAccelerators(bool Gpu, bool Npu, bool Optional, long MaxTensorBytes)
+{
+    public static WorkerAccelerators For(HardwareCapabilitiesDto offer)
+    {
+        if (offer.Engines is not { AcceleratorsAllowed: true } engine) return default;
+        if (!engine.PortableRegions)
+            return engine.OnnxInference ? new(engine.GpuVerified, offer.NpuVerified, false, long.MaxValue) : default;
+
+        const long budget = WorkerEngineProfileDto.PortableAcceleratorBytes;
+        if (!offer.AutomaticOnnx || !engine.UnifiedMemory || engine.Limits is not { RamBytes: >= budget } limits ||
+            offer.AvailableRamBytes < budget) return default;
+        bool gpu = engine.GpuVerified && limits.VideoMemoryBytes == budget && offer.AvailableVideoMemoryBytes >= budget;
+        return new(gpu, offer.NpuVerified, true, WorkerEngineProfileDto.PortableProbeTensorBytes);
+    }
+}

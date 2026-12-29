@@ -41,7 +41,7 @@ public sealed class RunSelectionTests
         var parts = Enumerable.Range(0, 3).Select(i => new RegionStep(DataSelection.Column(i), [0])).ToArray();
         var region = new Region([new(ScalarType.Float32, [2, 1, 3])], parts, [3, 1, 2], Budget);
         var graph = ModelProto.Parser.ParseFrom(RegionModel.Compile(region, default)).Graph;
-        Assert.Single(graph.Node.Where(n => n.OpType == "NonZero"));
+        Assert.Single(graph.Node, n => n.OpType == "NonZero");
         byte[] source = Values(9, 0, 0, 0, -5, 2);
         var result = Cpu.Execute(region, [source], default, default);
         Assert.Equal(Indices(0, 1, 2), result.Tensors[0]);
@@ -84,7 +84,7 @@ public sealed class RunSelectionTests
         var region = new Region([new(ScalarType.Int64, [2, 5])], parts, [3, 2, 1], Budget);
         byte[] source = Indices(8, 8, 8, 8, 8, 2, 2, 3, 3, 2);
         var graph = ModelProto.Parser.ParseFrom(RegionModel.Compile(region, default)).Graph;
-        Assert.Single(graph.Node.Where(n => n.OpType == "ReduceMin"));
+        Assert.Single(graph.Node, n => n.OpType == "ReduceMin");
         var result = Cpu.Execute(region, [source], default, default);
         Assert.Equal(Indices(2, 2, 1), result.Tensors[0]);
         Assert.Equal(Indices(0, 0, 1, 1, 2), result.Tensors[1]);

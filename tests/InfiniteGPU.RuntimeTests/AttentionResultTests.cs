@@ -68,8 +68,8 @@ public sealed class AttentionResultTests
             [shapes.Count, shapes.Count + 1], 8192);
         Assert.True(forward.SharesAttentionResult(1));
         var graph = ModelProto.Parser.ParseFrom(RegionModel.Compile(forward, default)).Graph;
-        Assert.Single(graph.Node.Where(n => n.OpType == "ReduceMax"));
-        Assert.Single(graph.Node.Where(n => n.OpType == "Exp"));
+        Assert.Single(graph.Node, n => n.OpType == "ReduceMax");
+        Assert.Single(graph.Node, n => n.OpType == "Exp");
         RegionResult Predict() => Cpu.Execute(forward,
             masked ? [.. inputs.Select(Bytes), Bytes(bias)] : [.. inputs.Select(Bytes)], default, default);
         var saved = Predict().Tensors;

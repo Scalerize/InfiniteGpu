@@ -24,7 +24,7 @@ internal sealed record RegionPlacement(Guid? Device, bool Gpu, bool Npu, FrozenP
                 transferBytes, work), rates, decimal.MaxValue, dispatch.PhoneSharingEnabled);
         var request = new WorkerOffers.Request(WorkerOffers.Engine.Region, job.UserId, run.Target, null, "");
         var since = job.CreatedAt.AddMinutes(-dispatch.MaxProfileAgeMinutes);
-        await foreach (var pc in WorkerOffers.ReadAsync(db, since, [], request, ct)) election.Consider(pc);
+        await foreach (var offer in WorkerOffers.ReadAsync(db, since, [], request, ct)) election.Consider(offer);
         return election.Best ?? throw new AdmissionException(409, "No connected worker can run this region within the selected limits.");
     }
 
@@ -34,8 +34,9 @@ internal sealed record RegionPlacement(Guid? Device, bool Gpu, bool Npu, FrozenP
         double network, double compute, decimal safety, RegionDemand demand, RateCard rates,
         decimal maximum, bool phonesAllowed)
     {
-        private readonly KernelProfileDto _profile = demand.Profile ?? KernelRuntimeDto.Current.Profile;
-        private readonly FrozenPrice _cpu = run.PriceForTarget(rates.Compute(1, demand.Ram, 0, false, false));
+        private readonly KernelProfileDto _profile = demand.RequiredProfile;
+        private readonly FrozenPrice? _cpu = TrainingBilling.AllowsRegion(Processor.Cpu, demand.Work.Phase)
+            ? run.PriceForTarget(rates.Compute(1, demand.Ram, 0, false, false)) : null;
         private readonly FrozenPrice? _gpu = TrainingBilling.AllowsRegion(Processor.Gpu, demand.Work.Phase)
             ? run.PriceForTarget(rates.Compute(1, demand.Ram, demand.Ram, true, false)) : null;
         private readonly FrozenPrice? _npu = TrainingBilling.AllowsRegion(Processor.Npu, demand.Work.Phase)
@@ -45,79 +46,86 @@ internal sealed record RegionPlacement(Guid? Device, bool Gpu, bool Npu, FrozenP
         internal WorkerOffers.Offer? Winner { get; private set; }
         internal double AvailableTops { get; private set; }
 
-        internal void Consider(WorkerOffers.Offer pc)
+        internal void Consider(WorkerOffers.Offer offer)
         {
-            if (pc.ProtocolVersion != HardwareCapabilitiesDto.ProfileProtocol ||
-                requiredRam > pc.Ram * safety || requiredDisk > pc.Disk * safety ||
-                network > (pc.Network ?? 0)) return;
-            var hardware = LiveWorkers.CapabilitiesFor(pc.Id, pc.Owner, pc.ConnectionId);
-            if (hardware?.Engines == null) return;
+            if (offer.ProtocolVersion != HardwareCapabilitiesDto.ProfileProtocol ||
+                requiredRam > offer.Ram * safety || requiredDisk > offer.Disk * safety ||
+                network > (offer.Network ?? 0)) return;
+            var hardware = LiveWorkers.CapabilitiesFor(offer.Id, offer.Owner, offer.ConnectionId);
+            if (hardware?.Engines is not { } engines ||
+                !demand.Accepts(hardware, phonesAllowed, out var portableProfile)) return;
+
             var work = demand.Work;
-            bool portable = hardware.Engines.PortableRegions;
-            if (demand.IsTraining && !demand.Qualified(hardware, Processor.Cpu)) return;
-            if (portable ? !phonesAllowed || work.PortableProfile != WorkerEngineProfileDto.PortableRegionProfile ||
-                    !work.FitsPortableRegion() || demand.Profile != null && demand.Profile != KernelProfileDto.ManagedRegion ||
-                    demand.SourceBytes - demand.InputBytes > RegionProgramLimits.GraphBytes ||
-                    demand.InputBytes > RegionProgramLimits.TensorBytes + RegionProgramLimits.Ports * 192 ||
-                    demand.TransferBytes - demand.SourceBytes > RegionProgramLimits.TensorBytes + RegionProgramLimits.Ports * 192 :
-                !hardware.Engines.OnnxInference || hardware.KernelRuntime?.Supports(_profile) != true)
-                return;
-
-            if (TrainingBilling.AllowsRegion(Processor.Cpu, work.Phase))
-                Compare(_cpu, false, false, hardware.CpuEstimatedTops);
-            if (portable || pc.Busy || _profile.CpuOnly || !work.Float32Only ||
-                hardware.Engines.AcceleratorsAllowed != true) return;
-            if (_gpu != null && pc.Gpu && pc.Provider == "gpu" && hardware.Engines.GpuVerified &&
-                demand.Ram <= pc.Video * safety && (!pc.UnifiedMemory ||
-                    decimal.Ceiling(requiredRam / safety) + decimal.Ceiling(demand.Ram / safety) <= pc.Ram))
-                Compare(_gpu, true, false, hardware.GpuEstimatedTops);
-            // An INT8-only probe reports NpuVerified without an FP32 measurement.
-            if (_npu != null && pc.Npu && hardware.NpuVerified && hardware.NpuEstimatedTops > 0 &&
-                (pc.Provider == "npu" || pc.Provider == "gpu"))
-                Compare(_npu, false, true, hardware.NpuEstimatedTops);
-
-            void Compare(FrozenPrice price, bool useGpu, bool useNpu, double? measured)
+            var accelerators = WorkerAccelerators.For(hardware);
+            var timings = work.Phase switch
             {
-                if (price.Maximum > maximum || !pc.Eligible(owner, run.Personal, run.Mixed, price.ConservativeHourly) ||
-                    compute > 0 && compute > (measured ?? 0) - pc.UsedTops ||
-                    (useGpu || useNpu) && !(measured > 0)) return;
-                var rate = measured is > 0 ? measured.Value : .05;
-                var timings = hardware.Engines.OnnxTimings;
-                if (demand.IsTraining)
+                "forward" => engines.TrainingTimings?.Forward,
+                "backward" => engines.TrainingTimings?.Backward,
+                _ => engines.OnnxTimings
+            };
+            Compare(Processor.Cpu, hardware.CpuEstimatedTops);
+            if (offer.Busy || _profile.CpuOnly || !work.Float32Only ||
+                work.TensorBytes > accelerators.MaxTensorBytes || !accelerators.Gpu && !accelerators.Npu) return;
+
+            var room = offer.Ram - decimal.Ceiling(requiredRam / safety);
+            var available = AutomaticOnnx.Available(hardware, accelerators, room, offer.Video, demand.Ram, safety,
+                offer.UnifiedMemory, offer.UsedTops, compute);
+            if (offer.Gpu && offer.Provider == "gpu" && available.Gpu)
+                Compare(Processor.Gpu, hardware.GpuEstimatedTops);
+            if (offer.Npu && offer.Provider is "gpu" or "npu" && available.Npu)
+                Compare(Processor.Npu, hardware.NpuEstimatedTops);
+
+            void Compare(Processor processor, double? measured)
+            {
+                // Optional acceleration changes the predicted duration only. The lease guarantees
+                // the fallback processor, including its price, throughput and training rights.
+                var guaranteed = accelerators.Optional ? Processor.Cpu : processor;
+                var price = guaranteed switch
                 {
-                    if (!demand.Qualified(hardware, useGpu ? Processor.Gpu : useNpu ? Processor.Npu : Processor.Cpu))
-                        return;
-                    timings = work.Phase == "forward" ? hardware.Engines.TrainingTimings?.Forward :
-                        hardware.Engines.TrainingTimings?.Backward;
-                    price = price with { RegionPhase = work.Phase };
-                }
-                var seconds = Estimate(work, demand.TransferBytes, pc, rate, useGpu, useNpu, timings);
-                var rank = (pc.Busy, seconds, pc.Owner == owner ? 0m : price.Maximum, pc.Id);
+                    Processor.Cpu => _cpu,
+                    Processor.Gpu => _gpu,
+                    Processor.Npu => _npu,
+                    _ => null
+                };
+                var capacity = guaranteed == Processor.Cpu ? hardware.CpuEstimatedTops : measured;
+                double remaining = Math.Max(0, (capacity ?? 0) - offer.UsedTops);
+                if (price == null || price.Maximum > maximum || compute > remaining ||
+                    !offer.Eligible(owner, run.Personal, run.Mixed, price.ConservativeHourly) ||
+                    demand.IsTraining && !demand.Qualified(hardware, guaranteed)) return;
+
+                double rate = measured is > 0 ? measured.Value : .05;
+                var seconds = Estimate(work, demand.TransferBytes, offer, rate, processor, timings);
+                var rank = (offer.Busy, seconds, offer.Owner == owner ? 0m : price.Maximum, offer.Id);
                 if (!double.IsFinite(seconds) || Best != null && rank.CompareTo(_score) >= 0) return;
                 _score = rank;
-                Winner = pc;
-                AvailableTops = Math.Max(0, (measured ?? 0) - pc.UsedTops);
-                var profile = useGpu || useNpu ? _profile : _profile with
+                Winner = offer;
+                AvailableTops = remaining;
+                if (demand.IsTraining) price = price with { RegionPhase = work.Phase };
+                var profile = guaranteed == Processor.Cpu ? _profile with
                 {
                     CpuOnly = true, Operators = _profile.Operators | KernelProfileDto.SpecializedShapes
-                };
-                Best = new(pc.Busy ? null : pc.Id, useGpu, useNpu, price, profile,
-                    portable ? work.PortableProfile : null);
+                } : _profile;
+                Best = new(offer.Busy ? null : offer.Id, guaranteed == Processor.Gpu,
+                    guaranteed == Processor.Npu, price, profile, portableProfile);
             }
         }
     }
 
     // Cold-session estimates in seconds. Missing CPU throughput, bandwidth or latency uses a
     // conservative prior. Client hints affect ranking only, never the invoice or lease size.
-    private static double Estimate(RegionWorkload work, long bytes, WorkerOffers.Offer pc, double tops,
-        bool gpu, bool npu, OnnxTimingsDto? timings)
+    private static double Estimate(RegionWorkload work, long bytes, WorkerOffers.Offer offer, double tops,
+        Processor processor, OnnxTimingsDto? timings)
     {
-        double memory = work.TensorBytes / ((pc.Bandwidth is > 0 ? pc.Bandwidth.Value : 10) * 1e9);
-        double compile = npu ? .025 + work.Steps * .00035 : gpu ? .005 + work.Steps * .0002 : work.Steps * .00002;
-        double network = GraphRanking.TransferSeconds(bytes, pc.Network, pc.Latency);
-        double copies = gpu && !pc.UnifiedMemory ? bytes / 12e9 : 0;
-        var samples = npu ? timings?.Npu : gpu ? timings?.Gpu : timings?.Cpu;
+        double memory = work.TensorBytes / ((offer.Bandwidth is > 0 ? offer.Bandwidth.Value : 10) * 1e9);
+        var (compile, samples) = processor switch
+        {
+            Processor.Gpu => (.005 + work.Steps * .0002, timings?.Gpu),
+            Processor.Npu => (.025 + work.Steps * .00035, timings?.Npu),
+            _ => (work.Steps * .00002, timings?.Cpu)
+        };
+        double network = GraphRanking.TransferSeconds(bytes, offer.Network, offer.Latency);
+        double copies = processor == Processor.Gpu && !offer.UnifiedMemory ? bytes / 12e9 : 0;
         return network + RegionCalibration.EstimateSeconds(work.Arithmetic, samples, work.Operations, work.TensorBytes,
-            tops * 1e12, compile, copies, gpu || npu, memory);
+            tops * 1e12, compile, copies, processor != Processor.Cpu, memory);
     }
 }

@@ -58,25 +58,36 @@ internal static class AutomaticOnnx
     internal static (bool Gpu, bool Npu, decimal Budget, decimal Driver) Available(
         Candidate job, HardwareCapabilitiesDto hardware, decimal ram, decimal video, double batchTops = 0)
     {
-        if (!job.AutomaticOnnx || hardware is not
-            { AutomaticOnnx: true, CpuEstimatedTops: > 0, Engines.AcceleratorsAllowed: true } ||
-            hardware.KernelRuntime != KernelRuntimeDto.Current && !hardware.Engines.PortableRegions)
+        if (!job.AutomaticOnnx) return default;
+        var targets = WorkerAccelerators.For(hardware) with { Optional = true };
+        return Available(hardware, targets, ram, video, job.Ram, job.Safety, job.UnifiedMemory, job.UsedTops,
+            job.RequiredTops > 0 ? Math.Max(batchTops, job.RequiredTops) : 0);
+    }
+
+    // Both reserved and optional accelerators must fit after the host reservation.
+    // Only an optional grant needs an additional driver allowance.
+    internal static (bool Gpu, bool Npu, decimal Budget, decimal Driver) Available(
+        HardwareCapabilitiesDto hardware, WorkerAccelerators targets, decimal ram, decimal video, long workloadRam,
+        decimal safety, bool unifiedMemory, double usedTops, double minimum)
+    {
+        if (hardware.Engines is not { } engines || !targets.Gpu && !targets.Npu) return default;
+        if (targets.Optional && (!hardware.AutomaticOnnx || hardware.CpuEstimatedTops is not > 0 ||
+            hardware.KernelRuntime != KernelRuntimeDto.Current && !engines.PortableRegions))
             return default;
         // The portable worker validates the complete tensor arena before dispatch.
         // The larger host reservation also includes the CLR and the graph reader.
-        var arena = hardware.Engines.PortableRegions ? WorkerEngineProfileDto.PortableTensorBytes : job.Ram;
-        decimal budget = decimal.Ceiling(arena / job.Safety);
-        decimal driver = decimal.Ceiling(OnnxMemory.AcceleratorOverhead / job.Safety);
+        var arena = engines.PortableRegions ? WorkerEngineProfileDto.PortableTensorBytes : workloadRam;
+        decimal budget = decimal.Ceiling(arena / safety);
+        decimal driver = targets.Optional ? decimal.Ceiling(OnnxMemory.AcceleratorOverhead / safety) : 0;
         if (driver > ram) return default;
-        bool gpu = hardware.ExecutionProvider == "gpu" && hardware.GpuEstimatedTops > 0 &&
-            hardware.Engines.GpuVerified && budget <= video && (!job.UnifiedMemory || budget <= ram - driver);
-        bool npu = hardware.NpuVerified && hardware.NpuEstimatedTops > 0 &&
+        bool gpu = targets.Gpu && hardware.ExecutionProvider == "gpu" && hardware.GpuEstimatedTops > 0 &&
+            budget <= video && (!unifiedMemory || budget <= ram - driver);
+        bool npu = targets.Npu && hardware.NpuEstimatedTops > 0 &&
             !string.IsNullOrWhiteSpace(hardware.NpuName);
-        if (job.RequiredTops > 0)
+        if (minimum > 0)
         {
-            double minimum = Math.Max(batchTops, job.RequiredTops);
-            gpu &= hardware.GpuEstimatedTops - job.UsedTops >= minimum;
-            npu &= hardware.NpuEstimatedTops - job.UsedTops >= minimum;
+            gpu &= hardware.GpuEstimatedTops - usedTops >= minimum;
+            npu &= hardware.NpuEstimatedTops - usedTops >= minimum;
         }
         return (gpu, npu, budget, driver);
     }

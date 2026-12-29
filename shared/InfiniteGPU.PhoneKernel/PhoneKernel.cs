@@ -12,9 +12,12 @@ namespace InfiniteGPU.MobileProvider;
 /// <summary>Scalar execution rights only. A model or its tensor data cannot grant additional access.</summary>
 internal readonly record struct KernelLimits(int Threads, bool Gpu, bool Npu)
 {
-    internal static KernelLimits For(HardwareCapabilitiesDto offer, AutomaticOnnxDto? grant) =>
-        new(offer.CpuCoreCount, PhoneAcceleration.Permitted(Processor.Gpu, offer, grant),
-            PhoneAcceleration.Permitted(Processor.Npu, offer, grant));
+    internal static KernelLimits For(HardwareCapabilitiesDto offer, AutomaticOnnxDto? grant)
+    {
+        var targets = WorkerAccelerators.For(offer);
+        if (!targets.Optional) return new(offer.CpuCoreCount, false, false);
+        return new(offer.CpuCoreCount, targets.Gpu && grant?.Gpu == true, targets.Npu && grant?.Npu == true);
+    }
 
     internal bool Permits(Processor processor) => processor switch
     {
