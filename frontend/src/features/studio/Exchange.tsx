@@ -102,6 +102,9 @@ export function Exchange({
   }
   const live = useQuery<TaskActivity>({ queryKey: requestKeys.progress(account, turn.taskId), enabled: false }).data;
   const data = result.data;
+  const terminal = data?.terminal || finished(turn.status);
+  const failed = (data?.terminal ? data.status : turn.status) === "Failed";
+  const resultError = failed || data?.terminal ? null : result.error;
   const { data: task } = useStudioTask(account, turn.taskId, data?.status === "Completed");
   const duration = task?.status === "Completed" ? task.durationSeconds : undefined;
   const charge = Number(data?.chargedUsd);
@@ -111,7 +114,7 @@ export function Exchange({
   const text = outputs.length === 1 && typeof outputs[0][1] === "string" ? outputs[0][1] : undefined;
   const progress = activityPercent(live);
   const image = turn.files.find((f) => model.inputs.some((i) => i.kind === "image" && i.name === f.name))?.url;
-  const error = result.error || stop.error || regenerate.error;
+  const error = stop.error || regenerate.error || resultError;
   return (
     <article className="space-y-2.5">
       <div className="group ml-auto w-fit max-w-[88%]">
@@ -167,20 +170,20 @@ export function Exchange({
           />
         )),
       )}
-      {data?.status === "Failed" && (
+      {failed && (
         <Message variant="warning" compact announce={false}>
           This task stopped without a result. Open the task for details.
         </Message>
       )}
-      {!data?.terminal && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
-      {!data?.terminal && !result.error && progress != null && (
+      {!terminal && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
+      {!terminal && !resultError && progress != null && (
         <ProgressBar
           label="Task progress"
           className="h-1.5 w-full"
           value={progress}
         />
       )}
-      {!data?.terminal && !result.error && (
+      {!terminal && !resultError && (
         <div role="status" aria-label={data?.status === "InProgress" ? "In progress" : undefined} className="flex items-center gap-2 text-sm">
           <Loader2 size={16} className="animate-spin" />
           {data?.status === "Pending"
@@ -201,13 +204,13 @@ export function Exchange({
       )}
       <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
         {data?.terminal && text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
-        {data?.terminal && reuse && (
+        {terminal && reuse && (
           <button type="button" className={iconAction} title="Regenerate" aria-label="Regenerate"
             disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
             <RotateCcw size={14} aria-hidden />
           </button>
         )}
-        {(data?.terminal || result.error) && (
+        {(terminal || resultError) && (
           <button type="button" className={iconAction} title="View task" aria-label="View task" onClick={onViewTask}>
             <ClipboardList size={14} aria-hidden />
           </button>

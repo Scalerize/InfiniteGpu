@@ -100,7 +100,7 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
     observer.observe(el.firstElementChild);
     return () => observer.disconnect();
   }, [thread, loaded, editing]);
-  const error = info.error || history.error || update.error;
+  const error = update.error || (data ? null : info.error) || (history.data ? null : history.error);
   const closeNav = () => {
     if (window.innerWidth < 768) setSidebar(false);
   };

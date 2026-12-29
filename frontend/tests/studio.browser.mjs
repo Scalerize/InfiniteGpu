@@ -36,6 +36,7 @@ try {
   let thread;
   let count = 0;
   let running = true;
+  let outage;
   await page.route("**/api/studios**", async (route) => {
     const req = route.request(),
       url = new URL(req.url()).pathname;
@@ -45,6 +46,11 @@ try {
       "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
     };
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (outage && req.method() === "GET") {
+      await route.abort("internetdisconnected");
+      outage.record(url);
+      return;
+    }
     const body = req.postDataJSON();
     const json = (data) => route.fulfill({ json: data, headers });
     if (url === "/api/studios" && body) {
@@ -96,10 +102,11 @@ try {
         durationSeconds: count, costUsd: 0.00072, progress: 100,
       }]);
       state.taskOutputs.set(taskId, [{ name: "text", format: "txt", payload: output }]);
-      turns.push({ ...body, taskId, createdAt, status: "Completed", files });
+      turns.push({ ...body, taskId, createdAt, status: taskId === "1" && running ? "InProgress" : "Completed", files });
       return json({ taskId });
     }
     if (url.endsWith("/turns/1") && running) return json({ terminal: false, status: "InProgress", items: [] });
+    if (url.endsWith("/turns/failed")) return json({ terminal: true, status: "Failed", chargedUsd: "0", items: [] });
     if (url.includes("/turns/"))
       return json({
         terminal: true,
@@ -157,6 +164,7 @@ try {
       await dialog.locator('[role="progressbar"][aria-valuenow="50"]').waitFor();
       await capture("progress");
       running = false;
+      turns[0].status = "Completed";
     }
     await dialog.getByText("Hello Studio " + i, { exact: true }).waitFor();
     if (i === 1) {
@@ -252,6 +260,52 @@ try {
       .first()
       .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   );
+  await page.setViewportSize({ width: 1200, height: 800 });
+  turns.push({ ...turns[2], taskId: "failed", status: "Failed", inputs: { prompt: "Failed example" } });
+  await page.getByRole("link", { name: "Open", exact: true }).click();
+  await dialog.getByRole("link", { name: "Question 1" }).click();
+  const stopped = dialog.getByText("This task stopped without a result.", { exact: false });
+  await stopped.waitFor();
+  await dialog.getByText("No charge", { exact: true }).waitFor();
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await page.clock.setFixedTime(new Date(Date.now() + 61_000));
+  const attempts = new Map([
+    ["/api/studios/" + id, 0],
+    ["/api/studios/" + id + "/conversations/first", 0],
+    ["/api/studios/" + id + "/conversations/first/turns/3", 0],
+    ["/api/studios/" + id + "/conversations/first/turns/failed", 0],
+  ]);
+  const refreshFailed = new Promise((resolve) => {
+    outage = { record(url) {
+      if (attempts.has(url)) attempts.set(url, attempts.get(url) + 1);
+      if ([...attempts.values()].every((count) => count >= 2)) resolve();
+    } };
+  });
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+  });
+  const timer = AbortSignal.timeout(20_000);
+  await Promise.race([refreshFailed, new Promise((_, reject) => {
+    timer.addEventListener("abort", () => reject(new Error("Studio did not retry all failed refreshes.")));
+  })]);
+  // Let React render the final query state before taking the screenshots.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const completed = dialog.getByRole("article").filter({ hasText: "Question 3" });
+  const failed = dialog.getByRole("article").filter({ hasText: "Failed example" });
+  await failed.scrollIntoViewIfNeeded();
+  await capture("outage-desktop");
+  await page.setViewportSize({ width: 390, height: 820 });
+  await failed.scrollIntoViewIfNeeded();
+  await capture("outage-mobile");
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await completed.getByRole("button", { name: "Copy", exact: true }).waitFor();
+  await stopped.waitFor();
+  outage = undefined;
+  turns.pop();
+  await page.clock.setFixedTime(new Date());
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  await button("Back to studios").click();
   await page.setViewportSize({ width: 1200, height: 800 });
   studio.version = 2;
   studio.definition = {
