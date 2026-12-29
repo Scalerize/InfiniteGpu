@@ -298,7 +298,10 @@ internal sealed partial class AtenDispatcher
                 !_exact.Contains(target)) continue;
             // Public Torch wrappers accept an out tuple instead of independent
             // destination keywords. Only admit the exact trusted ATen overload.
-            if (AtenOperations.IsQuantizedLayer(schema.Name) && (layers == null || !_exact.Contains(target))) continue;
+            // Legacy Tensor[] layers carry both packing operations in the graph.
+            // FxLayerImport checks their provenance before execution.
+            if (AtenOperations.IsQuantizedLayer(schema.Name) &&
+                (!_exact.Contains(target) || layers == null && !AtenOperations.IsTensorListLayer(schema))) continue;
             if (schema.Name is AtenOperations.LayerPack or AtenOperations.LayerState && !_exact.Contains(target)) continue;
             if (AtenOperations.ForwardLayer(schema.Name) != null && !_exact.Contains(target)) continue;
             if ((AtenOperations.IsOptimizer(schema) || AtenOperations.IsScaling(schema)) && !_exact.Contains(target)) continue;

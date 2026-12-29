@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import httpx
 
-root = Path(__file__).resolve().parents[2]
+root = Path(__file__).resolve().parents[3] / 'InfiniteGPU'
 key = 'local-test-key'
 blob = 'https://storage.example.test/file?sig=temp'
 slot = {'maxBytes': 100, 'uploadId': 'example', 'uploadUrl': blob}

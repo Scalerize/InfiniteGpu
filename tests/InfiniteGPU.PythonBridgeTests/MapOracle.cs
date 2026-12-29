@@ -81,7 +81,9 @@ internal static class MapOracle
             var item = f.Invoke(graph, "call_function", getItem, f.Tuple([node, f.Integer(index)]));
             f.Invoke(graph, "output", item);
             try { compiler.Read(f, 0, module); }
-            catch (NotSupportedException) { return; }
+            catch (NotSupportedException) when (index == 0) { return; }
+            catch (InvalidDataException ex) when (overload == "List" && keyword == null &&
+                index is 2 or -3 && ex.Message == "Tensor sequence position out of range.") { return; }
             throw new InvalidDataException("A malformed tensor-list graph reached execution.");
         }
 

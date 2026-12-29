@@ -150,10 +150,10 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
   const slash = name.indexOf("/") + 1;
   const running = !hasFinished(task.status);
   const count = task.subtasksCount;
-  return <tr className="request-row px-3 py-3.5 hover:bg-slate-50 @md:px-5 dark:hover:bg-slate-800/60">
+  return <tr className="request-row px-4 py-4 hover:bg-slate-50 @md:px-5 dark:hover:bg-slate-800/60">
     <td className="[grid-area:request]">
       <button type="button" onClick={open}
-        className="block max-w-full rounded text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-100 dark:hover:text-indigo-300">
+        className="block max-w-full rounded text-left text-base leading-snug font-semibold text-slate-900 hover:text-indigo-600 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-100 dark:hover:text-indigo-300">
         {taskLabel(task)}
       </button>
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400">
@@ -169,14 +169,14 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
         </span>}
       </span>
     </td>
-    <td className="text-xs [grid-area:model] @[56rem]:text-sm">
-      <div className="flex min-w-0 flex-col items-start gap-1">
+    <td className="text-sm text-slate-600 [grid-area:model] dark:text-slate-300">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @[40rem]:flex-col @[40rem]:items-start">
         <span className="max-w-full font-medium">{name.slice(0, slash)}<wbr />{name.slice(slash)}</span>
         <ArtifactDownload reference={task.modelUrl} />
       </div>
     </td>
     <td className="[grid-area:status]"><RequestState task={task} /></td>
-    <td className="text-xs tabular-nums [grid-area:usage] @[40rem]:text-right @[40rem]:text-sm">
+    <td className="text-sm tabular-nums [grid-area:usage] @[40rem]:text-right">
       <div className="font-semibold text-slate-900 dark:text-slate-100">
         {running && !task.personal && <span className="text-xs font-normal text-slate-600 dark:text-slate-400">Max </span>}
         {task.personal ? "No charge" : taskCost(task.estimatedCost)}
@@ -186,9 +186,9 @@ function RequestRow({ task, open }: { task: RequestorTaskDto; open: () => void }
         <span className="sr-only">Compute time </span>{formatDuration(task.durationSeconds)}
       </div>
     </td>
-    <td className="flex flex-wrap items-center justify-between gap-1.5 [grid-area:actions] @[30rem]:flex-col @[30rem]:items-end">
+    <td className="flex flex-col items-end gap-1 [grid-area:actions]">
       <button type="button" onClick={open}
-        className="inline-flex max-w-full items-center gap-1 rounded py-1 text-left text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-500 @md:text-[13px] dark:text-indigo-300">
+        className="inline-flex max-w-full items-center gap-1 rounded py-1 text-left text-sm font-semibold text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-300">
         {task.status === "Completed" ? "View results" : `${count} ${count === 1 ? "subtask" : "subtasks"}`}
         <ChevronRight className="size-3.5 shrink-0" aria-hidden />
       </button>
@@ -255,7 +255,7 @@ export function RequestHistoryPanel({ onResume }: RequestHistoryProps) {
         <div className="request-history">
           <table aria-label="Request history" className="block w-full text-left text-sm">
             <thead className="sr-only @[56rem]:not-sr-only @[56rem]:block">
-              <tr className="request-row border-b border-slate-200 bg-slate-50 px-5 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 [&>th]:font-medium">
+              <tr className="request-row border-b border-slate-200 bg-slate-50 px-5 py-2.5 text-[13px] text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 [&>th]:font-semibold">
                 <th scope="col">Request</th>
                 <th scope="col">Model</th>
                 <th scope="col">Status</th>

@@ -43,6 +43,9 @@ internal static class SpecialFunctionOracle
                 continue;
             }
             if (!schema.WritesState && schema.Name is ("floor_divide" or "remainder")) Compare(schema, operators: true);
+            // ObjectiveFixture compares both the result and the log-sigmoid buffer.
+            if (schema is { Name: "log_sigmoid_forward", Overload: "", Outputs.Length: 2 } &&
+                TupleWriteOracle.IncludesObjective(schema)) continue;
             if (schema.WritesState || AtenOperations.IsMap(schema) ||
                 AtenOperations.Kind(schema) is not (>= OperationKind.Deg2Rad and <= OperationKind.XLog1PY or
                     OperationKind.InverseErf or OperationKind.NormalQuantile or OperationKind.Entropy or

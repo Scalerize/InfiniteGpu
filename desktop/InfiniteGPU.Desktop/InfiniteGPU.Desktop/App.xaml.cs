@@ -51,9 +51,16 @@ namespace InfiniteGPU.Desktop
                 Exit();
                 return;
             }
+            var startInTray = Environment.GetCommandLineArgs() is [_, "--tray"];
             var mainInstance = AppInstance.FindOrRegisterForKey(Constants.Constants.SingleInstanceKey);
             if (!mainInstance.IsCurrent)
             {
+                if (startInTray)
+                {
+                    Exit();
+                    return;
+                }
+
                 try
                 {
                     // Pass the shortcut's foreground permission to the window owner before redirecting.
@@ -78,7 +85,10 @@ namespace InfiniteGPU.Desktop
             _serviceProvider = ConfigureServices();
             _window = _serviceProvider.GetRequiredService<MainWindow>();
             _window.Closed += OnWindowClosed;
-            _window.Activate();
+            if (startInTray)
+                _window.StartInTray();
+            else
+                _window.Activate();
             HandleProtocol(mainInstance.GetActivatedEventArgs());
         }
 

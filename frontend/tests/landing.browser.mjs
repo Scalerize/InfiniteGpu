@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 
 const directory = process.env.IG_SCREENSHOTS;
 if (directory) await mkdir(directory, { recursive: true });
 const origin = "https://local-landing.test";
+const site = new URL("../../../InfiniteGPU.Site/landing/", import.meta.url);
+const alternatives = (await readdir(new URL("alternatives/", site))).filter(file => file.endsWith(".html"));
 const resources = new Map();
 for (const [file, type] of Object.entries({
+  "blog/earn-money-with-your-pc.html": "text/html",
+  ...Object.fromEntries(alternatives.map(name => ["alternatives/" + name, "text/html"])),
   "privacy-policy.html": "text/html", "terms-of-use.html": "text/html",
   "providers.html": "text/html", "requesters.html": "text/html",
   "android.js": "text/javascript", "network.js": "text/javascript", "acquisition-1.2.6.js": "text/javascript",
@@ -21,7 +25,7 @@ for (const [file, type] of Object.entries({
   "robots.txt": "text/plain", "sitemap.xml": "application/xml",
   "playground.js": "text/javascript", "examples.js": "text/javascript",
 })) {
-  const body = await readFile(new URL("../../landing/" + file, import.meta.url));
+  const body = await readFile(new URL(file, site));
   resources.set("/" + file, { body, contentType: type });
 }
 resources.set("/", resources.get("/index.html"));
@@ -61,13 +65,18 @@ async function run(suffix, width, height) {
         "http://www.sitemaps.org/schemas/sitemap/0.9") return [];
     return [...doc.querySelectorAll("urlset > url > loc")].map(node => node.textContent);
   }, resources.get("/sitemap.xml").body.toString("utf8"));
-  assert.deepEqual(locations, [publicOrigin + "/", publicOrigin + "/public-inference-api.html",
-    publicOrigin + "/providers.html", publicOrigin + "/requesters.html",
-    publicOrigin + "/privacy-policy.html", publicOrigin + "/terms-of-use.html"]);
+  const expected = [...resources.keys()].filter(path => path === "/" ||
+    (path.endsWith(".html") && !["/404.html", "/index.html"].includes(path)));
+  assert.deepEqual([...locations].sort(), expected.map(path => publicOrigin + path).sort());
   for (const loc of locations) {
     const html = resources.get(new URL(loc).pathname).body.toString("utf8");
     assert.ok(html.includes('<link rel="canonical" href="' + loc + '">'));
     assert.doesNotMatch(html, /noindex/i);
+  }
+  if (process.argv.includes("--sitemap-only")) {
+    console.log("OK sitemap", locations.length, "canonical URLs");
+    await context.close();
+    return;
   }
   const secret = "local-playwright-secret";
   const taskId = "70bbdefb-f71e-4936-b669-b521701ad92d";
@@ -1237,7 +1246,7 @@ async function checkAndroidDownloads(origin, fixture) {
 }
 
 try {
-  await androidDownloads();
+  if (!process.argv.includes("--sitemap-only")) await androidDownloads();
   if (!process.argv.includes("--android-only")) for (const [suffix, width, height] of [["", 1366, 768], ["-mobile", 390, 844], ["-narrow", 320, 640]])
     await run(suffix, width, height);
   assert.deepEqual(failures, []);

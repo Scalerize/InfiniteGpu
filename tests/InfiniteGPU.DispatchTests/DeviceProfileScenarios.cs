@@ -38,7 +38,16 @@ internal sealed partial class DispatchScenarios
         })
             Require(await registry.JoinAsync(Other, "invalid", "invalid-device", invalid, _ct) == null);
 
+        Require(!await registry.RememberDeviceAsync("missing", "android", DeviceOperatingSystem.Android, _ct));
+        Require(await registry.RememberDeviceAsync(Other, "android", DeviceOperatingSystem.Android, _ct));
+        Require(await registry.RememberDeviceAsync(Other, "android", DeviceOperatingSystem.Android, _ct));
+        var roster = new ProviderDashboardHandler(db, database.Clock, database.Options);
+        var offline = (await roster.DevicesAsync(Other, "android", null, _ct)).Items.Single(d => d.IsCurrent);
+        Require(!offline.Connected && offline.DeviceKind == ClientDeviceKind.Phone && offline.CompletedLast24Hours == 0);
+
         var android = await ConnectAsync(db, "android", Other, phone);
+        Require(android.Id == offline.Id);
+        Require(await registry.RememberDeviceAsync(Other, "android", DeviceOperatingSystem.Android, _ct));
         var ios = await ConnectAsync(db, "ios", Other,
             phone with { OperatingSystem = DeviceOperatingSystem.Ios, PersonalOnly = false });
         var desktop = await ConnectAsync(db, "windows", Other, Hardware() with

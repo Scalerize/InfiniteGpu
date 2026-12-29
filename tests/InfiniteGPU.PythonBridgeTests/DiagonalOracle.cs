@@ -12,6 +12,8 @@ internal static class DiagonalOracle
     internal const int GradientCalls = 24;
 
     internal static bool Includes(LibrarySchema schema) => !schema.WritesState &&
+        // DenseViewFixture checks diagflat's flattening and offset on a rank-three input.
+        !(schema is { Name: "diagflat", Overload: "" } && ArithmeticOracle.Includes(schema)) &&
         AtenOperations.Kind(schema) is OperationKind.Diagonal or OperationKind.DiagonalEmbedding or
             OperationKind.DiagonalScatter or OperationKind.Trace or OperationKind.TraceGradient;
 

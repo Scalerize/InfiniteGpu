@@ -335,15 +335,6 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0408058A
 		frontend\tests\updates.browser.mjs = frontend\tests\updates.browser.mjs
 	EndProjectSection
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "landing", "landing", "{F09A46DE-EE17-409F-A0C4-28F40E6BCDC0}"
-	ProjectSection(SolutionItems) = preProject
-		landing\404.html = landing\404.html
-		landing\favicon.ico = landing\favicon.ico
-		landing\index.html = landing\index.html
-		landing\logo-blue.png = landing\logo-blue.png
-		landing\public-inference-api.html = landing\public-inference-api.html
-	EndProjectSection
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "InfiniteGPU.PipelineTests", "tests\InfiniteGPU.PipelineTests\InfiniteGPU.PipelineTests.csproj", "{DC18756A-705E-4F11-9CF4-C7F22D88A0AC}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "InfiniteGPU.NativeTests", "tests\InfiniteGPU.NativeTests\InfiniteGPU.NativeTests.csproj", "{2A8300D3-5A0A-403E-A554-857C0CE91EB7}"

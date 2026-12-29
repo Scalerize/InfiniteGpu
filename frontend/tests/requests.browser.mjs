@@ -1286,7 +1286,7 @@ async function incompleteMeasurements({ page, state }) {
 }
 
 async function publicMetrics() {
-  const html = await readFile(new URL("../../landing/index.html", import.meta.url), "utf8");
+  const html = await readFile(new URL("../../../InfiniteGPU/landing/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(html, /Math\.random|50\+ Active Providers|volume discounts|free credits/i);
   const context = await browser.newContext({ serviceWorkers: "block" });
   const site = "https://local-landing.test";

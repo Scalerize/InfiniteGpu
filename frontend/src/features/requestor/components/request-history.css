@@ -8,9 +8,9 @@
 .request-row {
   display: grid;
   align-items: start;
-  gap: .625rem .75rem;
-  grid-template-columns: minmax(0, 1.55fr) minmax(6.25rem, 1fr);
-  grid-template-areas: "request status" "model usage" "actions actions";
+  gap: .75rem 1rem;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  grid-template-areas: "request status" "model model" "usage actions";
 }
 
 .request-row > td {
@@ -18,10 +18,19 @@
   overflow-wrap: anywhere;
 }
 
-@container (min-width: 30rem) {
-  .request-row {
-    grid-template-columns: minmax(0, 1fr) minmax(6.5rem, .65fr) 7.5rem;
-    grid-template-areas: "request status actions" "model usage actions";
+@container (width < 40rem) {
+  .request-row > td:nth-child(3) {
+    justify-self: end;
+    text-align: right;
+    max-width: 100%;
+  }
+
+  .request-row > td:nth-child(4) {
+    align-self: center;
+  }
+
+  .request-row > td:last-child button {
+    min-height: 2.75rem;
   }
 }
 

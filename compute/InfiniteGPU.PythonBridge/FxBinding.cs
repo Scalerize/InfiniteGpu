@@ -969,6 +969,13 @@ public sealed partial class FxBinding
             int operand = step.Inputs[0];
             if (step.Operation is BitTransform or SequencePadding or TensorLiteral or ArithmeticRange or DenseFill or IdentityMatrix) return null;
             if (step.Operation is GradientScale { Stage: GradientScaleStage.Counter } tracker) return tracker.Interval;
+            // The out form writes the scale alone. Its second projection preserves
+            // the exact counter validated by the preceding adjustment.
+            if (step.Operation.Kind == OperationKind.Identity && operand < Program.InputCount &&
+                step.Contract?.Schema is { Name: "_amp_update_scale", Overload: "out" } &&
+                slot > Program.InputCount && Program.Steps[slot - Program.InputCount - 1] is
+                { Operation: GradientScale { Stage: GradientScaleStage.Adjust } adjust, Inputs: [_, var counter, _] } &&
+                counter == operand) return adjust.Interval;
             if (step.Operation is TensorExtent) return (long)int.MaxValue + 1;
             if (step.Operation is FloatDecomposition { Exponent: true }) return null;
             if (step.Operation is TensorBitCast { Target: ScalarType.Int32 }) return null;
@@ -1191,6 +1198,8 @@ public sealed partial class FxBinding
                 while (scaleOrigin >= Program.InputCount &&
                     Program.Steps[scaleOrigin - Program.InputCount] is { Operation.Kind: OperationKind.Identity } identity)
                     scaleOrigin = identity.Inputs[0];
+                if (scaleOrigin < Program.InputCount && !tensor.Data.AsSpan().SequenceEqual(Data[scaleOrigin]))
+                    throw new InvalidDataException("A read-only growth tracker was modified.");
                 if (scaleOrigin >= Program.InputCount && Program.Steps[scaleOrigin - Program.InputCount].Operation is
                     GradientScale { Stage: GradientScaleStage.Counter } && (uint)BitConverter.ToInt32(tensor.Data) >= interval)
                     throw new InvalidDataException("Returned growth tracker exceeds the interval.");

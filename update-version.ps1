@@ -47,10 +47,25 @@ function Set-InfiniteReleaseField($Document, [string]$Pattern, [string]$NewVersi
 $desktop = Read-InfiniteReleaseText 'desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop\InfiniteGPU.Desktop.csproj'
 $frontend = Read-InfiniteReleaseText 'frontend\package.json'
 $lock = Read-InfiniteReleaseText 'frontend\package-lock.json'
-$landing = Read-InfiniteReleaseText 'landing\index.html'
-$providers = Read-InfiniteReleaseText 'landing\providers.html'
-$requesters = Read-InfiniteReleaseText 'landing\requesters.html'
-$pages = @($landing, $providers, $requesters)
+$site = '..\InfiniteGPU.Site\landing'
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'landing')) { $site = 'landing' }
+$pages = @()
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $site)) {
+    $landing = Read-InfiniteReleaseText "$site\index.html"
+    $pages += $landing
+    $pages += Read-InfiniteReleaseText "$site\providers.html"
+    $pages += Read-InfiniteReleaseText "$site\requesters.html"
+    $guide = "$site\blog\earn-money-with-your-pc.html"
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $guide)) {
+        $pages += Read-InfiniteReleaseText $guide
+    }
+    $alternatives = Join-Path $PSScriptRoot "$site\alternatives"
+    if (Test-Path -LiteralPath $alternatives) {
+        foreach ($file in Get-ChildItem -LiteralPath $alternatives -Filter '*.html' -File) {
+            $pages += Read-InfiniteReleaseText "$site\alternatives\$($file.Name)"
+        }
+    }
+}
 $documents = @($desktop, $frontend, $lock) + $pages
 $current = [version]([xml]$desktop.Text).SelectSingleNode('/Project/PropertyGroup/FileVersion').InnerText
 if ($Check) {

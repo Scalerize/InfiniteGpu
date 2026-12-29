@@ -851,8 +851,12 @@ internal static class FxPrivateWrites
                 !SameSettings(call.Arguments.Values, sibling.Arguments.Values)) throw Unsupported();
             use(targets[i], leader + i);
             foreach (int slot in operands) use(slot, leader + i);
-            rewritten.Add(leader + i, new(new(pure.Name, pure.Overload, operands, call.Arguments)
-                { Output = i }, targets[i], true));
+            // PyTorch out overloads copy only the explicit destinations. The other
+            // private clones still contain the original optimizer or AMP state.
+            FxAtenCall projected = outputs > 0 && i >= outputs
+                ? new("clone", "", [operands[i]], new())
+                : new(pure.Name, pure.Overload, operands, call.Arguments) { Output = i };
+            rewritten.Add(leader + i, new(projected, targets[i], true));
         }
     }
 

@@ -81,9 +81,9 @@
            Text="Connected requires the exact desktop API origin." />
   </Target>
   <Target Name="PrepareBrand" BeforeTargets="PrepareForBuild"
-          Inputs="../../landing/logo-blue.svg;$(MSBuildProjectFullPath)" Outputs="$(BrandRoot)/brand.svg;$(BrandRoot)/brandmark.svg">
+          Inputs="../../frontend/src/assets/logo-blue.svg;$(MSBuildProjectFullPath)" Outputs="$(BrandRoot)/brand.svg;$(BrandRoot)/brandmark.svg">
     <MakeDir Directories="$(BrandRoot)" />
-    <Copy SourceFiles="../../landing/logo-blue.svg" DestinationFiles="$(BrandRoot)/brandmark.svg" />
+    <Copy SourceFiles="../../frontend/src/assets/logo-blue.svg" DestinationFiles="$(BrandRoot)/brandmark.svg" />
     <!-- Preserve the blue gradient, switch only the two white loops for a light background. -->
     <XmlPoke XmlInputPath="$(BrandRoot)/brandmark.svg" Query="//*[local-name()='path' and @fill='white']/@fill" Value="#000000" />
     <Copy SourceFiles="$(BrandRoot)/brandmark.svg" DestinationFiles="$(BrandRoot)/brand.svg" />

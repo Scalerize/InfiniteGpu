@@ -152,6 +152,7 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
         lock (_gate)
         {
             if (_closed) return Denied();
+            _published = published;
             previous = _document;
             _document = document = authFrame == null ? null : new BridgeDocument(LocalOrigin, session.Contract);
             _authFrame = authFrame;

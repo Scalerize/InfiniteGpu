@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
-const site = new URL("../../landing/", import.meta.url);
+const site = new URL("../../../InfiniteGPU/landing/", import.meta.url);
 const browser = await chromium.launch({
   channel: process.env.IG_BROWSER_CHANNEL || (existsSync(chromium.executablePath()) ? undefined : "msedge"),
   headless: true,

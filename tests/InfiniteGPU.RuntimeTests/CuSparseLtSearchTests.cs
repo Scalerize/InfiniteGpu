@@ -26,5 +26,67 @@ public sealed class CuSparseLtSearchTests
         Assert.Throws<InvalidDataException>(() => ManagedLinearAlgebra.ValidateStructured(new sbyte[64], default));
         Assert.Null(AtenOperations.Kind(search));
     }
+
+    [Fact]
+    public void SearchUsesOnlyTheBoundDeviceAndItsPrivateWorkspace()
+    {
+        var backend = new RecordingBackend();
+        var pair = new Region([new(ScalarType.Int8, [32, 64]), new(ScalarType.Int8, [64, 16])],
+            [new(new MatrixRoutine(MatrixFunction.PairedStructuredProduct), [0, 1])], [2], 1 << 20);
+        var left = new sbyte[2048];
+        var right = new sbyte[1024];
+        for (int i = 0; i < left.Length; i += 4) (left[i], left[i + 3]) = (-3, 5);
+        CuSparseLtSelection? Search() => AtenOperations.SearchStructuredPair(
+            AtenOperations.Resolve("_cslt_compress", "")!, AtenOperations.Resolve("_cslt_sparse_mm_search", "")!,
+            new(new AtenType("out_dtype", ScalarType.Int32)), backend, new(null, true), pair, left, right, default);
+
+        backend.Reservation = pair.TensorBytes;
+        Assert.Null(Search());
+        backend.Reservation = pair.TensorBudget + 1;
+        Assert.Null(Search());
+        Assert.Empty(backend.Requests);
+        backend.Reservation = pair.TensorBytes + 4096;
+        Assert.Equal(backend.Response, Search());
+        Assert.Equal(new CuSparseLtProblem(32, 64, 16, backend.Reservation), Assert.Single(backend.Requests));
+
+        // A provider cannot carry over measurements from another GPU or exceed the grant.
+        var valid = backend.Response;
+        foreach (var invalid in new[]
+        {
+            valid with { Device = backend.Target with { Index = 1 } },
+            valid with { AlgorithmId = valid.AlgorithmLimit },
+            valid with { PeakBytes = backend.Reservation + 1 },
+            valid with { SearchElapsed = TimeSpan.Zero }
+        })
+        {
+            backend.Response = invalid;
+            Assert.Throws<InvalidDataException>(() => Search());
+        }
+        backend.Response = valid;
+        int calls = backend.Requests.Count;
+        left[^1] = 0;
+        Assert.Throws<InvalidDataException>(() => Search());
+        Assert.Equal(calls, backend.Requests.Count);
+    }
+
+    // Contract double only. No driver execution or hardware placement is inferred.
+    private sealed class RecordingBackend : ICuSparseLtBackend
+    {
+        public ExecutionTarget Target => new(Processor.Gpu, "Test");
+        public long Reservation { get; set; }
+        public List<CuSparseLtProblem> Requests { get; } = [];
+        public CuSparseLtSelection Response { get; set; } = new(new(Processor.Gpu, "Test"),
+            new Version(0, 5, 2), 3, 4, 1, -1, 8192, TimeSpan.FromMilliseconds(1));
+        public long RequiredBytes(Region region) => Reservation;
+        public ICompiledRegion Compile(Region region, CancellationToken cancellation) =>
+            throw new InvalidOperationException("The search must not dispatch a region.");
+
+        public CuSparseLtSelection SearchInt8(CuSparseLtProblem problem, ReadOnlySpan<sbyte> left,
+            ReadOnlySpan<sbyte> right, CancellationToken cancellation)
+        {
+            Requests.Add(problem);
+            return Response;
+        }
+    }
 }
 

@@ -33,13 +33,24 @@ internal static class WriteOracle
         var right = scope.Invoke(graph, "placeholder", scope.String("operand"));
         var third = scope.Invoke(graph, "placeholder", scope.String("third"));
         var target = scope.Invoke(graph, "placeholder", scope.String("output"));
-        int count = 0, calls = 0;
+        int count = 0, calls = 0, specialized = 0;
         double error = 0;
         foreach (var id in AtenOperations.Signatures.OrderBy(i => i.Name, StringComparer.Ordinal)
             .ThenBy(i => i.Overload, StringComparer.Ordinal))
         {
             var schema = AtenOperations.Resolve(id.Name, id.Overload)!;
             if (!schema.WritesState || AtenOperations.IsMap(schema) || schema.Inputs[^1].Out != outputs) continue;
+            // These have their own source, shape or storage checks in AtenChecks.
+            // Count the routed signatures as well as the ones compared here.
+            if (schema.Name is "_copy_from" or "_copy_from_and_resize" or "_resize_output" or "_resize_output_" ||
+                AtenOperations.Kind(schema) is OperationKind.SobolSequence or OperationKind.CounterRandom or
+                    OperationKind.ReduceXor || AtenOperations.IsDiagnostic(schema) ||
+                DenseAttentionOracle.Includes(schema) || FeatureOracle.Supports(schema) ||
+                AtenOperations.IsDenseAllocation(schema))
+            {
+                ++specialized;
+                continue;
+            }
             if (MatrixOracle.Includes(schema) || MatrixOracle.IncludesQuantized(schema)) continue;
             if (MatrixOracle.RequiresPrivateProgram(schema)) continue;
             if (SparseMatrixOracle.Includes(schema)) continue;
@@ -53,7 +64,6 @@ internal static class WriteOracle
             if (ExplicitProductOracle.Includes(schema)) continue;
             if (AtenOperations.IsStorageReset(schema)) continue;
             if (AtenOperations.IsPrivateStorage(schema)) continue;
-            if (schema.Name == "_copy_from") continue;
             if (HostTransferOracle.Includes(schema)) continue;
             if (PrivateMemoryOracle.Includes(schema)) continue;
             // ArithmeticOracle covers each private numerical write with its original arguments.
@@ -92,9 +102,15 @@ internal static class WriteOracle
             catch (Exception ex) { throw new InvalidDataException($"Mismatch for {schema.Signature}.", ex); }
             ++count;
         }
-        if (count != (outputs ? OutputCount : ExpectedCount) || calls != (outputs ? OutputCalls : ExpectedCount))
-            throw new InvalidDataException("Unexpected write coverage.");
         string family = outputs ? "out" : "in-place";
+        int expectedSpecialized = outputs
+            ? CopyFromOracle.Destinations + OutputResizeOracle.Destinations + XorReductionOracle.Outputs +
+                DenseAttentionOracle.Destinations + FeatureOracle.Outputs + DiagnosticOracle.Outputs + DenseAllocationOracle.Outputs
+            : SobolOracle.Writes + CounterOracle.Writes + OutputResizeOracle.Writes;
+        if (specialized != expectedSpecialized)
+            throw new InvalidDataException($"Routed {specialized} specialized {family} signatures, expected {expectedSpecialized}.");
+        if (count != (outputs ? OutputCount : ExpectedCount) || calls != (outputs ? OutputCalls : ExpectedCount))
+            throw new InvalidDataException($"Unexpected {family} coverage of {count} signatures in {calls} calls.");
         Console.Error.WriteLine(FormattableString.Invariant(
             $"PASS {count} private ATen {family} signatures against PyTorch 2.10 and ORT CPU over IPC, {calls} calls, {calls * 6} values, maximum absolute error {error:G5}."));
 

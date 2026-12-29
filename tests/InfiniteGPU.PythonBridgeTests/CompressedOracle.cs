@@ -69,12 +69,16 @@ internal static class CompressedOracle
             var product = f.Invoke(graph, "call_function", f.Attr(torch, "mul"), f.Tuple([operand, scalar]));
             var result = f.Invoke(graph, "call_function", f.Attr(torch, "add"), f.Tuple([product, width]));
             f.Invoke(graph, "output", result);
-            var plan = compiler.Read(f, ++calls, module);
-            if (plan.Region.InputCount != 1 || plan.Region.Steps.Count != 2) throw Invalid();
             var sample = new FxTensor(FxElementType.Float32, [2],
                 MemoryMarshal.AsBytes(new[] { -3f, 4f }.AsSpan()).ToArray());
+            // Metadata reads can defer compilation until the sender binds the live arguments.
+            var input = codec.Write(sample);
+            var inputs = f.Tuple([input]);
+            var plan = compiler.TryRead(f, ++calls, module, default, examples: inputs) ??
+                compiler.TryRead(f, calls, module, default, live: new FxArguments(f, torch, inputs, compiler.Scalars, default));
+            if (plan is not { TensorArguments: [0], Region.InputCount: 1, Region.Steps.Count: 2 }) throw Invalid();
             var actual = executor.Execute(plan.Region, [sample], default).Single();
-            var expected = f.Invoke(torch, "add", f.Invoke(torch, "mul", codec.Write(sample), f.Integer(current)),
+            var expected = f.Invoke(torch, "add", f.Invoke(torch, "mul", input, f.Integer(current)),
                 f.Integer(columns));
             int remaining = 128;
             if (!actual.Data.AsSpan().SequenceEqual(codec.Read(expected, ref remaining).Data)) throw Invalid();

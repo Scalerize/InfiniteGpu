@@ -166,6 +166,13 @@ internal static partial class FactoryOracle
             var schema = AtenOperations.Resolve(signature.Name, signature.Overload)!;
             if (schema.Inputs.Length != 0 || schema.Name == AtenOperations.LayerState ||
                 ArithmeticOracle.IsFactory(schema) || MatrixOracle.ComplexSource(schema)) continue;
+            // dequantize.any carries tensors through an Any argument. MatrixOracle
+            // exercises its list input and output via AnyDequantizeFixture.
+            if (AtenOperations.IsAnyDequantize(schema)) continue;
+            // These sources require their own allocation, storage or generator fixtures.
+            if (AtenOperations.IsQuantizedAllocation(schema) || AtenOperations.IsDenseAllocation(schema) ||
+                AtenOperations.IsEmptyCoo(schema) || schema.Name == "_make_dep_token" ||
+                AtenOperations.IsSample(schema)) continue;
             Console.Error.WriteLine($"Checking {signature.Name}.{signature.Overload}.");
             using var f = new Frame();
             var codec = new Tensors(f, torch);

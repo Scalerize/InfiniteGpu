@@ -87,7 +87,9 @@ internal static class OptimizerOracle
             for (int field = 0; field < Ports; ++field)
             for (int lane = 0; lane < Lanes; ++lane)
             {
-                if (field == 1 || field == 3 && _name == "_fused_adagrad")
+                // PyTorch 2.10's generated out kernels copy only the parameter list.
+                // The in-place and functional forms also expose the updated states.
+                if (Destination && field > 0 || field == 1 || field == 3 && _name == "_fused_adagrad")
                 {
                     expected.Add(inputs[field * Lanes + lane]);
                     continue;
@@ -131,6 +133,8 @@ internal static class OptimizerOracle
         {
             if (actual[i].Type != FxElementType.Float32 || !actual[i].Shape.SequenceEqual(expected[i].Shape) ||
                 actual[i].Data.Length != expected[i].Data.Length) throw new InvalidDataException("Wrong optimizer port.");
+            if (schema.Inputs[^1].Out && i >= Lanes && !expected[i].Data.AsSpan().SequenceEqual(actual[i].Data))
+                throw new InvalidDataException($"Changed auxiliary state {i} for {schema.Signature}.");
             var left = MemoryMarshal.Cast<byte,float>(expected[i].Data);
             var right = MemoryMarshal.Cast<byte,float>(actual[i].Data);
             for (int j = 0; j < left.Length; ++j)

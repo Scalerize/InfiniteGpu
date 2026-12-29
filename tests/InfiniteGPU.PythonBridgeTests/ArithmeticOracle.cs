@@ -21,7 +21,8 @@ internal static partial class ArithmeticOracle
     private const int Width = 37; // 512-bit, 256-bit and NEON paths all leave a tail.
 
     internal static bool Includes(LibrarySchema schema) =>
-        AtenOperations.Kind(schema) is { } kind && !AtenOperations.IsMap(schema) &&
+        // XorReductionOracle verifies both hash_tensor overloads with a UInt64 result.
+        AtenOperations.Kind(schema) is { } kind && kind != OperationKind.ReduceXor && !AtenOperations.IsMap(schema) &&
         schema.Name != AtenOperations.FusedDropout && !TupleWriteOracle.IncludesObjective(schema) &&
         (SpecialArithmetic.Supports(kind) || TensorSeries.Supports(kind) || IsFactory(schema) ||
             AtenOperations.IsCoordinateList(schema) || IsPrivateSelection(schema) ||

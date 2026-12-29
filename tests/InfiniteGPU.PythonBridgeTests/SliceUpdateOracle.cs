@@ -16,7 +16,9 @@ internal static class SliceUpdateOracle
 
     internal static void Run(string runtime, string model) =>
         TensorOracle.Run(runtime, model, "slice updates", Count,
-            s => !s.WritesState && AtenOperations.Kind(s) is OperationKind.SliceGradient or OperationKind.SliceScatter,
+            // DenseViewFixture supplies the size and stride vectors for as_strided_scatter.
+            s => !s.WritesState && !(s is { Name: "as_strided_scatter", Overload: "" } && ArithmeticOracle.Includes(s)) &&
+                AtenOperations.Kind(s) is OperationKind.SliceGradient or OperationKind.SliceScatter,
             Cases);
 
     internal static void Gradients(string runtime, string model) =>
