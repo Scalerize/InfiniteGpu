@@ -9,7 +9,7 @@ using NativeWebView = Android.Webkit.WebView;
 
 namespace InfiniteGPU.Mobile.Bridge;
 
-internal sealed partial class LocalClient(AndroidBridgeSession session, AssetManager assets) :
+internal sealed partial class LocalClient(AndroidBridgeSession session, AssetManager assets, Action<bool> loading) :
     WebViewClient, WebViewCompat.IWebMessageListener
 {
     internal const string Origin = "https://appassets.androidplatform.net";
@@ -21,6 +21,17 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
     private MobileAuthFrame? _authFrame;
     private JavaScriptReplyProxy? _reply;
     private bool _closed;
+    private bool UsesPublishedFrontend => session.ApiOrigin == ClientEndpoint.DesktopOrigin;
+
+    public override void OnPageStarted(NativeWebView? view, string? url, Android.Graphics.Bitmap? favicon)
+    {
+        if (IsPage(url)) loading(true);
+    }
+
+    public override void OnPageFinished(NativeWebView? view, string? url)
+    {
+        if (IsPage(url)) loading(false);
+    }
 
     public override bool ShouldOverrideUrlLoading(NativeWebView? view, IWebResourceRequest? request)
     {
@@ -52,7 +63,7 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
             if (!address.StartsWith(Origin + "/", StringComparison.Ordinal))
                 return AllowsAuthFrame(request, address, navigation: false) ? null : Denied();
             if (request.Method != "GET") return Denied();
-            if (request.IsForMainFrame) return IsPage(address) ? Page() : Denied();
+            if (request.IsForMainFrame) return IsPage(address) ? Page(new Uri(address)) : Denied();
 
             // Vite emits flat, content-hashed filenames. Do not expose the rest of the APK.
             const string prefix = Origin + "/assets/";
@@ -68,6 +79,9 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
                 _ => null
             };
             if (mime == null) return Denied();
+            var content = UsesPublishedFrontend ? PublishedFrontend.Live.AssetAsync(name, mime).GetAwaiter().GetResult()
+                : assets.Open("wwwroot/assets/" + name);
+            if (content == null) return Denied();
             var headers = Headers();
             if (mime == "text/javascript")
             {
@@ -77,7 +91,7 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
                     $"default-src 'none'; script-src 'self'; connect-src {destination}; worker-src 'none'; base-uri 'none'";
             }
             return new WebResourceResponse(mime, mime.StartsWith("text/", StringComparison.Ordinal) ? "UTF-8" : null,
-                200, "OK", headers, assets.Open("wwwroot/assets/" + name));
+                200, "OK", headers, content);
         }
         catch (Exception ex)
         {
@@ -118,25 +132,36 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
     private static WebResourceResponse Denied() =>
         new("text/plain", "UTF-8", 403, "Forbidden", Headers(), new MemoryStream());
 
-    private WebResourceResponse Page()
+    private string ReadPackagedPage()
     {
         using var stream = assets.Open("wwwroot/index.html");
         using var reader = new StreamReader(stream, Encoding.UTF8);
-        var html = reader.ReadToEnd();
-        if (!html.Contains("<head>", StringComparison.Ordinal)) return Denied();
+        return reader.ReadToEnd();
+    }
+
+    private WebResourceResponse Page(Uri uri)
+    {
+        var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries);
+        var html = UsesPublishedFrontend
+            ? query.Contains(UnavailableQuery) ? null : PublishedFrontend.Live.PageAsync().GetAwaiter().GetResult()
+            : ReadPackagedPage();
+        if (html != null && !html.Contains("<head>", StringComparison.Ordinal)) return Denied();
         BridgeDocument? previous;
-        BridgeDocument document;
-        var authFrame = new MobileAuthFrame(session.ApiOrigin);
+        BridgeDocument? document;
+        var authFrame = html == null ? null : new MobileAuthFrame(session.ApiOrigin);
         lock (_gate)
         {
             if (_closed) return Denied();
             previous = _document;
-            _document = document = new BridgeDocument(LocalOrigin, session.Contract);
+            _document = document = authFrame == null ? null : new BridgeDocument(LocalOrigin, session.Contract);
             _authFrame = authFrame;
             _reply = null;
         }
         if (previous != null) session.CancelDownload();
         previous?.Dispose();
+
+        if (html == null || document == null || authFrame == null)
+            return UnavailablePage(uri.AbsolutePath, query);
 
         var nonce = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(18));
         var connect = session.ApiOrigin is { } api ? api + " wss://" + new Uri(api).Authority + " " + session.StorageOrigin : "'none'";
@@ -149,7 +174,9 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
             .Replace("__API_ORIGIN__", session.ApiOrigin == null ? "null" :
                 JsonSerializer.Serialize(session.ApiOrigin, MobileJson.Default.String), StringComparison.Ordinal)
             .Replace("__OFFLINE__", session.Offline ? "true" : "false", StringComparison.Ordinal);
-        html = html.Replace("<head>", $"<head><script nonce=\"{nonce}\">{script}</script>", StringComparison.Ordinal);
+        if (UsesPublishedFrontend) script = RecoverFrontend + script;
+        html = html.Replace("<head>", $"<head><style nonce=\"{nonce}\">{WebAppearance.DocumentStyle}</style><script nonce=\"{nonce}\">{script}</script>",
+            StringComparison.Ordinal);
         return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers,
             new MemoryStream(Encoding.UTF8.GetBytes(html), writable: false));
     }

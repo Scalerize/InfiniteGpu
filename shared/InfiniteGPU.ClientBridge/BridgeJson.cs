@@ -49,7 +49,7 @@ public sealed record ShareRequest(bool Enabled, long Generation, ShareSettings? 
     }
 }
 
-public sealed record ThemeRequest(bool IsDark);
+public sealed record ThemeRequest(bool IsDark, bool? FollowSystem = null);
 public sealed record CancelImportRequest(Guid TaskId);
 public sealed record DecodeTextRequest(Guid TaskId, PinnedTokenDecoder Source, int[] TokenIds)
 {

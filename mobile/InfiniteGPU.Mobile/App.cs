@@ -9,6 +9,7 @@ public sealed class App : Application
 #if DEVICE_DIAGNOSTICS
         return new Window(new Diagnostics.DiagnosticPage());
 #else
+        UserAppTheme = Bridge.WebAppearance.PreferredTheme;
         var page = new ClientPage();
         var window = new Window(page);
         AndroidSpecific.Application.SetWindowSoftInputModeAdjust(window, AndroidSpecific.WindowSoftInputModeAdjust.Resize);
@@ -32,8 +33,9 @@ public sealed class App : Application
         public ClientPage()
         {
             SafeAreaEdges = SafeAreaEdges.All;
-            // The system bars are transparent. Paint the insets in the same colors as the mobile header.
-            this.SetAppThemeColor(BackgroundColorProperty, Colors.White, Color.FromArgb("#0F172A"));
+            // Match the native loading surface and transparent system-bar insets to the web background.
+            this.SetAppThemeColor(BackgroundColorProperty,
+                Color.FromArgb(Bridge.WebAppearance.Light), Color.FromArgb(Bridge.WebAppearance.Dark));
             var viewport = new Bridge.KeyboardViewport(View);
 #if MOBILE_ISOLATED
             // Opening the login page is an explicit action. The local proof never attaches a WebView or a session.

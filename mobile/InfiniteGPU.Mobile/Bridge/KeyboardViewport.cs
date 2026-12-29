@@ -13,6 +13,16 @@ internal sealed class KeyboardViewport : Grid
     {
         SafeAreaEdges = SafeAreaEdges.None;
         Children.Add(browser);
+        var loading = new Grid { InputTransparent = true, BindingContext = browser };
+        loading.SetAppThemeColor(BackgroundColorProperty,
+            Color.FromArgb(WebAppearance.Light), Color.FromArgb(WebAppearance.Dark));
+        loading.SetBinding(IsVisibleProperty, nameof(AndroidBridgeView.ShowLoading));
+        var indicator = new ActivityIndicator { HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
+        indicator.SetAppThemeColor(ActivityIndicator.ColorProperty, Color.FromArgb("#4338ca"), Color.FromArgb("#a5b4fc"));
+        indicator.SetBinding(ActivityIndicator.IsRunningProperty, nameof(AndroidBridgeView.ShowLoading));
+        SemanticProperties.SetDescription(indicator, "Loading InfiniteGPU");
+        loading.Children.Add(indicator);
+        Children.Add(loading);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }

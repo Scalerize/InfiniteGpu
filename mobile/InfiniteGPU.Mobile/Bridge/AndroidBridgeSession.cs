@@ -68,9 +68,8 @@ internal sealed class AndroidBridgeSession : IAccountResources
             case "frontend:requestRuntimeState" when _host == null:
                 return JsonSerializer.SerializeToElement(new RuntimeState(false, false, DateTimeOffset.UtcNow), json.RuntimeState);
             case "app:changeTheme":
-                var dark = call.Read(BridgeJson.Default.ThemeRequest).IsDark;
-                if (Microsoft.Maui.Controls.Application.Current is { } app)
-                    app.UserAppTheme = dark ? Microsoft.Maui.ApplicationModel.AppTheme.Dark : Microsoft.Maui.ApplicationModel.AppTheme.Light;
+                var theme = call.Read(BridgeJson.Default.ThemeRequest);
+                await MainThread.InvokeOnMainThreadAsync(() => WebAppearance.ApplyTheme(theme.IsDark, theme.FollowSystem == true));
                 return null;
         }
 

@@ -210,8 +210,10 @@ export function Output({
   pipeline,
   onUseFile,
   fileOutput,
+  canCopy,
   separateActions,
 }: {
+  canCopy: boolean;
   separateActions?: boolean;
   fileOutput: boolean;
   value: unknown;
@@ -279,7 +281,7 @@ export function Output({
             code: ({ children, className }) => (
               <code className={className}>
                 {children}
-                {String(children).includes("\n") && <CopyText text={String(children)} />}
+                {canCopy && String(children).includes("\n") && <CopyText text={String(children)} />}
               </code>
             ),
           }}
@@ -297,7 +299,7 @@ export function Output({
       )}
       {!separateActions && (
         <div>
-          <CopyText text={text} />
+          {canCopy && <CopyText text={text} />}
           <button
             className={iconAction}
             onClick={() => save(text, name + (typeof value === "string" ? ".txt" : ".json"))}

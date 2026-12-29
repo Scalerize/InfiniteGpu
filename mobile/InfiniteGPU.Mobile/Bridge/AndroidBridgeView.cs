@@ -21,6 +21,15 @@ public interface IAndroidBridgeHost : IAccountResources
 /// <summary>Embedded React client. The parameterless preview never touches the account vault or network.</summary>
 public sealed class AndroidBridgeView : Microsoft.Maui.Controls.WebView
 {
+    public static readonly BindableProperty ShowLoadingProperty =
+        BindableProperty.Create(nameof(ShowLoading), typeof(bool), typeof(AndroidBridgeView), true);
+
+    public bool ShowLoading
+    {
+        get => (bool)GetValue(ShowLoadingProperty);
+        private set => SetValue(ShowLoadingProperty, value);
+    }
+
     private readonly AndroidBridgeSession _session;
     private NativeWebView? _native;
     private LocalClient? _client;
@@ -42,6 +51,7 @@ public sealed class AndroidBridgeView : Microsoft.Maui.Controls.WebView
     private AndroidBridgeView(AndroidBridgeSession session)
     {
         _session = session;
+        this.SetAppThemeColor(BackgroundColorProperty, Color.FromArgb(WebAppearance.Light), Color.FromArgb(WebAppearance.Dark));
         HandlerChanged += (_, _) => Attach();
         HandlerChanging += (_, _) => Detach();
     }
@@ -50,6 +60,7 @@ public sealed class AndroidBridgeView : Microsoft.Maui.Controls.WebView
     {
         if (_disconnected || Handler?.PlatformView is not NativeWebView view || _native == view) return;
         _native = view;
+        ShowLoading = true;
         var settings = view.Settings;
         settings.AllowFileAccess = false;
         settings.AllowContentAccess = false;
@@ -65,11 +76,15 @@ public sealed class AndroidBridgeView : Microsoft.Maui.Controls.WebView
         {
             settings.JavaScriptEnabled = false;
             view.LoadData("<p>Update Android System WebView to open InfiniteGPU.</p>", "text/html", "utf-8");
+            ShowLoading = false;
             return;
         }
 
         settings.JavaScriptEnabled = true;
-        _client = new LocalClient(_session, view.Context!.Assets!);
+        _client = new LocalClient(_session, view.Context!.Assets!, loading =>
+        {
+            if (_native == view) ShowLoading = loading;
+        });
 #if MOBILE_ONLINE
         if (!_session.Offline)
         {

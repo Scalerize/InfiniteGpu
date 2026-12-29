@@ -26,7 +26,7 @@ function Elapsed({ start }: { start: string }) {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [start]);
-  return <span className="text-xs tabular-nums">{formatDuration(seconds)}</span>;
+  return <span className="text-xs tabular-nums">{seconds}s</span>;
 }
 
 export function Exchange({
@@ -153,6 +153,7 @@ export function Exchange({
       {data?.items.flatMap((item) =>
         Object.entries(item.outputs).map(([name, value]) => (
           <Output
+            canCopy={data.terminal}
             separateActions={text !== undefined}
             fileOutput={model.outputs.some((f) => f.name === name && ["binary", "image", "audio"].includes(f.kind))}
             key={name}
@@ -180,17 +181,16 @@ export function Exchange({
         />
       )}
       {!data?.terminal && !result.error && (
-        <div role="status" className="flex items-center gap-2 text-sm">
+        <div role="status" aria-label={data?.status === "InProgress" ? "In progress" : undefined} className="flex items-center gap-2 text-sm">
           <Loader2 size={16} className="animate-spin" />
           {data?.status === "Pending"
             ? "Waiting for a device…"
             : data?.status === "InProgress"
-              ? "In progress"
+              ? null
               : (data?.status ?? "Loading…")}
           <Elapsed start={turn.createdAt} />
-          <button className={iconAction} disabled={stop.isPending} onClick={() => stop.mutate()}>
-            <Square size={13} />
-            Cancel
+          <button type="button" className={iconAction} title="Cancel" aria-label="Cancel" disabled={stop.isPending} onClick={() => stop.mutate()}>
+            <Square size={13} aria-hidden />
           </button>
         </div>
       )}
@@ -200,16 +200,18 @@ export function Exchange({
         </Message>
       )}
       <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
-        {text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
+        {data?.terminal && text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
         {data?.terminal && reuse && (
           <button type="button" className={iconAction} title="Regenerate" aria-label="Regenerate"
             disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
             <RotateCcw size={14} aria-hidden />
           </button>
         )}
-        <button type="button" className={iconAction} title="View task" aria-label="View task" onClick={onViewTask}>
-          <ClipboardList size={14} aria-hidden />
-        </button>
+        {(data?.terminal || result.error) && (
+          <button type="button" className={iconAction} title="View task" aria-label="View task" onClick={onViewTask}>
+            <ClipboardList size={14} aria-hidden />
+          </button>
+        )}
         {(duration != null || price || !!tokens) && (
           <span className="ml-1 inline-flex items-baseline gap-1 whitespace-nowrap tabular-nums">
             {duration != null && (

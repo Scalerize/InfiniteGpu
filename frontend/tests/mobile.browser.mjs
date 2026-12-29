@@ -409,10 +409,17 @@ async function verifyPhone() {
       }
       if (url.endsWith("/turns")) {
         const taskId = String(turns.length + 1);
+        const status = taskId === "2" ? "InProgress" : "Completed";
+        const createdAt = new Date().toISOString();
         const files = body.inputs.image
           ? [{ name: "image", format: "png", url: "https://infinitegpu.blob.core.windows.net/test.png" }] : [];
-        turns.push({ ...body, taskId, status: taskId === "2" ? "InProgress" : "Completed", files,
-          createdAt: new Date().toISOString() });
+        if (status === "Completed") {
+          state.tasks.push({
+            id: taskId, type: "Inference", name: thread.title, status,
+            modelUrl: definition.model, durationSeconds: 1, createdAt, subtasksCount: 1,
+          });
+        }
+        turns.push({ ...body, taskId, status, files, createdAt });
         return json({ taskId });
       }
       if (url.endsWith("/turns/1")) return json({ terminal: true, status: "Completed",
@@ -458,7 +465,7 @@ async function verifyPhone() {
     await page.setViewportSize({ width: 390, height: 844 });
     await prompt.fill("Make it shorter");
     await prompt.press("Enter");
-    await dialog.getByText("In progress", { exact: false }).first().waitFor();
+    await dialog.getByRole("status", { name: "In progress" }).first().waitFor();
     await checkWidth("android-studio-progress");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     const stopped = dialog.getByRole("article").filter({ hasText: "This task stopped without a result." });

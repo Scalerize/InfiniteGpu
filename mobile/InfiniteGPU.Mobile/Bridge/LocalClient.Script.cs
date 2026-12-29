@@ -7,6 +7,14 @@ internal sealed partial class LocalClient
         (() => {
           "use strict";
           if (window !== window.top || location.origin !== "https://appassets.androidplatform.net") return;
+          function themeMode() {
+            try {
+              const mode = JSON.parse(localStorage.getItem("theme-storage"))?.state?.mode;
+              return mode === "light" || mode === "dark" ? mode : "system";
+            } catch { return "system"; }
+          }
+          const initialTheme = themeMode();
+          if (initialTheme !== "system") document.documentElement.classList.add(initialTheme);
           const documentId = "__DOCUMENT_ID__";
           const port = window.InfiniteGpuHost;
           // Some Android keyboards commit text directly through InputConnection, without a KeyEvent.
@@ -58,7 +66,10 @@ internal sealed partial class LocalClient
           Object.defineProperty(window, "DesktopBridge", { value: Object.freeze({
             apiOrigin: __API_ORIGIN__,
             invoke,
-            emit(name, payload) { send("event", name, payload, String(++sequence)); },
+            emit(name, payload) {
+              if (name === "app:changeTheme") payload = { isDark: payload.isDark, followSystem: themeMode() === "system" };
+              send("event", name, payload, String(++sequence));
+            },
             on(name, listener) {
               if (!events.has(name)) events.set(name, new Set());
               events.get(name).add(listener);

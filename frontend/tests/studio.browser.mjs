@@ -138,7 +138,12 @@ try {
     await prompt.fill("Question " + i);
     await prompt.press("Enter");
     if (i === 1) {
-      await dialog.getByRole("status").filter({ hasText: "In progress" }).waitFor();
+      const progressStatus = dialog.getByRole("status", { name: "In progress" });
+      await progressStatus.waitFor();
+      assert.match(await progressStatus.innerText(), /^\d+s$/);
+      assert.equal(await button("Cancel", progressStatus).getAttribute("title"), "Cancel");
+      assert.equal(await button("Copy").count(), 0);
+      assert.equal(await button("View task").count(), 0);
       const subtask = { id: "step", taskId: "1" };
       state.emit("OnProgressUpdate", { subtask, progress: 35 });
       const bar = dialog.getByRole("progressbar", { name: "Task progress" });
