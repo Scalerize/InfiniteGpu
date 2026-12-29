@@ -58,6 +58,7 @@ async function run() {
     await page.reload();
     await page.getByText("2 subtasks completed").waitFor();
     await button("Share this PC").waitFor();
+    assert.equal(state.remembered, true);
     assert.equal(await button("Edit sharing limits").count(), 0);
     await desktop("01-dashboard-paused");
     await button("Share this PC").click();

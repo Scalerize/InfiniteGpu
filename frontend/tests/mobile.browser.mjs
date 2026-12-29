@@ -545,6 +545,25 @@ try {
     await page.setViewportSize({ width: 320, height: 720 });
     await page.goto(origin + "/requests");
     await page.getByRole("button", { name: "New request", exact: true }).waitFor();
+    const toggle = page.getByRole("button", { name: "Toggle navigation menu" });
+    assert.equal(await toggle.locator("..").locator("img").count(), 0);
+    const scroller = page.locator("main").getByRole("table", { name: "Request history" });
+    await scroller.waitFor();
+    assert.equal(await scroller.evaluate(table => {
+      let node = table.parentElement;
+      while (node && getComputedStyle(node).overflowY !== "auto") node = node.parentElement;
+      return node?.getBoundingClientRect().right === window.innerWidth;
+    }), true);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      await page.emulateMedia({ reducedMotion });
+      await toggle.click();
+      await nav.waitFor();
+      assert.equal(await nav.evaluate(node => getComputedStyle(node).animationName),
+        reducedMotion === "reduce" ? "none" : "open-navigation");
+      await toggle.click();
+      await nav.waitFor({ state: "hidden" });
+    }
     console.log("PASS narrow Windows host retains creation and identifies remote phones.");
   } finally { await context.close(); }
 } finally { await browser.close(); }

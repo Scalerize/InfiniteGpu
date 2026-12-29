@@ -33,6 +33,7 @@ export async function phoneLoading(browser, files, directory) {
     await page.getByText("No API runs match this view", { exact: true }).waitFor();
     await shot("activity-empty");
     assert.equal(state.creates.length, 0);
+    assert.equal(state.remembered, true);
     assert.deepEqual(state.unexpected, []);
     assert.deepEqual(state.browserErrors, []);
     console.log("PASS Android loading in both themes, API activity scoped by key and template, read-only finance.");

@@ -684,6 +684,11 @@ async function serveApi(route, url, state) {
     return route.fulfill({ json: { downloadUrl: `${blobOrigin}/${file}?sig=offline-only` } });
   }
   if (path === "/api/subtasks/devices") {
+    if (request.method() === "PUT") {
+      assert.deepEqual(request.postDataJSON(), { identifier: "local-desktop", operatingSystem: state.deviceOS });
+      state.remembered = true;
+      return route.fulfill({ status: 204 });
+    }
     assert.equal(url.searchParams.get("identifier"), "local-desktop");
     if (state.devicesUnavailable) return route.fulfill({ status: 503, json: {} });
     return route.fulfill({ json: { items: state.legacy ? [] : state.devices, next: null } });
@@ -799,6 +804,7 @@ export async function mockedDesktop(browser, files, role, startPath, legacy = fa
   });
   const state = createState();
   state.legacy = legacy;
+  state.deviceOS = release?.mobile ? "android" : "windows";
   state.expired = release?.expired;
   if (startPath === "/auth/register") {
     const claims = { sub: "new-user", unique_name: "Casey", email: "casey@example.test", role: "Requestor" };

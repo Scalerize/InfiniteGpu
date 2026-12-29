@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FluentValidation;
+using InfiniteGPU.Backend.Features.Dispatch.Infrastructure;
 using InfiniteGPU.Backend.Features.Artifacts.Application;
 using InfiniteGPU.Backend.Features.Dispatch;
 using InfiniteGPU.Backend.Features.Dispatch.Domain;
@@ -24,6 +25,7 @@ public static class ProviderSubtaskEndpoints
         var limits = endpoints.ServiceProvider.GetRequiredService<IOptions<DispatchOptions>>().Value;
         group.MapGet("/available", GetAvailableSubtasksAsync).WithName("GetAvailableSubtasks");
         group.MapGet("/device", GetDeviceSubtasksAsync).WithName("GetDeviceSubtasks");
+        group.MapPut("/devices", RememberDeviceAsync);
         group.MapGet("/devices", DevicesAsync).WithName("GetProviderDevices");
         group.MapGet("/history", HistoryAsync).WithName("GetProviderHistory");
         group.MapPost("/{id:guid}/complete", CompleteSubtaskAsync)
@@ -57,6 +59,20 @@ public static class ProviderSubtaskEndpoints
         if (InvalidPage(cursorUtc, cursorId, take)) return Results.BadRequest("Invalid page.");
 
         return Results.Ok(await handler.Handle(new GetDeviceSubtasksQuery(userId, identifier), ct, cursorUtc, cursorId, take));
+    }
+
+    private sealed record DeviceRequest(string Identifier, DeviceOperatingSystem? OperatingSystem);
+
+    private static async Task<Results<NoContent, UnauthorizedHttpResult, BadRequest>> RememberDeviceAsync(
+        [FromBody] DeviceRequest request, ClaimsPrincipal principal, WorkerRegistry registry, CancellationToken ct)
+    {
+        var owner = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(owner)) return TypedResults.Unauthorized();
+        if (string.IsNullOrWhiteSpace(request.Identifier) || request.Identifier.Length > 128 ||
+            request.OperatingSystem is not { } os || !Enum.IsDefined(os)) return TypedResults.BadRequest();
+        if (!await registry.RememberDeviceAsync(owner, request.Identifier.Trim(), os, ct))
+            return TypedResults.Unauthorized();
+        return TypedResults.NoContent();
     }
 
     private static async Task<Results<Ok<ProviderDevicesPage>, UnauthorizedHttpResult, BadRequest>> DevicesAsync(

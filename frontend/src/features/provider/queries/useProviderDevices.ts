@@ -1,11 +1,25 @@
 import { host, type Platform } from "../../../shared/host";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/authStore";
-import { fetchProviderDevices } from "../api";
+import { fetchProviderDevices, rememberDevice } from "../api";
 import { useDeviceIdentifierQuery } from "./useDeviceIdentifierQuery";
 import type { ProviderDevice } from "../types";
 
 export const providerDevicesKey = ["provider", "devices"] as const;
+
+export function useRememberDevice(owner?: string) {
+  const { data: identifier } = useDeviceIdentifierQuery();
+  const client = useQueryClient();
+  const { mutate } = useMutation({
+    mutationFn: rememberDevice,
+    onSuccess: () => client.invalidateQueries({ queryKey: [...providerDevicesKey, owner] }),
+  });
+
+  useEffect(() => {
+    if (owner && identifier) mutate(identifier);
+  }, [owner, identifier, mutate]);
+}
 
 export function useProviderDevices() {
   const owner = useAuthStore(state => state.user?.id);

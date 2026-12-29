@@ -117,7 +117,7 @@ internal static class PackageTables
         registry.Add("ProtocolCommand", 0, @"infinitegpu\shell\open\command", null,
             "\"[#MainExe]\" \"%1\"", "ProtocolHandler");
         registry.Add("LaunchAtLogon", 2, @"Software\Microsoft\Windows\CurrentVersion\Run",
-            Product.Name, "\"[#MainExe]\"", "MainExeComponent");
+            Product.Name, "\"[#MainExe]\" --tray", "MainExeComponent");
         return [property, directory, feature, components, links, file, hashes, media, icon, shortcuts,
             registry, upgrade, .. Requirements(), Actions()];
 

@@ -161,7 +161,7 @@ def reply(client, request, **kwargs):
     return result({'id': 'cmpl-example', 'status': 'running'}, 202)
 
 
-page = Path(__file__).resolve().parents[2] / 'landing' / 'public-inference-api.html'
+page = Path(__file__).resolve().parents[3] / 'InfiniteGPU' / 'landing' / 'public-inference-api.html'
 html = page.read_text(encoding='utf-8')
 assert '/api/inference' not in html.lower() and 'x-api-key' not in html.lower()
 assert '/tasks/language' not in html

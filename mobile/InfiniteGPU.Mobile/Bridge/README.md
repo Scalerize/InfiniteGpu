@@ -4,7 +4,11 @@ Le contrôle `AndroidBridgeView()` affiche l’application React embarquée en a
 
 ## Chargement
 
-Le build Vite conserve sa base `/`. Android doit fournir `wwwroot/index.html` et les fichiers Vite sous `wwwroot/assets/`. Le client charge uniquement ces ressources depuis `https://appassets.androidplatform.net`. Il vérifie l’origine déclarée par AndroidX, le document actif et le cadre principal. La WebView interdit les navigations principales vers un autre site.
+Depuis Android 2.0.1.0, le profil Connected récupère la page de production sur `https://salmon-island-06e155e0f.2.azurestaticapps.net` à chaque chargement du document. Publier le frontend Vite habituel suffit pour les changements React compatibles avec le pont installé. Une relance complète charge la dernière publication. Une reprise depuis l’arrière-plan conserve le document ouvert.
+
+Le client prépare les scripts et styles d’entrée avant de choisir la version en ligne. En cas d’échec ou après six secondes, il utilise le build mobile de l’APK pour ce document. Les modules différés de la version en ligne nécessitent une connexion. Les profils Offline et Isolated utilisent toujours le build embarqué.
+
+La WebView conserve l’origine `https://appassets.androidplatform.net`. Le client refuse les redirections du serveur de publication. Il vérifie l’origine déclarée par AndroidX, le document actif et le cadre principal. La WebView interdit les navigations principales vers un autre site.
 
 La vue requiert la fonctionnalité AndroidX [WebMessageListener](https://developer.android.com/develop/ui/views/layout/webapps/native-api-access-jsbridge). Elle n’utilise aucun objet Java exposé par réflexion. Le script chargé avant React fournit l’interface `window.DesktopBridge`. Un rechargement invalide l’identifiant du document et annule les appels en cours. Les identifiants de requête sont des chaînes décimales strictement croissantes, y compris pour les événements.
 

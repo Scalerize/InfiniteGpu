@@ -1,3 +1,4 @@
+import { useRememberDevice } from "../../features/provider/queries/useProviderDevices";
 import { host } from "../host";
 import { DesktopBridge } from "../services/DesktopBridge";
 import { appQueryClient } from "../providers/queryClient";
@@ -13,7 +14,6 @@ import { UserProfileUpdateDialog } from "../../features/requestor/components/Use
 import { AppNavigation } from "../components/AppNavigation";
 import { useSignalRRefresh } from "../hooks/useSignalRRefresh";
 import { localPreview } from "../utils/apiClient";
-import scalerize from "../../assets/logo-blue.png";
 
 const deriveNameParts = (user: AuthUser | null) => {
   if (user?.firstName && user?.lastName) {
@@ -87,6 +87,7 @@ export const ProtectedAppShell = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore((state) => state.user);
+  useRememberDevice(user?.id);
   const setAuth = useAuthStore((state) => state.setAuth);
   const token = useAuthStore((state) => state.token);
   const clearAuth = useAuthStore((state) => state.clearAuth);
@@ -140,13 +141,12 @@ export const ProtectedAppShell = () => {
 
   return (
     <div className="flex h-full flex-col bg-slate-100 md:flex-row dark:bg-slate-950">
-      <header className="relative flex items-start justify-between bg-white shadow md:hidden dark:bg-slate-900 dark:shadow-slate-800">
-        <div className="flex items-center gap-2 px-4 py-3 ">
-          <img src={scalerize} alt="" className="size-10 rounded-xl dark:bg-white" />
+      <header className="shrink-0 border-b border-slate-200 bg-white md:hidden dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-1 px-2 py-1.5">
           <button
             type="button"
             onClick={() => setMobileNavOpen((prev) => !prev)}
-            className="inline-flex rounded-md items-center justify-center p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="inline-flex size-11 rounded-md items-center justify-center p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             aria-label="Toggle navigation menu"
             aria-expanded={mobileNavOpen}
             aria-controls="app-navigation"
@@ -171,7 +171,7 @@ export const ProtectedAppShell = () => {
         onSignOut={handleSignOut}
       />
 
-      <main className={`flex-1 overflow-hidden px-6 pt-[calc(1.5rem+10px)] pb-6 md:px-8 md:pt-[calc(2rem+10px)] md:pb-8 ${
+      <main className={`min-w-0 flex-1 overflow-hidden [--gutter:1rem] md:[--gutter:2rem] p-(--gutter) md:pt-[calc(2rem+10px)] ${
         mobileNavOpen ? "hidden md:block" : ""
       }`}>
         <Outlet />

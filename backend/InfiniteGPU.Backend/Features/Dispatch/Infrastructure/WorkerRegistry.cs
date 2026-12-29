@@ -32,6 +32,33 @@ public sealed class WorkerRegistry(
                     .Select(d => (Guid?)d.Id).SingleOrDefault()))
                 .SingleOrDefault());
 
+    public async Task<bool> RememberDeviceAsync(string providerId, string identifier, DeviceOperatingSystem os, CancellationToken ct)
+    {
+        var owner = await Lookup(db, providerId, identifier, ct);
+        if (owner is null) return false;
+        if (owner.ExistingId.HasValue) return true;
+
+        var device = new Device
+        {
+            ProviderUserId = providerId,
+            DeviceIdentifier = identifier,
+            HardwareCapabilitiesJson = JsonSerializer.Serialize(new HardwareCapabilitiesDto
+            {
+                OperatingSystem = os,
+                DeviceKind = os == DeviceOperatingSystem.Windows ? ClientDeviceKind.Desktop : ClientDeviceKind.Phone
+            }, JsonSerializerOptions.Web)
+        };
+        db.Devices.Add(device);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            // The computing connection may have registered the same device first.
+            db.Entry(device).State = EntityState.Detached;
+            if ((await Lookup(db, providerId, identifier, ct))?.ExistingId is null) throw;
+        }
+        return true;
+    }
+
     public async Task<WorkerConnection?> JoinAsync(string providerId, string identifier, string connectionId,
         HardwareCapabilitiesDto capabilities, CancellationToken ct)
     {

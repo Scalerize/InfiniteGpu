@@ -50,66 +50,28 @@ label,
   }
 }
 
-/* Scrollbar Styling - Light Theme */
-:root.light ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
-}
+/* Keep platform scrolling and overlay behavior, including high contrast mode. */
+:root.dark { color-scheme: dark; }
+:root.light { color-scheme: light; }
 
-:root.light ::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 6px;
-}
-
-:root.light ::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 6px;
-  border: 2px solid #f1f1f1;
-}
-
-:root.light ::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
-}
-
-:root.light ::-webkit-scrollbar-corner {
-  background: #f1f1f1;
-}
-
-/* Scrollbar Styling - Dark Theme */
-:root.dark ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
-}
-
-:root.dark ::-webkit-scrollbar-track {
-  background: #1e1e1e;
-  border-radius: 6px;
-}
-
-:root.dark ::-webkit-scrollbar-thumb {
-  background: #3e3e3e;
-  border-radius: 6px;
-  border: 2px solid #1e1e1e;
-}
-
-:root.dark ::-webkit-scrollbar-thumb:hover {
-  background: #555555;
-}
-
-:root.dark ::-webkit-scrollbar-corner {
-  background: #1e1e1e;
-}
-
-/* Firefox Scrollbar - Light Theme */
-:root.light * {
+* {
   scrollbar-width: thin;
-  scrollbar-color: #c1c1c1 #f1f1f1;
 }
 
-/* Firefox Scrollbar - Dark Theme */
-:root.dark * {
-  scrollbar-width: thin;
-  scrollbar-color: #3e3e3e #1e1e1e;
+@media (forced-colors: none) {
+  :root.light { scrollbar-color: #64748b99 transparent; }
+  :root.dark { scrollbar-color: #94a3b8aa transparent; }
+}
+
+@media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+  #app-navigation {
+    animation: open-navigation 220ms cubic-bezier(.22, 1, .36, 1);
+  }
+}
+
+@keyframes open-navigation {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
 }
 
 /* Preserve keyboard and touch scrolling if the window is shorter than the menu. */

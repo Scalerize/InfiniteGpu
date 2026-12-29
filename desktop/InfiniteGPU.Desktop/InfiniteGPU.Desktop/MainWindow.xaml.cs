@@ -762,6 +762,9 @@ namespace InfiniteGPU.Desktop
             pending?.Cancel();
         }
 
+        // Without window activation the tray control may never receive Loaded.
+        internal void StartInTray() => AppTrayIcon.ForceCreate(false);
+
         internal void BringToFront()
         {
             if (_isShuttingDown) return;

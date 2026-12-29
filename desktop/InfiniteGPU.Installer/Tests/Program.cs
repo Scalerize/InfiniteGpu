@@ -120,7 +120,7 @@ using (var database = new MsiDatabase(msi))
         throw new InvalidDataException("Invalid upgrade and downgrade boundaries.");
     var startup = database.Rows("Registry", "Root", "Key", "Name", "Value", "Component_")
         .Single(r => r[1] == @"Software\Microsoft\Windows\CurrentVersion\Run");
-    if (startup[0] != "2" || startup[2] != Product.Name || startup[3] != "\"[#MainExe]\"" ||
+    if (startup[0] != "2" || startup[2] != Product.Name || startup[3] != "\"[#MainExe]\" --tray" ||
         startup[4] != "MainExeComponent" || actions["RemoveRegistryValues"] >= actions["RemoveFiles"] ||
         actions["WriteRegistryValues"] <= actions["InstallFiles"])
         throw new InvalidDataException("Invalid machine-wide launch at Windows logon.");

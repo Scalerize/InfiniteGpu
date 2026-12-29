@@ -21,6 +21,7 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
     private MobileAuthFrame? _authFrame;
     private JavaScriptReplyProxy? _reply;
     private bool _closed;
+    private volatile PublishedFrontend? _published;
 
     public override bool ShouldOverrideUrlLoading(NativeWebView? view, IWebResourceRequest? request)
     {
@@ -77,7 +78,8 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
                     $"default-src 'none'; script-src 'self'; connect-src {destination}; worker-src 'none'; base-uri 'none'";
             }
             return new WebResourceResponse(mime, mime.StartsWith("text/", StringComparison.Ordinal) ? "UTF-8" : null,
-                200, "OK", headers, assets.Open("wwwroot/assets/" + name));
+                200, "OK", headers, _published is { } web
+                    ? web.Open(name, mime) : assets.Open("wwwroot/assets/" + name));
         }
         catch (Exception ex)
         {
@@ -122,7 +124,11 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
     {
         using var stream = assets.Open("wwwroot/index.html");
         using var reader = new StreamReader(stream, Encoding.UTF8);
-        var html = reader.ReadToEnd();
+        // Interception runs off the UI thread. Keep the local origin and native CSP
+        // for both versions, and never mix an online entry point with APK chunks.
+        var published = session.ApiOrigin == "https://api.infinite-gpu.scalerize.fr"
+            ? PublishedFrontend.LoadAsync().GetAwaiter().GetResult() : null;
+        var html = published?.Html ?? reader.ReadToEnd();
         if (!html.Contains("<head>", StringComparison.Ordinal)) return Denied();
         BridgeDocument? previous;
         BridgeDocument document;
@@ -130,6 +136,7 @@ internal sealed partial class LocalClient(AndroidBridgeSession session, AssetMan
         lock (_gate)
         {
             if (_closed) return Denied();
+            _published = published;
             previous = _document;
             _document = document = new BridgeDocument(LocalOrigin, session.Contract);
             _authFrame = authFrame;

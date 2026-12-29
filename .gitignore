@@ -15,9 +15,7 @@ __pycache__/
 /output/
 # Local two-PC hardware test harness and generated receiver
 /tests/InfiniteGPU.DeviceProof/
-/landing/site.css
-/landing/site-*.css
-/landing/acquisition-*.js
+/landing/
 /tests/**/results/
 [Tt]est[Rr]esults/
 coverage/

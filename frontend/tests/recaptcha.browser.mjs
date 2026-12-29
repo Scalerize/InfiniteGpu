@@ -99,9 +99,14 @@ async function scenario(platform, enabled) {
         errors.push("unexpected script");
       scripts++;
       const current = page.locator("iframe");
-      if (await current.isVisible() || await current.boundingBox() ||
-          await current.evaluate(node => !node.inert || node.tabIndex !== -1 ||
-            document.elementsFromPoint(innerWidth - 1, innerHeight - 1).includes(node)))
+      if (await current.evaluate((node, phone) => {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        return !node.inert || node.tabIndex !== -1 || node.getAttribute("aria-hidden") !== "true" ||
+          (phone ? style.display !== "none" :
+            box.width !== 1 || box.height !== 1 || style.opacity !== "0" || style.pointerEvents !== "none" ||
+            document.elementsFromPoint(0, 0).includes(node));
+      }, mobile))
         errors.push("the verification frame is interactive");
       if (scripts === 1 || scripts === 4) {
         const action = scripts === 1 ? "login" : "register";
@@ -109,6 +114,8 @@ async function scenario(platform, enabled) {
           path: output + "/" + platform + "-" + action + "-checking.png" });
       }
       if (mode === "offline") return route.abort();
+      // A slow first WebView2 challenge used to be discarded at 12 seconds.
+      if (!mobile && scripts === 1) await new Promise(resolve => setTimeout(resolve, 12_500));
       return route.fulfill({ contentType: "text/javascript", body:
         'window.grecaptcha = { ready: fn => fn(), execute: async (_, { action }) => {' +
         'if (top === window || window.DesktopBridge || window.InfiniteGpuHost) throw Error();' +
@@ -149,7 +156,7 @@ async function scenario(platform, enabled) {
     for (let i = 0; i < 2; i++) {
       const next = actions.length + 1;
       await submit.click();
-      await page.getByText("Test response " + next).waitFor();
+      await page.getByText("Test response " + next).waitFor({ timeout: 20_000 });
       assert.equal(actions.at(-1), action);
       assert.equal(await page.locator("iframe").count(), 0);
     }

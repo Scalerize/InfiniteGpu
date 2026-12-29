@@ -64,7 +64,7 @@ for (const [key, route] of scenarios) {
     if (!preview) assert.deepEqual([...steps].map(step => Number.parseInt(step, 10)).sort(), sequence, key + " " + view);
   }
 }
-const logo = (await readFile(new URL("../../landing/logo-blue.svg", import.meta.url), "utf8"))
+const logo = (await readFile(new URL("../src/assets/logo-blue.svg", import.meta.url), "utf8"))
   .replaceAll('fill="white"', 'fill="#000000"');
 const page = (await readFile(new URL("wizardGallery.html", import.meta.url), "utf8"))
   .replace("LOGO_DATA", Buffer.from(logo).toString("base64"));

@@ -13,6 +13,13 @@ type DeviceResponse = Omit<ProviderDevice, "measurements" | "operatingSystem" | 
   measurements?: Parameters<typeof normalizeHardwareMetrics>[0] | null;
 };
 
+export function rememberDevice(identifier: string) {
+  return apiRequest<void>("/api/subtasks/devices", {
+    method: "PUT",
+    body: { identifier, operatingSystem: host.operatingSystem },
+  });
+}
+
 export async function fetchProviderDevices(identifier: string | null, signal: AbortSignal) {
   const params = new URLSearchParams();
   if (identifier) params.set("identifier", identifier);
