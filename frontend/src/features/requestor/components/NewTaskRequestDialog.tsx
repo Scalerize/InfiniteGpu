@@ -13,7 +13,7 @@ import type { TemplateDetails } from "../../access/contracts";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { desktopImport, importGraph, LibraryIssue, LibrarySelection } from "../importGraph";
 import { inspectedAdapter, pipelineAdapter } from "../adapterLayout";
-import { editCapture, readAlternatives } from "../modelSelection";
+import { editCapture, readAlternatives, selectRepository } from "../modelSelection";
 import { ImportChoices, type ModelProblem } from "./request/ModelAlternatives";
 import { DesktopBridge } from "../../../shared/services/DesktopBridge";
 import { UnsupportedOnnxPortError } from "../../../shared/onnxPorts";
@@ -56,6 +56,7 @@ interface NewTaskRequestDialogProps {
   template?: boolean;
   studio?: boolean;
   editing?: TemplateDetails;
+  studioModel?: { model?: string; pipeline?: string };
 }
 
 export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogProps) {
@@ -70,17 +71,22 @@ export function NewTaskRequestDialog({ open, ...props }: NewTaskRequestDialogPro
   return <RequestWizard key={account} {...props} limits={limits.data ?? defaultTaskLimits} loading={limits.isFetching} />;
 }
 
-function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, studio: initialStudio, editing, limits, loading }:
+function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, studio: initialStudio, editing, studioModel, limits, loading }:
   Omit<NewTaskRequestDialogProps, "open"> & { limits: TaskLimits; loading: boolean }) {
   const navigate = useNavigate();
   const account = useAuthStore(state => state.user?.id);
   const [studio, setStudio] = useState(!!initialStudio);
   const [taskId] = useState(() => crypto.randomUUID());
-  const [fields, setDraft] = useState(() => initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode));
+  const [fields, setDraft] = useState(() => {
+    const draft = initialTemplate ? templateDraft(editing) : initialDraft(adapter, mode);
+    if (!studioModel?.model) return draft;
+    const next = draft.source === "language" ? draft : changeModelSource(draft, "language");
+    return selectRepository(next, studioModel.model, studioModel.pipeline);
+  });
   const draft = fields.limits === limits ? fields : { ...fields, limits };
   const personal = draft.target === "personal";
   const chooseDelivery = !initialTemplate && !adapter;
-  const [step, setStep] = useState<"delivery" | 0 | 1 | 2 | 3>(chooseDelivery ? "delivery" : 0);
+  const [step, setStep] = useState<"delivery" | 0 | 1 | 2 | 3>(studioModel ? 1 : chooseDelivery ? "delivery" : 0);
   const [busy, setBusy] = useState("");
   const [pythonSource, setPython] = useState(false);
   const [error, setError] = useState("");

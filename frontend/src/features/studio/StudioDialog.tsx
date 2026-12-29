@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, PanelLeft, Pencil, Plus, Search, Settings2, X, Loader2, MessageSquare } from "lucide-react";
 import { apiRequest } from "../../shared/utils/apiClient";
 import { NewTaskRequestDialog } from "../requestor/components/NewTaskRequestDialog";
+import { SubtasksDialog } from "../requestor/components/SubtasksDialog";
 import { hintStyle, inputStyle, primaryButton } from "../requestor/components/request/formStyles";
 import { iconAction, utc } from "../access/presentation";
 import {
@@ -16,8 +17,6 @@ import {
   path,
   post,
   route,
-  modelName,
-  modality,
   type Draft,
   type History,
   type Studio,
@@ -26,6 +25,8 @@ import {
 import { NameDialog } from "./NameDialog";
 import { Composer } from "./Composer";
 import { Exchange } from "./Exchange";
+import { StudioModelMenu } from "./StudioModelMenu";
+import { useStudioTask } from "./useStudioTask";
 
 function group(date: string) {
   const today = new Date();
@@ -48,7 +49,9 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
     wide.addEventListener("change", sync);
     return () => wide.removeEventListener("change", sync);
   }, []);
-  const [editing, edit] = useState(false);
+  const [editing, edit] = useState<"settings" | { model?: string; pipeline?: string }>();
+  const [taskId, setTaskId] = useState<string>();
+  const task = useStudioTask(account, taskId ?? "", !!taskId);
   const [rename, setRename] = useState<Thread>();
   const [query, search] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({ new: fresh() }));
@@ -83,7 +86,6 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
   const turns = thread ? history.data?.turns : [];
   const last = turns?.at(-1);
   const draft = drafts[draftKey] ?? (last && keepsSource(model?.pipeline) ? restoreInput(last, empty, true) : empty);
-  const Icon = modality(model?.pipeline);
   const loaded = !!model;
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -127,21 +129,16 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
               >
                 <PanelLeft size={19} />
               </button>
-              <div className="flex min-w-0 flex-1 flex-col items-start gap-x-4 sm:flex-row sm:items-center">
-                <Dialog.Title className="max-w-full truncate text-base font-semibold tracking-tight sm:max-w-[45%]">
+              <div className="min-w-0 flex-1">
+                <Dialog.Title className={data && model ? "sr-only" : "truncate text-base font-semibold tracking-tight"}>
                   {data?.template.name ?? "Studio"}
                 </Dialog.Title>
-                {model && (
-                  <div className="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 max-sm:text-xs sm:border-l sm:border-slate-200 sm:pl-4 dark:text-slate-300 dark:sm:border-slate-700">
-                    <Icon className="shrink-0 text-indigo-600 max-sm:hidden dark:text-indigo-400" size={17} />
-                    <span className="truncate" title={modelName(model)}>
-                      {modelName(model)}
-                    </span>
-                  </div>
+                {data && model && (
+                  <StudioModelMenu studio={data.template.name} displayed={model} configured={data.definition} onChange={edit} />
                 )}
               </div>
               {data && (
-                <button aria-label="Settings" className={iconAction} onClick={() => edit(true)}>
+                <button aria-label="Settings" className={iconAction} onClick={() => edit("settings")}>
                   <Settings2 size={17} />
                   <span className="max-sm:hidden">Settings</span>
                 </button>
@@ -269,6 +266,7 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
                           thread={thread}
                           turn={turn}
                           model={model}
+                          onViewTask={() => setTaskId(turn.taskId)}
                           reuse={
                             active
                               ? (next) => {
@@ -315,7 +313,22 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-      {editing && data && <NewTaskRequestDialog open template studio editing={data} onDismiss={() => edit(false)} />}
+      {taskId && (
+        <SubtasksDialog
+          key={taskId}
+          task={task.data}
+          taskLabel={task.data?.name?.trim() || "Task details"}
+          onDismiss={() => setTaskId(undefined)}
+          stacked
+          fallback={task.isError
+            ? <Message variant="danger">Unable to load this task. Close the details and try again.</Message>
+            : <LoadingText>Loading task…</LoadingText>}
+        />
+      )}
+      {editing && data && (
+        <NewTaskRequestDialog open template studio editing={data}
+          studioModel={editing === "settings" ? undefined : editing} onDismiss={() => edit(undefined)} />
+      )}
       {rename && (
         <NameDialog
           value={rename.title}

@@ -8,6 +8,7 @@ import { FileDropzone } from "../../../../shared/components/FileDropzone";
 import { SelectDropdown } from "../../../../shared/components/SelectDropdown";
 import type { Mode, RequestDraft } from "../../requestDraft";
 import { changeModelSource, clearBindings, newModelSelection } from "../../requestDraft";
+import { modelExamples, selectRepository } from "../../modelSelection";
 import { ModuleTrainingFields } from "./ModuleTrainingFields";
 import { Advanced, Field, FileField } from "./Fields";
 import { TrainingImportFields } from "./TrainingImportFields";
@@ -24,17 +25,6 @@ const sources = [
   { id: "onnx", label: "ONNX file", Icon: FileBox },
   { id: "python", label: "Python / PyTorch", Icon: FileCode2 },
 ] as const;
-
-const examples = [
-  ["Chat", "Qwen/Qwen2.5-0.5B-Instruct"],
-  ["Qwen4", "Qwen/Qwen4-35B-A3B"],
-  ["Video to text", "HuggingFaceTB/SmolVLM2-256M-Video-Instruct", "video-text-to-text"],
-  ["Image to text", "HuggingFaceTB/SmolVLM-256M-Instruct"],
-  ["Text to video", "Wan-AI/Wan2.2-TI2V-5B"],
-  ["Text to audio", "kakao-enterprise/vits-ljs"],
-  ["Speech to text", "openai/whisper-tiny"],
-  ["Similarity", "sentence-transformers/all-MiniLM-L6-v2", "sentence-similarity"],
-];
 
 interface ModelStepProps {
   python: boolean;
@@ -64,10 +54,7 @@ export function ModelStep({ draft, onChange, editing, studio, python, selectPyth
   const canUsePython = host.localPython && DesktopBridge.isAvailable();
   const selected = python || moduleTraining ? "python" : source;
   const graph = !training && DesktopBridge.isAvailable() && inference.pipeline === "onnx";
-  const changeRepo = (model: string, pipeline = "") => onChange({
-    ...draft, onnx: clearBindings(onnx), language: { ...language, model, revision: "" },
-    inference: newModelSelection(inference, pipeline),
-  });
+  const changeRepo = (model: string, pipeline = "") => onChange(selectRepository(draft, model, pipeline));
   const setMode = (mode: Mode) => {
     if (mode === draft.mode) return;
     if (selected === "python") {
@@ -141,7 +128,7 @@ export function ModelStep({ draft, onChange, editing, studio, python, selectPyth
                 : "Choose a public model. We’ll check which tasks and inputs it supports."} />
             {training && DesktopBridge.isAvailable() && <HubTrainingSelect draft={draft} onChange={onChange} />}
             {!training && <div className="flex flex-wrap gap-1.5" role="group" aria-label="Model examples">
-              {examples.map(([label, model, pipeline]) => <button key={model} type="button" onClick={() => changeRepo(model, pipeline)}
+              {modelExamples.map(([label, model, pipeline]) => <button key={model} type="button" onClick={() => changeRepo(model, pipeline)}
                 title={model} aria-pressed={language.model === model}
                 className="rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-50 aria-pressed:text-indigo-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-pressed:bg-indigo-950 dark:aria-pressed:text-indigo-200">
                 {label}

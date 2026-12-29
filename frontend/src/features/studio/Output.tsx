@@ -3,7 +3,7 @@ import { ProgressBar } from "../../shared/components/ProgressBar";
 import { lazy, Suspense, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, Download } from "lucide-react";
+import { Check, Copy, Download } from "lucide-react";
 import { iconAction } from "../access/presentation";
 import type { Inputs, Media } from "./api";
 
@@ -39,16 +39,17 @@ function CopyText({ text }: { text: string }) {
   const [label, set] = useState("Copy");
   return (
     <button
+      type="button"
       className={iconAction}
+      title={label}
+      aria-label={label}
       onClick={() =>
-        navigator.clipboard.writeText(text).then(
-          () => set("Copied"),
-          () => set("Copy failed"),
-        )
+        navigator.clipboard
+          ? navigator.clipboard.writeText(text).then(() => set("Copied"), () => set("Copy failed"))
+          : set("Copy failed")
       }
     >
-      <Copy size={14} />
-      {label}
+      {label === "Copied" ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
     </button>
   );
 }

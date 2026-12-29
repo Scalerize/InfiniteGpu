@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { GitFork, List, ListTree, Receipt, TriangleAlert } from "lucide-react";
 import { DialogShell } from "../../../shared/components/DialogShell";
 import { DataTable } from "../../../shared/components/DataTable";
@@ -26,10 +26,12 @@ import { hintStyle } from "./request/formStyles";
 import "./request-history.css";
 
 interface SubtasksDialogProps {
-  task: RequestorTaskDto;
+  task?: RequestorTaskDto;
   taskLabel: string;
   onDismiss: () => void;
-  onResume: (adapter: AdapterSource, mode: Mode) => void;
+  onResume?: (adapter: AdapterSource, mode: Mode) => void;
+  fallback?: ReactNode;
+  stacked?: boolean;
 }
 
 const states = {
@@ -83,7 +85,18 @@ function Results({ row }: { row: SubtaskDto }) {
   );
 }
 
-export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: SubtasksDialogProps) {
+export function SubtasksDialog({ task, taskLabel, onDismiss, onResume, fallback, stacked }: SubtasksDialogProps) {
+  return (
+    <DialogShell open managedFocus pinnedTitle onDismiss={onDismiss} closeLabel="Close subtasks dialog"
+      badgeIcon={<Receipt className="h-3.5 w-3.5" />} badgeLabel="Subtasks"
+      overlayClassName={stacked ? "!bg-slate-950/40 !backdrop-blur-none dark:!bg-slate-950/65" : undefined}
+      title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
+      {task ? <SubtasksContent task={task} onResume={onResume} /> : fallback}
+    </DialogShell>
+  );
+}
+
+function SubtasksContent({ task, onResume }: { task: RequestorTaskDto; onResume: SubtasksDialogProps["onResume"] }) {
   const [detail, setDetail] = useState<string | null>(null);
   const query = useTaskSubtasksQuery(task.id);
   const [list, setList] = useState(false);
@@ -127,9 +140,7 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
   ], [plan, showGraph, task.personal]);
 
   return (
-    <DialogShell open managedFocus pinnedTitle onDismiss={onDismiss} closeLabel="Close subtasks dialog"
-      badgeIcon={<Receipt className="h-3.5 w-3.5" />} badgeLabel="Subtasks"
-      title={taskLabel} containerClassName="max-w-6xl" contentWrapperClassName="max-sm:space-y-4 max-sm:p-4">
+    <>
       <TaskSummary task={task} parts={plan.parts} rows={rows.filter(row => !plan.byId.get(row.id)?.replacedBy)} onResume={onResume} />
       {task.status === "Completed" && <FinalResults key={task.id} taskId={task.id} />}
       {receipt.data?.lines && <TaskReceiptPanel receipt={receipt.data} plan={plan} personal={task.personal} mixed={task.mixed} />}
@@ -176,6 +187,6 @@ export function SubtasksDialog({ task, taskLabel, onDismiss, onResume }: Subtask
       {detail && <TimelineEventsDialog taskId={task.id} subtaskId={detail} onDismiss={() => setDetail(null)}
         assignment={decoderDetail(current?.decoder)}
         nodeLabel={current && [`S${current.ordinal}`, current.pc, current.incident].filter(Boolean).join(" · ")} />}
-    </DialogShell>
+    </>
   );
 }

@@ -1,10 +1,9 @@
 import { Message } from "../../shared/components/Message";
-import { formatDuration, taskCost } from "../../shared/utils/taskDisplay";
+import { formatDuration } from "../../shared/utils/taskDisplay";
 import { ProgressBar } from "../../shared/components/ProgressBar";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Flag, Loader2, RotateCcw, Square, Pencil } from "lucide-react";
+import { ClipboardList, Loader2, RotateCcw, Square, Pencil } from "lucide-react";
 import { apiRequest } from "../../shared/utils/apiClient";
 import type { TemplateDefinition } from "../access/contracts";
 import { iconAction, shortDate, utc } from "../access/presentation";
@@ -15,6 +14,9 @@ import { invalidateMyTasksQueryKey } from "../requestor/queries/useMyTasksQuery"
 import { Output, Preview, TextActions } from "./Output";
 import { compatible, validateFile } from "./files";
 import { finished, fresh, restoreInput, path, post, type Draft, type Media, type Result, type Turn } from "./api";
+import { useStudioTask } from "./useStudioTask";
+
+const priceFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 12 });
 
 function Elapsed({ start }: { start: string }) {
   const [seconds, set] = useState(0);
@@ -34,6 +36,7 @@ export function Exchange({
   model,
   turn,
   reuse,
+  onViewTask,
 }: {
   account: string;
   id: string;
@@ -41,15 +44,11 @@ export function Exchange({
   model: TemplateDefinition;
   turn: Turn;
   reuse?: (draft: Draft) => void;
+  onViewTask: () => void;
 }) {
   const cache = useQueryClient();
   const base = path(id, thread);
   const url = base + "/turns/" + turn.taskId;
-  const report = useMutation({
-    mutationKey: ["studio-report", account, turn.taskId],
-    mutationFn: () => post(url + "/report", {}),
-    retry: false,
-  });
   const key = ["studio-result", account, turn.taskId];
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ["studios", account, id] });
@@ -103,6 +102,11 @@ export function Exchange({
   }
   const live = useQuery<TaskActivity>({ queryKey: requestKeys.progress(account, turn.taskId), enabled: false }).data;
   const data = result.data;
+  const { data: task } = useStudioTask(account, turn.taskId, data?.status === "Completed");
+  const duration = task?.status === "Completed" ? task.durationSeconds : undefined;
+  const charge = Number(data?.chargedUsd);
+  const price = data?.chargedUsd && (charge ? priceFormat.format(charge) + "$" : "No charge");
+  const tokens = data?.usage?.outputTokens;
   const outputs = data?.items.flatMap((item) => Object.entries(item.outputs)) ?? [];
   const text = outputs.length === 1 && typeof outputs[0][1] === "string" ? outputs[0][1] : undefined;
   const progress = activityPercent(live);
@@ -144,9 +148,6 @@ export function Exchange({
             </button>
           )}
         </div>
-      </div>
-      <div className="truncate text-sm font-semibold">
-        {model.source === "onnx" ? "ONNX model" : model.model.split("/").pop()}
       </div>
       {turn.contextTrimmed && <p className={hintStyle}>Only recent exchanges fit in this model’s context.</p>}
       {data?.items.flatMap((item) =>
@@ -200,29 +201,36 @@ export function Exchange({
       )}
       <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
         {text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
-        {data?.terminal && outputs.length > 0 && (
-          report.isSuccess
-            ? <span role="status" className="px-2">Reported for review</span>
-            : <button type="button" className={iconAction} disabled={report.isPending} onClick={() => report.mutate()}>
-                <Flag size={14} aria-hidden />
-                {report.isPending ? "Reporting…" : report.isError ? "Retry report" : "Report content"}
-              </button>
-        )}
         {data?.terminal && reuse && (
-          <button className={iconAction} disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
-            <RotateCcw size={14} />
-            Regenerate
+          <button type="button" className={iconAction} title="Regenerate" aria-label="Regenerate"
+            disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
+            <RotateCcw size={14} aria-hidden />
           </button>
         )}
-        <Link to={"/requests?task=" + turn.taskId} className={iconAction}>
-          View task
-        </Link>
-        {data?.chargedUsd && (
-          <span className="ml-auto tabular-nums">
-            {Number(data.chargedUsd) ? taskCost(Number(data.chargedUsd)) : "No charge"}
+        <button type="button" className={iconAction} title="View task" aria-label="View task" onClick={onViewTask}>
+          <ClipboardList size={14} aria-hidden />
+        </button>
+        {(duration != null || price || !!tokens) && (
+          <span className="ml-1 inline-flex items-baseline gap-1 whitespace-nowrap tabular-nums">
+            {duration != null && (
+              <span title="Generation time">
+                <span className="sr-only">Generation time </span>{formatDuration(duration)}
+              </span>
+            )}
+            {price && (
+              <>
+                {duration != null && <span aria-hidden>·</span>}
+                <span>{price}</span>
+              </>
+            )}
+            {tokens ? (
+              <>
+                {(duration != null || price) && <span aria-hidden>·</span>}
+                <span>{tokens} tokens</span>
+              </>
+            ) : null}
           </span>
         )}
-        {data?.usage?.outputTokens && <span> · {data.usage.outputTokens} tokens</span>}
       </div>
     </article>
   );

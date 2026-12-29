@@ -4,6 +4,7 @@ import { launch, mockedDesktop, chooseNetwork } from "./desktopHarness.mjs";
 const { browser, files } = await launch();
 try {
   const { page, state } = await mockedDesktop(browser, files, "Provider", "/requests");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   page.setDefaultTimeout(20000);
   const topPadding = () =>
     page
@@ -13,6 +14,7 @@ try {
   assert.equal(await topPadding(), "42px");
   const dialog = page.getByRole("dialog");
   const button = (name, root = dialog) => root.getByRole("button", { name, exact: true });
+  const modelMenu = () => dialog.getByRole("button", { name: /^Change model for Personal assistant/ });
   const capture = async (name) => {
     if (process.env.IG_SCREENSHOTS)
       await page.screenshot({ path: process.env.IG_SCREENSHOTS + "/studio-" + name + ".png", animations: "disabled" });
@@ -55,7 +57,16 @@ try {
     }
     if (url === "/api/studios")
       return json([{ ...studio.template, ...studio.definition, count: 1, updatedAtUtc: new Date().toISOString() }]);
-    if (url === "/api/studios/" + id) return json({ ...studio, conversations: thread ? [thread] : [] });
+    if (url === "/api/studios/" + id) {
+      if (req.method() === "PATCH") {
+        assert.equal(body.revision, studio.template.revision);
+        studio.version++;
+        studio.template = { ...studio.template, name: body.name, revision: studio.template.revision + 1 };
+        studio.definition = body.definition;
+        return json({ id, version: studio.version, revision: studio.template.revision });
+      }
+      return json({ ...studio, conversations: thread ? [thread] : [] });
+    }
     if (url.endsWith("/conversations")) {
       thread = {
         id: "first",
@@ -73,16 +84,27 @@ try {
       const files = body.inputs.image
         ? [{ name: "image", format: "png", url: "https://infinitegpu.blob.core.windows.net/test.png" }]
         : [];
-      turns.push({ ...body, taskId: String(count), createdAt: new Date().toISOString(), status: "Completed", files });
-      return json({ taskId: String(count) });
+      const taskId = String(count);
+      const createdAt = new Date().toISOString();
+      const output = "Hello **Studio** " + taskId;
+      state.tasks.push({
+        id: taskId, type: "Inference", name: thread.title, status: "Completed",
+        modelUrl: studio.definition.model, durationSeconds: count, createdAt, subtasksCount: 1,
+      });
+      state.rows.set(taskId, [{
+        id: "inference-" + taskId, taskId, status: "Completed", startedAtUtc: createdAt,
+        durationSeconds: count, costUsd: 0.00072, progress: 100,
+      }]);
+      state.taskOutputs.set(taskId, [{ name: "text", format: "txt", payload: output }]);
+      turns.push({ ...body, taskId, createdAt, status: "Completed", files });
+      return json({ taskId });
     }
     if (url.endsWith("/turns/1") && running) return json({ terminal: false, status: "InProgress", items: [] });
-    if (url.endsWith("/turns/1/report")) return json({ id: crypto.randomUUID() });
     if (url.includes("/turns/"))
       return json({
         terminal: true,
         status: "Completed",
-        chargedUsd: "0.001",
+        chargedUsd: url.endsWith("/turns/2") ? "1" : "0.001",
         items: [{ outputs: { text: "Hello **Studio** " + url.split("/").pop() } }],
       });
     return route.abort();
@@ -133,14 +155,54 @@ try {
     }
     await dialog.getByText("Hello Studio " + i, { exact: true }).waitFor();
     if (i === 1) {
-      await button("Report content").click();
-      await dialog.getByText("Reported for review").waitFor();
-      await capture("reported");
+      const exchange = dialog.locator("article").first();
+      assert.equal(await exchange.getByText("Qwen2.5-0.5B-Instruct", { exact: true }).count(), 0);
+      assert.equal(await button("Report content", exchange).count(), 0);
+      for (const name of ["Copy", "Regenerate", "View task"]) {
+        const action = button(name, exchange);
+        assert.equal(await action.getAttribute("title"), name);
+        assert.equal(await action.textContent(), "");
+      }
+      await exchange.getByTitle("Generation time").waitFor();
+      assert.match(await exchange.getByTitle("Generation time").innerText(), /1s$/);
+      await button("Copy", exchange).click();
+      await button("Copied", exchange).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Hello **Studio** 1");
     }
   }
+  const secondMetadata = dialog.locator("article").nth(1).getByTitle("Generation time").locator("..");
+  await secondMetadata.getByText("1$", { exact: true }).waitFor();
+  assert.match(await secondMetadata.textContent(), /2s·1\$$/);
   await capture("conversation");
+  await prompt.fill("Draft to keep");
+  const viewTask = button("View task").last();
+  const studioPath = page.url();
+  await viewTask.click();
+  const details = page.getByRole("dialog", { name: "Question 1", exact: true });
+  await details.getByRole("region", { name: "Final results" }).getByText("text.txt").waitFor();
+  await details.getByRole("button", { name: "Timeline", exact: true }).waitFor();
+  const studioLayer = page.getByRole("dialog", { name: "Personal assistant", includeHidden: true });
+  assert.ok(await studioLayer.isVisible(), "Studio stays mounted and visible behind the details");
+  assert.equal(page.url(), studioPath);
+  await capture("task-details");
+  await page.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await prompt.inputValue(), "Draft to keep");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "View task");
+  await prompt.fill("");
+  await modelMenu().press("ArrowDown");
+  const modelOptions = page.getByRole("menu");
+  await modelOptions.getByRole("menuitem", { name: /Qwen4/ }).waitFor();
+  await capture("model-menu");
+  await page.keyboard.press("Escape");
+  await modelOptions.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("Change model for"));
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await capture("conversation-dark");
+  await modelMenu().click();
+  await modelOptions.waitFor();
+  await capture("model-menu-dark");
+  await page.keyboard.press("Escape");
   assert.equal(count, 3);
   assert.equal(thread.title, "Question 1");
   await button("Back to studios").click();
@@ -170,6 +232,11 @@ try {
   await checkDialogFrame();
   await capture("mobile");
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await modelMenu().click();
+  const menuBox = await modelOptions.boundingBox();
+  assert.ok(menuBox && menuBox.x >= 0 && menuBox.x + menuBox.width <= 390);
+  await capture("model-menu-mobile");
+  await page.keyboard.press("Escape");
   await button("Back to studios").click();
   await more.waitFor();
   await capture("list-mobile");
@@ -196,6 +263,8 @@ try {
   await dialog.getByText(/older version/).waitFor();
   assert.equal(await button("Send").count(), 0);
   await dialog.getByRole("link", { name: "New conversation" }).click();
+  await dialog.getByRole("heading", { name: "Start with text or image." }).waitFor();
+  await capture("image-welcome");
   turns.length = 0;
   await prompt.fill("What is this?");
   await button("Send").click();
@@ -213,9 +282,34 @@ try {
   await dialog.getByText("Hello Studio 5", { exact: true }).waitFor();
   assert.equal(turns[0].inputs.image, turns[1].inputs.image);
   assert.equal(state.uploads.length, 1);
+  await button("Regenerate").last().click();
+  await dialog.getByText("Hello Studio 6", { exact: true }).waitFor();
+  assert.deepEqual(turns[2].inputs, turns[1].inputs);
+  await modelMenu().click();
+  await modelOptions.getByRole("menuitem", { name: "Choose another model" }).click();
+  await dialog.getByLabel("Hugging Face model ID").waitFor();
+  await button("Cancel").click();
+  await modelMenu().click();
+  await modelOptions.getByRole("menuitem", { name: /Qwen4/ }).click();
+  const modelField = dialog.getByLabel("Hugging Face model ID");
+  await modelField.waitFor();
+  assert.equal(await modelField.inputValue(), "Qwen/Qwen4-35B-A3B");
+  await capture("model-selection");
+  await button("Next").click();
+  await dialog.getByText("Fix this value in the template").first().waitFor();
+  await button("Next").click();
+  const ceiling = dialog.getByLabel("Max cost per call (USD)");
+  await ceiling.waitFor();
+  assert.equal(await ceiling.inputValue(), "0.015");
+  await button("Save version").click();
+  await dialog.getByRole("button", { name: /Change model .*Qwen\/Qwen4/ }).waitFor();
+  assert.equal(studio.version, 3);
+  assert.equal(studio.definition.model, "Qwen/Qwen4-35B-A3B");
+  await dialog.getByRole("heading", { name: "Start with text or image." }).waitFor();
+  await capture("model-changed");
   assert.deepEqual(state.browserErrors, []);
   console.log(
-    "PASS Studio wizard, configured ceiling, three turns, history, mobile layout, read-only versions, validation and source reuse.",
+    "PASS Studio wizard, history, icon actions, duration, stacked task details, model change, mobile layout and source reuse.",
   );
 } finally {
   await browser.close();

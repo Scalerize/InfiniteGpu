@@ -245,3 +245,22 @@ export function chooseVariant(draft: RequestDraft, options: ModelAlternatives, v
     onnx: clearBindings(draft.onnx), inference: newModelSelection(draft.inference),
   };
 }
+export const modelExamples = [
+  ["Chat", "Qwen/Qwen2.5-0.5B-Instruct"],
+  ["Qwen4", "Qwen/Qwen4-35B-A3B"],
+  ["Video to text", "HuggingFaceTB/SmolVLM2-256M-Video-Instruct", "video-text-to-text"],
+  ["Image to text", "HuggingFaceTB/SmolVLM-256M-Instruct"],
+  ["Text to video", "Wan-AI/Wan2.2-TI2V-5B"],
+  ["Text to audio", "kakao-enterprise/vits-ljs"],
+  ["Speech to text", "openai/whisper-tiny"],
+  ["Similarity", "sentence-transformers/all-MiniLM-L6-v2", "sentence-similarity"],
+] as const;
+
+export function selectRepository(draft: RequestDraft, model: string, pipeline = ""): RequestDraft {
+  return {
+    ...draft,
+    onnx: clearBindings(draft.onnx),
+    language: { ...draft.language, model, revision: "" },
+    inference: newModelSelection(draft.inference, pipeline),
+  };
+}

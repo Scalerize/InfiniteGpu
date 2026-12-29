@@ -1,4 +1,4 @@
-import type { Template, TemplateDefinition, TemplateDetails } from "../access/contracts";
+import type { ModelField, Template, TemplateDefinition, TemplateDetails } from "../access/contracts";
 import { apiRequest } from "../../shared/utils/apiClient";
 import { AudioLines, Box, Film, Image, MessagesSquare, Table2 } from "lucide-react";
 
@@ -66,11 +66,13 @@ export const modality = (p = "") => {
   if (/table|tabular|time-series/.test(p)) return Table2;
   return MessagesSquare;
 };
-export function welcome(p = "") {
+export function welcome(p = "", fields: ModelField[]) {
   if (p === "text-to-image") return "What would you like to create?";
   if (p === "text-to-video") return "Describe the video you’d like to make.";
   if (p.includes("document")) return "Add a document and ask a question.";
   if (p === "automatic-speech-recognition") return "Add a recording to transcribe it.";
+  if (fields.some((field) => field.kind === "text") && fields.some((field) => field.kind === "image" || field.encodedImage))
+    return "Start with text or image.";
   if (/^image|^visual|^object|^depth/.test(p)) return "Start with an image.";
   if (/^audio|^video/.test(p)) return "Add a file to get started.";
   return "How can I help you today?";

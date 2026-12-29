@@ -20,7 +20,7 @@ interface TaskSummaryProps {
   task: RequestorTaskDto;
   rows: SubtaskDto[];
   parts: number;
-  onResume: (source: AdapterSource, mode: Mode) => void;
+  onResume?: (source: AdapterSource, mode: Mode) => void;
 }
 
 function LossTrend({ values }: { values: number[] }) {
@@ -131,7 +131,7 @@ export function TaskSummary({ task, rows, parts, onResume }: TaskSummaryProps) {
       {sync?.status === "Failed" && <Message variant="danger" compact announce={false}>Synchronization failed. See the timeline for details.</Message>}
       {isTraining && <LossTrend values={losses} />}
       {!isTraining && report?.text != null && <Payload expanded text={report.text} label="Generating text" />}
-      {host.canCreate && adapter && <div className="flex flex-wrap items-center gap-2">
+      {host.canCreate && adapter && onResume && <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={primaryButton} onClick={() => onResume(adapter, "inference")}>Use adapter</button>
         <button type="button" className={secondaryButton} onClick={() => onResume(adapter, "training")}>Continue training</button>
       </div>}

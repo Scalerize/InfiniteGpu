@@ -322,7 +322,7 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
       {!turns.length && (
         <div className="mb-6 text-center [@media(max-height:480px)]:hidden">
           <h2 className="text-balance text-2xl font-semibold tracking-tight sm:text-[2rem] sm:leading-tight">
-            {welcome(model.pipeline)}
+            {welcome(model.pipeline, fields)}
           </h2>
         </div>
       )}
