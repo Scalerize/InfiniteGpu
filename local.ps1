@@ -122,7 +122,7 @@ $settings = @{
     Jwt__Key = Get-LocalSecret 'JWT'
     ServiceKeys__MasterSecret = Get-LocalSecret 'ServiceKeys'
     ServiceKeys__MigrateLegacyOnStartup = 'false'
-    Mailgun__ApiKey = ''; Mailgun__BaseUrl = 'http://127.0.0.1:1/'
+    Resend__ApiKey = ''
     Stripe__SecretKey = ''; Stripe__WebhookSecret = ''; Stripe__ConnectWebhookSecret = ''
     Newsletter__ApiKey = ''; Newsletter__SegmentId = ''; Acquisition__ClientSecret = ''
     Frontend__BaseUrl = "$web/"; Frontend__AllowedOrigins__0 = $web

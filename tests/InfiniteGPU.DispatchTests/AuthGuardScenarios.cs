@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
 using InfiniteGPU.Backend.Features.Auth;
 using InfiniteGPU.Backend.Features.Auth.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -9,14 +11,26 @@ internal sealed partial class DispatchScenarios
 {
     private sealed class LocalEmailHandler : HttpMessageHandler
     {
+        public const string ApiKey = "test-resend-key";
+        public const string Sender = "InfiniteGPU <no-reply@example.invalid>";
+        public const string Recipient = "synthetic@example.invalid";
         public int Received { get; private set; }
+        public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Require(request.RequestUri!.AbsoluteUri == "https://api.eu.mailgun.net/v3/example.invalid/messages");
-            Require(request.Method == HttpMethod.Post && request.Headers.Authorization?.Scheme == "Basic");
+            Require(request.RequestUri!.AbsoluteUri == "https://api.resend.com/emails");
+            Require(request.Method == HttpMethod.Post && request.Headers.Authorization?.Scheme == "Bearer" &&
+                request.Headers.Authorization.Parameter == ApiKey);
+            var email = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            Require(email.GetProperty("from").GetString() == Sender &&
+                email.GetProperty("to").EnumerateArray().Single().GetString() == Recipient &&
+                email.GetProperty("subject").GetString() == "test" &&
+                email.GetProperty("text").GetString() == "synthetic");
+            if (StatusCode == HttpStatusCode.OK) Require(!email.TryGetProperty("html", out _));
+            else Require(email.GetProperty("html").GetString() == "<p>synthetic</p>");
             Received++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            return new HttpResponseMessage(StatusCode);
         }
     }
 
@@ -65,16 +79,18 @@ internal sealed partial class DispatchScenarios
 
         var local = new LocalEmailHandler();
         using var client = new HttpClient(local);
-        MailgunEmailSender Sender(string url) => new(client, Options.Create(new MailgunOptions
-        {
-            Domain = "example.invalid", BaseUrl = url, ApiKey = Guid.NewGuid().ToString()
-        }), NullLogger<MailgunEmailSender>.Instance);
-        const string recipient = "synthetic@example.invalid";
+        var settings = new ResendEmailOptions { From = LocalEmailHandler.Sender };
+        var sender = new ResendEmailSender(client, Options.Create(settings), NullLogger<ResendEmailSender>.Instance);
+        const string recipient = LocalEmailHandler.Recipient;
         await ThrowsAsync<InvalidOperationException>(() =>
-            Sender("https://api.mailgun.net.bad.invalid/v3").SendAsync(recipient, "test", "synthetic", cancellationToken: _ct));
+            sender.SendAsync(recipient, "test", "synthetic", cancellationToken: _ct));
         Require(local.Received == 0);
-        await Sender("https://api.eu.mailgun.net/v3").SendAsync(recipient, "test", "synthetic", cancellationToken: _ct);
+        settings.ApiKey = LocalEmailHandler.ApiKey;
+        await sender.SendAsync(recipient, "test", "synthetic", cancellationToken: _ct);
         Require(local.Received == 1);
-        Console.WriteLine("OK bounded credential admission, reset deduplication and simulated Mailgun host restrictions.");
+        local.StatusCode = HttpStatusCode.Forbidden;
+        await ThrowsAsync<HttpRequestException>(() => sender.SendAsync(recipient, "test", "synthetic", "<p>synthetic</p>", _ct));
+        Require(local.Received == 2);
+        Console.WriteLine("OK bounded credential admission, reset deduplication and simulated Resend delivery.");
     }
 }

@@ -128,7 +128,7 @@ public static class InfiniteGpuHost
             .ValidateDataAnnotations()
             .Validate(options => !string.IsNullOrWhiteSpace(options.ConnectionString), "Azure storage connection string must be provided.");
 
-        builder.Services.Configure<MailgunOptions>(builder.Configuration.GetSection("Mailgun"));
+        builder.Services.Configure<ResendEmailOptions>(builder.Configuration.GetSection("Resend"));
 
         // Application services
         builder.Services.AddSingleton(sp =>
@@ -150,8 +150,15 @@ public static class InfiniteGpuHost
         builder.Services.AddInference(builder.Configuration);
         builder.Services.AddProgrammaticAccess(builder.Configuration);
         builder.Services.AddOpenAiCompatibility(builder.Configuration);
-        builder.Services.AddHttpClient<IEmailSender, MailgunEmailSender>()
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>()
+            .RemoveAllLoggers()
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                MaxResponseDrainSize = 0,
+                ActivityHeadersPropagator = null
+            });
     }
 
     public static void Map(WebApplication app)
