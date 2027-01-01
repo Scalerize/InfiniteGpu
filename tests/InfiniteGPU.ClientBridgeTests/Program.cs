@@ -3,6 +3,12 @@ using System.Text;
 using System.Text.Json;
 using InfiniteGPU.ClientBridge;
 
+if (args is ["--tools"] or ["--tools", "--windows"])
+{
+    await NativeToolTests.RunAsync(args.Length == 2);
+    return;
+}
+
 if (args is ["--verify-android-kernel", var kernelPath])
 {
     AndroidPackage.VerifyKernelFile(kernelPath);
@@ -96,7 +102,7 @@ var desktop = BridgeContract.Windows(version, true, true);
 var phone = BridgeContract.Phone(DeviceOperatingSystem.Android, version);
 var all = BridgeContract.Phone(DeviceOperatingSystem.Android, version,
     MobileFeatures.FileSave | MobileFeatures.TextDecoding | MobileFeatures.ModelEditing |
-    MobileFeatures.HardwareMetrics | MobileFeatures.Sharing);
+    MobileFeatures.HardwareMetrics | MobileFeatures.Sharing | MobileFeatures.Tools);
 var ios = BridgeContract.Phone(DeviceOperatingSystem.Ios, version);
 var options = JsonSerializerOptions.Web;
 
@@ -128,7 +134,9 @@ async Task Refused(BridgeError expected, Func<Task> command)
     throw new InvalidOperationException($"Expected {expected}.");
 }
 
-AssertBridge(windows.BridgeMethods.Length == 22 && desktop.BridgeMethods.Length == 28);
+AssertBridge(windows.BridgeMethods.Length == 27 && desktop.BridgeMethods.Length == 33);
+AssertBridge(!phone.BridgeMethods.Contains("tools:run") && !ios.BridgeMethods.Contains("tools:run")
+    && all.BridgeMethods.Contains("tools:run") && windows.BridgeMethods.Contains("tools:run"));
 AssertBridge(desktop.PythonDelegationVersion == 2 && desktop.BridgeMethods.Contains("runtime:quotePython") &&
     !windows.BridgeMethods.Contains("runtime:quotePython"));
 AssertBridge(phone.BridgeMethods.Contains("auth:getSession") && !desktop.BridgeMethods.Contains("auth:getSession"));

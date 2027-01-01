@@ -1,10 +1,51 @@
 """Check the real Python SDK against an isolated, loopback-only InfiniteGPU server."""
+import json
 import sys
 import uuid
 from urllib.parse import urlsplit
 
 import httpx
 import openai
+
+
+def verify_tools(client: openai.OpenAI) -> None:
+    """Three real generations, no external tool traffic. Only the client knows the new reading."""
+    model = "Qwen/Qwen2.5-0.5B-Instruct"
+    assert client.models.retrieve(model).capabilities["tools"]
+    declarations = [dict(type="function", function=dict(
+        name="get_temperature", description="Get the current temperature in Celsius for a city.",
+        parameters={"type": "object", "properties": {"city": {"type": "string"}},
+                    "required": ["city"], "additionalProperties": False}))]
+    options = dict(model=model, temperature=0, max_tokens=96, tools=declarations, extra_body={"worker_count": 1})
+    chat = client.chat.completions.create
+    ordinary = chat(**options, messages=[dict(role="user", content="What is 2 + 2? Answer with the number.")])
+    assert ordinary.choices[0].finish_reason == "stop" and not ordinary.choices[0].message.tool_calls
+    assert "4" in (ordinary.choices[0].message.content or "")
+    print("PASS Qwen ordinary answer with tools enabled, 0/1 false calls.", flush=True)
+
+    messages = [dict(role="user", content="What is the current temperature in Paris? Use get_temperature for Paris.")]
+    request = dict(**options, messages=messages, extra_headers={"Idempotency-Key": str(uuid.uuid4())})
+    chunks = list(chat(**request, stream=True, stream_options={"include_usage": True}))
+    assert chunks[-1].usage and not chunks[-1].choices
+    assert [c.finish_reason for event in chunks for c in event.choices if c.finish_reason] == ["tool_calls"]
+    calls = [call for event in chunks for c in event.choices for call in (c.delta.tool_calls or [])]
+    assert len(calls) == 1 and calls[0].index == 0
+    candidate = chat(**request)
+    assistant = candidate.choices[0].message
+    assert candidate.id == chunks[0].id and candidate.usage == chunks[-1].usage
+    assert assistant.content is None and len(assistant.tool_calls) == 1
+    call = assistant.tool_calls[0]
+    assert call.id == calls[0].id and call.function.arguments == calls[0].function.arguments
+    assert call.function.name == "get_temperature" and json.loads(call.function.arguments) == {"city": "Paris"}
+    print("PASS Qwen 1/1 expected call, 0 format failures, SDK SSE and JSON replay agree.", flush=True)
+
+    reading = f"{10 + uuid.uuid4().int % 19}.{10 + uuid.uuid4().int % 90}"
+    messages.extend([assistant.model_dump(include={"role", "content", "tool_calls"}),
+                     dict(role="tool", tool_call_id=call.id, content=json.dumps({"temperature_celsius": reading}))])
+    final = chat(**options, messages=messages)
+    assert final.choices[0].finish_reason == "stop" and not final.choices[0].message.tool_calls
+    assert reading in (final.choices[0].message.content or "")
+    print("PASS Qwen copied the unseen client measurement into the final answer.", flush=True)
 
 
 def verify() -> None:
@@ -15,8 +56,11 @@ def verify() -> None:
     token = sys.stdin.readline().strip()
     if not token.startswith("local-") or len(token) != 54:
         raise ValueError("Expected an ephemeral test credential")
-    transport = httpx.Client(timeout=200, follow_redirects=False, trust_env=False)
-    with openai.OpenAI(api_key=token, base_url=base, http_client=transport, timeout=200, max_retries=0) as client:
+    timeout = 600 if "--tools" in sys.argv else 200
+    transport = httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
+    with openai.OpenAI(api_key=token, base_url=base, http_client=transport, timeout=timeout, max_retries=0) as client:
+        if "--tools" in sys.argv:
+            return verify_tools(client)
         model = "HuggingFaceTB/SmolLM2-135M"
         assert model in {entry.id for entry in client.models.list().data}
         assert client.models.retrieve(model).id == model

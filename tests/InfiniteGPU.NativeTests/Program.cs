@@ -193,6 +193,18 @@ if (args is ["media-decode", .. var mediaDecode])
     return;
 }
 
+if (args is ["--media-tools", .. var toolMedia])
+{
+    await MediaPromptChecks.ToolInferenceAsync(toolMedia);
+    return;
+}
+
+if (args is ["media-tool-checks"] or ["media-tool-checks", _])
+{
+    MediaToolChecks.Run();
+    if (args.Length == 2) MediaToolChecks.Pinned(args[1]);
+    return;
+}
 if (args is ["media-prompt-checks", .. var mediaOptions])
 {
     await MediaPromptChecks.RunAsync(mediaOptions);

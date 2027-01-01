@@ -11,8 +11,8 @@
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
     <ApplicationTitle>InfiniteGPU</ApplicationTitle>
     <ApplicationId>com.scalerize.infinitegpu</ApplicationId>
-    <ApplicationDisplayVersion>2.0.2.0</ApplicationDisplayVersion>
-    <ApplicationVersion>2000200</ApplicationVersion>
+    <ApplicationDisplayVersion>2.0.7.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2000700</ApplicationVersion>
     <FrontendRoot>$(MSBuildProjectDirectory)/../../frontend</FrontendRoot>
     <WebRoot>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)$(Configuration)/web', '$(MSBuildProjectDirectory)'))</WebRoot>
     <BrandRoot>$(BaseIntermediateOutputPath)$(Configuration)/art</BrandRoot>
@@ -32,6 +32,7 @@
     <MobileProfile Condition="'$(MobileProfile)' == ''">Offline</MobileProfile>
     <DefineConstants Condition="'$(MobileProfile)' == 'Isolated' or '$(MobileProfile)' == 'Connected'">$(DefineConstants);MOBILE_ONLINE</DefineConstants>
     <DefineConstants Condition="'$(MobileProfile)' == 'Isolated'">$(DefineConstants);MOBILE_ISOLATED</DefineConstants>
+    <DefineConstants Condition="'$(EnableJavaScriptTools)' != 'false'">$(DefineConstants);JAVASCRIPT_TOOLS</DefineConstants>
     <ApplicationId Condition="'$(MobileProfile)' == 'Isolated'">com.scalerize.infinitegpu.isolated</ApplicationId>
     <ApplicationVersion Condition="'$(MobileProfile)' == 'Isolated'">$([MSBuild]::Add($(ApplicationVersion), 3))</ApplicationVersion>
     <ApplicationTitle Condition="'$(MobileProfile)' == 'Isolated'">InfiniteGPU Test Client</ApplicationTitle>
@@ -64,6 +65,17 @@
     <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
     <ProjectReference Include="../../shared/InfiniteGPU.MobileProvider/InfiniteGPU.MobileProvider.csproj" />
     <PackageReference Include="Xamarin.AndroidX.WebKit" Version="1.18.0" GeneratePathProperty="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DiagnosticBuild)' != 'true' and '$(EnableJavaScriptTools)' != 'false'">
+    <PackageReference Include="Xamarin.Google.Guava" Version="33.8.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Annotation" Version="1.11.0" />
+    <PackageReference Include="Xamarin.AndroidX.Concurrent.Futures" Version="1.3.0.4" />
+    <PackageReference Include="Xamarin.AndroidX.Core" Version="1.19.1" />
+    <PackageReference Include="Xamarin.JSpecify" Version="1.0.1" />
+    <AndroidMavenLibrary Include="androidx.javascriptengine:javascriptengine" Version="1.1.1" Repository="Google" Bind="false" />
+    <AndroidJavaSource Include="Bridge/ScriptSession.java" Bind="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DiagnosticBuild)' != 'true'">
     <AndroidAsset Include="$(PkgMicrosoft_Maui_Controls)/LICENSE.TXT" LogicalName="licenses/MAUI.txt" />
     <AndroidAsset Include="$(PkgXamarin_AndroidX_WebKit)/LICENSE.md" LogicalName="licenses/AndroidX-WebKit.md" />
     <AndroidAsset Include="../../tools/model_bridge/SCHEMA-NOTICES.txt" LogicalName="licenses/OperatorSchemas.txt" />

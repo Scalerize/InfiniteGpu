@@ -270,6 +270,10 @@ namespace InfiniteGPU.Desktop.Services
 
             if (!approved && (messageType != "event" || method is not ("error:retry" or "error:close")))
                 return;
+            if (method.StartsWith("tools:", StringComparison.OrdinalIgnoreCase) &&
+                (System.Text.Encoding.UTF8.GetByteCount(text) > InfiniteGPU.ClientBridge.BridgeContract.MaxMessageBytes ||
+                 args.AdditionalObjects?.Count > 0))
+                return;
 
             switch (messageType)
             {

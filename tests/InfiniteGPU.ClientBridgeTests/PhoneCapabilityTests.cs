@@ -18,13 +18,13 @@ internal static class PhoneCapabilityTests
         }
         foreach (string service in new[] { ClientEndpoint.DesktopOrigin, "https://client.infinitegpu.test" })
             CheckRequests(service);
-        Console.WriteLine("PASS 32 Android feature combinations, 16 network combinations, creation and wallet restrictions, Studio and existing tasks.");
+        Console.WriteLine("PASS 64 Android feature combinations, 16 network combinations, creation and wallet restrictions, Studio and existing tasks.");
     }
 
     private static void CheckCapabilities()
     {
         var version = new Version(2, 0, 0, 0);
-        for (int mask = 0; mask < 32; mask++)
+        for (int mask = 0; mask < 64; mask++)
         {
             var features = (MobileFeatures)mask;
             var phone = BridgeContract.Phone(DeviceOperatingSystem.Android, version, features);
@@ -35,6 +35,7 @@ internal static class PhoneCapabilityTests
             {
                 bool expected = member.Name switch
                 {
+                    "tools:list" or "tools:manage" or "tools:search" or "tools:run" or "tools:cancel" => features.HasFlag(MobileFeatures.Tools),
                     "files:save" or "files:cancel" or "files:progress" => features.HasFlag(MobileFeatures.FileSave),
                     "provider:getSharing" or "provider:setSharing" => features.HasFlag(MobileFeatures.Sharing),
                     "hardware:getMetrics" => features.HasFlag(MobileFeatures.HardwareMetrics),

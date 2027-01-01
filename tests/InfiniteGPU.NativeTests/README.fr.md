@@ -1,5 +1,7 @@
 # Rejouer le sélecteur Hugging Face
 
+Pour tester les conversations avec outils et un modèle local, suivre la [qualification du chat multimodal](MediaTools.fr.md).
+
 Le scénario `survey-hub` inspecte chaque dépôt dans l’ordre du [fichier d’exemples](model-examples.txt). Il lit les métadonnées publiques, les descriptions, les vocabulaires et les plages de fichiers nécessaires à la découverte. Il n’exécute aucun des modèles et ne soumet aucune tâche. La limite de lecture est de 16 Mio par réponse et de 48 Mio par dépôt, composants compris.
 
 Les [choix de test](model-examples.choices.json) représentent des sélections utilisateur explicites. Le test commence par examiner la réponse sans choix. Il vérifie qu’un fichier proposé existe dans les alternatives avant de le choisir. Les révisions des composants et les paramètres des adaptateurs servent à tester les liaisons et les dimensions. Ces valeurs ne définissent ni la qualité attendue du résultat, ni les réglages recommandés par l’auteur. Elles sont absentes du moteur et du sélecteur.

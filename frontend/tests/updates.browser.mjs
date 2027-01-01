@@ -6,8 +6,8 @@ const button = (parent, name) => parent.getByRole("button", { name, exact: true 
 export async function checkBackgroundUpdates(browser, files, required, shot) {
   const future = required.split(".").map((part, i) => i === 2 ? Number(part) + 1 : part).join(".");
   const desktop = { version: required, targetVersion: future, native: true, background: true };
-  const official = `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${required}-x64.msi`;
-  const installer = bar => bar.getByRole("link", { name: `Download MSI ${required}`, exact: true });
+  const official = `https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-${required}-x64.exe`;
+  const installer = bar => bar.getByRole("link", { name: `Download setup ${required}`, exact: true });
 
   async function run(release, check, path = "/auth/login", role = null) {
     const { page, context, state } = await mockedDesktop(browser, files, role, path, false, release);
@@ -28,39 +28,27 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     } finally { await context.close(); }
   }
 
+  for (const version of ["2.0.4.0", "2.0.5.0"]) {
+    await run({ ...desktop, version, targetVersion: required,
+      updateStatus: { sequence: 2, phase: "error", version: required, error: "windows" } },
+      async ({ bar, methods, fits }) => {
+        await bar.getByText("Run setup once to repair automatic updates.").waitFor();
+        assert.equal(await installer(bar).getAttribute("href"), official);
+        assert.equal(await button(bar, "Retry download").count(), 0);
+        assert.deepEqual(await methods(), ["updates:status"]);
+        await fits();
+      });
+  }
+
   const windowsV1 = { ...desktop, windowsV1: true, version: "1.2.12.0", targetVersion: required };
-  await run({ ...windowsV1, holdStatus: true }, async ({ page, bar, methods, event, fits }) => {
-    const email = page.getByRole("textbox").first();
-    await email.fill("casey@example.test");
-    await page.waitForFunction(() => !!window.fixtureRuntime.resolveStatus);
-    await shot(page, "windows-v1-before-update");
-    await page.evaluate(() => window.fixtureRuntime.resolveStatus());
-    await button(bar, "Cancel download").waitFor();
-    await event({ sequence: 2, phase: "downloading", version: required, received: 5, total: 10 });
-    await bar.getByText("50%").waitFor();
-    assert.equal(await email.inputValue(), "casey@example.test");
-    await fits();
-    await shot(page, "windows-v1-download");
-    await event({ sequence: 3, phase: "ready", version: required });
-    await button(bar, "Restart to update").waitFor();
-    assert.deepEqual(await methods(), ["updates:status", "updates:start"]);
-    await shot(page, "windows-v1-ready");
-  });
-  await run({ ...windowsV1, updateStatus: { sequence: 5, phase: "ready", version: required } },
-    async ({ page, bar, methods }) => {
-      await page.getByRole("heading").first().waitFor();
-      await button(bar, "Restart to update").waitFor();
-      assert.deepEqual(await methods(), ["updates:status"]);
-      assert.equal(new URL(page.url()).pathname, "/requests");
-      await shot(page, "windows-v1-session");
-    }, "/requests", "Provider");
-  for (const [version, native] of [["1.0.16.0", false], ["1.2.1.0", true]]) {
-    await run({ ...windowsV1, version, native, updateStatus: { sequence: 1, phase: "ready", version: required } },
+  for (const [version, native] of [["1.0.16.0", false], ["1.2.1.0", true], ["2.0.2.0", true]]) {
+    await run({ ...windowsV1, windowsV1: version.startsWith("1."), velopack: false, version, native,
+      updateStatus: { sequence: 1, phase: "ready", version: required } },
       async ({ page, bar, methods, fits }) => {
         await page.getByRole("textbox").first().waitFor();
         assert.equal(await installer(bar).getAttribute("href"), official);
         assert.equal(await page.getByRole("dialog").count(), 0);
-        assert.deepEqual(await methods(), native ? ["updates:status"] : []);
+        assert.deepEqual(await methods(), []);
         await fits();
         await shot(page, "windows-manual-" + version);
       });
@@ -89,9 +77,11 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     assert.ok(await toggle.evaluate(node => document.activeElement === node));
     await event({ sequence: 4, phase: "verifying", version: future });
     await bar.getByText("Verifying update…", { exact: true }).waitFor();
+    assert.equal(await bar.getByRole("progressbar").getAttribute("aria-valuenow"), null);
     await event({ sequence: 5, phase: "ready", version: future });
-    const restart = button(bar, "Restart to update");
+    const restart = button(bar, "Restart");
     await restart.waitFor();
+    assert.equal(await bar.getByRole("progressbar").count(), 0);
     await fits();
     assert.deepEqual(await methods(), ["updates:status"]);
     assert.equal(await page.getByRole("dialog").count(), 0);
@@ -102,9 +92,16 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     assert.equal(await bar.getByRole("link").count(), 0, "Never offer the version already installed");
     await fits();
     await shot(page, "background-install-error");
-    await page.evaluate(() => { window.fixtureRuntime.openUpdate = { phase: "opened" }; });
+    await page.evaluate(() => { window.fixtureRuntime.holdRestart = true; window.fixtureRuntime.openUpdate = { phase: "opened" }; });
     await restart.click();
-    await bar.getByText("Restarting InfiniteGPU…", { exact: true }).waitFor();
+    const installing = bar.getByRole("progressbar", { name: "Update installation" });
+    await bar.getByText("Installing update…", { exact: true }).waitFor();
+    assert.equal(await installing.getAttribute("aria-valuenow"), null);
+    assert.equal(await restart.count(), 0);
+    await fits();
+    await page.evaluate(() => window.fixtureRuntime.resumeRestart());
+    await frame();
+    await installing.waitFor();
     assert.equal(await restart.count(), 0);
     assert.equal(await installer(bar).count(), 0);
     assert.deepEqual(await methods(), ["updates:status", "updates:open", "updates:open"]);
@@ -116,9 +113,9 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     updateStatus: { sequence: 7, phase: "error", error: "install", version: required, downloadUrl: untrusted } },
     async ({ page, bar, methods, fits, frame, event }) => {
       await page.getByRole("textbox").first().waitFor();
-      await bar.getByText("Quit InfiniteGPU from the system tray before opening the MSI.").waitFor();
+      await bar.getByText("Quit InfiniteGPU from the system tray before running setup.").waitFor();
       const link = installer(bar);
-      assert.equal(await button(bar, "Restart to update").count(), 0);
+      assert.equal(await button(bar, "Restart").count(), 0);
       assert.equal(await button(bar, "Open installer").count(), 0);
       assert.equal(await link.getAttribute("href"), official);
       assert.equal(await link.getAttribute("target"), "_blank");
@@ -192,7 +189,7 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
   await run({ ...desktop, version: future, targetVersion: later,
     updateStatus: { sequence: 1, phase: "ready", version: later, error: "install" } },
     async ({ bar }) => {
-      await button(bar, "Restart to update").waitFor();
+      await button(bar, "Restart").waitFor();
       assert.equal(await bar.getByRole("link").count(), 0, "Never link to an earlier desktop release");
     });
 
@@ -213,13 +210,13 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
     await page.waitForFunction(() => !!window.fixtureRuntime.resolveStatus);
     await event({ sequence: 2, phase: "ready", version: required });
     await page.evaluate(() => window.fixtureRuntime.resolveStatus());
-    await button(bar, "Open installer").waitFor();
+    await button(bar, "Restart").waitFor();
     await frame();
     assert.deepEqual(await methods(), ["updates:status"], "Stale idle reply cannot restart a finished download");
     await page.getByRole("link", { name: "Forgot password?" }).click();
     await bar.waitFor({ state: "detached" });
     await page.goBack();
-    await button(bar, "Open installer").waitFor();
+    await button(bar, "Restart").waitFor();
     assert.deepEqual(await methods(), ["updates:status"]);
     await event({ sequence: 3, phase: "error", error: "install" });
     await button(bar, "Retry download").waitFor();
@@ -237,14 +234,14 @@ export async function checkBackgroundUpdates(browser, files, required, shot) {
       assert.ok(await button(bar, "Show update details").evaluate(node => document.activeElement === node));
       await button(bar, "Download update").click();
       await event({ sequence: 4, phase: "ready", version: future });
-      await button(bar, "Restart to update").waitFor();
+      await button(bar, "Restart").waitFor();
       assert.deepEqual(await methods(), ["updates:status", "updates:cancel", "updates:start"]);
     });
 
   await run({ ...desktop, updateStatus: { sequence: 9, phase: "ready", version: future, error: "install" } },
     async ({ bar, methods, frame }) => {
       await bar.getByRole("alert").getByText(/couldn’t finish the update/).waitFor();
-      await button(bar, "Restart to update").waitFor();
+      await button(bar, "Restart").waitFor();
       await frame();
       assert.deepEqual(await methods(), ["updates:status"], "Never loop on a failed installation");
     });

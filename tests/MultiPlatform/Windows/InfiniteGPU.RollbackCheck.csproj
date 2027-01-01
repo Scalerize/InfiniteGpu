@@ -6,20 +6,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);LEGACY_MSI_TEST</DefineConstants>
     <ReleaseCode>../../../desktop/InfiniteGPU.Desktop/InfiniteGPU.WindowsRelease</ReleaseCode>
     <InstallerCode>../../../desktop/InfiniteGPU.Installer</InstallerCode>
   </PropertyGroup>
-  <!-- Compile the production readers without granting a test program access to
-       the application's internals or shipping a separate signature verifier. -->
   <ItemGroup>
-    <Compile Include="$(ReleaseCode)/*.cs" Link="WindowsRelease/%(Filename)%(Extension)" />
+    <Compile Include="$(ReleaseCode)/ReleaseManifest.cs" />
     <EmbeddedResource Include="$(InstallerCode)/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
-    <Compile Include="$(InstallerCode)/Domain/Package.cs;$(InstallerCode)/Application/InstallerService.cs"
-             Link="Installer/%(Filename)%(Extension)" />
+    <Compile Include="$(InstallerCode)/Tests/LegacyMsi/*.cs" Exclude="$(InstallerCode)/Tests/LegacyMsi/Program.cs" />
     <Compile Include="$(InstallerCode)/Infrastructure/*.cs"
-             Exclude="$(InstallerCode)/Infrastructure/ThirdPartyNotices.cs;$(InstallerCode)/Infrastructure/VisualCppPackage.cs"
-             Link="Installer/%(Filename)%(Extension)" />
-    <EmbeddedResource Include="$(InstallerCode)/Infrastructure/VisualCppRuntimeNotice.txt"
-                      LogicalName="VisualCppRuntimeNotice" />
+             Exclude="$(InstallerCode)/Infrastructure/PackageSource.cs;$(InstallerCode)/Infrastructure/ThirdPartyNotices.cs;$(InstallerCode)/Infrastructure/VisualCppPackage.cs" />
+    <EmbeddedResource Include="$(InstallerCode)/Infrastructure/VisualCppRuntimeNotice.txt" LogicalName="VisualCppRuntimeNotice" />
   </ItemGroup>
 </Project>

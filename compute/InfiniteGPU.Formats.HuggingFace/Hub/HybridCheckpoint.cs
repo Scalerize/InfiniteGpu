@@ -49,7 +49,7 @@ public sealed partial class HubClient
         return (path with { Model = model }).Network();
     }
 
-    private async Task<MediaMarkers> ReadMediaMarkersAsync(PipelineBundle bundle, List<PipelineFile> files,
+    private async Task<PipelineBundle> BindMediaMarkersAsync(PipelineBundle bundle, List<PipelineFile> files,
         HubReadPolicy policy, CancellationToken ct)
     {
         var config = files.FirstOrDefault(f => f.Name == "tokenizer_config.json");
@@ -58,7 +58,11 @@ public sealed partial class HubClient
         var template = files.FirstOrDefault(f => f.Name == "chat_template.jinja");
         using var reader = template == null ? null : new StreamReader(new MemoryStream(
             template.Content ?? await ReadFileAsync(Address(bundle, template), policy.MaxMetadataBytes, ct), writable: false));
-        return MediaMarkers.Read(document?.RootElement, reader);
+        var markers = MediaMarkers.Read(document?.RootElement, reader);
+        var decoder = bundle.Decoder;
+        if (bundle.Network?.GridPrompt != null && markers.HasChatTemplate && decoder?.Config.Axes != null && document != null)
+            decoder = decoder with { Config = decoder.Config.WithChatTerminator(document.RootElement) };
+        return bundle with { Markers = markers, Decoder = decoder };
     }
 
     // An auxiliary codec is model data from the same immutable revision, never an executable or a new repository.

@@ -45,13 +45,17 @@ internal sealed record ReleaseManifest(string Version, string FileName, long Siz
         if (metadata is null || !System.Version.TryParse(metadata.Version, out var version) ||
             version.Revision is < 0 or > 65535 || version.Build is < 0 or > 65535 ||
             version.Major > 255 || version.Minor > 255 || version.ToString(4) != metadata.Version ||
+#if LEGACY_MSI_TEST
             metadata.FileName != $"InfiniteGPU.Desktop-{metadata.Version}-x64.msi" ||
+#else
+            metadata.FileName != $"InfiniteGPU.Windows-{version.ToString(3)}-full.nupkg" ||
+#endif
             metadata.Size is < 1 or > int.MaxValue || metadata.Sha256 is not { Length: 64 } ||
             metadata.Sha256.AsSpan().ContainsAnyExcept("0123456789abcdef"))
             throw new InvalidDataException("Invalid release metadata.");
         var target = new Version(version.Major, version.Minor, version.Build);
         var current = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
-        // MSI compares only these three components. Changing the fourth is not an upgrade.
+        // Velopack uses the three-component release version. Changing the fourth is not an upgrade.
         return target > current ? metadata : null;
     }
 

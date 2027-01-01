@@ -31,7 +31,7 @@ internal static class ThirdPartyNotices
             if (File.Exists(Path.Combine(publish, python + ".exe")) ||
                 File.Exists(Path.Combine(publish, python + ".deps.json")))
                 manifests.Add(python + ".deps.json");
-            // The MSI shares a folder with the desktop. A self-extracting bundle uses Inference.
+            // The installed app shares a folder with the desktop. A self-extracting bundle uses Inference.
             foreach (string folder in new[] { "", "Inference" })
             {
                 string worker = Path.Combine(folder, "InfiniteGPU.Inference.Worker");

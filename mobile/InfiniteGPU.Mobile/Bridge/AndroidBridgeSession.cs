@@ -10,8 +10,9 @@ namespace InfiniteGPU.Mobile.Bridge;
 
 internal sealed class AndroidBridgeSession : IAccountResources
 {
-    private sealed record AccountScope(CancellationToken Lifetime);
+    private sealed record AccountScope(CancellationToken Lifetime, NativeTools Tools);
     private AccountScope? _active;
+    private volatile bool _foreground = true;
     internal CancellationToken? SignedInLifetime => Volatile.Read(ref _active)?.Lifetime;
     private Task<bool>? _pendingUpdate;
     internal string? ApiOrigin { get; }
@@ -33,7 +34,7 @@ internal sealed class AndroidBridgeSession : IAccountResources
             _verifier = new SessionVerifier(apiOrigin);
             _host = host ?? new AndroidPhoneHost(apiOrigin, _verifier, RevokeAsync);
             _sessions = new ClientSessions(new AndroidSessionVault(ApiOrigin), _verifier, this);
-            features = _host.Features | MobileFeatures.HardwareMetrics;
+            features = _host.Features | MobileFeatures.HardwareMetrics | MobileFeatures.Tools;
         }
         else if (host != null) throw new ArgumentException("An offline client cannot attach a provider.", nameof(host));
 
@@ -83,6 +84,12 @@ internal sealed class AndroidBridgeSession : IAccountResources
         var account = Volatile.Read(ref _active) ?? throw new BridgeException(BridgeError.Unsupported);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, account.Lifetime);
         lifetime.Token.ThrowIfCancellationRequested();
+        if (call.Name.StartsWith("tools:", StringComparison.Ordinal))
+        {
+            var value = await account.Tools.InvokeAsync(call.Name, call.Read(BridgeJson.Default.ToolCommand), lifetime.Token);
+            lifetime.Token.ThrowIfCancellationRequested();
+            return value;
+        }
         if (_host is AndroidPhoneHost phone && call.Name is "files:save" or "files:cancel")
         {
             return phone.Files(call, progress =>
@@ -101,12 +108,18 @@ internal sealed class AndroidBridgeSession : IAccountResources
     {
         if (_host != null) await _host.ActivateAsync(verifiedAccount, token, accountLifetime, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        Volatile.Write(ref _active, new AccountScope(accountLifetime));
+        InfiniteGPU.Tools.IJavaScriptSandbox? sandbox = null;
+#if JAVASCRIPT_TOOLS
+        sandbox = new AndroidJavaScript();
+#endif
+        var tools = new NativeTools(ApiOrigin!, verifiedAccount, new AndroidToolVault(), sandbox);
+        Volatile.Write(ref _active, new AccountScope(accountLifetime, tools));
+        tools.SetForeground(_foreground);
     }
 
     Task IAccountResources.ReleaseAsync(string verifiedAccount)
     {
-        Volatile.Write(ref _active, null);
+        Interlocked.Exchange(ref _active, null)?.Tools.SetForeground(false);
         return _host?.ReleaseAsync(verifiedAccount) ?? Task.CompletedTask;
     }
 
@@ -125,6 +138,8 @@ internal sealed class AndroidBridgeSession : IAccountResources
 
     internal void SetForeground(bool visible)
     {
+        _foreground = visible;
+        Volatile.Read(ref _active)?.Tools.SetForeground(visible);
         if (_host is AndroidPhoneHost client) client.SetForeground(visible);
     }
 

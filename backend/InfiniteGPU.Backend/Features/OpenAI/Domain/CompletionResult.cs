@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using InfiniteGPU.Compute.Cluster;
+using InfiniteGPU.Contracts.Models;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Domain;
@@ -47,4 +48,5 @@ internal sealed record CompletionTicket(Guid Job, bool Chat, string Model, DateT
     }
 }
 
-internal sealed record CompletionResult(CompletionTicket Ticket, string[] Text, GenerationUsage Tokens);
+internal sealed record CompletionResult(CompletionTicket Ticket, string[] Text, GenerationUsage Tokens,
+    ToolCall[]? Calls = null);

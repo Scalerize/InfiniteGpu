@@ -38,9 +38,10 @@ function Read-InfiniteGpuDescriptor([byte[]] $Bytes) {
             $size = $root.GetProperty('size').GetInt64()
             $digest = $root.GetProperty('sha256').GetString()
             $v = [version]::Parse($version)
+            $expectedFile = "InfiniteGPU.Windows-$($v.ToString(3))-full.nupkg"
             if ($v.ToString(4) -cne $version -or $v.Major -gt 255 -or $v.Minor -gt 255 -or
                 $v.Build -gt 65535 -or $v.Revision -gt 65535 -or $size -le 0 -or $size -gt [int]::MaxValue -or
-                $file -cne "InfiniteGPU.Desktop-$version-x64.msi" -or $digest -cnotmatch '\A[a-f0-9]{64}\z') {
+                $file -cne $expectedFile -or $digest -cnotmatch '\A[a-f0-9]{64}\z') {
                 throw 'Invalid version, package name, size or digest.'
             }
             return [pscustomobject]@{ FileName = $file; Size = $size; Sha256 = $digest }
@@ -75,8 +76,9 @@ if ($Operation -eq 'Initialize') {
 
 if ([string]::IsNullOrWhiteSpace($Directory)) { throw 'Specify a directory with a verified release.' }
 $path = (Resolve-Path -LiteralPath $Directory).ProviderPath
-$descriptor = [FileInfo]::new((Join-Path $path 'release.json'))
-$signatureFile = [FileInfo]::new((Join-Path $path 'release.json.sig'))
+$manifest = 'windows.json'
+$descriptor = [FileInfo]::new((Join-Path $path $manifest))
+$signatureFile = [FileInfo]::new((Join-Path $path "$manifest.sig"))
 if (!$descriptor.Exists -or $descriptor.Length -notin 1..4096 -or $descriptor.Attributes.HasFlag([FileAttributes]::ReparsePoint)) {
     throw 'Invalid release manifest.'
 }
@@ -100,7 +102,7 @@ try {
     }
     $source = $file.OpenRead()
     try {
-        if ([Convert]::ToHexString([SHA256]::HashData($source)) -ne $package.Sha256) { throw 'MSI digest mismatch.' }
+        if ([Convert]::ToHexString([SHA256]::HashData($source)) -ne $package.Sha256) { throw 'Package digest mismatch.' }
         if ($Operation -eq 'Sign') {
             $signer = Open-InfiniteGpuSigningKey
             try {

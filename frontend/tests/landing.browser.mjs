@@ -13,14 +13,21 @@ const site = new URL("../../../InfiniteGPU.Site/landing/", import.meta.url);
 const alternatives = (await readdir(new URL("alternatives/", site))).filter(file => file.endsWith(".html"));
 const resources = new Map();
 for (const [file, type] of Object.entries({
+  "hardware/amd.html": "text/html",
   "blog/earn-money-with-your-pc.html": "text/html",
   ...Object.fromEntries(alternatives.map(name => ["alternatives/" + name, "text/html"])),
   "privacy-policy.html": "text/html", "terms-of-use.html": "text/html",
   "providers.html": "text/html", "requesters.html": "text/html",
-  "android.js": "text/javascript", "network.js": "text/javascript", "acquisition-1.2.6.js": "text/javascript",
+  "android.js": "text/javascript", "network.js": "text/javascript", "acquisition-2.0.3.js": "text/javascript",
+  "acquisition-1.2.11.js": "text/javascript",
   "index.html": "text/html", "404.html": "text/html", "public-inference-api.html": "text/html",
   "site.css": "text/css", "logo-blue.png": "image/png", "logo-blue.svg": "image/svg+xml",
-  "site-1.2.6.css": "text/css",
+  "site-1.2.6.css": "text/css", "footer.css": "text/css",
+  "alternatives/choice.css": "text/css", "alternatives/choice.js": "text/javascript",
+  "alternatives/compare.js": "text/javascript", "campaign/pages.css": "text/css",
+  "campaign/pages.js": "text/javascript", "campaign/models.png": "image/png",
+  "campaign/studio.png": "image/png", "campaign/wallet.png": "image/png",
+  "blog/resource-sharing.png": "image/png", "blog/sharing-limits.png": "image/png",
   "favicon.ico": "image/x-icon", "infinitegpu.png": "image/png",
   "robots.txt": "text/plain", "sitemap.xml": "application/xml",
   "playground.js": "text/javascript", "examples.js": "text/javascript",
@@ -194,8 +201,8 @@ async function run(suffix, width, height) {
     const url = new URL(req.url());
     if ([origin, publicOrigin].includes(url.origin) && resources.has(url.pathname))
       return route.fulfill(resources.get(url.pathname));
-    if ([origin, publicOrigin].includes(url.origin) && url.pathname === "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi")
-      return route.fulfill({ body: "Offline installer", contentType: "application/x-msi" });
+    if ([origin, publicOrigin].includes(url.origin) && url.pathname === "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.exe")
+      return route.fulfill({ body: "Offline installer", contentType: "application/octet-stream" });
     if (url.origin === "https://www.clarity.ms" && url.pathname === "/tag/tofcolurjg") {
       clarityLoads++;
       return route.fulfill({ contentType: "text/javascript", body: "/* offline */" });
@@ -236,7 +243,7 @@ async function run(suffix, width, height) {
         failures.push("Expected anonymous GET for public statistics");
       if (counters === "offline") return route.abort();
       return route.fulfill({ json: {
-        measuredAtUtc: "2026-12-01T10:00:00Z", connectedNodes: counters === "ok" ? 0 : -1,
+        measuredAtUtc: "2026-12-01T10:00:00Z", connectedNodes: counters === "ok" ? 7 : counters === "zero" ? 0 : -1,
         completionCountLastHour: 4, totalProvidedTasks: 1264,
       }, headers: cors });
     }
@@ -787,7 +794,7 @@ async function run(suffix, width, height) {
     } else {
       assert.doesNotMatch(body, /hello@scalerize\.fr/i);
     }
-    const styles = await footer.evaluate(el => [el.querySelector("nav a"), el.querySelector("[data-choice]")].map(link => {
+    const styles = await footer.evaluate(el => [el.querySelector('a[href="/privacy-policy.html"]'), el.querySelector("[data-choice]")].map(link => {
       const css = getComputedStyle(link);
       return [css.color, css.fontSize, css.fontWeight, css.lineHeight, css.textDecorationLine, css.padding, css.backgroundColor];
     }));
@@ -839,7 +846,7 @@ async function run(suffix, width, height) {
     await capture("cookies");
     await primary.click({ trial: true });
     const downloadLink = page.locator('a[itemprop="downloadUrl"]');
-    const standardName = "InfiniteGPU.Desktop-" + version + "-x64.msi";
+    const standardName = "InfiniteGPU.Desktop-" + version + "-x64.exe";
     async function download() {
       const [file] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
       assert.equal(file.url(), new URL("/releases/stable/" + standardName, page.url()).href);
@@ -897,7 +904,7 @@ async function run(suffix, width, height) {
       const code = acquisition[count].body.code;
       assert.match(code, /^[a-f0-9]{32}$/);
       assert.notEqual(code, browser);
-      assert.equal(filename, standardName.slice(0, -4) + "-" + code + ".msi");
+      assert.equal(filename, standardName.slice(0, -4) + "-" + code + ".exe");
       assert.deepEqual(acquisition[count], { event: "download", body: { browser, code } });
       assert.ok(!(await page.locator("body").innerText()).includes(code));
       assert.equal(await page.locator('a[href^="infinitegpu:"]').count(), 0);
@@ -953,8 +960,8 @@ async function run(suffix, width, height) {
     console.log("OK playground at", width);
     return;
   }
-  await page.getByText(/^Network snapshot/).waitFor();
-  assert.equal(await page.locator("#devices-count").textContent(), "0");
+  await page.locator("#network-measurement").filter({ hasText: /^Network snapshot/ }).waitFor();
+  assert.equal(await page.locator("#devices-count").textContent(), "7");
   assert.equal(await page.locator("#hour-count").textContent(), "4");
   assert.equal(await page.locator(".network dd").count(), 3);
   assert.doesNotMatch(await page.locator(".network").innerText(), /synthetic|organic|customer requests/i);
@@ -966,10 +973,10 @@ async function run(suffix, width, height) {
   assert.doesNotMatch(await page.locator("#providers").innerText(), /sharing resumes|no cash value|test mode/i);
   assert.equal(await page.locator("#gpu-price").textContent(), "$0.175");
   assert.equal(await page.locator("#day-count").textContent(), await page.evaluate(() => (1264).toLocaleString()));
-  const download = page.locator('#download a[href$=".msi"]');
+  const download = page.locator('#download a[href$=".exe"]');
   assert.equal(await download.count(), 1);
   assert.equal(await download.getAttribute("href"),
-    "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi");
+    "/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.exe");
   assert.equal(await download.getAttribute("itemprop"), "downloadUrl");
   assert.equal(await page.locator('#download [itemprop="softwareVersion"]').textContent(), version);
   assert.doesNotMatch(await page.locator("#download").textContent(), /webview|Visual C\+\+/i);
@@ -1019,12 +1026,16 @@ async function run(suffix, width, height) {
   await checkNewsletter();
   await checkPlayground();
 
-  for (counters of ["bad", "offline"]) {
+  const initialCounters = await page.evaluate(html =>
+    [...new DOMParser().parseFromString(html, "text/html").querySelectorAll(".network dd")].map(el => el.textContent),
+    resources.get("/index.html").body.toString("utf8"));
+  for (counters of ["zero", "bad", "offline"]) {
     await page.reload({ waitUntil: "load" });
     await page.keyboard.press("Escape");
     await page.waitForLoadState("networkidle");
-    for (const id of ["devices-count", "hour-count", "day-count"])
-      assert.equal(await page.locator("#" + id).textContent(), "Unavailable");
+    // Missing or invalid statistics must never turn the static fallback into a live snapshot.
+    assert.deepEqual(await page.locator(".network dd").allTextContents(), initialCounters);
+    assert.equal(await page.locator("#network-measurement").textContent(), "");
     for (const id of ["input-price", "output-price", "gpu-price", "cpu-price"])
       assert.equal(await page.locator("#" + id).textContent(), "—");
   }
@@ -1063,8 +1074,17 @@ async function run(suffix, width, height) {
   if (width <= 390) {
     assert.ok(await tasks.locator("pre").evaluateAll(samples => samples.every(el => el.scrollWidth <= el.clientWidth + 1)));
   }
+  const mcp = page.locator("#mcp");
+  await mcp.getByText("Connect your agent to InfiniteGPU with MCP", { exact: true }).press("Enter");
+  const instructions = await mcp.innerText();
+  for (const item of ["Streamable HTTP", "Bearer token", "secret store", "synthetic key", "infinitegpu_key", "28 tools"])
+    assert.ok(instructions.includes(item), "Missing MCP instruction: " + item);
+  assert.doesNotMatch(instructions, /stdio|\.zip|\.dll|dotnet|download/i);
+  assert.equal(await mcp.locator("pre code").textContent(), "https://api.infinite-gpu.scalerize.fr/mcp");
+  assert.ok(await mcp.locator("pre").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await checkPage();
   const copies = page.locator("[data-copy]");
-  assert.equal(await copies.count(), 10);
+  assert.equal(await copies.count(), 11);
   for (const copy of await copies.all()) {
     await copy.click();
     assert.equal(await copy.textContent(), "Copied");
@@ -1081,7 +1101,7 @@ async function run(suffix, width, height) {
   await capture("not-found");
   assert.ok(await page.locator('a[href="/"]').count() > 0);
   counters = "ok";
-  await checkCampaigns();
+  if (!process.argv.includes("--skip-campaigns")) await checkCampaigns();
   await context.close();
   console.log("OK landing, API reference and 404 at", width);
 }
@@ -1109,7 +1129,7 @@ async function androidDownloads() {
   const files = new Map([
     ["/releases/stable/android.json", ["application/json", fixture.manifest]],
     ["/releases/stable/" + fixture.release.fileName, ["application/vnd.android.package-archive", fixture.apk]],
-    ["/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.msi", ["application/x-msi", Buffer.from("Offline MSI")]],
+    ["/releases/stable/InfiniteGPU.Desktop-" + version + "-x64.exe", ["application/octet-stream", Buffer.from("Offline EXE")]],
   ]);
   const server = createServer((request, response) => {
     const file = files.get(request.url);
@@ -1130,7 +1150,7 @@ async function checkAndroidDownloads(origin, fixture) {
   const valid = fixture?.release ?? { channel: "stable", version: "2.0.0.0", fileName: "InfiniteGPU.Android-2.0.0.0.apk",
     sha256: "1a".repeat(32), size: 12 * 1024 * 1024 };
   const path = "/releases/stable/";
-  const msiPath = path + "InfiniteGPU.Desktop-" + version + "-x64.msi";
+  const exePath = path + "InfiniteGPU.Desktop-" + version + "-x64.exe";
   const android = "Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36";
   const ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
   const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36";
@@ -1168,16 +1188,17 @@ async function checkAndroidDownloads(origin, fixture) {
           if (fixture && release === valid) return route.continue();
           return release ? route.fulfill({ json: release }) : route.fulfill({ status: 404 });
         }
-        if (fixture && (url.pathname === path + valid.fileName || url.pathname === msiPath)) return route.continue();
+        if (fixture && (url.pathname === path + valid.fileName || url.pathname === exePath)) return route.continue();
         if (url.pathname === path + valid.fileName)
           return route.fulfill({ body: "Offline APK", contentType: "application/vnd.android.package-archive" });
         return route.abort();
       });
-      const apk = page.getByRole("link", { name: "Download for Android", exact: true });
-      const msi = page.getByRole("link", { name: "Download for Windows", exact: true });
+      const downloads = page.locator("#download, #get-app");
+      const apk = downloads.getByRole("link", { name: "Download for Android", exact: true });
+      const exe = downloads.getByRole("link", { name: "Download for Windows", exact: true });
       const checkWindows = async () => {
-        assert.equal(await msi.getAttribute("href"), msiPath);
-        assert.ok(await msi.isVisible());
+        assert.equal(await exe.getAttribute("href"), exePath);
+        assert.ok(await exe.isVisible());
         assert.equal(await page.locator('a[href$=".json"], a[href$=".json.sig"]').count(), 0);
         assert.equal(await page.getByText(/^Release (details|manifest)$/i).count(), 0);
       };
@@ -1185,20 +1206,28 @@ async function checkAndroidDownloads(origin, fixture) {
         assert.deepEqual(tracked, [], "Android clicks must never count as Windows installs");
         const [file] = await Promise.all([page.waitForEvent("download"),
           javaScriptEnabled && page.waitForResponse(response => response.url().endsWith("/api/acquisition/download") &&
-            response.request().method() === "POST"), msi.click()]);
-        assert.equal(file.url(), origin + msiPath);
-        assert.equal(await readFile(await file.path(), "utf8"), "Offline MSI");
+            response.request().method() === "POST"), exe.click()]);
+        assert.equal(file.url(), origin + exePath);
+        assert.equal(await readFile(await file.path(), "utf8"), "Offline EXE");
         if (!javaScriptEnabled) {
-          assert.equal(file.suggestedFilename(), msiPath.split("/").pop());
+          assert.equal(file.suggestedFilename(), exePath.split("/").pop());
           return;
         }
-        const code = file.suggestedFilename().match(/-x64-([a-f0-9]{32})\.msi$/)?.[1];
+        const code = file.suggestedFilename().match(/-x64-([a-f0-9]{32})\.exe$/)?.[1];
         assert.ok(code, "The original Windows consent listener is still attached");
         assert.deepEqual(tracked, [code]);
         tracked.length = 0;
       };
       for (const target of ["/", "/providers.html", "/requesters.html"]) {
         await page.goto(origin + target + "?utm_medium=cpc");
+        if (target !== "/" && agent === ios) {
+          const share = downloads.getByRole("link", { name: "Email me the download link", exact: true });
+          assert.equal(await share.getAttribute("href"), "mailto:?subject=InfiniteGPU&body=" +
+            encodeURIComponent(publicOrigin + target));
+          assert.equal(await apk.count() + await exe.count(), 0);
+          assert.equal(checks, 0);
+          continue;
+        }
         if (agent === android && javaScriptEnabled) {
           await apk.waitFor();
           assert.equal(await apk.getAttribute("href"), path + valid.fileName);
@@ -1213,7 +1242,7 @@ async function checkAndroidDownloads(origin, fixture) {
             await page.locator("#w-appname").click();
             await apk.click({ trial: true });
           }
-          if (target === "/providers.html") assert.match(await page.locator("#provider-pitch").innerText(), /your phone/);
+          if (target === "/providers.html") assert.match(await page.locator("h1[data-android-copy]").innerText(), /your phone/);
           if (directory) await page.screenshot({ path: directory + "/apk-" +
             (target.slice(1).split(".")[0] || "home") + "-" + width + ".png", animations: "disabled" });
           const [download] = await Promise.all([page.waitForEvent("download"), apk.click()]);

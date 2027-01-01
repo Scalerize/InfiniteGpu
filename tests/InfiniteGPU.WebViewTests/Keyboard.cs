@@ -90,7 +90,7 @@ internal sealed class Keyboard(CoreWebView2 core, Evidence proof)
             tree = await TreeAsync();
             if (condition(tree)) return tree;
             await Task.Delay(75);
-        } while (clock.Elapsed < TimeSpan.FromSeconds(10));
+        } while (clock.Elapsed < TimeSpan.FromSeconds(proof.Tools ? 30 : 10));
         var focus = tree.FirstOrDefault(n => n.Focused)?.Role ?? "none";
         int menus = tree.Count(n => n.Role == "listbox");
         throw new SmokeFailure($"Accessibility state did not settle for {step} (focus {focus}, listboxes {menus}).");

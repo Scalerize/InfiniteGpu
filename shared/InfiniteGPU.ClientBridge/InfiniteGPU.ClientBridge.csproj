@@ -4,8 +4,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsAotCompatible>true</IsAotCompatible>
+    <DefineConstants Condition="'$(EnableJavaScriptTools)' == 'false'">$(DefineConstants);DISABLE_JAVASCRIPT_TOOLS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <ProjectReference Include="../InfiniteGPU.Tools/InfiniteGPU.Tools.csproj" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientBridgeTests" />
   </ItemGroup>
 </Project>

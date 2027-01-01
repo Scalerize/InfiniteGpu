@@ -22,6 +22,8 @@ public sealed record ModelSignature(string Source, string Model, ModelField[] In
     public ModelOperation[]? Operations { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsGuidancePair { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsTools { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PipelineAdapter? Adapter { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -31,6 +33,8 @@ public sealed record ModelSignature(string Source, string Model, ModelField[] In
 public sealed record ModelOperation(string Source, string Pipeline, ModelField[] Inputs, ModelField[] Outputs,
     string Runtime, bool Distributed)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsTools { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsGuidancePair { get; init; }
 }
@@ -45,6 +49,11 @@ public sealed record TemplateDefinition(string Source, string Model, ModelField[
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] RunTarget Target = RunTarget.Network)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ToolPolicy? ToolPolicy { get; init; }
+    // API templates carry permission only. Tools and connections belong to the requester.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowTools { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PipelineAdapter? Adapter { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, string>? ComponentPins { get; init; }
@@ -52,7 +61,15 @@ public sealed record TemplateDefinition(string Source, string Model, ModelField[
 
 public sealed record ModelRun(Dictionary<string, JsonElement>? Inputs = null,
     Dictionary<string, JsonElement>[]? Items = null, int? Version = null,
-    [property: System.Text.Json.Serialization.JsonPropertyName("max_cost_usd")] decimal? MaxCostUsd = null, string? QuoteId = null);
+    [property: System.Text.Json.Serialization.JsonPropertyName("max_cost_usd")] decimal? MaxCostUsd = null, string? QuoteId = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? EnabledTools { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ToolDefinition[]? Tools { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ToolResponse? ToolResponse { get; init; }
+}
 
 public sealed record PipelineJob(string Model, string Revision, string Pipeline, long ModelBytes,
     ModelField[] Inputs, ModelField[] Outputs, int MaxNewTokens, string Runtime, PipelineRuntimeLimits? Limits = null)

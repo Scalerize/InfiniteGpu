@@ -86,6 +86,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
         BoundInputs inputs, PipelineBundle selected, PipelineLimits policy, MediaBudget? budget, PipelineCapacity snapshot,
         PipelineRates rates, RunTarget target, CancellationToken ct)
     {
+        bool tools = scope?.ToolPolicyJson != null;
+        if (tools) budget = MediaPlanning.ToolBudget(definition, inputs, budget);
         Func<decimal, long, MediaDecoder?>? placeMedia = null;
         return await snapshot.PlanAsync(rates, Place,
             definition.Partitioning is { Enabled: true } partition ? partition.Guidance : GuidancePreference.Serial);
@@ -95,11 +97,13 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             ct.ThrowIfCancellationRequested();
             // A language-only PC cannot run the encoder or codec. Keep the whole
             // chain provisional until the first pipeline worker is available.
+            if (tools && offers.Length == 0)
+                throw new AdmissionException(503, "No media encoder is available for this tool request.");
             if (budget == null || offers.Length == 0)
                 return PipelineSchedule.Create(definition, inputs, selected, policy, offers);
             // A single resident stage avoids a media upload and an additional process launch.
             PipelineSchedule? local = null;
-            if (definition.WorkerCount <= 1 && definition.Partitioning is not { Enabled: true, RequestedStageCount: > 1 })
+            if (!tools && definition.WorkerCount <= 1 && definition.Partitioning is not { Enabled: true, RequestedStageCount: > 1 })
             {
                 try
                 {
@@ -119,12 +123,14 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
                 {
                     var plan = PipelineSchedule.Create(definition, inputs, selected, policy, offers, decoder);
                     if (MediaPlanning.FitsControl(decoder, inputs, plan.MaxWindows, links)) return plan;
+                    if (tools) throw new AdmissionException(422, "Reduce the tool selection, prompt or result size.");
                 }
-                catch (AdmissionException error) when (error.Status is 422 or 503)
+                catch (AdmissionException error) when (!tools && error.Status is 422 or 503)
                 {
                     // An additional encoder cut can exceed a configured stage or activation budget.
                 }
             }
+            if (tools) throw new AdmissionException(503, "No compatible language decoder is available for this tool request.");
             return local ?? PipelineSchedule.Create(definition, inputs, selected, policy, offers);
         }
     }
@@ -155,7 +161,8 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
                 continue;
             var signature = task == selected.Pipeline ? selected : Describe(request with { Pipeline = task }, bundle);
             choices.Add(new(signature.Source, signature.Pipeline!, signature.Inputs, signature.Outputs,
-                signature.Runtime!, signature.Distributed) { SupportsGuidancePair = signature.SupportsGuidancePair });
+                signature.Runtime!, signature.Distributed) { SupportsGuidancePair = signature.SupportsGuidancePair,
+                    SupportsTools = signature.SupportsTools });
         }
         return choices.Count > 1 ? selected with { Operations = choices.ToArray() } : selected;
     }
@@ -270,10 +277,18 @@ internal sealed class ModelInspector(IModelCatalogReader catalog, ITaskResourceE
             distributed ? "native" : bundle.ForOperation(task).RequiredRuntime, distributed || bundle.Layout is { Blocks.Length: > 1 })
         {
             SupportsGuidancePair = bundle.RequiresComponentRuntime && bundle.Layout?.Diffusion?.SupportsPairedGuidance(task) == true,
+            SupportsTools = bundle.Adapter == null && mapping.output is { Name: "text", Kind: "text" } &&
+                mapping.inputs.Any(input => input is { Name: "prompt", Kind: "text" }) &&
+                (task == "text-generation" ? distributed : bundle.Decoder?.Config.Axes != null &&
+                    bundle.Network?.GridPrompt is { VideoDelimiters: null }) &&
+                AllowsTools(bundle.Repository, bundle.Revision, task),
             Adapter = bundle.Adapter,
             ComponentPins = bundle.ComponentPins.Count > 0 ? bundle.ComponentPins : null
         };
     }
+
+    internal bool AllowsTools(string model, string? revision, string? operation) =>
+        language.Value.EnableTools && OpenAI.Domain.ToolProtocol.Supports(model, revision, operation);
 
     // Resolve the operation from the entire bound batch. Keep the public signature,
     // revision and outputs, and never elide a required field or a supplied modality.

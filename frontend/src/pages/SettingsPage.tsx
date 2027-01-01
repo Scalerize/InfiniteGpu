@@ -4,11 +4,14 @@ import { useSharing } from "../features/provider/queries/useSharing";
 import { SharingControls } from "../features/provider/components/SharingControls";
 import { WorkspacePage } from "../shared/components/WorkspacePage";
 import { DeleteAccountRequest } from "../features/auth/DeleteAccountRequest";
+import { ToolSettings } from "../features/tools/ToolSettings";
 
 export function SettingsPage() {
   const sharing = useSharing();
   const { status } = sharing;
-  return <WorkspacePage title="Settings" description={sharing.visible
+  const tools = host.acceptsMethod("tools:list");
+  return <WorkspacePage title="Settings" description={tools
+    ? (sharing.visible ? "Manage resource sharing, tools and your account." : "Manage tools and your account.") : sharing.visible
     ? `Manage resources and earning preferences for ${host.currentDeviceInline}.` : "Manage your account."}>
     {sharing.visible && <section className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 dark:border-slate-800 dark:bg-slate-900">
       <header className="flex flex-wrap items-center justify-between gap-4">
@@ -43,6 +46,7 @@ export function SettingsPage() {
         </p>
       </>}
     </section>}
+    {tools && <ToolSettings separated={sharing.visible} />}
     <DeleteAccountRequest />
   </WorkspacePage>;
 }

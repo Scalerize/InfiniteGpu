@@ -7,11 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../InfiniteGPU.Installer/ReleasePublicKey.txt" LogicalName="InfiniteGPU.ReleasePublicKey" />
-    <InternalsVisibleTo Include="InfiniteGPU.Installer" />
-    <InternalsVisibleTo Include="InfiniteGPU.Installer.Tests" />
     <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
     <InternalsVisibleTo Include="InfiniteGPU.Desktop.Windows" />
-    <InternalsVisibleTo Include="InfiniteGPU.Updater" />
     <InternalsVisibleTo Include="InfiniteGPU.ClientTests" />
     <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
   </ItemGroup>

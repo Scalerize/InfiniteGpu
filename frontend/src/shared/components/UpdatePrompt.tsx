@@ -9,7 +9,7 @@ import { ProgressBar } from "./ProgressBar";
 import { useDesktopRelease, useDesktopUpdate, type DesktopRelease } from "../hooks/useDesktopUpdate";
 
 const downloadUrl = "https://www.infinite-gpu.scalerize.fr/releases/stable/InfiniteGPU.Desktop-" +
-  requiredDesktopVersion + "-x64.msi";
+  requiredDesktopVersion + "-x64.exe";
 
 const errors: Record<string, string> = {
   busy: "A job is running or a file is being saved. Wait for it to finish, then try again.",
@@ -17,7 +17,7 @@ const errors: Record<string, string> = {
   invalid: "The release could not be verified. No installer was opened. Try again later.",
   network: "The connection was interrupted. Check your network and try again.",
   storage: "Couldn’t save the update. Check your available disk space.",
-  windows: "Windows stopped this action. Review your Windows security notifications.",
+  windows: "Could not save or verify the file. Check your folder permissions and Windows security notifications.",
   unavailable: "The update service isn’t available. Try again later.",
 };
 
@@ -26,7 +26,7 @@ const installStyle = actionStyle + " bg-indigo-600 text-white hover:bg-indigo-50
 const controlStyle = actionStyle + " text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950";
 const updateBar = "shrink-0 border-t border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 
-function InstallerDownload({ manual = false }: { manual?: boolean }) {
+function InstallerDownload({ manual = false, repair = false }: { manual?: boolean; repair?: boolean }) {
   const downloadStyle = controlStyle + " border border-indigo-200 dark:border-indigo-800";
   const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   const copied = copyState === "copied";
@@ -41,14 +41,15 @@ function InstallerDownload({ manual = false }: { manual?: boolean }) {
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
         <div className="space-y-1 text-xs leading-4 sm:text-sm">
           <div role={manual ? "status" : "alert"} className="font-medium text-slate-800 dark:text-slate-100">
-            <p>{manual ? "Install this update manually" : errors.install}</p>
+            <p>{repair ? "Run setup once to repair automatic updates." :
+              manual ? "Install this update manually" : errors.install}</p>
           </div>
-          <p>Quit InfiniteGPU from the system tray before opening the MSI.</p>
+          <p>Quit InfiniteGPU from the system tray before running setup.</p>
         </div>
         <div className="flex flex-wrap items-center gap-1 sm:ml-auto">
           <a className={downloadStyle + " max-sm:px-2 max-sm:text-xs"}
             href={downloadUrl} rel="noopener noreferrer" target="_blank">
-            <Download aria-hidden size={16} /> Download MSI {requiredDesktopVersion}
+            <Download aria-hidden size={16} /> Download setup {requiredDesktopVersion}
           </a>
           <button type="button" className={controlStyle + " max-sm:px-2 max-sm:text-xs"}
             onClick={copy} aria-live="polite">
@@ -82,36 +83,34 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
 
   const background = current.backgroundUpdates === true;
   const { phase, received = 0, total = 0 } = state;
+  const restarting = pending === "open" || phase === "opened";
   const busy = ["downloading", "checking", "verifying", "canceling"].includes(phase);
   const percent = phase === "downloading" && Number.isSafeInteger(total) && total > 0 &&
     Number.isSafeInteger(received) && received >= 0 && received <= total
     ? Math.floor(100 * received / total) : undefined;
-  const reason = disconnected ? "unavailable" : state.error ?? (phase === "error" ? "unavailable" : null);
-  // These Windows background updaters could fail before launching MSI. Fixed in 1.2.2.0.
-  if (required && background && ["1.1.2.0", "1.2.0.0", "1.2.1.0"].includes(current.version) &&
-      (phase === "ready" || reason === "install")) return <ManualUpdate />;
+  const reason = restarting ? null : disconnected ? "unavailable" : state.error ?? (phase === "error" ? "unavailable" : null);
+  // These two releases called CheckPolicy instead of Save. Retrying cannot fix the installed client.
+  const repair = required && reason === "windows" && ["2.0.4.0", "2.0.5.0"].includes(current.version);
   const error = reason && Object.hasOwn(errors, reason) ? errors[reason] : errors.unavailable;
   const showDetails = expanded ?? (Boolean(reason) || (!background && phase === "ready"));
   const label = {
     idle: "Update available", checking: "Checking for updates…", downloading: "Downloading update",
     verifying: "Verifying update…", canceling: "Canceling…", ready: "Update ready",
-    opened: background ? "Restarting InfiniteGPU…" : "Windows Installer opened.",
+    opened: "Installing update…",
     error: "Update interrupted",
-  }[phase];
+  }[restarting ? "opened" : phase];
   const hint = {
     idle: "Download the update when you’re ready. You can keep working while it downloads.",
     checking: "Checking the release signature…",
     downloading: percent == null ? "You can keep working while the update downloads."
       : `${formatBytes(received)} of ${formatBytes(total)}`,
-    verifying: "Verifying the installer with Windows…",
+    verifying: "Verifying the update with Windows…",
     canceling: "The download will stop shortly.",
-    ready: background
-      ? "Save your work before restarting. InfiniteGPU will reopen after the update."
-      : "This update opens Windows Installer. Finish setup and reopen InfiniteGPU. Future updates will restart the app for you.",
-    opened: background ? "InfiniteGPU will reopen when installation finishes." : "Finish setup, then reopen InfiniteGPU.",
+    ready: "Save your work. Restart will apply the update and reopen InfiniteGPU.",
+    opened: "InfiniteGPU will restart automatically when installation finishes.",
     error: "",
-  }[phase];
-  const Icon = reason ? TriangleAlert : phase === "ready" ? ShieldCheck : ArrowDownToLine;
+  }[restarting ? "opened" : phase];
+  const Icon = restarting ? RotateCw : reason ? TriangleAlert : phase === "ready" ? ShieldCheck : ArrowDownToLine;
   const toggleName = showDetails ? "Hide update details" : "Show update details";
   function run(method: Parameters<typeof action>[0]) {
     // Keep keyboard focus in the bar when the action is disabled or replaced.
@@ -128,7 +127,8 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
         setExpanded(false);
         toggle.current?.focus();
       }}>
-      {busy && <ProgressBar label="Update download" value={percent} className="h-1 w-full" />}
+      {(busy || restarting) && <ProgressBar label={restarting ? "Update installation" : "Update download"}
+        value={restarting ? undefined : percent} className="h-1 w-full" />}
       <div className="flex items-center gap-2 px-2 py-1.5 sm:gap-4 sm:px-5">
         <button ref={toggle} type="button" aria-expanded={showDetails} aria-controls={detailsId}
           aria-label={toggleName} title={toggleName} onClick={() => setExpanded(!showDetails)}
@@ -141,24 +141,24 @@ function NativeDownload({ current, hidden }: { current: DesktopRelease; hidden: 
         <span role="status" className="sr-only">{reason ? "Update needs attention" : label} {version}</span>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-4">
           {percent != null && <span className="text-sm font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">{percent}%</span>}
-          {busy ? (
+          {restarting || repair ? null : busy ? (
             <button type="button" disabled={pending != null || phase === "canceling"} className={controlStyle}
               onClick={() => run("cancel")}>Cancel<span className="sr-only sm:not-sr-only"> download</span></button>
           ) : phase === "ready" ? (
             <button type="button" disabled={pending != null} className={installStyle}
               onClick={() => run("open")}>
-              {background && <RotateCw aria-hidden="true" size={15} className="hidden sm:inline" />}
-              {background ? "Restart to update" : "Open installer"}
+              <RotateCw aria-hidden="true" size={15} className="hidden sm:inline" />
+              Restart
             </button>
-          ) : phase !== "opened" && (
+          ) : (
             <button type="button" disabled={pending != null} className={controlStyle}
               onClick={() => run("start")}>{reason ? "Retry download" : "Download update"}</button>
           )}
         </div>
       </div>
-      <div id={detailsId} hidden={!showDetails} className={`space-y-2 overflow-auto px-4 pb-3 text-sm text-slate-600 sm:px-7 dark:text-slate-300 ${reason === "install" ? "max-h-[42dvh]" : "max-h-[30dvh]"}`}>
+      <div id={detailsId} hidden={!showDetails} className={`space-y-2 overflow-auto px-4 pb-3 text-sm text-slate-600 sm:px-7 dark:text-slate-300 ${repair || reason === "install" ? "max-h-[42dvh]" : "max-h-[30dvh]"}`}>
         <p className="text-xs tabular-nums">Installed {current.version} · Update {version}</p>
-        {reason === "install" && required ? <InstallerDownload /> : reason &&
+        {repair || (reason === "install" && required) ? <InstallerDownload repair={repair} /> : reason &&
           <Message compact variant={reason === "busy" ? "warning" : "danger"}>{error}</Message>}
         {!reason && hint && <p>{hint}</p>}
       </div>
@@ -171,6 +171,6 @@ export function UpdatePrompt() {
   const recovery = /^\/(?:auth\/)?(?:forgot|reset)-password\/?$/i.test(pathname);
   const current = useDesktopRelease(recovery);
   if (!current) return null;
-  if (current.nativeUpdates === true) return <NativeDownload current={current} hidden={recovery} />;
+  if (current.velopack && current.nativeUpdates === true) return <NativeDownload current={current} hidden={recovery} />;
   return recovery ? null : <ManualUpdate />;
 }

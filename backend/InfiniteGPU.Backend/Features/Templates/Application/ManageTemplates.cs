@@ -67,6 +67,8 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             definition.ContextTokens is < 0 or > 16777216 || definition.Precision is not ("auto" or "float32" or "bfloat16"))
             throw new AdmissionException(422, "Invalid model, budget or generation limits.");
         ModelInspector.ValidateFields(definition.Inputs, definition.Outputs, definition.Source == "onnx");
+        if (definition.Source == "onnx" && (definition.ToolPolicy != null || definition.AllowTools))
+            throw new AdmissionException(422, "Tools require a supported chat model.");
         if (definition.Inputs.Any(i => i.EncodedImage) &&
             (definition.Resources?.KernelProfile is not { CpuOnly: true } profile || (profile.Types & (1 << 2)) == 0))
             throw new AdmissionException(422, "An encoded image input requires an inspected CPU graph with a uint8 port.");
@@ -99,6 +101,12 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
             definition.Pipeline, definition.Source, Studio: studio, ComponentPins: definition.ComponentPins, Adapter: definition.Adapter), ct);
         if (definition.Partitioning is { Guidance: not GuidancePreference.Serial } && !signature.SupportsGuidancePair)
             throw new AdmissionException(422, "The selected operation does not support two-worker guidance.");
+        if (definition.ToolPolicy != null || definition.AllowTools)
+        {
+            if (!signature.SupportsTools || definition.Inputs.All(f => f.Name != "prompt" || f.Fixed.HasValue))
+                throw new AdmissionException(422, "Tools require a supported chat model with an editable prompt.");
+            if (definition.ToolPolicy != null) ToolConversation.Validate(definition.ToolPolicy);
+        }
         if (definition.Inputs.Length != signature.Inputs.Length || signature.Inputs.Any(f =>
             !definition.Inputs.Any(x => x.Name == f.Name && x.Kind == f.Kind)) ||
             definition.Outputs.Length != signature.Outputs.Length || signature.Outputs.Any(f =>
@@ -131,6 +139,10 @@ internal sealed class ManageTemplates(ITemplateAdministration admin, ModelInspec
         if (request.Kind == TemplateKind.Studio && (request.KeyId != null ||
             string.Equals(request.Definition?.Pipeline?.Trim(), "any-to-any", StringComparison.OrdinalIgnoreCase)))
             throw new AdmissionException(422, "Studio does not support API keys or Any-to-Any models.");
+        if (request.Kind == TemplateKind.Api && request.Definition?.ToolPolicy != null)
+            throw new AdmissionException(422, "Set allowTools on the template. The caller supplies functions with each run.");
+        if (request.Kind == TemplateKind.Studio && request.Definition?.AllowTools == true)
+            throw new AdmissionException(422, "Select the tools available in this studio.");
         var definition = await ValidateAsync(user, request.Definition!, ct, request.Kind == TemplateKind.Studio);
         if (request.Kind == TemplateKind.Studio && definition.Pipeline == "any-to-any")
             throw new AdmissionException(422, "Any-to-Any models are unavailable in Studio.");

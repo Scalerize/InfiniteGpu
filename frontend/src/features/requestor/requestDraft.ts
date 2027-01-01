@@ -120,6 +120,8 @@ export interface RequestDraft {
     library?: { task: string; className: string };
     componentPins?: Record<string, string>;
     savedDefinition?: TemplateDefinition;
+    toolPolicy?: TemplateDefinition["toolPolicy"];
+    allowTools?: boolean;
     maxItems: string;
     ceiling: string;
     keyId: string;

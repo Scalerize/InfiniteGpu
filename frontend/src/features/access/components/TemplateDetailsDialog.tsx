@@ -47,6 +47,10 @@ function Details({ data, onEdit, onPublish }: { data: TemplateDetails; onEdit: (
         model.target === "Mixed" ? "Mixed · Only network use is billed" : "InfiniteGPU network"}</p>
       <p className={hintStyle}>Template ID <code className="select-text [overflow-wrap:anywhere]">{template.id}</code></p>
     </div>
+    {model.allowTools && <section className="space-y-1">
+      <h3 className={labelStyle}>Tools allowed</h3>
+      <p className={hintStyle}>Your client can send function definitions in <code>tools</code> and run the requested functions. Each inference has its own cost limit.</p>
+    </section>}
     <div className={splitGrid}>
       <SignatureFields title="Inputs" fields={model.inputs} />
       <SignatureFields title="Outputs" fields={model.outputs} />

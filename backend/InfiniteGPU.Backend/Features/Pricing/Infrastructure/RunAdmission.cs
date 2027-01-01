@@ -112,6 +112,10 @@ internal static class RunAdmission
         if (scope.Ceiling.HasValue && price.Maximum > scope.Ceiling)
             throw new AdmissionException(402, "The quote exceeds max_cost_usd.");
         task.PricingJson = price.Freeze();
+        task.ToolPolicyJson = scope.ToolPolicyJson;
+        task.ToolContextJson = scope.ToolContextJson;
+        task.ToolRootId = scope.ToolRootId;
+        task.PreviousToolTaskId = scope.PreviousToolTaskId;
         task.EstimatedCost = price.Maximum;
         task.ReferenceHourly = price.ConservativeHourly;
         task.BillingKeyId = scope.KeyId;
@@ -171,17 +175,32 @@ internal static class RunAdmission
             {
                 if (await Pending(db, task.UserId, scope.TemplateId!.Value, token) >= scope.TemplateQueueLimit)
                     throw new AdmissionException(429, "Too many queued requests in this studio.");
+                var requiredCount = turn.Position + (scope.PreviousToolTaskId.HasValue ? 1 : 0);
                 var updated = await db.StudioConversations.Where(c => c.Id == turn.ConversationId && !c.Archived &&
                         c.TemplateId == scope.TemplateId && c.Version == scope.Version && c.Studio.UserId == task.UserId &&
                         c.Studio.Kind == TemplateKind.Studio && c.Studio.State == TemplateState.Published &&
-                        c.Studio.PublishedVersion == c.Version && c.Turns.Count == turn.Position)
+                        c.Studio.PublishedVersion == c.Version && c.Turns.Count == requiredCount)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.UpdatedAtUtc, task.CreatedAt), token);
                 if (updated != 1) throw new AdmissionException(409, "Studio or conversation changed. Refresh and retry.");
-                turn.TaskId = task.Id;
-                db.StudioTurns.Add(turn);
+                if (scope.PreviousToolTaskId == null)
+                {
+                    turn.TaskId = task.Id;
+                    db.StudioTurns.Add(turn);
+                }
             }
             db.Tasks.Add(task);
             await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, token);
+            // The new inference must exist before moving the foreign key. A stale continuation
+            // rolls back its entire admission, including the reservation, in this transaction.
+            if (scope.StudioTurn is { } next && scope.PreviousToolTaskId is Guid previous && !wallet.Duplicate)
+            {
+                var changed = await db.StudioTurns.Where(t => t.ConversationId == next.ConversationId &&
+                        t.RequestId == next.RequestId && t.TaskId == scope.ToolRootId && !t.Stopped &&
+                        (t.LatestTaskId ?? t.TaskId) == previous)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.LatestTaskId, task.Id)
+                        .SetProperty(t => t.ContextTrimmed, t => t.ContextTrimmed || next.ContextTrimmed), token);
+                if (changed != 1) throw new AdmissionException(409, "This tool response is no longer pending.");
+            }
             if (insertItems != null) await insertItems(token);
             await tx.CommitAsync(token);
             db.ChangeTracker.AcceptAllChanges();

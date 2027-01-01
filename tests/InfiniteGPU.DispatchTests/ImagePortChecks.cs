@@ -26,7 +26,7 @@ internal static class ImagePortChecks
         }
 
         public Task<Source?> FindModelAsync(Guid key, Guid id, CancellationToken ct) => throw new NotSupportedException();
-        public IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids) => throw new NotSupportedException();
+        public IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids, Guid? exchangeRoot) => throw new NotSupportedException();
         public Task<UploadTicket> StageAsync(string owner, Guid key, ArtifactAddress address, int version,
             CancellationToken ct) => throw new NotSupportedException();
         public Task SaveAsync(CancellationToken ct) => throw new NotSupportedException();

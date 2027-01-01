@@ -13,7 +13,6 @@ namespace InfiniteGPU.Desktop.Services.Updates;
 internal interface IAttachmentPolicy
 {
     Task SaveAsync(string path, Uri origin);
-    Task OpenInstallerAsync(string path, Uri origin, nint owner);
 }
 
 internal sealed record SavedDownload(string Path, Uri Source, long Size, byte[] Sha256)

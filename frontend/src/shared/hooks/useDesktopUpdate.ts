@@ -3,7 +3,7 @@ import { requiredDesktopVersion } from "../../../package.json";
 import { isVersion, newerThan } from "../desktopVersion";
 import { DesktopBridge } from "../services/DesktopBridge";
 
-export type DesktopRelease = { version: string; nativeUpdates?: boolean; backgroundUpdates?: boolean };
+export type DesktopRelease = { version: string; velopack?: boolean; nativeUpdates?: boolean; backgroundUpdates?: boolean };
 type Action = "start" | "cancel" | "open";
 const phases = ["idle", "checking", "downloading", "verifying", "canceling", "ready", "opened", "error"] as const;
 type UpdateState = {
@@ -25,7 +25,7 @@ export function useDesktopRelease(recovery: boolean) {
     void DesktopBridge.invoke<DesktopRelease>("app:getVersion").then(info => {
       if (!active || !isVersion(info?.version)) return;
       if (newerThan(info.version, requiredDesktopVersion) ||
-          (info.nativeUpdates === true && info.backgroundUpdates === true)) setRelease(info);
+          (info.velopack && info.nativeUpdates === true && info.backgroundUpdates === true)) setRelease(info);
     }).catch(() => { /* Keep the native updater idle when the version cannot be read. */ });
     return () => { active = false; };
   }, [release, recovery]);

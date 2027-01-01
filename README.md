@@ -1,5 +1,13 @@
 # InfiniteGPU
 
+## Client-side tools and MCP
+
+Use **Settings → Tools on this device** to add your own Exa or Brave Search key or connect an HTTPS MCP server. Choose the tools when creating a Studio with a supported chat model, then enable them for a message. The requesting device executes the calls. Its search provider can bill its own account. InfiniteGPU charges only for inference according to the selected destination, with a separate ceiling for each step.
+
+Connect your agent to `https://api.infinite-gpu.scalerize.fr/mcp` over Streamable HTTP using an InfiniteGPU API key as a Bearer token. The [MCP guide](backend/InfiniteGPU.Backend/Features/Mcp/README.md) lists supported operations and shows how to verify access without starting a job.
+
+For code, start with the [tool protocol and examples](clients/README.md), the [.NET client](clients/dotnet/README.md) or the [Python client](clients/python/README.md). The [device guide](shared/InfiniteGPU.Tools/README.fr.md) covers local execution, sandbox limits and credentials.
+
 <img width="1907" height="1090" alt="InfiniteGPU" src="https://github.com/user-attachments/assets/0e169d5f-3a19-43ed-93e6-607a1f1d12b6" />
 
 InfiniteGPU runs inference and training on Windows computers that opt in to share resources. Requesters submit work from the desktop app or API. Providers choose whether to share a device and whether to allow direct connections. A .NET service schedules work, tracks progress and settles completed tasks in USD.

@@ -37,7 +37,7 @@ if (args is ["--artifacts"])
 
 if (args.Contains("--updates") || args.Contains("--attachment"))
 {
-    await UpdateChecks.RunAsync(args.Contains("--attachment"));
+    await UpdateChecks.RunAsync(OperatingSystem.IsWindows() || args.Contains("--attachment"));
     return;
 }
 

@@ -10,10 +10,10 @@ namespace InfiniteGPU.Backend.Features.Templates.Infrastructure;
 
 internal sealed class ModelUploadStore(AppDbContext db, TaskArtifactStorage storage, TimeProvider time) : IModelUploads
 {
-    private static readonly Func<AppDbContext, Guid, Guid, int, Guid[], DateTime, IAsyncEnumerable<FileRow>> Files =
-        EF.CompileAsyncQuery((AppDbContext d, Guid key, Guid template, int version, Guid[] ids, DateTime now) =>
+    private static readonly Func<AppDbContext, Guid, Guid, int, Guid[], DateTime, Guid?, IAsyncEnumerable<FileRow>> Files =
+        EF.CompileAsyncQuery((AppDbContext d, Guid key, Guid template, int version, Guid[] ids, DateTime now, Guid? root) =>
             d.TemplateUploads.Where(u => ids.Contains(u.Id) && u.TemplateId == template && u.ApiKeyId == key &&
-                    u.Version == version && u.ExpiresUtc > now && u.TaskId == null)
+                    u.Version == version && u.TaskId == root && (root != null || u.ExpiresUtc > now))
                 .Select(u => new FileRow(u.Id, u.Field, u.Artifact)));
 
     // Version zero denotes an ephemeral upload group. Published versions are strictly positive.
@@ -26,8 +26,8 @@ internal sealed class ModelUploadStore(AppDbContext db, TaskArtifactStorage stor
     public Task<Source?> FindModelAsync(Guid key, Guid id, CancellationToken ct) =>
         DirectModel(db, key, id, time.GetUtcNow().UtcDateTime, ct);
 
-    public IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids) =>
-        Files(db, key, source, version, ids, time.GetUtcNow().UtcDateTime);
+    public IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids, Guid? exchangeRoot) =>
+        Files(db, key, source, version, ids, time.GetUtcNow().UtcDateTime, exchangeRoot);
 
     public async Task<InputMeasurement> MeasureAsync(ArtifactAddress address, string owner, int headerBytes, CancellationToken ct)
     {

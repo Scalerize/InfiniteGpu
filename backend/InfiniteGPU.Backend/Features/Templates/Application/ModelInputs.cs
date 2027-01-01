@@ -37,7 +37,7 @@ internal sealed record InputUploadDto(Guid UploadId, string UploadUrl, DateTimeO
 internal interface IModelUploads
 {
     Task<Source?> FindModelAsync(Guid key, Guid id, CancellationToken ct);
-    IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids);
+    IAsyncEnumerable<FileRow> FindFiles(Guid key, Guid source, int version, Guid[] ids, Guid? exchangeRoot);
     Task<InputMeasurement> MeasureAsync(ArtifactAddress address, string owner, int headerBytes, CancellationToken ct);
     Task<UploadTicket> StageAsync(string owner, Guid key, ArtifactAddress address, int version, CancellationToken ct);
     Task SaveAsync(CancellationToken ct);
@@ -235,9 +235,12 @@ internal sealed class ModelInputs(ITemplateCatalog templates, RunContext scope, 
         {
             if ((scope.TemplateId ?? scope.UploadGroup) is not Guid source)
                 throw new AdmissionException(422, "Supply the uploadGroup from /v1/uploads.");
-            await foreach (var record in storage.FindFiles(key, source, scope.Version ?? 0, ids).WithCancellation(ct))
+            // A continuation can reuse only the exact files consumed by the first
+            // step. ToolConversation already checked key, version and input digest.
+            var root = scope.PreviousToolTaskId.HasValue ? scope.ToolRootId : null;
+            await foreach (var record in storage.FindFiles(key, source, scope.Version ?? 0, ids, root).WithCancellation(ct))
                 records.Add(record.Id, record);
-            scope.Uploads = scope.Uploads.Union(ids).ToArray();
+            if (root == null) scope.Uploads = scope.Uploads.Union(ids).ToArray();
         }
         // A batch may use the same image or audio file in many rows. Verify and measure each
         // physical object once, then account for it separately in every row that references it.

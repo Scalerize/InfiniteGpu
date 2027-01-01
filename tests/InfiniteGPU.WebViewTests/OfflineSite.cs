@@ -6,13 +6,14 @@ using Microsoft.Web.WebView2.Core;
 namespace InfiniteGPU.WebViewTests;
 
 /// <summary>Serve production bytes in memory. Unrecognized requests always fail.</summary>
-internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogReplay? replay, WanRequests? requests) : IDisposable
+internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogReplay? replay, WanRequests? requests,
+    string bundle) : IDisposable
 {
     internal const string Origin = "https://desktop.test";
     internal const string Start = Origin + "/requests";
     private const string Api = "https://api.infinite-gpu.scalerize.fr";
-    private const string Headers = "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: " + Origin +
-        "\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Methods: OPTIONS, GET, POST\r\n" +
+    private readonly string Headers = "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: " + proof.Origin +
+        "\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Methods: OPTIONS, GET, POST, PUT\r\n" +
         "Access-Control-Allow-Headers: authorization, content-type, x-requested-with, x-signalr-user-agent";
     private const string Policy = "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; " +
         "img-src 'self' data:; connect-src 'self' " + Api + "; worker-src 'none'; form-action 'none'; base-uri 'none'\r\n";
@@ -26,7 +27,7 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
         core.WebResourceRequested += Serve;
         core.NavigationStarting += (_, e) =>
         {
-            if (e.Uri == Start) return;
+            if (e.Uri == proof.Entry) return;
             e.Cancel = true;
             proof.Fail("Unexpected navigation.");
         };
@@ -53,11 +54,11 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
         e.Response = Response([], "text/plain", 403);
         try
         {
-            if (host == Origin && method == "GET" && (path == "/requests" ||
+            if (host == proof.Origin && method == "GET" && (request.Uri == proof.Entry ||
                     Regex.IsMatch(path, @"^/assets/[a-zA-Z0-9._-]+\.(js|css|png|svg|woff2|webp)$")))
             {
-                string name = path == "/requests" ? "index.html" : path[1..];
-                byte[] bytes = File.ReadAllBytes(Path.Combine("frontend/dist", name));
+                string name = request.Uri == proof.Entry ? "index.html" : path[1..];
+                byte[] bytes = File.ReadAllBytes(Path.Combine(bundle, name));
                 proof.Measure(name, bytes);
                 e.Response = Response(bytes, Path.GetExtension(name) switch
                 {
@@ -67,7 +68,9 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
                 });
                 return;
             }
-            if (host != Api) throw new SmokeFailure("Blocked a non-fixture destination.");
+            // The browser test bundle was compiled against the same fake loopback origin as its HTML.
+            if (host != Api && !(proof.Preview && host == proof.Origin))
+                throw new SmokeFailure("Blocked a non-fixture destination.");
             if (method == "OPTIONS")
             {
                 e.Response = Response([], "text/plain", 204);
@@ -75,10 +78,22 @@ internal sealed class OfflineSite(CoreWebView2 core, Evidence proof, CatalogRepl
             }
             if (request.Headers.GetHeader("Authorization") != "Bearer offline-selector")
                 throw new SmokeFailure("Expected the temporary test identity only.");
+            if (method == "PUT" && path == "/api/subtasks/devices")
+            {
+                var body = ModelFixture.ReadRequest(request.Content);
+                if (body.EnumerateObject().Count() != 2 || body.GetProperty("identifier").GetString() != "local-desktop" ||
+                    body.GetProperty("operatingSystem").GetString() != "windows")
+                    throw new SmokeFailure("Expected only the synthetic Windows device.");
+                proof.Routes.Add($"{method} {path}");
+                e.Response = Response([], "text/plain", 204);
+                return;
+            }
             object data;
             int status = 200;
             bool delay = false;
-            if (path == "/api/models/inspect" && method == "POST")
+            if (proof.Tools && method == "GET" && path.StartsWith("/api/studios", StringComparison.Ordinal))
+                data = ToolsScenario.Reply(path);
+            else if (!proof.Tools && path == "/api/models/inspect" && method == "POST")
             {
                 var body = ModelFixture.ReadRequest(request.Content);
                 if (replay != null)

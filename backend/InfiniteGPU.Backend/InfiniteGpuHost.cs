@@ -1,4 +1,5 @@
 using InfiniteGPU.Backend.Features.Templates.Web;
+using InfiniteGPU.Mcp;
 using InfiniteGPU.Backend.Features.Newsletter.Web;
 using InfiniteGPU.Backend.Features.Acquisition;
 using InfiniteGPU.Backend.Features.Pricing.Application;
@@ -150,6 +151,7 @@ public static class InfiniteGpuHost
         builder.Services.AddInference(builder.Configuration);
         builder.Services.AddProgrammaticAccess(builder.Configuration);
         builder.Services.AddOpenAiCompatibility(builder.Configuration);
+        builder.Services.AddPublicMcp();
         builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>()
             .RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
@@ -174,6 +176,7 @@ public static class InfiniteGpuHost
         }
 
         IncomingRequests.Use(app);
+        app.ProtectPublicMcp();
         app.UseRouting();
         app.UseCors();
         app.UseRateLimiter();
@@ -194,6 +197,7 @@ public static class InfiniteGpuHost
         app.MapStripeWebhookEndpoints();
         app.MapOpenAiCompatibility();
         app.MapProgrammaticAccess();
+        app.MapPublicMcp();
 
         app.MapHub<TaskHub>("/taskhub", options => options.CloseOnAuthenticationExpiration = true);
     }

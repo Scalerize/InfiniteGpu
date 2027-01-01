@@ -27,6 +27,18 @@ Le test refuse un profil ou un exécutable de navigateur imposé par une variabl
 Pour vérifier une publication locale déjà authentifiée, ajoutez `--client <chemin-vers-InfiniteGPU.Desktop.dll>` en fin de commande. Le test lit dans les métadonnées de l’assembly la version et la constante JavaScript utilisée par le desktop. Il n’exécute aucun code .NET de la bibliothèque fournie. Utilisez uniquement des fichiers issus d’une publication de confiance. Le test exige que la version soit identique à celle du projet. Le rapport contient l’empreinte de l’assembly. La version figure dans le nom des rapports du sélecteur et du catalogue, ou dans le chemin du dossier pour la paire de fichiers Wan. Aucun installateur n’est téléchargé ni exécuté.
 
 
+## Vérifier les outils de Studio
+
+Depuis la racine du dépôt, après avoir compilé le client web et le banc, lancer le scénario dédié.
+
+```powershell
+dotnet "$output/InfiniteGPU.WebViewTests.dll" --tools
+```
+
+Le scénario utilise `frontend/dist`. Pour comparer une copie du bundle de test navigateur compilée avec l’origine fictive `http://127.0.0.1:43873`, ajouter le chemin de cette copie après `--tools`. Les fichiers et les réponses sont servis en mémoire, sans serveur sur ce port. Chaque exécution écrit le rapport `artifacts/mcp/webview/tools.json` et 18 captures PNG dans le même dossier.
+
+Le modèle multimodal, la conversation, le catalogue local et les réponses du service sont synthétiques. Le test ouvre le sélecteur au clavier puis par un geste tactile simulé dans WebView2, contrôle le focus, le serveur indisponible, la sélection et la conservation du message. Il vérifie l’alignement de **Tools** et **Add image** et l’absence de débordement en clair et sombre à 1 280 × 800, 360 × 740 et 740 × 360. Ces trois fenêtres utilisent le moteur Windows. La qualification Android requiert un appareil distinct. Aucun message, fichier ou calcul n’est envoyé.
+
 ## Rejouer les inspections du catalogue
 
 L’option `--catalog` ouvre un nouveau profil privé et remplace les signatures synthétiques par les réponses du serveur de test. Elle utilise deux fichiers produits ensemble par `InfiniteGPU.DispatchTests --catalog-v2 <corpus> --export-ui <dossier neuf>`. Générer ces fichiers sur l’environnement isolé de DispatchTests, qui dispose du corpus de métadonnées hors ligne et de sa propre base de test. WebView2 peut ensuite les relire sans démarrer le serveur ni ouvrir cette base.

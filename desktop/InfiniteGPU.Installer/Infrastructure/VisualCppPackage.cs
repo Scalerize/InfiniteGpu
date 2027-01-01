@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 
 namespace InfiniteGPU.Installer.Infrastructure;
 
-/// <summary>Build time only. The Windows application and MSI have no package downloader.</summary>
+/// <summary>Build time only. Stages the pinned app-local runtime before packaging.</summary>
 internal static class VisualCppPackage
 {
     // Visual Studio 2026 RTW catalog, Microsoft.VC.14.52.CRT.Redist.X64.base 14.52.37029.

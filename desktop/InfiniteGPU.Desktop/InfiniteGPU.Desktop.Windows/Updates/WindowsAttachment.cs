@@ -3,12 +3,11 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
 
 namespace InfiniteGPU.Desktop.Services.Updates;
 
 // Let Windows record the source and apply Attachment Manager, antivirus and execution policy.
-// Save and Execute can prompt, reject, quarantine or modify a file. Never retry through a shell.
+// Save can prompt, reject, quarantine or modify a file. Never retry through a shell.
 internal sealed class WindowsAttachment : IAttachmentPolicy
 {
     private static readonly Guid Services = new("4125DD96-E03A-4103-8F70-E0597D803B9C");
@@ -22,24 +21,14 @@ internal sealed class WindowsAttachment : IAttachmentPolicy
         void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string fileName);
         void SetSource([MarshalAs(UnmanagedType.LPWStr)] string source);
         void SetReferrer([MarshalAs(UnmanagedType.LPWStr)] string referrer);
+        // COM methods are dispatched by position. Keep these slots even though
+        // we only call Save, or the call will invoke CheckPolicy instead.
         [PreserveSig] int CheckPolicy();
         void Prompt(nint parent, int prompt, out int action);
         [PreserveSig] int Save();
-        [PreserveSig] int Execute(nint parent, [MarshalAs(UnmanagedType.LPWStr)] string? verb, out nint process);
     }
 
-    public Task SaveAsync(string path, Uri origin) => ApplyAsync(path, origin, null);
-
-    public Task OpenInstallerAsync(string path, Uri origin, nint owner)
-    {
-        if (owner == 0 || !path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) ||
-            !origin.AbsoluteUri.StartsWith(ReleaseManifest.Feed.AbsoluteUri, StringComparison.Ordinal) ||
-            !string.Equals(Path.GetFileName(path), Path.GetFileName(origin.AbsolutePath), StringComparison.Ordinal))
-            throw new InvalidDataException("Invalid package.");
-        return ApplyAsync(path, origin, owner);
-    }
-
-    private static Task ApplyAsync(string path, Uri origin, nint? owner)
+    public Task SaveAsync(string path, Uri origin)
     {
         if (origin.Scheme != Uri.UriSchemeHttps || origin.UserInfo.Length != 0 ||
             !Path.IsPathFullyQualified(path) || !File.Exists(path)) throw new InvalidDataException("Invalid attachment.");
@@ -55,13 +44,7 @@ internal sealed class WindowsAttachment : IAttachmentPolicy
                     policy.SetLocalPath(path);
                     // Never write a SAS query or credentials into the Internet Zone metadata.
                     policy.SetSource(origin.GetLeftPart(UriPartial.Path));
-                    int status;
-                    if (owner.HasValue)
-                    {
-                        status = policy.Execute(owner.Value, null, out nint process);
-                        if (process != 0) new SafeProcessHandle(process, ownsHandle: true).Dispose();
-                    }
-                    else status = policy.Save();
+                    int status = policy.Save();
                     if (status != 0 || !File.Exists(path)) throw new UnauthorizedAccessException("Windows declined the file.");
                 }
                 finally { Marshal.FinalReleaseComObject(policy); }

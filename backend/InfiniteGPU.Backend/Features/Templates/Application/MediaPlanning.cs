@@ -20,6 +20,29 @@ internal static class MediaPlanning
     internal static bool GeneratesFromVisualInput(string? pipeline) =>
         pipeline is "image-to-text" or "image-text-to-text" or "video-text-to-text";
 
+    // A standalone pipeline response has no termination proof. Only a cooperative
+    // language leader can authorize a call through its validated generation receipt.
+    internal static MediaBudget ToolBudget(TemplateDefinition definition, BoundInputs inputs, MediaBudget? budget)
+    {
+        if (budget is not { Layout: { } layout, Sequences: 1, TextOnly: null, Model.Config.Axes: not null } ||
+            inputs.Items is not [var row] || !row.TryGetValue("prompt", out var prompt) ||
+            prompt.ValueKind != JsonValueKind.String ||
+            (definition.Pipeline, layout.Kind) switch
+            {
+                ("image-text-to-text", MediaKind.Image) => !row.ContainsKey("image"),
+                ("video-text-to-text", MediaKind.Video) => !row.ContainsKey("video"),
+                _ => true
+            })
+            throw new AdmissionException(422, "This operation cannot verify tool call completion.");
+        var rendered = layout with { ToolChat = true };
+        try { _ = rendered.ToolSlot(prompt.GetString()!); }
+        catch (InvalidDataException)
+        {
+            throw new AdmissionException(422, "This conversation cannot be combined with the selected media.");
+        }
+        return budget with { Layout = rendered };
+    }
+
     // Perform the complete size check before quoting or looking for a worker. The two
     // planners must use the same measured grid, including on batches of different sizes.
     internal static (PipelineLimits Limits, MediaBudget? Decoder) Prepare(TemplateDefinition definition,

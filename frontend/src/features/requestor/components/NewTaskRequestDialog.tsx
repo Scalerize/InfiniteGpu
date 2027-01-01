@@ -217,7 +217,10 @@ function RequestWizard({ adapter, mode, onDismiss, template: initialTemplate, st
       const { prepared, quote } = review.data;
       if (template) {
         const settings = draft.inference;
+        const compatible = settings.signature?.supportsTools && prepared.definition.inputs.some(f => f.name === "prompt" && f.fixed == null);
         return saveTemplate(draft.name.trim(), { ...prepared.definition, maxItems: +settings.maxItems,
+          toolPolicy: studio && compatible ? settings.toolPolicy : undefined,
+          allowTools: !studio && compatible && settings.allowTools ? true : undefined,
           target: personal ? "Personal" : draft.target === "mixed" ? "Mixed" : "Network",
           maxCostUsd: !personal && settings.ceiling ? +settings.ceiling : undefined }, editing || studio ? undefined : settings.keyId || undefined,
           editing?.template, signal, studio);

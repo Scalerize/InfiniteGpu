@@ -95,6 +95,7 @@ public sealed record VerifiedIdentity(string Account, bool PhoneSharingEnabled =
 [JsonSerializable(typeof(BridgeContract))]
 [JsonSerializable(typeof(ClientSession))]
 [JsonSerializable(typeof(SessionUpdate))]
+[JsonSerializable(typeof(ToolCommand))]
 [JsonSerializable(typeof(ShareRequest))]
 [JsonSerializable(typeof(ThemeRequest))]
 [JsonSerializable(typeof(DecodeTextRequest))]

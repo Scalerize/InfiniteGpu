@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { bridgeMethods, bridgeVersion, mobileApiOrigin, nativeEvents, webEvents } from "../src/shared/bridgeContract.ts";
 import { configureHost, host, requireCreation } from "../src/shared/host.ts";
-import { DesktopBridge } from "../src/shared/services/DesktopBridge.ts";
+import { DesktopBridge, listTools, runTool } from "../src/shared/services/DesktopBridge.ts";
 
 const root = new URL("../../", import.meta.url);
 const desktop = new URL("desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/", root);
@@ -80,4 +80,21 @@ assert.throws(() => configureHost({ version: "2.0.0.0" }), /Unsupported host/);
 assert.throws(() => configureHost(null), /Unsupported host/);
 assert.equal(host.mobile, true);
 assert.equal(host.acceptsMethod("runtime:localModule"), false);
+for (const release of [native.hosts[0], native.hosts[3]]) {
+  configureHost({ ...release, bridgeMethods: [] });
+  await assert.rejects(listTools(), /Update InfiniteGPU/);
+  configureHost(release);
+  const operations = [];
+  window.DesktopBridge.invoke = async (method, command) => {
+    operations.push([method, command]);
+    if (method === "tools:run") return new Promise(() => {});
+  };
+  const stop = new AbortController();
+  const running = runTool({ exchangeId: "exchange", call: { id: "c1", type: "function",
+    function: { name: "read_page", arguments: "{}" } }, schemaId: "selected", approved: true }, stop.signal);
+  stop.abort();
+  await assert.rejects(running, { name: "AbortError" });
+  assert.deepEqual(operations.map(([name]) => name), ["tools:run", "tools:cancel"]);
+  assert.equal(operations[0][1].operationId, operations[1][1].operationId);
+}
 console.log("PASS C# and React bridge contract, Windows registration parity, mobile permissions and strict startup.");

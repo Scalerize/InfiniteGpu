@@ -49,7 +49,7 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof) : IDispo
         proof.Measure("DesktopBridge", Encoding.UTF8.GetBytes(bridge));
         core.WebMessageReceived += Receive;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
-            $"if (window === window.top && location.origin === '{OfflineSite.Origin}') {{\n{bridge}\n{Read("Offline.js")}\n}}");
+            $"if (window === window.top && location.origin === '{proof.Origin}') {{\n{bridge}\n{Read("Offline.js")}\n}}");
     }
 
     public void Dispose() => core.WebMessageReceived -= Receive;
@@ -58,7 +58,7 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof) : IDispo
     {
         try
         {
-            if (args.Source != OfflineSite.Start || core.Source != OfflineSite.Start)
+            if (args.Source != proof.Entry || core.Source != proof.Entry)
                 throw new SmokeFailure("Unexpected bridge origin.");
             using var document = JsonDocument.Parse(args.WebMessageAsJson);
             var call = document.RootElement;
@@ -79,6 +79,14 @@ internal sealed class DesktopFixture(CoreWebView2 core, Evidence proof) : IDispo
             object payload = name switch
             {
                 "device:getIdentifier" => new { identifier = "local-desktop" },
+                "app:getVersion" when proof.Tools => new
+                {
+                    version = proof.Desktop, bridgeVersion = 1, deviceKind = "desktop", operatingSystem = "windows",
+                    nativeUpdates = true, nativeFileSave = true, backgroundUpdates = true,
+                    bridgeMethods = new[] { "tools:list", "tools:manage", "tools:search", "tools:run", "tools:cancel" }
+                },
+                "tools:list" when proof.Tools => ToolsScenario.Catalog(call.GetProperty("payload")),
+                "tools:cancel" when proof.Tools => true,
                 "app:getVersion" => new
                 {
                     version = proof.Desktop, nativeUpdates = true, nativeFileSave = true, backgroundUpdates = true,

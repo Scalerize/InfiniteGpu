@@ -17,6 +17,7 @@
     <InternalsVisibleTo Include="InfiniteGPU.OnnxClusterTests" />
     <InternalsVisibleTo Include="InfiniteGPU.PartitionTests" />
     <InternalsVisibleTo Include="InfiniteGPU.Python.Worker" />
+    <InternalsVisibleTo Include="InfiniteGPU.JavaScript.Worker" />
     <InternalsVisibleTo Include="InfiniteGPU.PythonBridge" />
     <InternalsVisibleTo Include="InfiniteGPU.PythonBridgeTests" />
     <InternalsVisibleTo Include="InfiniteGPU.SandboxTests" />

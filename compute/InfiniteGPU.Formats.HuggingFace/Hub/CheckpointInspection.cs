@@ -199,7 +199,7 @@ public sealed partial class HubClient
             Tag = string.IsNullOrWhiteSpace(bundle.Tag) ? spec.Program.Tasks[0] : bundle.Tag, Layout = layout, Index = tensors
         };
         if (network.Hybrid != null || network.GridPrompt != null)
-            verified = verified with { Markers = await ReadMediaMarkersAsync(bundle, files, policy, ct) };
+            verified = await BindMediaMarkersAsync(verified, files, policy, ct);
         if (network.Hybrid != null)
             verified = verified with { CodebookDecoder = verified.BindCodebookDecoder(tensors, sampling) };
         return verified.MeasurePaths(tensors, metadata);

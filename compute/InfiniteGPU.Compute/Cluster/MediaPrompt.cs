@@ -66,6 +66,10 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     public bool RequiresPrompt { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VariableGrid { get; init; }
+    // Only the server can opt in when it has rendered a qualified conversation.
+    // Ordinary prompts must never select this mode through their text.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ToolChat { get; init; }
 
     // Only image towers with a standalone text path can omit a projection in a mixed batch.
     [JsonIgnore]
@@ -82,6 +86,42 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
     };
 
     public bool Reserved(int id) => id == ImageToken || id == VideoToken || id == AudioToken;
+
+    /// <summary>Locate the one projection reserved by the chat renderer. The last user
+    /// message may be followed by one or more wrapped tool results.</summary>
+    public Range ToolSlot(string text)
+    {
+        const string user = "<|im_start|>user\n";
+        const string image = "<|vision_start|><|image_pad|><|vision_end|>";
+        const string video = "<|vision_start|><|video_pad|><|vision_end|>";
+        if (!ToolChat || !SupportsToolChat) throw new InvalidDataException("This media layout cannot carry tool chat.");
+        string slot = Kind == MediaKind.Video ? video : image;
+        int index = text.IndexOf(slot, StringComparison.Ordinal);
+        if (index < user.Length || !text.AsSpan(index - user.Length, user.Length).SequenceEqual(user) ||
+            HasMedia(text.AsSpan(0, index)) || HasMedia(text.AsSpan(index + slot.Length)))
+            throw new InvalidDataException("Expected one media slot in the last user turn.");
+
+        var rest = text.AsSpan(index + slot.Length);
+        while (rest.IndexOf(user, StringComparison.Ordinal) is >= 0 and var next)
+        {
+            rest = rest[(next + user.Length)..];
+            if (!rest.StartsWith("<tool_response>", StringComparison.Ordinal))
+                throw new InvalidDataException("A later user turn cannot reuse this projection.");
+        }
+        if (!rest.Contains("<|im_start|>assistant\n", StringComparison.Ordinal))
+            throw new InvalidDataException("Missing assistant turn after media.");
+        return index..(index + slot.Length);
+
+        static bool HasMedia(ReadOnlySpan<char> value) =>
+            value.Contains("<|vision_start|>", StringComparison.Ordinal) ||
+            value.Contains("<|vision_end|>", StringComparison.Ordinal) ||
+            value.Contains("<|image_pad|>", StringComparison.Ordinal) ||
+            value.Contains("<|video_pad|>", StringComparison.Ordinal);
+    }
+
+    private bool SupportsToolChat => Kind is MediaKind.Image or MediaKind.Video &&
+        Delimiters != null && VideoDelimiters == null && Bos == null && Tiling == null && Token >= 0;
+
     public string ResolveText(string? text)
     {
         if (RequiresPrompt && string.IsNullOrWhiteSpace(text))
@@ -147,6 +187,7 @@ public sealed record MediaLayout(MediaKind Kind, int Boundary, int Width, int Po
 
     public void Validate(TransformerShape model)
     {
+        if (ToolChat && !SupportsToolChat) throw new InvalidDataException("Invalid tool chat layout.");
         if (Kind == MediaKind.Encoder || model.CrossAttention != null)
         {
             if (this != ForCrossAttention(model)) throw new InvalidDataException("Incompatible encoder activation layout.");

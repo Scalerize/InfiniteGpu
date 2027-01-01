@@ -7,6 +7,10 @@ internal sealed class SmokeFailure(string message) : Exception(message);
 
 internal sealed class Evidence
 {
+    internal bool Tools { get; init; }
+    public bool Preview { get; init; }
+    internal string Origin => Preview ? "http://127.0.0.1:43873" : OfflineSite.Origin;
+    internal string Entry => Tools ? Origin + ToolsScenario.Route : OfflineSite.Start;
     public string? Runtime { get; set; }
     public string? Desktop { get; set; }
     internal string? ClientPath { get; init; }
@@ -42,8 +46,8 @@ internal sealed class Evidence
 
     public void Save(bool catalog)
     {
-        string output = "artifacts/engine-v2/webview";
-        string report = Runs != null ? "wan-report" : catalog ? "catalog" : "selector";
+        string output = Tools ? ToolsScenario.Output : "artifacts/engine-v2/webview";
+        string report = Tools ? "tools" : Runs != null ? "wan-report" : catalog ? "catalog" : "selector";
         if (ClientPath != null && Version.TryParse(Desktop, out var version))
         {
             // Dispatch verifies the request against the report next to it.

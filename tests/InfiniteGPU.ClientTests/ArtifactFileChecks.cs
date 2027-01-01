@@ -81,8 +81,6 @@ internal static partial class ArtifactChecks
             return Task.CompletedTask;
         }
 
-        public Task OpenInstallerAsync(string path, Uri origin, nint owner) =>
-            throw new InvalidOperationException("An artifact may not execute.");
     }
 
     private static JsonObject Request(Guid id) => new() { ["id"] = id.ToString("D"), ["reference"] = Key.ToString() };

@@ -1,12 +1,10 @@
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
-using System.Text;
-using InfiniteGPU.Installer.Application;
 using InfiniteGPU.Installer.Domain;
 
 namespace InfiniteGPU.Installer.Infrastructure;
 
-internal sealed class PackageSource : IPackageSource
+internal sealed class PackageSource
 {
     private static readonly StringComparer WindowsNames = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> PrivateExtensions = new(WindowsNames)
@@ -24,43 +22,21 @@ internal sealed class PackageSource : IPackageSource
             .OrderBy(file => file, WindowsNames).ToArray();
         if (paths.Any(path => path.StartsWith(@"Pipelines\", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("A legacy pipeline runtime was found. Publish the .NET workers into a clean folder.");
-        if (paths.Length > 32767 || paths.Distinct(WindowsNames).Count() != paths.Length)
-            throw new InvalidDataException("Too many files or conflicting Windows paths.");
-        var executable = paths.SingleOrDefault(p => WindowsNames.Equals(p, Product.Executable))
-            ?? throw new InvalidDataException($"Missing application executable {Product.Executable}.");
-        ValidateExecutable(Path.Combine(root, executable));
-        var names = new ShortNames(paths);
-        var folders = BuildFolders(paths, names);
+        if (paths.Distinct(WindowsNames).Count() != paths.Length)
+            throw new InvalidDataException("Conflicting Windows paths.");
+        ValidateExecutable(Path.Combine(root, Product.Executable));
         var files = new List<Payload>(paths.Length);
-        int index = 0;
-        foreach (string path in paths)
+        foreach (var path in paths)
         {
             string full = Path.Combine(root, path);
-            bool main = path == executable;
-            var parent = Path.GetDirectoryName(path)!;
-            int sequence = ++index;
-            var file = new FileInfo(full);
-            if (file.Length > int.MaxValue)
-                throw new InvalidDataException($"File is too large for Windows Installer. {path}");
-            using var stream = file.OpenRead();
-            var metadata = ReadMetadata(full);
-            files.Add(new Payload(full, path, names.Allocate(Path.GetFileName(path)),
-                main ? "MainExe" : Product.Identifier("F", path),
-                main ? "MainExeComponent" : Product.Identifier("C", path),
-                Product.StableCode("File", path),
-                parent.Length == 0 ? Product.InstallFolder : Product.Identifier("D", parent),
-                (int)stream.Length, sequence, Convert.ToHexString(SHA256.HashData(stream)),
-                metadata.Version, metadata.Language, metadata.Hash));
+            using var stream = File.OpenRead(full);
+            files.Add(new Payload(full, path, checked((int)stream.Length), Convert.ToHexString(SHA256.HashData(stream))));
         }
-        var app = files.Single(f => f.Id == "MainExe");
-        if (!Version.TryParse(app.Version, out var version))
-            throw new InvalidDataException("The desktop executable lacks a numeric FileVersion.");
-        Product.ValidateVersion(version);
         var icon = files.SingleOrDefault(f => WindowsNames.Equals(f.Path, Product.Icon))
             ?? throw new InvalidDataException($"Missing application icon {Product.Icon}.");
         if (icon.Size < 22 || !files.Any(f => WindowsNames.Equals(f.Path, @"Assets\ErrorPage.html") && f.Size > 0))
             throw new InvalidDataException("The published application must include its icon and error page.");
-        return new Package(version, folders, files, Split(files), icon);
+        return new Package(files);
     }
 
     private static IEnumerable<string> ReadFiles(DirectoryInfo directory)
@@ -68,7 +44,7 @@ internal sealed class PackageSource : IPackageSource
         foreach (var child in directory.EnumerateFileSystemInfos())
         {
             if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException($"Links cannot be included in an MSI. {child.FullName}");
+                throw new InvalidDataException($"Links cannot be included in a release. {child.FullName}");
             if (child is DirectoryInfo subdirectory)
             {
                 foreach (string path in ReadFiles(subdirectory)) yield return path;
@@ -84,44 +60,6 @@ internal sealed class PackageSource : IPackageSource
         }
     }
 
-    private static List<PackageFolder> BuildFolders(string[] paths, ShortNames names)
-    {
-        var result = new List<PackageFolder>();
-        var known = new HashSet<string>(WindowsNames);
-        foreach (string path in paths)
-        {
-            string parent = "";
-            foreach (string name in Path.GetDirectoryName(path)!.Split('\\', StringSplitOptions.RemoveEmptyEntries))
-            {
-                string child = Path.Combine(parent, name);
-                if (known.Add(child))
-                    result.Add(new PackageFolder(Product.Identifier("D", child),
-                        parent.Length == 0 ? Product.InstallFolder : Product.Identifier("D", parent),
-                        names.Allocate(name, directory: true)));
-                parent = child;
-            }
-        }
-        return result;
-    }
-
-    private sealed class ShortNames(string[] paths)
-    {
-        private readonly HashSet<string> _reserved = paths.SelectMany(p => p.Split('\\')).ToHashSet(WindowsNames);
-        private int _next;
-
-        public string Allocate(string name, bool directory = false)
-        {
-            string extension = directory ? "" : Path.GetExtension(name);
-            string suffix = extension.Length is >= 2 and <= 4 && extension.Skip(1).All(char.IsAsciiLetterOrDigit)
-                ? extension.ToUpperInvariant() : "";
-            string alias;
-            do { alias = $"{(directory ? 'D' : 'F')}~{++_next:X6}{suffix}"; } while (!_reserved.Add(alias));
-            if (name.Length + alias.Length + 1 > 255 || name.EndsWith('.') || name.EndsWith(' '))
-                throw new InvalidDataException($"Unsupported Windows Installer name. {name}");
-            return alias + "|" + name;
-        }
-    }
-
     private static void ValidateExecutable(string path)
     {
         using var stream = File.OpenRead(path);
@@ -130,59 +68,5 @@ internal sealed class PackageSource : IPackageSource
         if (header.Machine != Machine.Amd64 || !header.Characteristics.HasFlag(Characteristics.ExecutableImage)
             || header.Characteristics.HasFlag(Characteristics.Dll))
             throw new InvalidDataException("The main executable must be a Windows x64 application.");
-    }
-
-    internal static (string? Version, string? Language, int[]? Hash) ReadMetadata(string path)
-    {
-        var version = new StringBuilder(256);
-        var language = new StringBuilder(256);
-        uint v = 256, l = 256;
-        uint result = MsiNative.MsiGetFileVersion(path, version, ref v, language, ref l);
-        // Localized WinUI binaries can have hundreds of language resources. Windows reports
-        // the required lengths without the trailing null character in ERROR_MORE_DATA.
-        if (result == 234 && v <= 65535 && l <= 65535)
-        {
-            v = Math.Max(256u, v + 1);
-            l = Math.Max(256u, l + 1);
-            version = new StringBuilder((int)v);
-            language = new StringBuilder((int)l);
-            result = MsiNative.MsiGetFileVersion(path, version, ref v, language, ref l);
-        }
-        if (result == 0 && version.Length > 0)
-        {
-            string locale = FileLanguage(language.ToString());
-            return (version.ToString(), locale, null);
-        }
-        // Unversioned files use the Windows Installer hash, independently of release SHA-256.
-        if (result is not (0 or 1006 or 13))
-            MsiNative.Check(result, $"Reading file version of {path}");
-        int[] hash = [20, 0, 0, 0, 0];
-        MsiNative.Check(MsiNative.MsiGetFileHash(path, 0, hash), $"Reading file hash of {path}");
-        return (null, null, hash[1..]);
-    }
-
-    // Keep every LANGID in the original order, including for multilingual WinUI DLLs.
-    // A truncated list makes the old file a language superset at costing time. It can
-    // then be skipped even though RemoveExistingProducts removes it before InstallFiles.
-    internal static string FileLanguage(string languages) => languages.Length == 0 ? "0" : languages;
-
-    internal static List<Cabinet> Split(IReadOnlyList<Payload> files, int limit = 384 * 1024 * 1024)
-    {
-        var result = new List<Cabinet>();
-        List<Payload> group = [];
-        long size = 0;
-        foreach (var file in files)
-        {
-            if (group.Count > 0 && (size + file.Size > limit || group.Count >= 2048))
-            {
-                result.Add(new Cabinet(result.Count + 1, group));
-                group = [];
-                size = 0;
-            }
-            group.Add(file);
-            size += file.Size;
-        }
-        if (group.Count > 0) result.Add(new Cabinet(result.Count + 1, group));
-        return result;
     }
 }

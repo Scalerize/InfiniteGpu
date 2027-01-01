@@ -1,8 +1,8 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "2.0.2",
-  "requiredDesktopVersion": "2.0.2.0",
+  "version": "2.0.7",
+  "requiredDesktopVersion": "2.0.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

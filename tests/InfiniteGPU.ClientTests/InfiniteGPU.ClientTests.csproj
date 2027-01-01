@@ -25,7 +25,6 @@
     <ProjectReference Include="../../compute/InfiniteGPU.Runtime.OnnxRuntime.Admission/InfiniteGPU.Runtime.OnnxRuntime.Admission.csproj" />
     <ProjectReference Include="../../compute/InfiniteGPU.Formats.Onnx/InfiniteGPU.Formats.Onnx.csproj" />
     <ProjectReference Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
-    <ProjectReference Include="$(Desktop)/../InfiniteGPU.Updater/InfiniteGPU.Updater.csproj" />
     <Compile Include="$(Desktop)/Services/WebViewCommunicationService.cs" Link="Services/%(Filename)%(Extension)" />
     <Compile Include="$(Desktop)/MainWindow.Files.cs" Link="MainWindow.Files.cs" />
     <None Include="$(Desktop)/appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest"/>

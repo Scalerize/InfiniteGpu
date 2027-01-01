@@ -8,7 +8,8 @@ internal static class SchemaProbe
     private sealed record Schema(bool PersonalOnly, bool Personal, bool Mixed, long Capacity, string? Runtime, string? Digest, DateTime? Release,
         DateTime? Reservation, Guid? Retry, Guid? Pending, Guid? Direct, string? Offer,
         int Kind, Guid Studio, Guid Turn, int Template, int Version, Guid? Upload, Guid? Item, string? KeyPrefix,
-        decimal RegionHold, DateTime? RegionExpiry, long? RegionOutput, DateTime? PendingReview);
+        decimal RegionHold, DateTime? RegionExpiry, long? RegionOutput, DateTime? PendingReview,
+        Guid? LatestTask, bool Stopped, string? ToolPolicy, string? ToolContext, Guid? Root, Guid? Previous);
 
     // TOP (0) requires SQL Server to resolve the columns and permissions, even on a new,
     // empty database. It never fetches a device, task, lease or payment record.
@@ -38,7 +39,13 @@ internal static class SchemaProbe
                 db.RegionSessions.OrderBy(s => s.Id).Select(s => s.ReservedUsd).FirstOrDefault(),
                 db.Tasks.OrderBy(t => t.Id).Select(t => t.RegionExpiresAtUtc).FirstOrDefault(),
                 db.Tasks.OrderBy(t => t.Id).Select(t => t.RegionMaxOutputBytes).FirstOrDefault(),
-                db.ReviewRequests.OrderBy(r => r.Id).Select(r => r.NextAttemptUtc).FirstOrDefault())).Take(0));
+                db.ReviewRequests.OrderBy(r => r.Id).Select(r => r.NextAttemptUtc).FirstOrDefault(),
+                db.StudioTurns.OrderBy(t => t.TaskId).Select(t => t.LatestTaskId).FirstOrDefault(),
+                db.StudioTurns.OrderBy(t => t.TaskId).Select(t => t.Stopped).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.ToolPolicyJson).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.ToolContextJson).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.ToolRootId).FirstOrDefault(),
+                db.Tasks.OrderBy(t => t.Id).Select(t => t.PreviousToolTaskId).FirstOrDefault())).Take(0));
 
     internal static async Task VerifyAsync(AppDbContext db, CancellationToken ct)
     {

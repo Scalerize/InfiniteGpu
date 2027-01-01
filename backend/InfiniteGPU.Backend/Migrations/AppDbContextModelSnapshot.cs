@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261228085731_RegistrationChallenges";
+    public override string LastMigrationId => "20270101150417_ToolConversations";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -946,13 +946,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<Guid?>("LatestTaskId")
+                    .HasColumnType("uniqueidentifier");
+
                 b.Property<int>("Position")
                     .HasColumnType("int");
+
+                b.Property<bool>("Stopped")
+                    .HasColumnType("bit");
 
                 b.Property<Guid>("TaskId")
                     .HasColumnType("uniqueidentifier");
 
                 b.HasKey("ConversationId", "RequestId");
+
+                b.HasIndex("LatestTaskId");
 
                 b.HasIndex("TaskId")
                     .IsUnique();
@@ -1271,6 +1279,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("bit")
                     .HasDefaultValue(false);
 
+                b.Property<Guid?>("PreviousToolTaskId")
+                    .HasColumnType("uniqueidentifier");
+
                 b.Property<string>("PricingJson")
                     .HasColumnType("nvarchar(max)");
 
@@ -1339,6 +1350,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int?>("TemplateVersion")
                     .HasColumnType("int");
 
+                b.Property<string>("ToolContextJson")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("ToolPolicyJson")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<Guid?>("ToolRootId")
+                    .HasColumnType("uniqueidentifier");
+
                 b.Property<int>("Type")
                     .HasColumnType("int");
 
@@ -1374,12 +1394,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 SqlServerIndexBuilderExtensions.IncludeProperties(index0, new[] { "EstimatedCost" });
 
+                var index1 = b.HasIndex("ToolRootId", "CreatedAt", "Id")
+                    .HasFilter("[ToolRootId] IS NOT NULL");
+
+                SqlServerIndexBuilderExtensions.IncludeProperties(index1, new[] { "UserId", "ChargedUsd", "Status" });
+
                 b.HasIndex("UserId", "CreatedAt", "Id");
 
-                var index1 = b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id")
+                var index2 = b.HasIndex("TemplateId", "UserId", "CreatedAt", "Id")
                     .HasFilter("[TemplateId] IS NOT NULL");
 
-                SqlServerIndexBuilderExtensions.IncludeProperties(index1, new[] { "Status", "BillingKeyId" });
+                SqlServerIndexBuilderExtensions.IncludeProperties(index2, new[] { "Status", "BillingKeyId" });
 
                 b.ToTable("Tasks", t =>
                     {
@@ -2015,6 +2040,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
 
+                b.HasOne("InfiniteGPU.Backend.Data.Entities.Task", "LatestTask")
+                    .WithMany()
+                    .HasForeignKey("LatestTaskId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
                 b.HasOne("InfiniteGPU.Backend.Data.Entities.Task", "Task")
                     .WithMany()
                     .HasForeignKey("TaskId")
@@ -2022,6 +2052,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("Conversation");
+
+                b.Navigation("LatestTask");
 
                 b.Navigation("Task");
             });

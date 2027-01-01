@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -51,10 +52,36 @@ internal sealed class RunDecision
     internal StartedRun Run => _run ?? throw new InvalidOperationException("No run returned.");
 }
 
-internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates editor, ModelInputs inputs,
+internal sealed partial class ModelRuns(ITemplateCatalog templates, ManageTemplates editor, ModelInputs inputs, RunResults results,
     ModelInspector inspector, IOptions<PipelineLimits> pipelines, IModelRunWriter writer, LanguageTaskHandler languages, IOptions<RateCard> rates,
-    IOptions<InferenceOptions> limits, IOptions<Language.Domain.LanguageOptions> language, RunContext scope, Quotes quotes, DispatchWakeup wakeup)
+    IOptions<InferenceOptions> limits, IOptions<Language.Domain.LanguageOptions> language, RunContext scope, Quotes quotes,
+    DispatchWakeup wakeup, ILogger<ModelRuns> logger)
 {
+    [LoggerMessage(4610, LogLevel.Debug,
+        "Tool request {Trace} phase {Phase} status {Status} results {Count} duration {ElapsedMs} ms")]
+    private static partial void Preparation(ILogger logger, string? trace, string phase, int status, int count, double elapsedMs);
+
+    private async Task<ModelRun> WithToolsAsync(string owner, Guid id, TemplateDefinition definition, ModelRun run,
+        bool quote, CancellationToken ct)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var status = 200;
+        try
+        {
+            return await ToolConversation.PrepareAsync(owner, id, definition, run, scope, templates, results, ct);
+        }
+        catch (AdmissionException error) { status = error.Status; throw; }
+        catch (KeyNotFoundException) { status = 404; throw; }
+        catch (OperationCanceledException) { status = 499; throw; }
+        catch { status = 500; throw; }
+        finally
+        {
+            if (logger.IsEnabled(LogLevel.Debug))
+                Preparation(logger, Activity.Current?.TraceId.ToString(), quote ? "prepare-quote" : "prepare-run",
+                    status, run.ToolResponse?.Results?.Length ?? 0, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }
+    }
+
     internal Task<QuoteDto> QuoteTemplateAsync(string owner, Guid id, ModelRun run, CancellationToken ct) =>
         QuoteAsync(FromTemplateAsync(owner, id, null, run, true, ct));
 
@@ -71,6 +98,13 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
 
     private static ModelRun ReplayBody(ModelRun run) =>
         run with { QuoteId = null, MaxCostUsd = MaximumCostIdentity.Normalize(run.MaxCostUsd) };
+
+    internal Task<RunTicket?> ReplayStudioStepAsync(string owner, Guid id, string key, ModelRun run, CancellationToken ct)
+    {
+        scope.ReplayKey = RequestIdentity.Key(owner, null, "runs", id, key);
+        scope.RequestHash = RequestIdentity.Hash(ReplayBody(run));
+        return templates.ReplayAsync(owner, ct);
+    }
 
     private async Task<StartedRun> StartAsync(string owner, Task<RunDecision> action, CancellationToken ct)
     {
@@ -92,6 +126,13 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
         if (run.Version.HasValue && run.Version != template.Version)
             throw new AdmissionException(409, "Requested template version is not active.");
         var definition = template.Definition;
+        if (scope.StudioTurn == null)
+        {
+            if (run.EnabledTools != null || definition.ToolPolicy != null)
+                throw new AdmissionException(422, "Supply the requester functions in tools.");
+            if (run.Tools is { Length: > 0 } && !definition.AllowTools)
+                throw new AdmissionException(422, "This template does not allow tools.");
+        }
         scope.Target = definition.Target;
         if (definition.Source == "pipeline")
         {
@@ -146,6 +187,7 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
             scope.UploadGroup = request.UploadGroup;
             if (source.Source == "onnx") source = source with { Model = await inputs.ResolveModelAsync(source.Model, ct) };
         }
+        if (request.Run.Tools is { Length: > 0 }) source = source with { AllowTools = true };
         var definition = await editor.ValidateAsync(owner, source, ct);
         var name = string.IsNullOrWhiteSpace(request.Name)
             ? definition.Source == "onnx" ? "ONNX inference" : definition.Model : request.Name.Trim();
@@ -155,8 +197,22 @@ internal sealed class ModelRuns(ITemplateCatalog templates, ManageTemplates edit
     private async Task<RunDecision> SubmitAsync(string owner, Guid id, string name, TemplateDefinition definition,
         ModelRun run, bool quote, CancellationToken ct)
     {
-        var binding = RequestIdentity.Hash(new { owner, scope.KeyId, scope.TemplateId, scope.Version, definition,
-            run.Inputs, run.Items });
+        // The effective catalog is scoped to this request. Never write it into a template version.
+        if (run.Tools is { Length: > 0 } supplied)
+        {
+            if (scope.StudioTurn != null || !definition.AllowTools || definition.ToolPolicy != null || run.EnabledTools != null)
+                throw new AdmissionException(422, "This request cannot supply a tool catalog.");
+            definition = definition with { ToolPolicy = new ToolPolicy(supplied) };
+        }
+        if (definition.ToolPolicy != null && !inspector.AllowsTools(definition.Model, definition.Revision, definition.Pipeline) &&
+            (run.EnabledTools is not { Length: 0 } || run.ToolResponse != null))
+            throw new AdmissionException(422, "Tool calling is disabled on this service.");
+        var binding = definition.ToolPolicy == null
+            ? RequestIdentity.Hash(new { owner, scope.KeyId, scope.TemplateId, scope.Version, definition, run.Inputs, run.Items })
+            : RequestIdentity.Hash(new { owner, scope.KeyId, scope.TemplateId, scope.Version, definition,
+                run = ReplayBody(run), scope.StudioTurn?.ConversationId, scope.StudioTurn?.RequestId });
+        if (definition.ToolPolicy != null || run.EnabledTools != null || run.ToolResponse != null)
+            run = await WithToolsAsync(owner, id, definition, run, quote, ct);
         if (!quote) quotes.Apply(run.QuoteId, binding);
         scope.Ceiling = definition.MaxCostUsd is decimal maximum ? Math.Min(maximum, run.MaxCostUsd ?? maximum) : run.MaxCostUsd;
         var data = await inputs.BindAsync(owner, id, definition, run, ct);

@@ -18,10 +18,11 @@ internal static partial class MigrationChain
     internal const string Review = "20261227132249_ReviewInbox";
     internal const string Cleanup = "20261227132921_RequesterCleanup";
     internal const string Budget = "20261227183217_RegionOperationBudget";
-    internal const string Release = "20261228085731_RegistrationChallenges";
+    internal const string Registration = "20261228085731_RegistrationChallenges";
+    internal const string Release = "20270101150417_ToolConversations";
     internal const string Direct = "20261225105432_DirectPipelineActivations";
     internal const string Mixed = "20261225192049_MixedExecution";
-    internal const int ReleaseCount = 26;
+    internal const int ReleaseCount = 27;
 
     internal static async Task<string> ReviewedScriptAsync()
     {
@@ -34,10 +35,21 @@ internal static partial class MigrationChain
             ids[12] == Previous && ids[13] == Templates && ids[14] == Newsletter && ids[15] == Acquisition &&
             ids[16] == Personal && ids[17] == Decoder && ids[18] == Direct && ids[19] == Mixed &&
             ids[20] == Studio && ids[21] == Regions && ids[22] == Review && ids[23] == Cleanup &&
-            ids[24] == Budget && ids[25] == Release);
+            ids[24] == Budget && ids[25] == Registration && ids[26] == Release);
         var allChanges = ids.Skip(9).Select(id =>
             assembly.CreateMigration(assembly.Migrations[id], offline.Database.ProviderName!)).ToArray();
         Require(allChanges[^1].UpOperations is [
+            AddColumnOperation { Table: "Tasks", Name: "PreviousToolTaskId", IsNullable: true },
+            AddColumnOperation { Table: "Tasks", Name: "ToolContextJson", IsNullable: true },
+            AddColumnOperation { Table: "Tasks", Name: "ToolPolicyJson", IsNullable: true },
+            AddColumnOperation { Table: "Tasks", Name: "ToolRootId", IsNullable: true },
+            AddColumnOperation { Table: "StudioTurns", Name: "LatestTaskId", IsNullable: true },
+            AddColumnOperation { Table: "StudioTurns", Name: "Stopped", DefaultValue: false },
+            CreateIndexOperation { Table: "Tasks", Columns: ["ToolRootId", "CreatedAt", "Id"], Filter: "[ToolRootId] IS NOT NULL" },
+            CreateIndexOperation { Table: "StudioTurns", Columns: ["LatestTaskId"] },
+            AddForeignKeyOperation { Table: "StudioTurns", PrincipalTable: "Tasks", Columns: ["LatestTaskId"],
+                OnDelete: ReferentialAction.Restrict } ]);
+        Require(allChanges[^2].UpOperations is [
             CreateTableOperation { Name: "RegistrationChallenges", PrimaryKey.Columns: ["AddressHash"], Columns: [
                 { Name: "AddressHash", ColumnType: "binary(32)", IsNullable: false },
                 { Name: "Id", ColumnType: "uniqueidentifier", IsNullable: false },
@@ -47,27 +59,27 @@ internal static partial class MigrationChain
                 { Name: "ExpiresUtc", ColumnType: "datetime2", IsNullable: false }] },
             CreateIndexOperation { Table: "RegistrationChallenges", Name: "IX_RegistrationChallenges_ExpiresUtc",
                 Columns: ["ExpiresUtc"], IsUnique: false } ]);
-        Require(allChanges[^1].DownOperations is [DropTableOperation { Name: "RegistrationChallenges" }]);
-        Require(allChanges[^2].UpOperations is [
-            AddColumnOperation { Table: "RegionSessions", Name: "RemainingOperations", IsNullable: false, DefaultValue: 0 } ]);
+        Require(allChanges[^2].DownOperations is [DropTableOperation { Name: "RegistrationChallenges" }]);
         Require(allChanges[^3].UpOperations is [
+            AddColumnOperation { Table: "RegionSessions", Name: "RemainingOperations", IsNullable: false, DefaultValue: 0 } ]);
+        Require(allChanges[^4].UpOperations is [
             AddColumnOperation { Table: "ReviewRequests", Name: "ApprovedAtUtc", IsNullable: true },
             AddColumnOperation { Table: "ReviewRequests", Name: "DrainStartedAtUtc", IsNullable: true },
             AddColumnOperation { Table: "ReviewRequests", Name: "NextAttemptUtc", IsNullable: true },
             CreateIndexOperation { Table: "ReviewRequests", Columns: ["NextAttemptUtc", "Id"],
                 Filter: "[ResolvedAtUtc] IS NULL AND [ApprovedAtUtc] IS NOT NULL AND [Kind] = 1" } ]);
-        Require(allChanges[^4].UpOperations is [
+        Require(allChanges[^5].UpOperations is [
             CreateTableOperation { Name: "ReviewRequests" },
             CreateIndexOperation { Columns: ["RequestedAtUtc", "Id"], Filter: "[ResolvedAtUtc] IS NULL" },
             CreateIndexOperation { Columns: ["UserId", "Kind", "TaskId"], IsUnique: true, Filter: "[ResolvedAtUtc] IS NULL" } ]);
-        Require(allChanges[^5].UpOperations is [
+        Require(allChanges[^6].UpOperations is [
             AddColumnOperation { Table: "Tasks", Name: "RegionExpiresAtUtc", IsNullable: true },
             AddColumnOperation { Table: "Tasks", Name: "RegionMaxOutputBytes", IsNullable: true },
             CreateTableOperation { Name: "RegionSessions" },
             CreateIndexOperation { Columns: ["ExpiresAtUtc", "Id"] },
             CreateIndexOperation { Columns: ["LastTaskId"], IsUnique: true },
             CreateIndexOperation { Columns: ["UserId", "ExpiresAtUtc"] } ]);
-        var changes = allChanges[..^5];
+        var changes = allChanges[..^6];
         Require(changes[^1].UpOperations is [
             AddColumnOperation { Table: "RequestTemplates", Name: "Kind", DefaultValue: 0 },
             CreateTableOperation { Name: "StudioConversations" }, CreateTableOperation { Name: "StudioTurns" },

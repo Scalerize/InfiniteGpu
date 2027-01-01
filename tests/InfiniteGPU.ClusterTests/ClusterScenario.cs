@@ -18,7 +18,8 @@ using InfiniteGPU.Desktop.Services;
 namespace InfiniteGPU.ClusterTests;
 
 internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity identity, string executable, string cache, bool direct,
-    CancellationToken ct, TensorClusterFixture? fixture = null, RunTarget target = RunTarget.Network) : IAsyncDisposable
+    CancellationToken ct, TensorClusterFixture? fixture = null, RunTarget target = RunTarget.Network,
+    ToolSqlProbe? probe = null) : IAsyncDisposable
 {
     private const long MiB = 1048576;
     private const string Pinned = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2";
@@ -48,6 +49,8 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     private bool _gpu;
     private bool _tightGpu;
     private bool _longContext;
+    private bool _tools;
+    private int _toolTextUpdates;
     private bool _paged;
     private bool _phases;
     private bool _resume;
@@ -58,9 +61,10 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
         if (!value) throw new InvalidOperationException($"Failed: {name}");
     }
 
-    private async Task<T> ApiAsync<T>(string path, object? body, string user = "")
+    private async Task<T> ApiAsync<T>(string path, object? body, string user = "", bool measure = false)
     {
         using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, path);
+        if (measure) request.Headers.Add(ToolSqlProbe.Header, "1");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", identity.Issue(user == "" ? _owner : user));
         if (body != null) request.Content = JsonContent.Create(body, options: _json);
         using var response = await _http.SendAsync(request, ct);
@@ -73,13 +77,15 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
     }
 
     public async Task RunAsync(string owner, string[] users, bool datasetOnly, bool badDigest, bool batch,
-        string? python, string secret, bool chat, bool gpu, bool tightGpu, bool late, bool paged, bool phases)
+        string? python, string secret, bool chat, bool gpu, bool tightGpu, bool late, bool paged, bool phases, bool tools = false)
     {
         _owner = owner;
         _firstDevice = users[0];
         _gpu = gpu;
         _tightGpu = tightGpu;
         _longContext = python != null && chat;
+        _tools = tools;
+        if (tools) users = users[..1];
         _paged = paged;
         _phases = phases;
         if (late) _cacheMiB = 192;
@@ -88,7 +94,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             users = users[..2];
             _cacheMiB = 126;
         }
-        _resume = fixture == null && python == null && !datasetOnly && !badDigest && !batch && !late && !phases;
+        _resume = fixture == null && python == null && !tools && !datasetOnly && !badDigest && !batch && !late && !phases;
         LanguageTaskRequest? waiting = null;
         LanguagePlanDto? queuedPlan = null;
         var anonymous = await _http.PostAsJsonAsync("/api/tasks/language/lease", new LanguageTicketRequest(Guid.NewGuid(), Guid.NewGuid()), ct);
@@ -101,7 +107,9 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             hub.On<ExecutionRequestedDto>("OnExecutionRequested", grant => { _grants.Writer.TryWrite((user, grant)); });
             hub.On<SubtaskProgressUpdateDto>("OnProgressUpdate", progress =>
             {
-                if (progress.Language != null && user == owner) _results[progress.Subtask.TaskId] = progress.Language;
+                if (progress.Language == null || user != owner) return;
+                if (_tools && progress.Language.Text != null) Interlocked.Increment(ref _toolTextUpdates);
+                _results[progress.Subtask.TaskId] = progress.Language;
             });
             hub.On<TaskDto>("TaskCompleted", task => { if (user == owner) _closed[task.Id] = 1; });
             await hub.StartAsync(ct);
@@ -133,7 +141,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
                     Limits = new(16 * 1024 * MiB, 0, 64 * 1024 * MiB, null)
                 },
                 SupportsLanguage = true, ExecutionProvider = "cpu", CpuEstimatedTops = 4,
-                TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = 1024 * MiB, MaxConcurrentTasks = 1,
+                TotalRamBytes = 16 * 1024 * MiB, AvailableRamBytes = (_tools ? 3072 : 1024) * MiB, MaxConcurrentTasks = 1,
                 LanguageMemoryBytes = AdvertisedBytes(user), LanguageCacheBytes = _cacheMiB * MiB, MemoryBandwidthGBps = 12,
                 TotalDiskBytes = 64 * 1024 * MiB, AvailableDiskBytes = 8192 * MiB, NetworkDownloadMbps = 120,
                 NetworkUploadMbps = 30, NetworkLatencyMs = 20
@@ -161,9 +169,16 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
             return;
         }
 
-        if (python != null)
+        if (python != null || tools)
         {
-            await SdkAsync(python, secret, chat);
+            if (python != null) await SdkAsync(python, secret, chat);
+            else await ToolApplicationsAsync(secret);
+            if (tools)
+            {
+                Check(_results.Count == (python != null ? 3 : 4) && Volatile.Read(ref _toolTextUpdates) == 0,
+                    "tool jobs publish progress without provisional text");
+                Console.WriteLine("PASS SignalR progress without provisional tool content.");
+            }
             return;
         }
 
@@ -537,6 +552,9 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
 
     private int WorkerMiB(string user)
     {
+        // The pinned Qwen checkpoint uses BF16. A single worker fits its native
+        // weights while leaving room for the coordinator and SQL on a laptop.
+        if (_tools) return 1664;
         if (_paged) return 336;
         if (_gpu && user == "local-provider-1") return 768;
         if (_tightGpu) return 216;
@@ -560,7 +578,7 @@ internal sealed partial class ClusterScenario(Uri address, LoopbackIdentity iden
 
     private LanguageNodeClient CreateProvider(string user) => new(_http, new LanguageNodeSettings
         {
-            Enabled = true, MemoryMiB = WorkerMiB(user), CacheMiB = _cacheMiB, Threads = 1, ContextTokens = 32768,
+            Enabled = true, MemoryMiB = WorkerMiB(user), CacheMiB = _cacheMiB, Threads = _tools ? 2 : 1, ContextTokens = 32768,
             ProjectionDevice = _gpu && user == "local-provider-1" ? "directx" : "cpu", DirectXMiB = 128,
             MaxSeconds = int.TryParse(Environment.GetEnvironmentVariable("INFINITEGPU_CLUSTER_TEST_MINUTES"), out int minutes)
                 && minutes > 0 ? checked(minutes * 60) : 240, DirectConnections = direct

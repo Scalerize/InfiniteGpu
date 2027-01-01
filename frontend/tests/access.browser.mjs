@@ -342,7 +342,8 @@ async function switchOperation() {
   const prompt = dialog.getByLabel("Prompt (optional)");
   await prompt.waitFor();
   assert.equal(await prompt.inputValue(), "A river at sunrise");
-  assert.equal(await task.evaluate(el => document.activeElement === el), true);
+  // Radix restores focus after the portal closes, independently of the field update.
+  await task.and(page.locator(":focus")).waitFor();
   await dialog.getByText("Distribute this model").click();
   const guidance = dialog.getByRole("combobox", { name: "Prompt guidance" });
   await guidance.focus();
@@ -352,7 +353,7 @@ async function switchOperation() {
   await page.getByRole("option", { name: "Require two PCs" }).and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Enter");
   await dialog.getByText(/The run can start only with a compatible pair/).waitFor();
-  assert.equal(await guidance.evaluate(el => document.activeElement === el), true);
+  await guidance.and(page.locator(":focus")).waitFor();
   await checkMobile("switch-operation");
   await dialog.getByLabel("Image", { exact: true }).setInputFiles(file("image.png"));
   await click("Next");

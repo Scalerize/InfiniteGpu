@@ -17,6 +17,7 @@ internal sealed partial class ClusterScenario
             ArgumentList = { "-I", Path.Combine(AppContext.BaseDirectory, "openai_client.py"), new Uri(address, "/v1/").AbsoluteUri }
         };
         if (chat) start.ArgumentList.Add("--chat");
+        if (_tools) start.ArgumentList.Add("--tools");
         foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase)).ToArray())
             start.Environment.Remove(name);
         using var sdk = Process.Start(start) ?? throw new InvalidOperationException("Failed to start the SDK client.");
@@ -29,11 +30,12 @@ internal sealed partial class ClusterScenario
         {
             await sdk.StandardInput.WriteLineAsync(secret.AsMemory(), ct);
             sdk.StandardInput.Close();
-            int jobs = chat ? 4 : 2;
+            int jobs = _tools ? 3 : chat ? 4 : 2;
+            int seats = _tools ? 1 : 3;
             for (int i = 0; i < jobs; ++i)
             {
                 var workers = new List<(string User, ExecutionRequestedDto Grant)>();
-                for (int n = 0; n < 3; ++n)
+                for (int n = 0; n < seats; ++n)
                 {
                     var take = _grants.Reader.ReadAsync(ct).AsTask();
                     if (await Task.WhenAny(take, exit).WaitAsync(TimeSpan.FromSeconds(110), ct) == exit)
@@ -43,16 +45,16 @@ internal sealed partial class ClusterScenario
                     workers.Add(assignment);
                 }
                 Guid job = workers.Select(x => x.Grant.Subtask.TaskId).Distinct().Single();
-                Check(seen.Add(job) && workers.Select(x => x.User).Distinct().Count() == 3, "one fresh group per SDK request");
+                Check(seen.Add(job) && workers.Select(x => x.User).Distinct().Count() == seats, "one fresh group per SDK request");
                 var receipts = await Task.WhenAll(workers.Select(w => RunWorkerAsync(w.User, w.Grant)));
                 accelerated |= receipts.Any(r => r.GpuForwardCalls > 0);
-                Check(receipts.Select(r => r.ProcessId).Distinct().Count() == 3, "three native actors");
+                Check(receipts.Select(r => r.ProcessId).Distinct().Count() == seats, "one native process per worker");
                 Check(receipts.Select(r => r.Positions).Distinct().Count() == 1 && receipts.All(r => r.Positions > 0),
                     "consistent position counters");
-                if (direct) Check(receipts.Sum(r => r.DirectLinks) == 4, "two direct paths");
+                if (direct) Check(receipts.Sum(r => r.DirectLinks) == (seats - 1) * 2, "direct paths");
                 var subtasks = await ApiAsync<SubtaskDto[]>($"/api/tasks/{job:D}/subtasks", null);
-                Check(subtasks.Length == 3 && subtasks.All(s => s.Status == SubtaskStatus.Completed), "SDK atomic settlement");
-                if (i >= 2)
+                Check(subtasks.Length == seats && subtasks.All(s => s.Status == SubtaskStatus.Completed), "SDK atomic settlement");
+                if (!_tools && i >= 2)
                 {
                     var reports = subtasks.OrderBy(s => s.ExecutionSpec!.Language!.Index)
                         .Select(s => JsonSerializer.Deserialize<JsonElement>(

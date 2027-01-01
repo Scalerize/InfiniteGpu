@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../InfiniteGPU.Contracts/InfiniteGPU.Contracts.csproj" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.5.0" />
+    <PackageReference Include="AngleSharp" Version="1.5.0" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientBridge" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientBridgeTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ToolClientTests" />
+  </ItemGroup>
+</Project>

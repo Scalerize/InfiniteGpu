@@ -7,9 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../InfiniteGPU.Desktop/InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
     <Compile Remove="Tests/**/*.cs" />
-    <InternalsVisibleTo Include="InfiniteGPU.Installer.Tests" />
     <EmbeddedResource Include="Infrastructure/VisualCppRuntimeNotice.txt" LogicalName="VisualCppRuntimeNotice" />
     <Content Include="Notices/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

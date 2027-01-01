@@ -253,7 +253,11 @@ try {
   await button("Back to studios").click();
   await more.waitFor();
   await capture("list-mobile");
-  assert.equal(await topPadding(), "34px");
+  // The compact shell renders its own header above main, with the same 1rem
+  // inset on the top and both sides of the page.
+  assert.equal(await topPadding(), "16px");
+  const mainBox = await page.locator("main").first().boundingBox();
+  assert.ok(mainBox && mainBox.y >= 48, "Keep the narrow list clear of the title bar");
   assert.ok(
     await page
       .locator("article")

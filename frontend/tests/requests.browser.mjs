@@ -1286,7 +1286,7 @@ async function incompleteMeasurements({ page, state }) {
 }
 
 async function publicMetrics() {
-  const html = await readFile(new URL("../../../InfiniteGPU/landing/index.html", import.meta.url), "utf8");
+  const html = await readFile(new URL("../../../InfiniteGPU.Site/landing/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(html, /Math\.random|50\+ Active Providers|volume discounts|free credits/i);
   const context = await browser.newContext({ serviceWorkers: "block" });
   const site = "https://local-landing.test";
@@ -1376,9 +1376,9 @@ async function desktopUpdates() {
     await shot(page, "download-error");
     await byName(dialog, "Retry download").click();
     await event({ sequence: 8, phase: "ready", version: requiredDesktopVersion });
-    const open = byName(dialog, "Open installer");
+    const open = byName(dialog, "Restart");
     await open.waitFor();
-    await dialog.getByText(/Finish setup and reopen InfiniteGPU/).waitFor();
+    await dialog.getByText(/Restart will apply the update/).waitFor();
     await shot(page, "download-ready");
     await page.emulateMedia({ colorScheme: "light" });
     await page.locator("html.light").waitFor();

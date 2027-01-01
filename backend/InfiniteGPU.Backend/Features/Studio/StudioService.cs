@@ -16,13 +16,14 @@ namespace InfiniteGPU.Backend.Features.Studio;
 
 internal sealed record StudioChange(string Action, int Revision, string? Name);
 internal sealed record ConversationChange(string? Title, bool Archive = false);
-internal sealed record StudioRequest(Guid RequestId, int Position, Dictionary<string, JsonElement> Inputs, string? QuoteId);
+internal sealed record StudioRequest(Guid RequestId, int Position, Dictionary<string, JsonElement> Inputs, string? QuoteId,
+    string[]? EnabledTools = null, ToolResponse? ToolResponse = null);
 
 internal sealed class StudioService(AppDbContext db, TimeProvider time, RunContext scope, ModelRuns runs,
-    RunResults results, TaskArtifactStorage storage)
+    RunResults results, TaskArtifactStorage storage, Microsoft.Extensions.Options.IOptions<Language.Domain.LanguageOptions> language)
 {
     private sealed record TurnRow(Guid RequestId, string InputsJson, List<string> Artifacts, bool ContextTrimmed,
-        Guid TaskId, State Status, DateTime CreatedAt);
+        Guid TaskId, State Status, DateTime CreatedAt, Guid RootTaskId, bool Stopped, int StepCount, decimal TotalUsd);
 
     // History signs new links. Verify both owners again at the point where references are read.
     private static readonly Func<AppDbContext, string, Guid, Guid, IAsyncEnumerable<TurnRow>> Turns =
@@ -32,7 +33,54 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
                     t.Conversation.Studio.UserId == owner && t.Conversation.Studio.Kind == TemplateKind.Studio &&
                     t.Conversation.Studio.State != TemplateState.Archived && t.Task.UserId == owner && t.Task.User.IsActive)
                 .OrderBy(t => t.Position).Select(t => new TurnRow(t.RequestId, t.InputsJson, t.Artifacts,
-                    t.ContextTrimmed, t.TaskId, t.Task.Status, t.Task.CreatedAt)));
+                    t.ContextTrimmed, t.LatestTaskId ?? t.TaskId, t.LatestTaskId == null ? t.Task.Status : t.LatestTask!.Status,
+                    t.Task.CreatedAt, t.TaskId, t.Stopped,
+                    t.LatestTaskId == null ? 1 : context.Tasks.Count(x => x.ToolRootId == t.TaskId && x.UserId == owner),
+                    t.LatestTaskId == null ? t.Task.ChargedUsd ?? 0 :
+                        context.Tasks.Where(x => x.ToolRootId == t.TaskId && x.UserId == owner).Sum(x => x.ChargedUsd ?? 0))));
+
+    private static readonly Func<AppDbContext, string, Guid, Guid, Guid, CancellationToken, Task<bool?>> TaskAccess =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid studio, Guid thread, Guid task, CancellationToken ct) =>
+            (from x in d.Tasks
+             join t in d.StudioTurns on (x.ToolRootId ?? x.Id) equals t.TaskId
+             where x.Id == task && x.UserId == user && x.User.IsActive && x.BillingKeyId == null &&
+                x.TemplateId == studio && t.ConversationId == thread &&
+                    t.Conversation.Studio.UserId == user && t.Conversation.TemplateId == studio &&
+                    !t.Conversation.Archived && t.Conversation.Studio.Kind == TemplateKind.Studio &&
+                    t.Conversation.Studio.State != TemplateState.Archived
+             select (bool?)(!t.Stopped && (t.LatestTaskId ?? t.TaskId) == task &&
+                 t.Conversation.Studio.State == TemplateState.Published &&
+                 t.Conversation.Version == t.Conversation.Studio.PublishedVersion)).SingleOrDefault());
+
+    private sealed record ExchangeRow(string Inputs, string? Output, bool Cooperative, string? Policy);
+    private static readonly Func<AppDbContext, string, Guid, IAsyncEnumerable<ExchangeRow>> Recent =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid conversation) =>
+            (from t in d.StudioTurns
+             join job in d.Tasks on (t.LatestTaskId ?? t.TaskId) equals job.Id
+             where t.ConversationId == conversation && !t.Stopped && t.Conversation.Studio.UserId == owner &&
+                 job.UserId == owner && job.Status == State.Completed && job.BillingKeyId == null
+             from s in job.Subtasks.Where(s => s.ShardIndex == 0 && s.Status == SubtaskStatus.Completed &&
+                 (s.ExecutionStageId == null && !job.ExecutionPlans.Any() || s.ExecutionStage!.IsTerminal))
+                 .OrderBy(s => s.Id).Take(1)
+             orderby t.Position descending
+             select new ExchangeRow(t.InputsJson, s.ResultsJson, s.Cooperative, job.ToolPolicyJson)).Take(17));
+
+    private sealed record Previous(string Digest, Guid RootId, Guid TaskId, bool Stopped, int Position);
+    private sealed record ThreadInfo(int Version, int Count, int? PublishedVersion, TemplateState State,
+        Previous? Previous, bool Pending, Guid? LastToolTask);
+    private static readonly Func<AppDbContext, string, Guid, Guid, Guid, CancellationToken, Task<ThreadInfo?>> Current =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid studio, Guid conversation, Guid request, CancellationToken ct) =>
+            d.StudioConversations.Where(c => c.Id == conversation && c.TemplateId == studio && !c.Archived &&
+                c.Studio.UserId == user && c.Studio.Kind == TemplateKind.Studio && c.Studio.State != TemplateState.Archived)
+            .Select(c => new ThreadInfo(c.Version, c.Turns.Count, c.Studio.PublishedVersion, c.Studio.State,
+                c.Turns.Where(t => t.RequestId == request).Select(t => new Previous(t.Digest, t.TaskId,
+                    t.LatestTaskId ?? t.TaskId, t.Stopped, t.Position)).SingleOrDefault(),
+                c.Turns.Any(t => !t.Stopped && (t.LatestTaskId == null
+                    ? t.Task.Status != State.Completed && t.Task.Status != State.Failed
+                    : t.LatestTask!.Status != State.Completed && t.LatestTask.Status != State.Failed)),
+                c.Turns.OrderByDescending(t => t.Position).Select(t =>
+                    !t.Stopped && t.Task.ToolPolicyJson != null ? t.LatestTaskId ?? t.TaskId : (Guid?)null).FirstOrDefault()))
+            .SingleOrDefault());
 
     private IQueryable<RequestTemplate> Studios(string user) => db.RequestTemplates.AsNoTracking()
         .Where(t => t.Kind == TemplateKind.Studio && t.UserId == user && t.State != TemplateState.Archived);
@@ -61,12 +109,37 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
         }).ToArray();
     }
 
+    private sealed record VersionRow(string Name, TemplateState State, int Revision, int? PublishedVersion,
+        int Version, string DefinitionJson, DateTime UpdatedAtUtc);
+    private sealed record ThreadRow(Guid Id, int Version, string Title, DateTime UpdatedAtUtc, bool Busy);
+
+    private static readonly Func<AppDbContext, string, Guid, int?, CancellationToken, Task<VersionRow?>> DefinitionByVersion =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid id, int? version, CancellationToken ct) =>
+            (from t in d.RequestTemplates
+             where t.Id == id && t.UserId == user && t.Kind == TemplateKind.Studio && t.State != TemplateState.Archived
+             from v in t.Versions where v.Version == (version ?? t.PublishedVersion)
+             select new VersionRow(t.Name, t.State, t.Revision, t.PublishedVersion, v.Version, v.DefinitionJson, t.UpdatedAtUtc))
+             .SingleOrDefault());
+
+    private static readonly Func<AppDbContext, string, Guid, Guid, CancellationToken, Task<int?>> ThreadVersion =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid id, Guid thread, CancellationToken ct) =>
+            d.StudioConversations.Where(c => c.Id == thread && c.TemplateId == id && !c.Archived && c.Studio.UserId == user &&
+                c.Studio.Kind == TemplateKind.Studio && c.Studio.State != TemplateState.Archived)
+                .Select(c => (int?)c.Version).SingleOrDefault());
+
+    private static readonly Func<AppDbContext, string, Guid, IAsyncEnumerable<ThreadRow>> Conversations =
+        EF.CompileAsyncQuery((AppDbContext d, string user, Guid id) =>
+            d.StudioConversations.Where(c => c.TemplateId == id && !c.Archived && c.Studio.UserId == user &&
+                c.Studio.Kind == TemplateKind.Studio && c.Studio.State != TemplateState.Archived)
+            .OrderByDescending(c => c.UpdatedAtUtc)
+            .Select(c => new ThreadRow(c.Id, c.Version, c.Title, c.UpdatedAtUtc,
+                c.Turns.Any(t => !t.Stopped && (t.LatestTaskId == null
+                    ? t.Task.Status != State.Completed && t.Task.Status != State.Failed
+                    : t.LatestTask!.Status != State.Completed && t.LatestTask.Status != State.Failed)))));
+
     private async Task<TemplateDetailsDto> DefinitionAsync(string user, Guid id, int? version, CancellationToken ct)
     {
-        var row = await (from t in Studios(user) where t.Id == id
-                         from v in t.Versions where v.Version == (version ?? t.PublishedVersion)
-                         select new { t.Name, t.State, t.Revision, t.PublishedVersion, v.Version, v.DefinitionJson, t.UpdatedAtUtc })
-            .SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException();
+        var row = await DefinitionByVersion(db, user, id, version, ct) ?? throw new KeyNotFoundException();
         return new(new(id, row.Name, row.State, null, row.Revision, row.PublishedVersion, row.PublishedVersion!.Value,
             row.UpdatedAtUtc, 0, null), row.Version, TemplateStore.ReadDefinition(row.DefinitionJson, row.Version, false));
     }
@@ -74,9 +147,7 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
     internal async Task<object> GetAsync(string user, Guid id, CancellationToken ct)
     {
         var details = await DefinitionAsync(user, id, null, ct);
-        var conversations = await Threads(user, id).OrderByDescending(c => c.UpdatedAtUtc)
-            .Select(c => new { c.Id, c.Version, c.Title, c.UpdatedAtUtc,
-                Busy = c.Turns.Any(t => t.Task.Status != State.Completed && t.Task.Status != State.Failed) }).ToArrayAsync(ct);
+        var conversations = await Conversations(db, user, id).ToArrayAsync(ct);
         return new { details.Template, details.Definition, details.Version, conversations };
     }
 
@@ -118,20 +189,41 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
         return new { id = conversation };
     }
 
-    internal async Task CheckAsync(string user, Guid id, Guid conversation, Guid task, CancellationToken ct)
+    internal async Task<RunResultsDto> ReadAsync(string user, Guid id, Guid conversation, Guid task, CancellationToken ct)
     {
-        if (!await Threads(user, id).AnyAsync(c => c.Id == conversation && c.Turns.Any(t => t.TaskId == task), ct))
-            throw new KeyNotFoundException();
+        var active = await TaskAccess(db, user, id, conversation, task, ct) ?? throw new KeyNotFoundException();
+        var result = await results.ReadAsync(user, task, 0, ct);
+        if (result.ToolCalls == null) return result;
+        if (!active) return result with { ToolCalls = null };
+        return language.Value.EnableTools ? result : result with { ToolCalls = null, ToolError = "Tool calling is disabled on this service." };
+    }
+
+    internal async Task<CancelledRunDto> StopAsync(string user, Guid id, Guid conversation, Guid task, CancellationToken ct)
+    {
+        _ = await TaskAccess(db, user, id, conversation, task, ct) ?? throw new KeyNotFoundException();
+        var result = await results.ReadAsync(user, task, 0, ct);
+        if (result.ToolCalls == null && result.Terminal)
+            return await results.CancelAsync(user, task, ct);
+        var changed = await db.StudioTurns.Where(t => t.ConversationId == conversation &&
+                t.Conversation.Studio.UserId == user && (t.LatestTaskId ?? t.TaskId) == task &&
+                t.Task.ToolPolicyJson != null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Stopped, true), ct);
+        if (result.ToolCalls != null)
+        {
+            if (changed != 1) throw new AdmissionException(409, "Stop the latest step in this conversation.");
+            return new(task, "Stopped", true);
+        }
+        return await results.CancelAsync(user, task, ct);
     }
 
     internal async Task<object> HistoryAsync(string user, Guid id, Guid conversation, CancellationToken ct)
     {
-        var thread = await Threads(user, id).SingleOrDefaultAsync(c => c.Id == conversation, ct) ?? throw new KeyNotFoundException();
-        var details = await DefinitionAsync(user, id, thread.Version, ct);
+        var version = await ThreadVersion(db, user, id, conversation, ct) ?? throw new KeyNotFoundException();
+        var details = await DefinitionAsync(user, id, version, ct);
         var turns = await Turns(db, user, id, conversation).ToArrayAsync(ct);
         return new { details.Version, details.Definition, turns = turns.Select(t => new
         {
-            t.RequestId, t.TaskId, t.Status, t.CreatedAt, t.ContextTrimmed,
+            t.RequestId, t.TaskId, t.RootTaskId, t.Status, t.CreatedAt, t.ContextTrimmed, t.Stopped, t.StepCount, t.TotalUsd,
             inputs = JsonSerializer.Deserialize<JsonElement>(t.InputsJson),
             files = t.Artifacts.Select(reference =>
             {
@@ -146,41 +238,57 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
     internal async Task<object> SubmitAsync(string user, Guid id, Guid conversation, StudioRequest request, bool quote, CancellationToken ct)
     {
         if (request.RequestId == Guid.Empty || request.Inputs == null) throw new AdmissionException(422, "Missing request or inputs.");
-        var thread = await Threads(user, id).Where(c => c.Id == conversation)
-            .Select(c => new { c.Version, Count = c.Turns.Count, c.Studio.PublishedVersion, c.Studio.State,
-                Previous = c.Turns.Where(t => t.RequestId == request.RequestId).Select(t => new { t.Digest, t.TaskId }).SingleOrDefault(),
-                Pending = c.Turns.Any(t => t.Task.Status != State.Completed && t.Task.Status != State.Failed) })
-            .SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException();
-        var digest = RequestIdentity.Hash(request.Inputs);
+        var thread = await Current(db, user, id, conversation, request.RequestId, ct) ?? throw new KeyNotFoundException();
+        var digest = request.EnabledTools == null ? RequestIdentity.Hash(request.Inputs) :
+            RequestIdentity.Hash(new { request.Inputs, request.EnabledTools });
+        var continuation = request.ToolResponse;
         if (thread.Previous != null)
         {
             if (thread.Previous.Digest != digest) throw new AdmissionException(409, "Request already used.");
-            return new { thread.Previous.TaskId };
+            if (continuation == null) return new { thread.Previous.TaskId };
+            if (thread.Previous.Stopped || request.Position != thread.Previous.Position)
+                throw new AdmissionException(409, "This exchange has stopped or changed.");
         }
-        if (thread.Version != thread.PublishedVersion || thread.State != TemplateState.Published || request.Position != thread.Count)
+        else if (continuation != null) throw new AdmissionException(409, "Missing initial turn.");
+        if (thread.Version != thread.PublishedVersion || thread.State != TemplateState.Published ||
+            request.Position != thread.Count - (continuation == null ? 0 : 1))
             throw new AdmissionException(409, "Studio or conversation changed. Refresh and retry.");
         if (!quote && string.IsNullOrEmpty(request.QuoteId)) throw new AdmissionException(409, "Refresh the quote.");
         var definition = (await DefinitionAsync(user, id, thread.Version, ct)).Definition;
         var turn = scope.StudioTurn = new StudioTurn { ConversationId = conversation, RequestId = request.RequestId,
-            InputsJson = JsonSerializer.Serialize(request.Inputs), Digest = digest, Position = thread.Count };
-        if ((definition.Source == "language" || definition.Pipeline == "text-generation") &&
-            request.Inputs.TryGetValue("prompt", out var prompt) && prompt.ValueKind == JsonValueKind.String)
+            InputsJson = JsonSerializer.Serialize(request.Inputs), Digest = digest, Position = request.Position };
+        if (continuation == null && (definition.Source == "language" || definition.Pipeline == "text-generation" || definition.ToolPolicy != null))
         {
             if (thread.Pending) throw new AdmissionException(409, "Wait for the current response.");
-            request.Inputs["prompt"] = await ContextAsync(user, definition, turn, prompt, ct);
+            if (language.Value.EnableTools && thread.LastToolTask is Guid last && (await results.ReadAsync(user, last, 0, ct)).ToolCalls != null)
+                throw new AdmissionException(409, "Complete or stop the pending tool request.");
+            if (request.Inputs.TryGetValue("prompt", out var prompt) && prompt.ValueKind == JsonValueKind.String)
+            {
+                var context = await ContextAsync(user, definition, turn, prompt, ct);
+                if (definition.ToolPolicy == null || request.EnabledTools is not { Length: > 0 }) request.Inputs["prompt"] = context;
+            }
         }
-        var run = new ModelRun(request.Inputs, Version: thread.Version, QuoteId: request.QuoteId);
-        if (quote) return await runs.QuoteTemplateAsync(user, id, run, ct);
+        var run = new ModelRun(request.Inputs, Version: thread.Version, QuoteId: request.QuoteId)
+            { EnabledTools = definition.ToolPolicy != null ? request.EnabledTools ?? [] : request.EnabledTools, ToolResponse = continuation };
         var key = $"{conversation:N}-{request.RequestId:N}";
+        if (continuation != null)
+        {
+            key += $"-{continuation.TaskId:N}";
+            if (thread.Previous!.TaskId != continuation.TaskId)
+            {
+                var existing = await runs.ReplayStudioStepAsync(user, id, key, run, ct);
+                if (existing == null) throw new AdmissionException(409, "Refresh the conversation.");
+                return new { existing.TaskId };
+            }
+        }
+        if (quote) return await runs.QuoteTemplateAsync(user, id, run, ct);
         var started = await runs.RunTemplateAsync(user, id, key, run, ct);
         return new { started.TaskId };
     }
 
     private async Task<JsonElement> ContextAsync(string user, TemplateDefinition definition, StudioTurn turn, JsonElement prompt, CancellationToken ct)
     {
-        var previous = await db.StudioTurns.AsNoTracking().Where(t => t.ConversationId == turn.ConversationId &&
-            t.Task.Status == State.Completed).OrderByDescending(t => t.Position).Take(17)
-            .Select(t => new { t.TaskId, t.InputsJson }).ToArrayAsync(ct);
+        var previous = await Recent(db, user, turn.ConversationId).ToArrayAsync(ct);
         var model = CompletionModel.All.FirstOrDefault(m => m.Id == definition.Model && m.Revision == definition.Revision && m.Format != ChatFormat.None);
         var messages = new List<ChatTurn> { new("user", prompt) };
         string Render()
@@ -196,14 +304,18 @@ internal sealed class StudioService(AppDbContext db, TimeProvider time, RunConte
         turn.ContextTrimmed = previous.Length > 16;
         foreach (var row in previous.Take(16))
         {
-            var response = await results.ReadAsync(user, row.TaskId, 0, ct);
-            var answer = response.Items.SelectMany(i => i.Outputs.Values).FirstOrDefault(v => v.ValueKind == JsonValueKind.String);
-            if (answer.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(answer.GetString())) continue;
-            messages.InsertRange(0, new ChatTurn[] { new("user", JsonSerializer.Deserialize<JsonElement>(row.InputsJson).GetProperty("prompt")), new("assistant", answer) });
+            var answer = RunResults.ContextText(row.Output, row.Cooperative);
+            if (string.IsNullOrWhiteSpace(answer) || row.Policy != null && answer.Contains("<tool_call>", StringComparison.Ordinal)) continue;
+            // A previous media-only turn has no text to replay and its file belongs to that turn.
+            if (!JsonSerializer.Deserialize<JsonElement>(row.Inputs).TryGetProperty("prompt", out var question) ||
+                question.ValueKind != JsonValueKind.String) continue;
+            messages.InsertRange(0, new ChatTurn[] { new("user", question),
+                new("assistant", JsonSerializer.SerializeToElement(answer)) });
             var candidate = Render();
-            if (Encoding.UTF8.GetByteCount(candidate) > limit) { turn.ContextTrimmed = true; break; }
+            if (Encoding.UTF8.GetByteCount(candidate) > limit) { messages.RemoveRange(0, 2); turn.ContextTrimmed = true; break; }
             text = candidate;
         }
+        if (definition.ToolPolicy != null) scope.StudioMessages = messages.ToArray();
         return JsonSerializer.SerializeToElement(text);
     }
 }

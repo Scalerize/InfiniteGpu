@@ -303,7 +303,7 @@ public static partial class ProgrammaticAccess
         var template = await templates.ResolveAsync(Owner(http), id, ct);
         var definition = template.Definition;
         return TypedResults.Ok(new TemplateSignatureDto(id, template.Name, template.Version, definition.Source,
-            definition.Inputs.Where(f => !f.Fixed.HasValue), definition.Outputs, definition.MaxItems));
+            definition.Inputs.Where(f => !f.Fixed.HasValue), definition.Outputs, definition.MaxItems, definition.AllowTools));
     }
 
     private static async Task<Ok<InputUploadDto>> InputsAsync(HttpContext http, Guid id, InputSlot request,

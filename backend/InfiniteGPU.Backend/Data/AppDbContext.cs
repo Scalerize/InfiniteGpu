@@ -96,6 +96,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasKey(t => new { t.ConversationId, t.RequestId });
             entity.HasIndex(t => new { t.ConversationId, t.Position }).IsUnique();
             entity.HasIndex(t => t.TaskId).IsUnique();
+            entity.HasOne(t => t.LatestTask).WithMany().HasForeignKey(t => t.LatestTaskId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(t => t.Task).WithMany().HasForeignKey(t => t.TaskId).OnDelete(DeleteBehavior.Restrict);
         });
         builder.Entity<TemplateVersion>().HasKey(t => new { t.TemplateId, t.Version });
@@ -139,6 +140,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 "([ChargedUsd] IS NULL OR [ChargedUsd] = 0) AND ([BillingKeyId] IS NULL OR [TemplateId] IS NOT NULL) AND [FillBindingsViaApi] = 0))"));
             entity.HasMany(t => t.Items).WithOne().HasForeignKey(i => i.TaskId);
             entity.HasIndex(t => t.ReplayKey).IsUnique().HasFilter("[ReplayKey] IS NOT NULL");
+            entity.HasIndex(t => new { t.ToolRootId, t.CreatedAt, t.Id })
+                .HasFilter("[ToolRootId] IS NOT NULL").IncludeProperties(t => new { t.UserId, t.ChargedUsd, t.Status });
             entity.HasIndex(t => new { t.TemplateId, t.UserId, t.CreatedAt, t.Id })
                 .HasFilter("[TemplateId] IS NOT NULL")
                 .IncludeProperties(t => new { t.Status, t.BillingKeyId });

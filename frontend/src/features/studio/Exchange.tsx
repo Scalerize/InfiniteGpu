@@ -15,6 +15,8 @@ import { Output, Preview, TextActions } from "./Output";
 import { compatible, validateFile } from "./files";
 import { finished, fresh, restoreInput, path, post, type Draft, type Media, type Result, type Turn } from "./api";
 import { useStudioTask } from "./useStudioTask";
+import { ToolActivity } from "../tools/ToolActivity";
+import { useToolActivity } from "../tools/exchange";
 
 const priceFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 12 });
 
@@ -30,6 +32,7 @@ function Elapsed({ start }: { start: string }) {
 }
 
 export function Exchange({
+  position,
   account,
   id,
   thread,
@@ -38,6 +41,7 @@ export function Exchange({
   reuse,
   onViewTask,
 }: {
+  position: number;
   account: string;
   id: string;
   thread: string;
@@ -49,6 +53,7 @@ export function Exchange({
   const cache = useQueryClient();
   const base = path(id, thread);
   const url = base + "/turns/" + turn.taskId;
+  const tracking = useToolActivity(entries => !!entries[account+"/"+turn.requestId]?.stop);
   const key = ["studio-result", account, turn.taskId];
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ["studios", account, id] });
@@ -62,12 +67,12 @@ export function Exchange({
       if (data.terminal && !finished(turn.status)) refresh();
       return data;
     },
-    refetchInterval: (q) => (q.state.data?.terminal ? false : 2000),
+    refetchInterval: (q) => (tracking || q.state.data?.terminal ? false : 2000),
     staleTime: 60000,
   });
   const stop = useMutation({
     mutationFn: () => post(url + "/cancel", {}),
-    onSuccess: () => cache.invalidateQueries({ queryKey: key }),
+    onSuccess: () => { refresh(); return cache.invalidateQueries({ queryKey: key }); },
   });
   const retryId = useRef<string | null>(null);
   const regenerate = useMutation({
@@ -75,6 +80,7 @@ export function Exchange({
       const request = {
         requestId: (retryId.current ??= crypto.randomUUID()),
         inputs: turn.inputs,
+        ...(model.toolPolicy && {enabledTools:[]}),
         position: (await apiRequest<{ turns: Turn[] }>(base)).turns.length,
       };
       const quote = await post<{ quoteId: string }>(base + "/quote", request);
@@ -108,7 +114,7 @@ export function Exchange({
   const { data: task } = useStudioTask(account, turn.taskId, data?.status === "Completed");
   const duration = task?.status === "Completed" ? task.durationSeconds : undefined;
   const charge = Number(data?.chargedUsd);
-  const price = data?.chargedUsd && (charge ? priceFormat.format(charge) + "$" : "No charge");
+  const price = data?.chargedUsd && (charge ? model.toolPolicy ? "$" + priceFormat.format(charge) : priceFormat.format(charge) + "$" : "No charge");
   const tokens = data?.usage?.outputTokens;
   const outputs = data?.items.flatMap((item) => Object.entries(item.outputs)) ?? [];
   const text = outputs.length === 1 && typeof outputs[0][1] === "string" ? outputs[0][1] : undefined;
@@ -175,7 +181,10 @@ export function Exchange({
           This task stopped without a result. Open the task for details.
         </Message>
       )}
-      {!terminal && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
+      {model.toolPolicy && <ToolActivity account={account} studio={id} thread={thread} turn={turn} position={position}
+        model={model} pending={!!data?.toolCalls?.length && !!reuse} stop={() => stop.mutate()} />}
+      {data?.toolError && <Message variant="warning" compact>{data.toolError}</Message>}
+      {!terminal && !model.toolPolicy && live?.language?.text && <p className="whitespace-pre-wrap">{live.language.text}</p>}
       {!terminal && !resultError && progress != null && (
         <ProgressBar
           label="Task progress"
@@ -183,7 +192,7 @@ export function Exchange({
           value={progress}
         />
       )}
-      {!terminal && !resultError && (
+      {!terminal && !tracking && !resultError && (
         <div role="status" aria-label={data?.status === "InProgress" ? "In progress" : undefined} className="flex items-center gap-2 text-sm">
           <Loader2 size={16} className="animate-spin" />
           {data?.status === "Pending"
@@ -204,9 +213,10 @@ export function Exchange({
       )}
       <div className={hintStyle + " flex flex-wrap items-center gap-0.5 -ml-2"}>
         {data?.terminal && text !== undefined && <TextActions text={text} name={outputs[0][0]} />}
-        {terminal && reuse && (
-          <button type="button" className={iconAction} title="Regenerate" aria-label="Regenerate"
-            disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
+        {terminal && reuse && !tracking && !data?.toolCalls?.length && (
+          <button type="button" className={iconAction} title={model.toolPolicy ? "Review and resend" : "Regenerate"}
+            aria-label={model.toolPolicy ? "Review and resend" : "Regenerate"}
+            disabled={regenerate.isPending} onClick={() => model.toolPolicy ? reuse(restoreInput(turn, fresh())) : regenerate.mutate()}>
             <RotateCcw size={14} aria-hidden />
           </button>
         )}
@@ -215,14 +225,15 @@ export function Exchange({
             <ClipboardList size={14} aria-hidden />
           </button>
         )}
-        {(duration != null || price || !!tokens) && (
+        {(turn.stepCount ?? 0) > 1 && <span className="ml-1 tabular-nums">{turn.stepCount} inferences · {turn.totalUsd ? "$"+priceFormat.format(turn.totalUsd)+" total" : "No charge"}</span>}
+        {(duration != null || (price && !(turn.stepCount && turn.stepCount > 1)) || !!tokens) && (
           <span className="ml-1 inline-flex items-baseline gap-1 whitespace-nowrap tabular-nums">
             {duration != null && (
               <span title="Generation time">
                 <span className="sr-only">Generation time </span>{formatDuration(duration)}
               </span>
             )}
-            {price && (
+            {price && !(turn.stepCount && turn.stepCount > 1) && (
               <>
                 {duration != null && <span aria-hidden>·</span>}
                 <span>{price}</span>

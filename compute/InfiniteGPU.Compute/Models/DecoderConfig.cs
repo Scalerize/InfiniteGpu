@@ -193,6 +193,34 @@ public sealed partial record DecoderConfig
         return this with { EosTokenId = JsonSerializer.SerializeToElement(ids.Order()) };
     }
 
+    // Some grid checkpoints declare document EOS in text_config and the distinct
+    // chat terminator only in the tokenizer of the same immutable revision.
+    internal DecoderConfig WithChatTerminator(JsonElement metadata)
+    {
+        if (metadata.ValueKind != JsonValueKind.Object ||
+            !metadata.TryGetProperty("eos_token", out var eos) || eos.ValueKind != JsonValueKind.String ||
+            !eos.ValueEquals("<|im_end|>") ||
+            !metadata.TryGetProperty("added_tokens_decoder", out var map) || map.ValueKind != JsonValueKind.Object)
+            return this;
+
+        int? terminal = null;
+        foreach (var token in map.EnumerateObject())
+        {
+            if (token.Value.ValueKind != JsonValueKind.Object ||
+                !token.Value.TryGetProperty("special", out var special) || special.ValueKind != JsonValueKind.True ||
+                !token.Value.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String ||
+                !content.ValueEquals("<|im_end|>")) continue;
+            if (terminal.HasValue || !int.TryParse(token.Name, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)VocabSize)
+                throw new InvalidDataException("Invalid or ambiguous chat EOS token.");
+            terminal = id;
+        }
+        if (terminal is not int end || IsEnd(end)) return this;
+        var ids = new HashSet<int> { end };
+        CollectEndTokens(EosTokenId, ids);
+        return this with { EosTokenId = JsonSerializer.SerializeToElement(ids.Order()) };
+    }
+
     private void CollectEndTokens(JsonElement? configured, HashSet<int>? destination)
     {
         if (configured is not { } eos) return;

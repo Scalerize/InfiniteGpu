@@ -1,5 +1,6 @@
 import type { ModelField, Template, TemplateDefinition, TemplateDetails } from "../access/contracts";
 import { apiRequest } from "../../shared/utils/apiClient";
+import type { ToolCall } from "../../shared/services/DesktopBridge";
 import { AudioLines, Box, Film, Image, MessagesSquare, Table2 } from "lucide-react";
 
 export type Summary = Pick<Template, "id" | "name" | "state" | "updatedAtUtc" | "revision"> &
@@ -9,6 +10,10 @@ export type Studio = TemplateDetails & { conversations: Thread[] };
 export type Inputs = Record<string, unknown>;
 export type Media = { name: string; url: string; format: string };
 export type Turn = {
+  rootTaskId?: string;
+  stepCount?: number;
+  totalUsd?: number;
+  stopped?: boolean;
   taskId: string;
   requestId: string;
   inputs: Inputs;
@@ -19,6 +24,8 @@ export type Turn = {
 };
 export type History = { version: number; definition: TemplateDefinition; turns: Turn[] };
 export type Result = {
+  toolCalls?: ToolCall[];
+  toolError?: string;
   terminal: boolean;
   status: string;
   chargedUsd?: string;
@@ -26,6 +33,7 @@ export type Result = {
   usage?: { outputTokens?: number };
 };
 export type Draft = {
+  enabledTools?: string[];
   values: Record<string, string>;
   files: Record<string, File>;
   refs: Inputs;

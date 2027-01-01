@@ -334,6 +334,7 @@ namespace InfiniteGPU.Desktop
 
         private void OnNavigationStarting(WebView2 sender, CoreWebView2NavigationStartingEventArgs args)
         {
+            ResetToolSession(null);
             CancelGraphImport();
             _pythonSessions?.DiscardReview();
             // Track navigation attempts and show loading overlay
@@ -404,6 +405,7 @@ namespace InfiniteGPU.Desktop
             _webViewBridge.RegisterEventHandler("frontend:ready", OnFrontendReadyAsync);
             _webViewBridge.RegisterEventHandler("frontend:requestRuntimeState", OnFrontendRequestRuntimeStateAsync);
             _webViewBridge.RegisterMethod("auth:setToken", OnAuthSentToken);
+            RegisterToolMethods();
             _webViewBridge.RegisterMethod("provider:getSharing", ReadSharingAsync);
             _webViewBridge.RegisterMethod("provider:setSharing", ChangeSharingAsync);
             _webViewBridge.RegisterMethod("runtime:getState", HandleRuntimeGetStateAsync);
@@ -449,6 +451,7 @@ namespace InfiniteGPU.Desktop
                 value != null && (value is not JsonValue serialized || !serialized.TryGetValue<string>(out authToken)))
                 return JsonValue.Create(false);
             if (_isShuttingDown || !DispatcherQueue.HasThreadAccess) return JsonValue.Create(false);
+            ResetToolSession(authToken);
             await PythonTasks.UpdateAccountAsync(authToken);
             return JsonValue.Create(true);
         }
@@ -504,10 +507,14 @@ namespace InfiniteGPU.Desktop
             {
                 ["version"] = version,
                 ["bridgeVersion"] = 1,
+                ["bridgeMethods"] = System.Text.Json.JsonSerializer.SerializeToNode(
+                    InfiniteGPU.ClientBridge.BridgeContract.Windows(Version.Parse(version), _backgroundUpdates,
+                        PythonTasks.Available).BridgeMethods),
                 ["deviceKind"] = "desktop",
                 ["operatingSystem"] = "windows",
-                ["nativeUpdates"] = true,
+                ["nativeUpdates"] = _backgroundUpdates,
                 ["backgroundUpdates"] = _backgroundUpdates,
+                ["velopack"] = _backgroundUpdates,
                 ["nativeFileSave"] = true
             };
             if (PythonTasks.Available) result["pythonDelegationVersion"] = 2;
@@ -752,6 +759,7 @@ namespace InfiniteGPU.Desktop
 
         private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
         {
+            if (args.DidVisibilityChange) _tools?.SetForeground(sender.IsVisible);
             if (args.DidVisibilityChange && sender.IsVisible) CancelTrayClose();
         }
 
@@ -794,7 +802,7 @@ namespace InfiniteGPU.Desktop
         }
 
         // All three entry points run on the window dispatcher. Repeated clicks share the same shutdown.
-        private Task PrepareForShutdownAsync() => _shutdown ??= ShutdownAsync();
+        private Task PrepareForShutdownAsync(Action? restart = null) => _shutdown ??= ShutdownAsync(restart);
 
         private static bool DetermineIsDevelopment()
         {
@@ -849,9 +857,13 @@ namespace InfiniteGPU.Desktop
 
         private async void OnTrayIconQuitClick(object sender, RoutedEventArgs e) => await PrepareForShutdownAsync();
 
-        private async Task ShutdownAsync()
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr owner, string text, string caption, uint type);
+
+        private async Task ShutdownAsync(Action? restart)
         {
             _isShuttingDown = true;
+            ResetToolSession(null);
             CancelGraphImport();
             CancelTrayClose();
             _bridgeReady = false;
@@ -880,6 +892,22 @@ namespace InfiniteGPU.Desktop
             {
                 _appWindow.Changed -= OnAppWindowChanged;
                 _appWindow.Closing -= OnAppWindowClosing;
+            }
+            if (restart != null)
+            {
+                // ApplyUpdatesAndRestart exits the process immediately. Finish cleanup first.
+                try
+                {
+                    if (App.Current is App app) await app.DisposeServicesAsync();
+                    restart();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Update restart failed with {ex.GetType().Name}.");
+                    MessageBoxW(IntPtr.Zero, "Could not start the update. Reopen InfiniteGPU and try again.",
+                        "InfiniteGPU", 0x10);
+                }
+                finally { _restartLock?.Dispose(); }
             }
             try { Close(); } // App.OnWindowClosed disposes the service provider.
             catch (Exception) { App.Current.Exit(); }

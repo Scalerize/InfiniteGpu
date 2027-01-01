@@ -4,6 +4,8 @@ namespace InfiniteGPU.Backend.Features.Language.Domain;
 
 public sealed class LanguageOptions
 {
+    // Disables new tool-enabled runs independently of the MCP adapter or local engines.
+    public bool EnableTools { get; set; } = true;
     // Measured overhead of the managed host, native runtime and IPC, distinct from the per-PC ceiling.
     [Range(1, int.MaxValue)] public int RuntimeMiB { get; set; } = 192;
     [Range(0, int.MaxValue)] public int VocabularyExpansion { get; set; } = 16;

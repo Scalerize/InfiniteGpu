@@ -41,11 +41,17 @@ using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(duration));
 var ct = limit.Token;
 var settings = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("TestHost/limits.json", optional: false).Build();
+bool applications = args.Contains("--tool-apps");
+bool tools = args.Contains("--tools") || applications;
 var connection = new SqlConnectionStringBuilder
 {
-    DataSource = @"(localdb)\MSSQLLocalDB", InitialCatalog = $"InfiniteGPU_ClusterTests_{Guid.NewGuid():N}",
+    DataSource = @"(localdb)\MSSQLLocalDB",
+    InitialCatalog = (applications ? ToolSqlProbe.Prefix : "InfiniteGPU_ClusterTests_") + Guid.NewGuid().ToString("N"),
     IntegratedSecurity = true, TrustServerCertificate = true, ConnectTimeout = 35, Pooling = true
 };
+// Only this isolated LocalDB catalog competes for memory with the native Qwen
+// process on the same laptop. Keep the service's own lease and HTTP deadlines.
+if (tools) connection.CommandTimeout = 90;
 var options = new DbContextOptionsBuilder<AppDbContext>()
     .UseSqlServer(connection.ConnectionString, sql => sql.EnableRetryOnFailure()).Options;
 await using var db = new AppDbContext(options);
@@ -59,12 +65,15 @@ try
     string? python = sdkIndex >= 0 && args.Length > sdkIndex + 1
         ? Path.GetFullPath(args[sdkIndex + 1]) : null;
     if (sdkIndex >= 0 && !File.Exists(python)) throw new ArgumentException("Supply the local SDK Python executable.");
+    if (tools && (applications == (python != null) || args.Contains("--chat") || tensor))
+        throw new ArgumentException("Use --online-hf <node> <cache> with --openai-sdk <python> --tools or --tool-apps.");
     var secret = "local-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+    var probe = applications ? new ToolSqlProbe(options, secret) : null;
     db.Users.AddRange(providerIds.Append(requester).Select(id => new User
     {
         Id = id, UserName = id, IsActive = true, Balance = 100
     }));
-    if (python != null)
+    if (python != null || applications)
         db.ApiKeys.Add(new InfiniteGPU.Backend.Data.Entities.ApiKey { UserId = requester, Key = secret, Prefix = secret[..16] });
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
@@ -75,6 +84,7 @@ try
     var identity = new LoopbackIdentity(duration + 1);
     await using var host = await LoopbackHost.StartAsync(options, settings, ct, services =>
     {
+        probe?.Register(services);
         identity.Configure(services);
         services.AddLogging(logging => logging.AddSimpleConsole().SetMinimumLevel(LogLevel.Warning)
             .AddFilter("InfiniteGPU.Backend.Features.Language", LogLevel.Information)
@@ -96,6 +106,7 @@ try
         }
     }, app =>
     {
+        app.UseCors();
         app.UseWebSockets();
         app.MapLanguageEndpoints();
         app.MapOpenAiCompatibility();
@@ -104,11 +115,11 @@ try
         storage.Map(app);
     });
     await using var scenario = new ClusterScenario(host.BaseAddress, identity, args[1], fixture?.Cache ?? args[2],
-        args.Contains("--direct"), ct, fixture, target);
+        args.Contains("--direct"), ct, fixture, target, probe);
     await scenario.RunAsync(requester, providerIds, args.Contains("--dataset-only"), args.Contains("--bad-digest"),
         args.Contains("--batch"), python, secret, args.Contains("--chat"),
         args.Contains("--gpu") || args.Contains("--tight-gpu"), args.Contains("--tight-gpu"), args.Contains("--late"),
-        args.Contains("--paged"), args.Contains("--phases"));
+        args.Contains("--paged"), args.Contains("--phases"), tools);
     if (tensor)
     {
         // Exports verify every file including its header. Restores read only the signed
@@ -129,7 +140,10 @@ try
             throw new InvalidDataException($"Adapter reads: {storage.WholeBytes} whole, {storage.RangeBytes} ranges.");
         Console.WriteLine($"PASS 2 repartitions, {storage.RangeBytes} adapter bytes, no unassigned factors.");
     }
-    if (python != null) await SdkLedger.VerifyAsync(db, requester, args.Contains("--chat") ? 4 : 2, ct);
+    if (python != null || applications)
+        await SdkLedger.VerifyAsync(db, requester, applications ? 4 : tools ? 3 : args.Contains("--chat") ? 4 : 2,
+        ct, tools ? 1 : 3);
+    probe?.VerifyLogs();
     InfiniteGPU.TestHost.ComputeLeaseProbe.Report();
     Console.WriteLine($"PASS worker protocol V{HardwareCapabilitiesDto.ProfileProtocol}, profiled registration.");
     Console.WriteLine($"PASS cluster HTTP, JWT, SignalR, native participants. {storage.Count} isolated artifacts.");

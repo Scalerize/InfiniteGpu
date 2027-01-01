@@ -16,6 +16,7 @@ internal sealed record CompletionInput(CompletionAccess Access, LanguageTaskRequ
     internal const string TextPrefix = "API completion · ";
     internal const string ChatPrefix = "API chat · ";
     internal CompletionTicket? Replay { get; init; }
+    internal ToolPolicy? Policy { get; init; }
     internal Guid Id => Replay?.Job ?? Command.TaskId;
 
     private static readonly JsonSerializerOptions RecordJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -51,11 +52,15 @@ internal sealed record CompletionInput(CompletionAccess Access, LanguageTaskRequ
 
         int count = 1;
         string prompt;
+        var tools = ToolProtocol.FromRequest(body, chat);
+        if (tools != null && !limits.EnableTools)
+            throw CompletionError.Invalid("tools", "Tool calling is disabled on this service.");
         if (chat)
         {
             if (body.Prompt.ValueKind != JsonValueKind.Undefined)
                 throw CompletionError.Invalid("prompt", "Use messages for chat completions.");
-            prompt = model.Render(body.Messages);
+            prompt = tools == null ? model.Render(body.Messages) :
+                ToolProtocol.Render(model.Id, model.Revision, body.Messages ?? [], tools.Tools, tools.Choice, tools.Parallel);
         }
         else
         {
@@ -74,6 +79,8 @@ internal sealed record CompletionInput(CompletionAccess Access, LanguageTaskRequ
                 $"Use a positive token limit with at most {limits.MaxNewTokens} tokens across the batch.");
         var stop = body.Stop.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null :
             Strings(body.Stop, "stop", 4, 128, true);
+        if (tools != null && stop != null)
+            throw CompletionError.Invalid("stop", "Tool calls require the complete model turn. Omit stop.");
 
         // Only hashes reach the feed. A pre-migration ID is a lookup candidate, never a new task ID.
         var id = key == null ? Guid.NewGuid() : ReplayId($"{access.Owner}/{access.KeyId:N}/{chat}", key);
@@ -90,11 +97,14 @@ internal sealed record CompletionInput(CompletionAccess Access, LanguageTaskRequ
             request.MaxNewTokens, request.Stop
         })));
         // Keep pre-limit idempotency records valid. Reusing the key with a different limit is a conflict.
+        if (tools != null)
+            digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                new { digest, request.Revision, tools })));
         if (body.MaxCostUsd is decimal ceiling)
             digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                 FormattableString.Invariant($"{digest}/{ceiling:G29}"))));
         return new(access, request, digest, chat, body.Stream == true, body.StreamOptions?.IncludeUsage == true,
-            detached, body.MaxCostUsd, historical);
+            detached, body.MaxCostUsd, historical) { Policy = tools };
     }
 
     private static string[] Strings(JsonElement value, string name, int maximum, int length, bool allowSpaces)
@@ -120,13 +130,16 @@ internal sealed record CompletionBody
 {
     internal static readonly JsonSerializerOptions Json = new()
     {
-        MaxDepth = 12, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        MaxDepth = 20, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties = false, RespectNullableAnnotations = true
     };
     public string? Model { get; init; }
     public JsonElement Prompt { get; init; }
     public ChatTurn[]? Messages { get; init; }
+    public ToolDefinition[]? Tools { get; init; }
+    public JsonElement ToolChoice { get; init; }
+    public bool? ParallelToolCalls { get; init; }
     public JsonElement Stop { get; init; }
     public int? MaxTokens { get; init; }
     public int? MaxCompletionTokens { get; init; }

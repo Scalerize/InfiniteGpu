@@ -94,7 +94,7 @@ internal sealed partial class AppContainerWorker : IDisposable
             memoryLimit < WindowsWorkerJob.MiB)
             throw new ArgumentException("Only a local pipe worker with a finite memory budget can be launched.");
         var file = Path.GetFileName(info.FileName);
-        if (file is not ("InfiniteGPU.Training.Worker.exe" or "InfiniteGPU.Inference.Worker.exe"))
+        if (file is not ("InfiniteGPU.Training.Worker.exe" or "InfiniteGPU.Inference.Worker.exe" or "InfiniteGPU.JavaScript.Worker.exe"))
             throw new InvalidOperationException("Unsupported AppContainer executable.");
         if (npuCatalog && file != "InfiniteGPU.Inference.Worker.exe")
             throw new InvalidOperationException("Only isolated inference can use the Windows ML catalog.");

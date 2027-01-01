@@ -35,20 +35,13 @@ public static partial class ProgrammaticAccess
             studio.SubmitAsync(Owner(http), id, conversation, request, true, ct));
         thread.MapPost("/turns", (HttpContext http, Guid id, Guid conversation, StudioRequest request, StudioService studio, CancellationToken ct) =>
             studio.SubmitAsync(Owner(http), id, conversation, request, false, ct)).WithMetadata(new Mutation("StudioRun"));
-        thread.MapGet("/turns/{task:guid}", async (HttpContext http, Guid id, Guid conversation, Guid task,
-            StudioService studio, RunResults results, CancellationToken ct) =>
-        {
-            await studio.CheckAsync(Owner(http), id, conversation, task, ct);
-            return await results.ReadAsync(Owner(http), task, 0, ct);
-        });
+        thread.MapGet("/turns/{task:guid}", (HttpContext http, Guid id, Guid conversation, Guid task,
+            StudioService studio, CancellationToken ct) => studio.ReadAsync(Owner(http), id, conversation, task, ct));
         thread.MapPost("/turns/{task:guid}/report", (HttpContext http, Guid id, Guid conversation, Guid task,
             ReviewInbox inbox, CancellationToken ct) =>
             inbox.ReportAsync(Owner(http), id, conversation, task, ct)).WithMetadata(new Mutation("ReportStudioContent"));
-        thread.MapPost("/turns/{task:guid}/cancel", async (HttpContext http, Guid id, Guid conversation, Guid task,
-            StudioService studio, RunResults results, CancellationToken ct) =>
-        {
-            await studio.CheckAsync(Owner(http), id, conversation, task, ct);
-            return await results.CancelAsync(Owner(http), task, ct);
-        }).WithMetadata(new Mutation("CancelStudioRun"));
+        thread.MapPost("/turns/{task:guid}/cancel", (HttpContext http, Guid id, Guid conversation, Guid task,
+            StudioService studio, CancellationToken ct) => studio.StopAsync(Owner(http), id, conversation, task, ct))
+            .WithMetadata(new Mutation("CancelStudioRun"));
     }
 }

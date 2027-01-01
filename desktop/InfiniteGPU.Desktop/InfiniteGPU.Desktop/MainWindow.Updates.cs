@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using InfiniteGPU.Desktop.Services.Updates;
-using WinRT.Interop;
 
 namespace InfiniteGPU.Desktop;
 
@@ -16,16 +15,15 @@ public sealed partial class MainWindow
     private readonly HttpClient _downloadsHttp = VerifiedDownload.CreateClient();
     private readonly WindowsAttachment _attachments = new();
     private UpdateSession? _updates;
-    private readonly bool _backgroundUpdates = UpdateLauncher.Available;
+    private readonly bool _backgroundUpdates = WindowsPackage.Installed;
     private Task? _scheduledCheck;
 
     private void RegisterDownloads()
     {
         var version = typeof(MainWindow).Assembly.GetName().Version ?? throw new InvalidDataException("Missing desktop version.");
-        var client = new UpdateClient(_downloadsHttp, _attachments, version, UpdateHandoff.Cache, ReleaseManifest.EmbeddedKey(),
-            _backgroundUpdates ? UpdateLauncher.StartAsync : null);
-        bool previousFailure = Environment.GetCommandLineArgs() is [_, UpdateHandoff.FailedArgument];
-        _updates = new UpdateSession(client, state => _ = EmitDownloadAsync("updates:progress", state), previousFailure);
+        var client = new UpdateClient(_downloadsHttp, _attachments, version, WindowsPackage.Cache, ReleaseManifest.EmbeddedKey(),
+            PrepareRestartAsync);
+        _updates = new UpdateSession(client, state => _ = EmitDownloadAsync("updates:progress", state));
         _webViewBridge.RegisterMethod("updates:status", _ => StateAsync(_updates.State));
         _webViewBridge.RegisterMethod("updates:start", _ => StateAsync(_updates.Start()));
         _webViewBridge.RegisterMethod("updates:cancel", _ => StateAsync(_updates.Cancel()));
@@ -44,7 +42,6 @@ public sealed partial class MainWindow
         {
             // The updater may still be terminating when it reopens the app.
             await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
-            UpdateLauncher.Clean(UpdateHandoff.Cache);
             while (!ct.IsCancellationRequested)
             {
                 session.Start(automatic: true);
@@ -67,6 +64,30 @@ public sealed partial class MainWindow
         }
     }
 
+    private Action? _restart;
+    private FileStream? _restartLock;
+
+    private async Task<bool> PrepareRestartAsync(ValidatedPackage package, Func<Task<bool>> pause, CancellationToken ct)
+    {
+        // UpdateClient still owns its verified read handle here. Keep the same file
+        // protected against replacement through shutdown and Velopack's launch.
+        var restart = WindowsPackage.PrepareRestart(package);
+        var held = File.OpenRead(package.File.Path);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!await pause().ConfigureAwait(false)) return false;
+            ct.ThrowIfCancellationRequested();
+            _restartLock = held;
+            _restart = restart;
+            return true;
+        }
+        finally
+        {
+            if (_restartLock != held) held.Dispose();
+        }
+    }
+
     private async Task<JsonNode?> OpenUpdateAsync(JsonNode? payload)
     {
         if (_isShuttingDown || !DispatcherQueue.HasThreadAccess || _updates == null ||
@@ -74,10 +95,10 @@ public sealed partial class MainWindow
         try
         {
             if (_fileTask is { IsCompleted: false }) return JsonSerializer.SerializeToNode(_updates.State with { Error = "busy" }, JsonSerializerOptions.Web);
-            var result = await _updates.OpenAsync(WindowNative.GetWindowHandle(this),
+            var result = await _updates.OpenAsync(
                 _backgroundWorkService.TryPauseForUpdateAsync, _downloads.Token);
-            if (result.Phase == "opened")
-                _ = PrepareForShutdownAsync();
+            if (result.Phase == "opened" && !_isShuttingDown)
+                _ = PrepareForShutdownAsync(_restart);
             return JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web);
         }
         finally { Volatile.Write(ref _consentOpen, 0); }

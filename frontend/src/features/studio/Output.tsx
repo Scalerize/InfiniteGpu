@@ -277,11 +277,11 @@ export function Output({
           skipHtml
           components={{
             img: () => null,
-            a: ({ href, children }) => (
-              <a target="_blank" rel="noreferrer" href={href}>
+            a: ({ href, children }) => href && /^https?:\/\//i.test(href) ? (
+              <a target="_blank" rel="noopener noreferrer" href={href}>
                 {children}
               </a>
-            ),
+            ) : <>{children}</>,
             code: ({ children, className }) => (
               <code className={className}>
                 {children}

@@ -477,3 +477,55 @@ function postFiles(name: string, payload: object, files: File[], signal?: AbortS
 }
 
 export type { DesktopBridgeHandler };
+
+// Only opaque native bindings and function contracts cross this boundary.
+// Credentials are collected in a native prompt and never enter the web process.
+export type ToolDefinition = {
+  type: "function";
+  function: { name: string; parameters: Record<string, unknown>; description?: string; strict?: boolean };
+};
+export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type LocalTool = {
+  definition: ToolDefinition;
+  serverId?: string;
+  schemaId: string;
+  unavailable?: string;
+  sensitive: boolean;
+};
+export type LocalServer = { id: string; name: string; status: string; auth: "public" | "key" | "oauth" };
+export type LocalCatalog = { tools: LocalTool[]; servers: LocalServer[]; searchProvider?: "exa" | "brave" };
+export type ServerChange = {
+  action: "add" | "rename" | "refresh" | "disconnect" | "remove" | "connect";
+  serverId?: string;
+  name?: string;
+  url?: string;
+  auth?: LocalServer["auth"];
+};
+export type LocalCall = { exchangeId: string; call: ToolCall; schemaId: string; approved: boolean };
+export type LocalResult = { toolCallId: string; content: string; error?: string; uncertain?: boolean };
+
+function toolOperation<T>(method: "tools:list" | "tools:manage" | "tools:search" | "tools:run",
+  payload: object, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    signal?.throwIfAborted();
+    if (!host.acceptsMethod(method) || !host.acceptsMethod("tools:cancel"))
+      throw new Error("Update InfiniteGPU to use tools on this device.");
+    const operationId = crypto.randomUUID();
+    const cancel = () => {
+      reject(signal?.reason ?? new DOMException("Canceled", "AbortError"));
+      void DesktopBridge.invoke("tools:cancel", { operationId }).catch(() => undefined);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    void DesktopBridge.invoke<T>(method, { operationId, ...payload }).then(resolve, reject)
+      .finally(() => signal?.removeEventListener("abort", cancel));
+  });
+}
+
+export const listTools = (signal?: AbortSignal) =>
+  toolOperation<LocalCatalog>("tools:list", {}, signal);
+export const manageServer = (change: ServerChange, signal?: AbortSignal) =>
+  toolOperation<LocalCatalog>("tools:manage", { change }, signal);
+export const configureSearch = (provider: "exa" | "brave" | "remove", signal?: AbortSignal) =>
+  toolOperation<LocalCatalog>("tools:search", { provider }, signal);
+export const runTool = (request: LocalCall, signal?: AbortSignal) =>
+  toolOperation<LocalResult>("tools:run", { request }, signal);

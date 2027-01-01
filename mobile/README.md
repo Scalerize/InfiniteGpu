@@ -2,6 +2,10 @@
 
 L’application C# MAUI cible ARM64. Le projet reste indépendant de la solution Windows et du filtre de compilation du serveur. Le client intégré embarque la même application React que le desktop. L’aperçu local utilise la configuration Vite de test sans adresse d’API. Il ne faut pas le publier sur un canal de distribution.
 
+## Outils dans Studio
+
+Ouvrir un Studio configuré sur PC et choisir **Tools** pour le message à envoyer. Le téléphone orchestre les outils indépendamment du partage de calcul. Le service Android JavaScriptSandbox fournit un environnement isolé sur les appareils compatibles. Le code est indisponible si le service manque. Les recherches, lectures de pages et connexions MCP utilisent la connexion du téléphone. Dans **Settings**, ajouter sa propre clé Exa ou Brave Search via la fenêtre native. SecureStorage protège les secrets locaux. Voir [le guide du demandeur](../shared/InfiniteGPU.Tools/README.fr.md).
+
 ## Préparer le poste de développement
 
 Utiliser le SDK .NET 11 avec la charge de travail `maui-android`, le SDK Android 37 et un JDK compatible. Exécuter les commandes depuis la racine du dépôt. Le projet ne requiert ni outil Apple ni interpréteur Python. Les chemins de sortie distincts évitent de mélanger les deux identifiants et les artefacts des builds desktop.

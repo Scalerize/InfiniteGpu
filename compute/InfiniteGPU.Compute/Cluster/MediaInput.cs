@@ -63,6 +63,8 @@ public sealed record MediaInput(MediaLayout Layout, int Parts, long Bytes)
         }
         if (work.Training || work.ConcurrentSequences != 1 || inputs is not { Length: >= 1 and <= 128 })
             throw new InvalidDataException("Invalid decoder media session.");
+        if (inputs.Any(input => input?.Layout?.ToolChat == true) && inputs is not [{ Parts: > 0 }])
+            throw new InvalidDataException("Tool chat requires exactly one projected input.");
         long total = 0;
         foreach (var input in inputs)
         {

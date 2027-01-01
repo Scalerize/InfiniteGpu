@@ -13,7 +13,7 @@ assert.equal(pages.length, 47);
 const browser = await chromium.launch({channel: process.env.IG_BROWSER || "chrome"});
 try {
   for (const [platform, width, expected] of [
-    ["Windows", 1360, /\.msi$/],
+    ["Windows", 1360, /\.exe$/],
     ["Android", 360, /\.apk$/],
     ["iPhone", 390, /^mailto:/]
   ]) {

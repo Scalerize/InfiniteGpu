@@ -4,6 +4,11 @@ export const bridgeMethods = {
   "app:getVersion": "common",
   "auth:setToken": "common",
   "auth:getSession": "mobile",
+  "tools:list": "tools",
+  "tools:manage": "tools",
+  "tools:search": "tools",
+  "tools:run": "tools",
+  "tools:cancel": "tools",
   "device:getIdentifier": "common",
   "hardware:getMetrics": "advertised",
   "provider:getSharing": "advertised",
@@ -56,7 +61,8 @@ export function acceptsMethod(mobile: boolean, delegated: boolean, advert?: Brid
   const announced = new Set(advert?.bridgeMethods);
   return (name: string) => {
     const access = Object.hasOwn(bridgeMethods, name) ? bridgeMethods[name as keyof typeof bridgeMethods] : undefined;
-    if (!mobile) return access !== "mobile" && (access !== "desktopPython" || delegated);
+    if (access === "tools") return announced.has(name);
+    if (!mobile) return !!access && access !== "mobile" && (access !== "desktopPython" || delegated);
     switch (access) {
       case "common":
       case "mobile":

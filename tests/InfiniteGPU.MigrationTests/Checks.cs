@@ -7,6 +7,10 @@ internal static class Checks
         await using var connection = await db.ConnectAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
+            IF EXISTS (SELECT 1 FROM dbo.Tasks WHERE ToolPolicyJson IS NOT NULL OR ToolContextJson IS NOT NULL
+                    OR ToolRootId IS NOT NULL OR PreviousToolTaskId IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM dbo.StudioTurns WHERE LatestTaskId IS NOT NULL OR Stopped = 1)
+                THROW 51533, 'Historical conversations acquired tool state.', 1;
             IF EXISTS (SELECT 1 FROM dbo.RegistrationChallenges)
                 THROW 51530, 'Historical accounts must not acquire registration challenges.', 1;
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.RegistrationChallenges')

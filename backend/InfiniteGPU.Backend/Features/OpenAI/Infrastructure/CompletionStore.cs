@@ -37,6 +37,8 @@ internal sealed class CompletionAdmission(LanguageTaskHandler languages, AppDbCo
         var owner = input.Access.Owner;
         run.KeyId = input.Access.KeyId;
         run.Ceiling = input.MaxCostUsd;
+        if (input.Policy != null)
+            run.ToolPolicyJson = JsonSerializer.Serialize(input.Policy, JsonSerializerOptions.Web);
         if (input.Detached && await AtCapacity(db, owner, input.Id, limits.Value.MaxWaiters - 1, ct))
             throw CompletionError.Busy();
         var (job, replayed) = await languages.AdmitAsync(input.Command, owner, input.Digest, ct);
@@ -51,7 +53,7 @@ internal sealed record StoredCompletion(CompletionTicket Ticket, CompletionResul
 
 internal sealed class CompletionStore(AppDbContext db)
 {
-    private sealed record Row(string Name, DateTime CreatedAt, TaskState Status, string? Output);
+    private sealed record Row(string Name, DateTime CreatedAt, TaskState Status, string? Output, string? Policy);
     private sealed record ReplayRow(Guid Id, string Name, string Digest, DateTime CreatedAt, TaskState Status);
 
     // Probe at most two primary keys. An existing scoped ID takes precedence. Jobs created
@@ -80,7 +82,8 @@ internal sealed class CompletionStore(AppDbContext db)
                     s.Task.SubmissionSha256 != null && s.Task.UserId == owner && s.Task.User.IsActive &&
                     s.Task.Type == TaskType.Inference && s.Task.TemplateId == null && s.Task.Name != null)
                 .Select(s => new Row(s.Task.Name!, s.Task.CreatedAt, s.Task.Status,
-                    includeOutput && s.Task.Status == TaskState.Completed ? s.ResultsJson : null))
+                    includeOutput && s.Task.Status == TaskState.Completed ? s.ResultsJson : null,
+                    includeOutput && s.Task.Status == TaskState.Completed ? s.Task.ToolPolicyJson : null))
                 .SingleOrDefault());
 
     private static CompletionTicket Ticket(Guid job, bool chat, Row? row)
@@ -110,14 +113,14 @@ internal sealed class CompletionStore(AppDbContext db)
         var ticket = Ticket(job, chat, row);
         return new(ticket, row.Status switch
         {
-            TaskState.Completed => Decode(ticket, row.Output ?? throw new InvalidDataException("Missing generation.")),
+            TaskState.Completed => Decode(ticket, row.Output ?? throw new InvalidDataException("Missing generation."), row.Policy),
             TaskState.Failed => throw new CompletionError(409, "execution_failed",
                 "The calculation was cancelled or failed. Start a new request to try again."),
             _ => null
         });
     }
 
-    private static CompletionResult Decode(CompletionTicket ticket, string output)
+    private static CompletionResult Decode(CompletionTicket ticket, string output, string? policy)
     {
         using var root = JsonDocument.Parse(output);
         string[]? texts = null;
@@ -139,6 +142,11 @@ internal sealed class CompletionStore(AppDbContext db)
             usage.FinishReasons?.Length != texts.Length || usage.GeneratedTokens.Any(n => n is < 1 or > 8192) ||
             usage.FinishReasons.Any(reason => reason is not ("stop" or "length")))
             throw new InvalidDataException("Inconsistent stored generation.");
-        return new CompletionResult(ticket, texts, usage);
+        if (policy == null) return new CompletionResult(ticket, texts, usage);
+        if (!ticket.Chat || JsonSerializer.Deserialize<ToolPolicy>(policy, JsonSerializerOptions.Web) is not
+            { Version: ToolProtocol.Version } tools)
+            throw new InvalidDataException("Unsupported stored tool policy.");
+        var calls = ToolProtocol.Extract(ticket.Job, texts[0], usage.FinishReasons[0], tools.Tools, tools.Choice, tools.Parallel);
+        return new CompletionResult(ticket, calls == null ? texts : [""], usage, calls);
     }
 }

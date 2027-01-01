@@ -67,7 +67,7 @@ function StudioList({ account }: { account: string }) {
   );
   const error = action.error || (list.data ? null : list.error);
   return (
-    <WorkspacePage title="Studio" description="Chat with a model or generate media. Each message starts a task with your saved settings." actions={create}>
+    <WorkspacePage title="Studio" description="Chat with a model or generate media using your saved settings." actions={create}>
       {error && <Message variant="danger">{error.message}</Message>}
       <ListPanel busy={list.isLoading}>
         {list.isLoading && <LoadingText className={card}>Loading studios…</LoadingText>}

@@ -13,20 +13,23 @@ internal static class Program
             desktop = path;
             args = args[..^2];
         }
-        if (args is not ([] or ["--catalog" or "--wan-request", _]))
+        bool tools = args is ["--tools"] or ["--tools", _];
+        if (!tools && args is not ([] or ["--catalog" or "--wan-request", _]))
         {
-            Console.Error.WriteLine("Usage: InfiniteGPU.WebViewTests [--catalog <directory> | --wan-request <directory>] [--client <InfiniteGPU.Desktop.dll>]");
+            Console.Error.WriteLine("Usage: InfiniteGPU.WebViewTests [--catalog <directory> | --wan-request <directory> | --tools [bundle]] [--client <InfiniteGPU.Desktop.dll>]");
             return 2;
         }
-        if (!File.Exists("frontend/dist/index.html"))
-            throw new InvalidOperationException("Run the test from the repository root after building frontend/dist.");
+        string bundle = tools && args.Length == 2 ? args[1] : "frontend/dist";
+        if (!File.Exists(Path.Combine(bundle, "index.html")))
+            throw new InvalidOperationException("Run from the repository root with a built frontend bundle.");
         // Create only the HWND needed by WebView2. Do not show the form, take OS focus or send global keys.
         using var owner = new Form { ShowInTaskbar = false, ClientSize = new Size(1400, 900) };
         _ = owner.Handle;
         int result = 1;
         owner.BeginInvoke(new Action(async () =>
         {
-            try { result = await RunAsync(owner, args.Length == 0 ? null : args[1], desktop, args is ["--wan-request", _]); }
+            try { result = await RunAsync(owner, tools || args.Length == 0 ? null : args[1], desktop,
+                args is ["--wan-request", _], tools, bundle); }
             catch (Exception error) { Console.Error.WriteLine($"Test harness failed ({error.GetType().Name})."); }
             finally { Application.ExitThread(); }
         }));
@@ -34,9 +37,11 @@ internal static class Program
         return result;
     }
 
-    private static async Task<int> RunAsync(Form owner, string? directory, string? desktop, bool wanRequest)
+    private static async Task<int> RunAsync(Form owner, string? directory, string? desktop, bool wanRequest,
+        bool tools, string bundle)
     {
-        var proof = new Evidence { ClientPath = desktop, Runs = wanRequest ? [] : null };
+        var proof = new Evidence { ClientPath = desktop, Runs = wanRequest ? [] : null,
+            Tools = tools, Preview = tools && bundle != "frontend/dist" };
         var profile = Directory.CreateTempSubdirectory("InfiniteGPU-Selector-");
         try
         {
@@ -78,13 +83,14 @@ internal static class Program
                 core.Settings.IsPasswordAutosaveEnabled = false;
                 core.Settings.IsGeneralAutofillEnabled = false;
                 var requests = wanRequest ? new WanRequests(core, proof, replay!) : null;
-                using var site = new OfflineSite(core, proof, replay, requests);
+                using var site = new OfflineSite(core, proof, replay, requests, bundle);
                 var keyboard = new Keyboard(core, proof);
                 await site.InstallAsync();
                 await keyboard.InitializeAsync();
-                core.Navigate(OfflineSite.Start);
+                core.Navigate(proof.Entry);
                 var selector = new SelectorScenario(keyboard, site, proof);
-                if (requests != null) await selector.RunWanAsync(requests).WaitAsync(TimeSpan.FromMinutes(4));
+                if (tools) await new ToolsScenario(core, keyboard, proof).RunAsync().WaitAsync(TimeSpan.FromMinutes(3));
+                else if (requests != null) await selector.RunWanAsync(requests).WaitAsync(TimeSpan.FromMinutes(4));
                 else if (replay == null) await selector.RunAsync().WaitAsync(TimeSpan.FromSeconds(110));
                 else await selector.RunCatalogAsync(replay).WaitAsync(TimeSpan.FromMinutes(15));
                 site.CheckTraffic();

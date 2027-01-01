@@ -8,7 +8,15 @@ Le parcours reprend les réglages de Request Template. Une fois le studio créé
 
 Choisir le modèle et la destination, puis régler **Max cost per call (USD)** pour plafonner chaque tâche sur le réseau. Ce réglage reste dans la configuration. Les calculs sur **My PCs** suivent la tarification personnelle.
 
-Chaque envoi accepté crée une tâche. **Regenerate** crée une nouvelle tâche avec les entrées de l’échange choisi et le contexte courant du fil. **View task** ouvre le détail de la tâche. Les transferts et les devis ne lancent aucun calcul. Le coût final apparaît sous le résultat.
+Sans outil, chaque envoi accepté crée une tâche. **Regenerate** reprend les entrées et le contexte courant du fil. **View task** ouvre le détail de la dernière tâche. Les transferts et les devis ne lancent aucun calcul.
+
+## Outils locaux
+
+Dans **Settings → Tools on this device**, ajouter une clé personnelle Exa ou Brave Search dans la fenêtre native ou connecter un serveur MCP HTTPS. Le service de recherche reçoit les termes et peut facturer le titulaire de la clé. Le bouton **Remove key** permet de retirer cette clé. Les réglages sont propres au compte sur cet appareil.
+
+Dans la configuration d’un Studio compatible, choisir les outils avec **Tools**. Pour chaque message, sélectionner ceux qui peuvent être proposés au modèle. Ils s’exécutent sur le PC ou téléphone qui a envoyé la demande. Pour un serveur MCP, cet appareil contacte directement le serveur choisi. Le résultat utile retourne au modèle. Vérifier les arguments avant **Allow once**. **Decline** retourne un refus. **Stop response** interrompt la boucle et tente d’annuler le travail encore actif.
+
+Un tour peut regrouper plusieurs inférences. Chaque étape applique le plafond habituel. Le coût affiché est le cumul observé. InfiniteGPU ne facture pas les outils. **Review and resend** permet de revoir les autorisations avant un nouvel envoi. Le retour dans un fil ne lance aucune action. En cas d’effet distant incertain, vérifier le résultat auprès du service avant de recommencer.
 
 Fermer Studio laisse le calcul en cours. Les studios et les échanges soumis sont conservés côté serveur. Les brouillons en cours de saisie restent en mémoire pendant la navigation entre les fils d’un même studio ouvert.
 

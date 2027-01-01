@@ -1,0 +1,42 @@
+<Project>
+  <!-- Deploy a dedicated, capability-free worker next to the Windows application. -->
+  <PropertyGroup Condition="'$(TestJavaScriptRegions)' == 'true' or '$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and '$(Platform)' == 'x64')">
+    <JavaScriptWorkerProject>$(MSBuildThisFileDirectory)InfiniteGPU.JavaScript.Worker.csproj</JavaScriptWorkerProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(JavaScriptWorkerProject)' != ''">
+    <ProjectReference Include="$(JavaScriptWorkerProject)" ReferenceOutputAssembly="false" PrivateAssets="all"
+                      Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="BuildJavaScriptWorker" AfterTargets="Build"
+          Condition="'$(JavaScriptWorkerProject)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <!-- Installed self-contained apps already carry .NET and Isolation.Worker.
+           Keep the dedicated exe and job but use the same read-only runtime as Inference.Worker. -->
+      <_JavaScriptSubdir Condition="'$(SelfContained)' != 'true'">JavaScript\</_JavaScriptSubdir>
+      <_JavaScriptSelfContained Condition="'$(SelfContained)' == 'true'">true</_JavaScriptSelfContained>
+      <_JavaScriptSelfContained Condition="'$(_JavaScriptSelfContained)' == ''">false</_JavaScriptSelfContained>
+    </PropertyGroup>
+    <MSBuild Projects="$(JavaScriptWorkerProject)" Targets="GetJavaScriptWorkerFiles"
+             RemoveProperties="TargetFramework;PublishProfile;PublishUrl;PublishDir;PublishSingleFile;PublishReadyToRun;PlatformTarget;OutputPath;OutDir;UseWinUI;WindowsAppSDKSelfContained;RuntimeIdentifiers"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU;RuntimeIdentifier=win-x64;SelfContained=$(_JavaScriptSelfContained);DebugType=None">
+      <Output TaskParameter="TargetOutputs" ItemName="_JavaScriptPayload" />
+    </MSBuild>
+    <Error Condition="'@(_JavaScriptPayload)' == ''" Text="Missing isolated JavaScript host." />
+    <ItemGroup>
+      <_JavaScriptPayload Remove="@(_JavaScriptPayload)"
+                         Condition="'$(SelfContained)' == 'true' and !$([System.String]::Copy('%(_JavaScriptPayload.RelativePath)').StartsWith('InfiniteGPU.JavaScript.Worker.')) and '%(_JavaScriptPayload.RelativePath)' != 'Acornima.dll' and '%(_JavaScriptPayload.RelativePath)' != 'Jint.dll'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_JavaScriptPayload)" DestinationFiles="@(_JavaScriptPayload->'$(TargetDir)$(_JavaScriptSubdir)%(RelativePath)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishJavaScriptWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="BuildJavaScriptWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_JavaScriptPayload)">
+        <RelativePath>$(_JavaScriptSubdir)%(_JavaScriptPayload.RelativePath)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

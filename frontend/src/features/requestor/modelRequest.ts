@@ -49,6 +49,8 @@ export function templateDraft(editing?: TemplateDetails) {
     keyId: template.keyId ?? "", maxItems: String(model.maxItems), ceiling: String(model.maxCostUsd ?? ""),
     pipeline: model.pipeline ?? "", storedModel: model.source === "onnx" ? model.model : undefined,
     savedDefinition: model, componentPins: model.componentPins, adapter: model.adapter && adapterDraft(model.adapter),
+    toolPolicy: model.toolPolicy,
+    allowTools: model.allowTools,
     guidance: model.source === "pipeline" ? model.partitioning?.guidance : undefined,
     values: Object.fromEntries(model.inputs.map(f => [f.name, fieldValue(f)])),
   };
@@ -227,6 +229,7 @@ export async function prepareModel(draft: RequestDraft, taskId: string, upload: 
     const { source, model, revision, pipeline, outputs, distributed } = signature;
     const partition = pipelinePartition(draft, signature);
     definition = { source, model, revision, pipeline, outputs, maxItems: 1,
+      ...(template && signature.supportsTools && inference.toolPolicy && { toolPolicy: inference.toolPolicy }),
       ...(partition && { partitioning: partition }),
       ...(signature.componentPins && { componentPins: signature.componentPins }),
       ...(signature.adapter && { adapter: signature.adapter }),

@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="InfiniteGPU.ClusterTests" />
+    <InternalsVisibleTo Include="InfiniteGPU.ClientBridgeTests" />
     <InternalsVisibleTo Include="InfiniteGPU.Desktop" />
     <InternalsVisibleTo Include="InfiniteGPU.Desktop.Workers" />
     <InternalsVisibleTo Include="InfiniteGPU.Desktop.Models" />

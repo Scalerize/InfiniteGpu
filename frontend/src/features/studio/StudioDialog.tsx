@@ -258,13 +258,14 @@ export function StudioDialog({ account, id, thread }: { account: string; id: str
                     {(!data || !turns) && !error && <LoadingText>Loading…</LoadingText>}
                     {thread &&
                       model &&
-                      turns?.map((turn) => (
+                      turns?.map((turn, position) => (
                         <Exchange
                           key={turn.taskId}
                           account={account}
                           id={id}
                           thread={thread}
                           turn={turn}
+                          position={position}
                           model={model}
                           onViewTask={() => setTaskId(turn.taskId)}
                           reuse={

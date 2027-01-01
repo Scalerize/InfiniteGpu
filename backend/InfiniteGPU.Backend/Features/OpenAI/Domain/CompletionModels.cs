@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
+using InfiniteGPU.Contracts.Models;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Domain;
 
@@ -43,7 +44,8 @@ internal sealed record CompletionModel(string Id, string Revision, long Created,
         for (int i = 0; i < messages.Length; i++)
         {
             var turn = messages[i];
-            if (turn == null || !(i == 0 && turn.Role == "system") && turn.Role != (userNext ? "user" : "assistant"))
+            if (turn == null || turn.ToolCalls != null || turn.ToolCallId != null ||
+                !(i == 0 && turn.Role == "system") && turn.Role != (userNext ? "user" : "assistant"))
                 throw CompletionError.Invalid("messages", "Use an optional system message, then alternate user and assistant.");
             var text = turn.Text();
             if (text.Contains("<|", StringComparison.Ordinal) || tiny && (text.Contains("</s>") || text.Contains("<s>")))
@@ -62,7 +64,7 @@ internal sealed record CompletionModel(string Id, string Revision, long Created,
     }
 }
 
-internal sealed record ChatTurn(string? Role, JsonElement Content)
+internal sealed record ChatTurn(string? Role, JsonElement Content, ToolCall[]? ToolCalls = null, string? ToolCallId = null)
 {
     internal string Text()
     {

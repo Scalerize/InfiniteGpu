@@ -8,14 +8,14 @@ namespace InfiniteGPU.ClientBridge;
 [Flags]
 public enum MobileFeatures
 {
-    None = 0, FileSave = 1, TextDecoding = 2, ModelEditing = 4, HardwareMetrics = 8, Sharing = 16
+    None = 0, FileSave = 1, TextDecoding = 2, ModelEditing = 4, HardwareMetrics = 8, Sharing = 16, Tools = 32
 }
 
 public enum BridgeDirection { Method, WebEvent, NativeEvent }
 
 public enum BridgeAccess
 {
-    Common, Windows, Mobile, DesktopPython, Files, ModelEditing, TextDecoding, HardwareMetrics, Sharing
+    Common, Windows, Mobile, DesktopPython, Files, ModelEditing, TextDecoding, HardwareMetrics, Sharing, Tools
 }
 
 public readonly record struct BridgeMember(string Name, BridgeDirection Direction, BridgeAccess Access);
@@ -30,6 +30,11 @@ public sealed class BridgeContract
         new("app:getVersion", BridgeDirection.Method, BridgeAccess.Common),
         new("auth:setToken", BridgeDirection.Method, BridgeAccess.Common),
         new("auth:getSession", BridgeDirection.Method, BridgeAccess.Mobile),
+        new("tools:list", BridgeDirection.Method, BridgeAccess.Tools),
+        new("tools:manage", BridgeDirection.Method, BridgeAccess.Tools),
+        new("tools:search", BridgeDirection.Method, BridgeAccess.Tools),
+        new("tools:run", BridgeDirection.Method, BridgeAccess.Tools),
+        new("tools:cancel", BridgeDirection.Method, BridgeAccess.Tools),
         new("device:getIdentifier", BridgeDirection.Method, BridgeAccess.Common),
         new("hardware:getMetrics", BridgeDirection.Method, BridgeAccess.HardwareMetrics),
         new("provider:getSharing", BridgeDirection.Method, BridgeAccess.Sharing),
@@ -95,7 +100,7 @@ public sealed class BridgeContract
     {
         if (platform is not (DeviceOperatingSystem.Android or DeviceOperatingSystem.Ios)) throw new ArgumentOutOfRangeException(nameof(platform));
         if ((features & ~(MobileFeatures.FileSave | MobileFeatures.TextDecoding | MobileFeatures.ModelEditing |
-            MobileFeatures.HardwareMetrics | MobileFeatures.Sharing)) != 0)
+            MobileFeatures.HardwareMetrics | MobileFeatures.Sharing | MobileFeatures.Tools)) != 0)
             throw new ArgumentOutOfRangeException(nameof(features));
         return new(platform, version, features, false, false, false);
     }
@@ -122,6 +127,7 @@ public sealed class BridgeContract
         return item.Access switch
         {
             BridgeAccess.Common => true,
+            BridgeAccess.Tools => !IsMobile || OperatingSystem == DeviceOperatingSystem.Android && _features.HasFlag(MobileFeatures.Tools),
             BridgeAccess.Windows => !IsMobile,
             BridgeAccess.Mobile => IsMobile,
             BridgeAccess.DesktopPython => PythonDelegationVersion == 2,

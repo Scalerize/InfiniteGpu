@@ -95,10 +95,10 @@ try {
         $publish = Join-Path $directory 'Publication privée'
         $output = Join-Path $directory 'release'
         $msi = Join-Path $output "InfiniteGPU.Desktop-$version-x64.msi"
-        $project = Join-Path $installer 'InfiniteGPU.Installer.csproj'
+        $project = Join-Path $PSScriptRoot 'LegacyMsi/InfiniteGPU.LegacyMsi.csproj'
         Invoke-VisualCppFixture @('build', $project, '-c', 'Release', '-m:1', '--artifacts-path', $build,
             '-p:NuGetAudit=false', "-p:FileVersion=$version", '-v:q')
-        $builder = Join-Path $build 'bin\InfiniteGPU.Installer\release\InfiniteGPU.Installer.dll'
+        $builder = Join-Path $build 'bin\InfiniteGPU.LegacyMsi\release\InfiniteGPU.LegacyMsi.dll'
         foreach ($child in 'Assets','Training','Language','ThirdPartyNotices') {
             [void][IO.Directory]::CreateDirectory((Join-Path $publish $child))
         }

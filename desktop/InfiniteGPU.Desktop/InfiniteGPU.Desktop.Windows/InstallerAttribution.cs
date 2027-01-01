@@ -1,29 +1,44 @@
 using System;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
-using InfiniteGPU.Desktop.Services.Updates;
-using InfiniteGPU.Installer.Domain;
+using System.Management;
+using Microsoft.Win32;
 
 namespace InfiniteGPU.Desktop.Services;
 
 internal static class InstallerAttribution
 {
-    private const uint Machine = 4;
+    private const string AttributionKey = @"Software\Scalerize\InfiniteGPU\Setup";
 
-    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint MsiSourceListGetInfoW(string product, IntPtr sid, uint context, uint options,
-        string property, StringBuilder value, ref uint length);
-
-    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint MsiGetProductInfoExW(string product, IntPtr sid, uint context,
-        string property, StringBuilder value, ref uint length);
+    // Velopack runs the install hook as a child of Setup. Retain only the consented
+    // campaign for the current Windows session, until the first normal launch.
+    internal static void CaptureSetup(Version version)
+    {
+        try
+        {
+            using var self = new ManagementObject($"Win32_Process.Handle='{Environment.ProcessId}'");
+            using var parent = System.Diagnostics.Process.GetProcessById(checked((int)(uint)self["ParentProcessId"]));
+            var source = parent.MainModule?.FileName;
+            if (source == null || !InProfile(source, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ||
+                Code(Path.GetFileName(source), version) is not { } code) return;
+            using var key = Registry.CurrentUser.CreateSubKey(AttributionKey, true, RegistryOptions.Volatile);
+            key.SetValue(version.ToString(), $"{DateTime.UtcNow.Ticks}/{code}");
+        }
+        catch (Exception) { /* Attribution is optional. */ }
+    }
 
     internal static Uri? FirstLaunch(string appFolder, Uri frontend)
     {
-        if (!string.Equals(Environment.ProcessPath, UpdateHandoff.DesktopPath, StringComparison.OrdinalIgnoreCase) ||
-            typeof(InstallerAttribution).Assembly.GetName().Version is not { } version) return null;
-        return Take(appFolder, frontend, version, ReadPackageName);
+        if (typeof(InstallerAttribution).Assembly.GetName().Version is not { } version) return null;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(AttributionKey, true);
+            if (key?.GetValue(version.ToString()) is not string value) return null;
+            key.DeleteValue(version.ToString(), false);
+            if (value.Split('/') is not [var timestamp, var code] || !long.TryParse(timestamp, out var ticks) ||
+                !Fresh(new DateTime(ticks, DateTimeKind.Utc), DateTime.UtcNow)) return null;
+            return Take(appFolder, frontend, version, v => $"InfiniteGPU.Desktop-{v}-x64-{code}.exe");
+        }
+        catch (Exception) { return null; }
     }
 
     internal static Uri? Take(string appFolder, Uri frontend, Version version, Func<Version, string?> read)
@@ -46,32 +61,6 @@ internal static class InstallerAttribution
         }
     }
 
-    private static string? ReadPackageName(Version version)
-    {
-        string product = Product.StableCode("Product", version.ToString(3));
-        var buffer = new StringBuilder(1024);
-        uint length = (uint)buffer.Capacity;
-        if (MsiSourceListGetInfoW(product, IntPtr.Zero, Machine, 0, "PackageName", buffer, ref length) != 0)
-            return null;
-        var name = buffer.ToString();
-        if (Code(name, version) == null) return null;
-
-        // A machine-wide install is visible to other users. Only accept this user's own source.
-        length = (uint)buffer.Capacity;
-        if (MsiSourceListGetInfoW(product, IntPtr.Zero, Machine, 0, "LastUsedSource", buffer, ref length) != 0 ||
-            !InProfile(buffer.ToString(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))) return null;
-
-        // The executable can retain its original build timestamp. Windows creates its local MSI
-        // cache entry at install time. Do not open the original download, which may have moved.
-        length = (uint)buffer.Capacity;
-        if (MsiGetProductInfoExW(product, IntPtr.Zero, Machine, "LocalPackage", buffer, ref length) != 0) return null;
-        var cache = buffer.ToString();
-        var installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer");
-        if (!string.Equals(Path.GetDirectoryName(cache), installer, StringComparison.OrdinalIgnoreCase) ||
-            !cache.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) return null;
-        return Fresh(File.GetCreationTimeUtc(cache), DateTime.UtcNow) ? name : null;
-    }
-
     internal static bool Fresh(DateTime installedUtc, DateTime now) =>
         installedUtc <= now && installedUtc > now.AddHours(-24);
 
@@ -84,7 +73,7 @@ internal static class InstallerAttribution
     {
         var prefix = $"InfiniteGPU.Desktop-{version.ToString(4)}-x64-";
         if (name == null || !name.StartsWith(prefix, StringComparison.Ordinal) ||
-            !name.EndsWith(".msi", StringComparison.Ordinal) || name.Length < prefix.Length + 36) return null;
+            !name.EndsWith(".exe", StringComparison.Ordinal) || name.Length < prefix.Length + 36) return null;
         var code = name.AsSpan(prefix.Length, 32);
         if (code.IndexOfAnyExcept("0123456789abcdefABCDEF") >= 0) return null;
         var suffix = name.AsSpan((prefix.Length + 32)..^4);

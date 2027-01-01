@@ -11,7 +11,6 @@ using Microsoft.Windows.AppLifecycle;
 using InfiniteGPU.ClientBridge;
 using InfiniteGPU.Desktop.Constants;
 using InfiniteGPU.Desktop.Services;
-using InfiniteGPU.Desktop.Services.Updates;
 
 namespace InfiniteGPU.Desktop
 {
@@ -44,13 +43,6 @@ namespace InfiniteGPU.Desktop
         /// <param name="args">Details about the launch request and process.</param>
         protected override async void OnLaunched(LaunchActivatedEventArgs args)
         {
-            if (Mutex.TryOpenExisting(UpdateHandoff.InstallGate, out var installing))
-            {
-                // A manual launch while MSI is replacing the app could pin old DLLs in memory.
-                installing.Dispose();
-                Exit();
-                return;
-            }
             var startInTray = Environment.GetCommandLineArgs() is [_, "--tray"];
             var mainInstance = AppInstance.FindOrRegisterForKey(Constants.Constants.SingleInstanceKey);
             if (!mainInstance.IsCurrent)
@@ -108,10 +100,15 @@ namespace InfiniteGPU.Desktop
                 _window.Closed -= OnWindowClosed;
             }
 
+            await DisposeServicesAsync();
+        }
+
+        internal async System.Threading.Tasks.Task DisposeServicesAsync()
+        {
             if (_serviceProvider is IAsyncDisposable disposable)
             {
-                await disposable.DisposeAsync();
                 _serviceProvider = null;
+                await disposable.DisposeAsync();
             }
         }
 

@@ -199,6 +199,7 @@ internal sealed partial class BrokerScenarios
             await AdmissionRefusalsAsync(app, http);
             await TerminationAsync(app, http);
             await ChatAndBatchAsync(app, http);
+            await ToolCallsAsync(app, http);
             await InterruptionsAsync(app, http);
             await BeforeOutputAsync(app, http);
             await AfterOutputAsync(app, http);

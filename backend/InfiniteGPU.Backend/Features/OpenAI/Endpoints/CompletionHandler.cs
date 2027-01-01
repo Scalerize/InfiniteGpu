@@ -76,7 +76,7 @@ internal sealed class CompletionHandler(CompletionFeed feed, CompletionStore sto
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
         var ct = deadline.Token;
-        var stream = input.Stream ? new CompletionStream(http, ticket, input.IncludeUsage) : null;
+        var stream = input.Stream ? new CompletionStream(http, ticket, input.IncludeUsage, input.Policy) : null;
         if (!ticket.Terminal)
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(wait ?? inference.Value.MaxWaitSeconds));

@@ -1,4 +1,5 @@
 import { KeyPicker } from "../../../access/components/KeyPicker";
+import { StudioTools } from "../../../tools/ToolPicker";
 import { SignatureFields } from "../../../access/components/SignatureFields";
 import type { Quote } from "../../../access/contracts";
 import { maximumItems, type Prepared } from "../../modelRequest";
@@ -41,7 +42,7 @@ export function ModelReview({ draft, prepared, quote, editing, studio, onChange 
   const { definition: model } = prepared;
   const { inference } = draft;
   const template = !prepared.request;
-  const maxItems = maximumItems(draft);
+  const maxItems = inference.toolPolicy ? 1 : maximumItems(draft);
   const change = (patch: Partial<RequestDraft["inference"]>) =>
     onChange({ ...draft, inference: { ...inference, ...patch } });
   return <div className="space-y-5">
@@ -61,15 +62,25 @@ export function ModelReview({ draft, prepared, quote, editing, studio, onChange 
       </div>
     </>}
     {template ? <>
+      {inference.signature?.supportsTools && model.inputs.some(field => field.name === "prompt" && field.fixed == null) &&
+        (studio ? <StudioTools policy={inference.toolPolicy} onChange={toolPolicy => change({ toolPolicy, ...(toolPolicy && {maxItems:"1"}) })} /> :
+          <label className="flex min-h-11 cursor-pointer items-start gap-3">
+            <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-indigo-600"
+              checked={!!inference.allowTools} onChange={event => change({allowTools:event.target.checked})} />
+            <span className="min-w-0">
+              <span className={labelStyle}>Allow tools</span>
+              <span className={hintStyle+" mt-1 block"}>The requester supplies and runs tools for each request. Each inference has its own cost limit.</span>
+            </span>
+          </label>)}
       <div className={splitGrid}>
         <Field label="Max items per call" min={1} max={maxItems} disabled={maxItems === 1}
           value={inference.maxItems} onChange={maxItems => change({ maxItems })}
-          hint={maxItems === 1 ? "One input batch per call." : `Up to ${maxItems} items in one task.`} />
+          hint={inference.toolPolicy ? "Tools use one prompt per call." : maxItems === 1 ? "One input batch per call." : `Up to ${maxItems} items in one task.`} />
         {draft.target !== "personal" && <Field label="Max cost per call (USD)" min={1e-12} max={100000} step="any" placeholder="Use the quoted maximum"
           value={inference.ceiling} onChange={ceiling => change({ ceiling })} />}
       </div>
       {!studio && !editing && <KeyPicker optional value={inference.keyId} onChange={keyId => change({ keyId })}/>}
-      <p className={hintStyle}>{studio ? "Each send creates one task using these settings." : editing ? "The published version and its key stay active until you publish this revision." :
+      <p className={hintStyle}>{studio ? inference.toolPolicy ? "A message can start several inferences." : "Each send creates one task using these settings." : editing ? "The published version and its key stay active until you publish this revision." :
         "Save a draft, then publish it with an active key from API access."} Saving does not launch a task or reserve funds.</p>
     </> : quote && <MaximumCharge quote={quote} target={draft.target}>
       {quote.unit === "token" ?

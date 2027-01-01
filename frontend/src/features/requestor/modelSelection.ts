@@ -136,12 +136,15 @@ export function selectOperation(draft: RequestDraft, pipeline: string): RequestD
   const editingPrompt = !draft.onnx.fillBindingsViaApi && previous.source === "language";
   if (editingPrompt && operation.inputs.some(field => field.name === "prompt" && field.kind === "text"))
     values.prompt = { text: language.prompt };
-  const signature = { ...previous, ...operation, supportsGuidancePair: operation.supportsGuidancePair };
+  const signature = { ...previous, ...operation, supportsGuidancePair: operation.supportsGuidancePair,
+    supportsTools: operation.supportsTools };
   return {
     ...draft,
     language: { ...language, revision: previous.revision ?? language.revision, workerCount: "0",
       prompt: operation.source === "language" ? values.prompt?.text ?? "" : language.prompt },
-    inference: { ...inference, pipeline, signature, values, savedDefinition: undefined, guidance: undefined },
+    inference: { ...inference, pipeline, signature, values, savedDefinition: undefined, guidance: undefined,
+      allowTools: operation.supportsTools ? inference.allowTools : undefined,
+      toolPolicy: operation.supportsTools ? inference.toolPolicy : undefined },
   };
 }
 

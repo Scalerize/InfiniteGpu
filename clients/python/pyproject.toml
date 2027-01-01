@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infinitegpu-tools"
+version = "0.1.0"
+description = "Caller-owned tool loop for InfiniteGPU chat and published templates"
+requires-python = ">=3.11"
+dependencies = [
+  "openai==3.60.0",
+  "mcp==2.0.0",
+  "httpx2==2.12.0",
+  "jsonschema==4.26.0",
+  "cryptography==49.0.0",
+]
+
+[tool.setuptools]
+packages = ["infinitegpu_tools"]

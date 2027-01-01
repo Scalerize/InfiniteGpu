@@ -25,6 +25,11 @@ public sealed class RunContext
         Personal ? price with { InputRate = 0m, OutputRate = 0m } : price;
 
     internal StudioTurn? StudioTurn { get; set; }
+    internal string? ToolPolicyJson { get; set; }
+    internal string? ToolContextJson { get; set; }
+    internal Guid? ToolRootId { get; set; }
+    internal Guid? PreviousToolTaskId { get; set; }
+    internal OpenAI.Domain.ChatTurn[]? StudioMessages { get; set; }
     internal Guid? KeyId { get; set; }
     internal bool TemplatesOnly { get; set; }
     internal bool Synthetic { get; set; }

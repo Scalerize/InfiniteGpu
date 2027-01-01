@@ -8,9 +8,15 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../shared/InfiniteGPU.ClientBridge/InfiniteGPU.ClientBridge.csproj" />
+    <ProjectReference Include="../../compute/InfiniteGPU.Isolation.Windows/InfiniteGPU.Isolation.Windows.csproj" />
+    <Compile Include="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.Desktop/WindowsJavaScript.cs" Link="WindowsJavaScript.cs" />
     <ProjectReference Include="../../shared/InfiniteGPU.MobileProvider/InfiniteGPU.MobileProvider.csproj" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
     <ProjectReference Include="../../mobile/InfiniteGPU.MobileProof/InfiniteGPU.MobileProof.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <TestJavaScriptRegions>true</TestJavaScriptRegions>
+  </PropertyGroup>
+  <Import Project="../../desktop/InfiniteGPU.Desktop/InfiniteGPU.JavaScript.Worker/JavaScriptWorker.targets" />
 </Project>

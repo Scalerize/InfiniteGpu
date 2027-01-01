@@ -9,7 +9,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../InfiniteGPU.Installer.csproj" />
+    <Compile Remove="LegacyMsi/**/*.cs" />
+    <ProjectReference Include="LegacyMsi/InfiniteGPU.LegacyMsi.csproj" />
     <None Include="../../InfiniteGPU.Desktop/InfiniteGPU.Desktop/Assets/logo-blue.ico"
           Link="logo-blue.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -67,7 +67,8 @@ async Task PreservePersonalAsync(bool decoder, CancellationToken cancellation)
     var after = await DataSnapshot.ReadAsync(db, cancellation);
     before.Validate(after);
     Require(after.Tables == before.Tables + 5 && after.Rows == before.Rows &&
-        after.Cells == before.Cells + 3 * before.RowCount("Tasks") + before.RowCount("RequestTemplates") + 3 * before.RowCount("Subtasks") + (decoder ? 0 : before.RowCount("ExecutionPlans")));
+        after.Cells == before.Cells + 7 * before.RowCount("Tasks") + before.RowCount("RequestTemplates") +
+            3 * before.RowCount("Subtasks") + (decoder ? 0 : before.RowCount("ExecutionPlans")));
     await Checks.ReleaseAsync(db, cancellation);
     await using var connection = await db.ConnectAsync(cancellation);
     await using var command = connection.CreateCommand();
@@ -100,7 +101,7 @@ async Task PreserveTemplatesAsync(CancellationToken cancellation)
     await ApplyScriptAsync(db, script, cancellation);
     var after = await DataSnapshot.ReadAsync(db, cancellation);
     before.Validate(after);
-    var addedCells = before.RowCount("RequestTemplates") + 4 * before.RowCount("Tasks") + before.RowCount("Devices") + before.RowCount("ExecutionPlans") +
+    var addedCells = before.RowCount("RequestTemplates") + 8 * before.RowCount("Tasks") + before.RowCount("Devices") + before.RowCount("ExecutionPlans") +
         3 * before.RowCount("Subtasks");
     Require(after.Tables == before.Tables + 9 && after.Cells == before.Cells + addedCells && after.Rows == before.Rows);
     await CheckHistoryAsync(db, 12, ReleaseCount, cancellation);

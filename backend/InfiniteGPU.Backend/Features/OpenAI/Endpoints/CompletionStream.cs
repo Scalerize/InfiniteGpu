@@ -2,12 +2,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
+using InfiniteGPU.Contracts.Models;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 
 /// <summary>Convert stable prefixes from the native leader to append-only SSE deltas.</summary>
-internal sealed class CompletionStream(HttpContext context, CompletionTicket ticket, bool includeUsage)
+internal sealed class CompletionStream(HttpContext context, CompletionTicket ticket, bool includeUsage,
+    ToolPolicy? tools = null)
 {
     // Without stream_options.include_usage the key must be absent. With it, each ordinary
     // chunk contains usage:null and a final empty choices array carries the token counts.
@@ -35,8 +37,17 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
     private static int VisibleEnd(string text) => text.Length == 0 ? 0 :
         text.Length - (char.IsLowSurrogate(text[^1]) ? 2 : 1);
 
+    // The pinned grammar decides between calls and text at the first non-space character.
+    // A forced choice cannot publish even ordinary text until output validation succeeds.
+    private bool Hold(string prefix)
+    {
+        if (tools == null || _visible.Length > 0) return false;
+        var candidate = prefix.AsSpan().TrimStart();
+        return tools.Choice is not ("auto" or "none") || candidate.IsEmpty || candidate[0] == '<';
+    }
+
     internal bool HasNewText(CompletionFeed.Snapshot snapshot) =>
-        !snapshot.Terminal && !snapshot.Interrupted && VisibleEnd(snapshot.Prefix) > _visible.Length;
+        !snapshot.Terminal && !snapshot.Interrupted && !Hold(snapshot.Prefix) && VisibleEnd(snapshot.Prefix) > _visible.Length;
 
     internal async Task PrefixAsync(CompletionFeed.Subscription subscription, CompletionFeed.Snapshot snapshot,
         CancellationToken ct)
@@ -45,6 +56,7 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
             throw CompletionError.Interrupted();
         if (!snapshot.Prefix.StartsWith(_visible, StringComparison.Ordinal))
             throw CompletionError.Interrupted();
+        if (Hold(snapshot.Prefix)) return;
         var end = VisibleEnd(snapshot.Prefix);
         if (end <= _visible.Length) return;
         ct.ThrowIfCancellationRequested();
@@ -62,7 +74,16 @@ internal sealed class CompletionStream(HttpContext context, CompletionTicket tic
 
     internal async Task FinishAsync(CompletionResult result, CancellationToken ct)
     {
-        for (int i = 0; i < result.Text.Length; i++)
+        if (result.Calls is { } calls)
+        {
+            if (_visible.Length != 0) throw CompletionError.Interrupted();
+            var deltas = new ToolDeltaDto[calls.Length];
+            for (int j = 0; j < calls.Length; ++j)
+                deltas[j] = new(j, calls[j].Id, calls[j].Type, calls[j].Function);
+            await ChunkAsync([CompletionChoiceDto.Chunk(0, new(null, null, deltas), null)], null, ct);
+            await ChoiceAsync(0, "", "tool_calls", ct);
+        }
+        else for (int i = 0; i < result.Text.Length; i++)
         {
             var sent = i == 0 ? _visible : "";
             string value = result.Text[i];

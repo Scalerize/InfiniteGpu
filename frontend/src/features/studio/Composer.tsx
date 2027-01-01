@@ -11,6 +11,8 @@ import { fieldDescription, iconAction } from "../access/presentation";
 import { compatible, documentPage, formats, recordWav, validateFile } from "./files";
 import { fresh, welcome, keepsSource, path, post, finished, type Draft, type Inputs, type Turn } from "./api";
 import { Preview } from "./Output";
+import { ToolPicker } from "../tools/ToolPicker";
+import { followExchange, useToolActivity } from "../tools/exchange";
 
 type Props = {
   account: string;
@@ -124,9 +126,17 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
   const binary = fields.filter((f) => !["json", "text"].includes(f.kind));
   const documentModel = model.pipeline === "document-question-answering";
   const source = keepsSource(model.pipeline);
+  const last = turns.at(-1);
+  const following = useToolActivity(entries => !!last && !!entries[account+"/"+last.requestId]?.stop);
+  const reviewing = useToolActivity(entries => !!last && !!entries[account+"/"+last.requestId]?.review);
+  const enabled = model.toolPolicy?.tools.filter(tool => draft.enabledTools?.includes(tool.function.name)) ?? [];
+  const missingMessage = !!model.toolPolicy && !draft.values.prompt?.trim() &&
+    (enabled.length > 0 || !model.inputs.some(field => field.name === "prompt" && field.optional) ||
+      !model.inputs.some(field => !["text", "json"].includes(field.kind) &&
+        (field.fixed != null || draft.files[field.name] || draft.refs[field.name])));
   const waiting =
-    (model.source === "language" || model.pipeline === "text-generation") &&
-    (busy || turns.some((t) => !finished(t.status)));
+    (!!model.toolPolicy || model.source === "language" || model.pipeline === "text-generation") &&
+    (busy || following || turns.some((t) => !finished(t.status) && !t.stopped));
   const edit = (patch: Partial<Draft>) => {
     fail("");
     change({ ...draft, ...patch, requestId: crypto.randomUUID() });
@@ -220,7 +230,7 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
     }
   }
   async function send() {
-    if (pending.current || stage || recording || waiting) return;
+    if (pending.current || stage || recording || waiting || missingMessage) return;
     pending.current = true;
     fail("");
     const inputs: Inputs = Object.assign(Object.create(null), draft.refs);
@@ -271,13 +281,17 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
       }
       const conversation = created.current;
       const base = path(id, conversation);
-      const request = { requestId: draft.requestId, position: turns.length, inputs };
+      const request = { requestId: draft.requestId, position: turns.length, inputs,
+        ...(model.toolPolicy && {enabledTools:enabled.map(t => t.function.name)}) };
       const quote = await post<Ticket>(base + "/quote", request);
+      let ticket = quote;
       if (!quote.taskId) {
         if (!quote.quoteId) throw new Error("Unable to validate this request. Try again.");
         setStage("Starting task…");
-        await post<Ticket>(base + "/turns", { ...request, quoteId: quote.quoteId });
+        ticket = await post<Ticket>(base + "/turns", { ...request, quoteId: quote.quoteId });
       }
+      if (enabled.length && ticket.taskId) followExchange({account,studio:id,thread:conversation,request,
+        task:ticket.taskId,definitions:enabled,cache});
       const next = fresh();
       if (source) {
         next.refs = refs;
@@ -351,7 +365,7 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
                     labels
                       ? "Categories, separated by commas"
                       : name === "prompt"
-                        ? "Write a message…"
+                        ? enabled.length && field.optional ? "Add a message to use tools…" : "Write a message…"
                         : name.replaceAll("_", " ") + (field.optional ? " (optional)" : "")
                   }
                   value={draft.values[name] ?? ""}
@@ -485,24 +499,31 @@ export function Composer({ account, id, thread, model, turns, draft, busy, chang
               />
             </label>
           )}
-          {!binary.length && (
+          {model.toolPolicy && <ToolPicker allowed={model.toolPolicy.tools} selection={enabled}
+            onChange={tools => edit({enabledTools:tools.map(t => t.function.name)})} />}
+          {!binary.length && !model.toolPolicy && (
             <span className={hintStyle + " pl-2 max-sm:hidden [@media(max-height:480px)]:hidden"}>
               Shift + Enter for a new line
             </span>
           )}
           <span className={hintStyle + " ml-auto"} role="status">
-            {stage || (waiting ? "Waiting for response…" : "")}
+            {stage || (reviewing ? "Review above" : waiting ? "Waiting for response…" : "")}
           </span>
           <button
             aria-label="Send"
-            disabled={!!stage || waiting || recording}
+            disabled={!!stage || waiting || recording || missingMessage}
             className={primaryButton + " !rounded-full !p-2"}
           >
             {fields.length ? <ArrowUp size={19} /> : "Generate"}
           </button>
         </div>
       </fieldset>
-      {!turns.length && (
+      {enabled.length > 0 && <p className={hintStyle+" mt-2 text-center"}>
+        {model.target === "Personal" ? "Your PCs run the model for free." :
+          "A reply can use several inferences"+(model.maxCostUsd ? " at up to $"+model.maxCostUsd+" each." : ", billed separately.")}
+        {" "}InfiniteGPU charges nothing for tools.
+      </p>}
+      {!turns.length && !model.toolPolicy && (
         <p className={hintStyle + " mt-3 text-center [@media(max-height:480px)]:hidden"}>Each send creates one task.</p>
       )}
     </form>

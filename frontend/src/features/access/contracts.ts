@@ -1,5 +1,8 @@
 import type { Partitioning, RequestorTaskStatus } from "../requestor/types";
 import type { KernelProfile } from "../../shared/kernelProfile.ts";
+import type { ToolDefinition } from "../../shared/services/DesktopBridge";
+
+export type ToolPolicy = { tools: ToolDefinition[]; choice: string; parallel: boolean; version: number };
 
 export interface ModelField {
   name: string;
@@ -14,6 +17,7 @@ export interface ModelField {
 }
 
 interface ModelPlacement {
+  supportsTools?: boolean;
   supportsGuidancePair?: true;
 }
 
@@ -54,6 +58,8 @@ export interface ModelSignature extends ModelPlacement {
 }
 
 export interface TemplateDefinition extends ModelSignature {
+  toolPolicy?: ToolPolicy;
+  allowTools?: boolean;
   target?: "Network" | "Mixed" | "Personal";
   contextTokens?: number;
   maxNewTokens?: number;

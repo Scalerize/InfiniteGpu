@@ -1,7 +1,7 @@
 #requires -Version 7.4
 <#
 .SYNOPSIS
-    Publish the self-contained Windows x64 desktop and its workers, then verify the MSI.
+    Publish the self-contained Windows x64 desktop and its workers, then verify the Velopack package.
 .EXAMPLE
     .\build-installer.ps1 -Configuration Release
 .EXAMPLE
@@ -12,7 +12,7 @@ param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [ValidateSet('x64')][string]$Platform = 'x64',
     [string]$OutputDirectory,
-    [string]$PreviousMsi,
+    [string]$SignParams,
     [string]$CaptureCache,
     [switch]$NoRestore
 )
@@ -27,20 +27,6 @@ function Invoke-InfiniteDotNet([string[]]$Arguments) {
     }
 }
 
-function Assert-InfinitePackageSearch([string]$Path) {
-    # Ignore machine state and allow only the standard, read-only prerequisite lookup.
-    # An MSI may have every expected file and still fail before LaunchConditions (e.g. error 2228).
-    $engine = New-Object -ComObject WindowsInstaller.Installer
-    try {
-        $engine.UILevel = 2
-        $session = $engine.OpenPackage($Path, 1)
-        try {
-            $result = $session.DoAction('AppSearch')
-            if ($result -ne 1) { throw "Windows Installer failed to run AppSearch (status $result)." }
-        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($session) }
-    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($engine) }
-}
-
 function Assert-InfiniteFile([string]$Directory, [string]$Name) {
     $path = Join-Path $Directory $Name
     if (-not [System.IO.File]::Exists($path) -or [System.IO.FileInfo]::new($path).Length -eq 0) {
@@ -49,7 +35,7 @@ function Assert-InfiniteFile([string]$Directory, [string]$Name) {
 }
 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitOperatingSystem) {
-    throw 'Windows x64 is required to build the MSI.'
+    throw 'Windows x64 is required to build the Velopack package.'
 }
 $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
 $desktopRoot = Split-Path -Parent $PSScriptRoot
@@ -64,12 +50,6 @@ $release = [System.IO.Path]::TrimEndingDirectorySeparator(
 if ([System.IO.File]::Exists($release) -or
     ([System.IO.Directory]::Exists($release) -and [System.IO.Directory]::GetFileSystemEntries($release).Length -gt 0)) {
     throw "Choose a new or empty output directory. Existing release preserved at $release."
-}
-$previous = @()
-if ($PreviousMsi) {
-    $old = Get-Item -LiteralPath $PreviousMsi -ErrorAction Stop
-    if ($old.PSIsContainer -or $old.Extension -ne '.msi') { throw 'PreviousMsi must be an existing MSI file.' }
-    $previous = @('--previous', $old.FullName)
 }
 $session = [guid]::NewGuid().ToString('N')
 $publish = Join-Path $installer "bin\$Configuration\published\$version-$session"
@@ -110,15 +90,7 @@ Assert-InfiniteFile $publish 'Capture\Runtime\RUNTIME-NOTICES.txt'
 Assert-InfiniteFile $publish 'Capture\runtime.index'
 Assert-InfiniteFile $publish 'Capture\runtime.sha256'
 
-# Keep the relauncher independent of the .NET runtime that Windows Installer will replace.
-$updater = Join-Path $PSScriptRoot 'InfiniteGPU.Updater\InfiniteGPU.Updater.csproj'
-$helper = Join-Path $installer "bin\$Configuration\updater\$version-$session"
-Invoke-InfiniteDotNet (@('publish', $updater, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
-    '-p:PublishAot=true', "-p:Version=$version", "-p:FileVersion=$version", '-o', $helper) + $common)
-Assert-InfiniteFile $helper 'InfiniteGPU.Updater.exe'
-[System.IO.File]::Copy((Join-Path $helper 'InfiniteGPU.Updater.exe'), (Join-Path $publish 'InfiniteGPU.Updater.exe'))
-
-foreach ($hostPath in 'InfiniteGPU.Desktop', 'InfiniteGPU.Inference.Worker',
+foreach ($hostPath in 'InfiniteGPU.Desktop', 'InfiniteGPU.Inference.Worker', 'InfiniteGPU.JavaScript.Worker',
     'Training\InfiniteGPU.Training.Worker', 'Language\InfiniteGPU.Node', 'Python\InfiniteGPU.Python.Worker') {
     foreach ($suffix in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') {
         Assert-InfiniteFile $publish "$hostPath$suffix"
@@ -135,6 +107,7 @@ foreach ($required in @(
     'InfiniteGPU.Inference.Worker.Cpu.ThirdPartyNotices.txt',
     'OpenCvSharp.dll', 'OpenCvSharpExtern.dll',
     'InfiniteGPU.Isolation.Worker.dll', 'InfiniteGPU.Isolation.Windows.dll',
+    'Acornima.dll', 'Jint.dll', 'InfiniteGPU.Tools.dll',
     'InfiniteGPU.Runtime.Training.dll', 'Training\InfiniteGPU.Runtime.Training.dll',
     'Training\InfiniteGPU.ModelContracts.dll', 'Training\InfiniteGPU.Runtime.dll', 'Training\InfiniteGPU.Operators.dll',
     'Training\InfiniteGPU.Formats.Checkpoints.dll',
@@ -190,50 +163,37 @@ if (-not [string]::IsNullOrWhiteSpace($env:INFINITEGPU_VC_REDIST_VSIX)) {
 Invoke-InfiniteDotNet $runtimeArgs
 Assert-InfiniteFile $publish 'ThirdPartyNotices\Microsoft-Visual-Cpp.txt'
 
-Invoke-InfiniteDotNet (@($builder, 'build', '--source', $publish, '--output', $stagedRelease) + $previous)
-$fileName = "InfiniteGPU.Desktop-$version-x64.msi"
-$msi = Join-Path $stagedRelease $fileName
-Assert-InfinitePackageSearch $msi
+$tools = Join-Path $repo 'artifacts\vpk'
+$vpk = Join-Path $tools 'vpk.exe'
+if (!(Test-Path $vpk)) {
+    Invoke-InfiniteDotNet @('tool','install','vpk','--version','1.2.161','--tool-path',$tools)
+}
+if (!((& $vpk -H) -match 'Velopack CLI 1\.2\.161\b')) { throw 'Expected vpk 1.2.161' }
+$semver = ([version]$version).ToString(3)
+$pack = @('pack','--packId','InfiniteGPU.Windows','--packTitle','InfiniteGpu','--packAuthors','Scalerize',
+    '--runtime','win-x64','--packVersion',$semver,'--mainExe','InfiniteGPU.Desktop.exe','--packDir',$publish,
+    '--outputDir',$stagedRelease,'--icon',(Join-Path $publish 'Assets\logo-blue.ico'),
+    '--noDefaultExclude','--noPortable','--framework','webview2','--delta','None')
+if ($SignParams) { $pack += @('--signParams',$SignParams,'--signExclude','^(?!.*(Setup|Update)\.exe$).*') }
+& $vpk @pack
+if ($LASTEXITCODE) { throw 'Velopack packaging failed.' }
+$setup = Get-Item "$stagedRelease\*Setup.exe"
+Rename-Item -LiteralPath $setup.FullName -NewName "InfiniteGPU.Desktop-$version-x64.exe"
+$package = Get-Item "$stagedRelease\InfiniteGPU.Windows-$semver-full.nupkg"
+Invoke-InfiniteDotNet @($builder, 'verify-velopack', '--source', $publish, '--package', $package.FullName)
+@{
+    version = $version
+    fileName = $package.Name
+    size = $package.Length
+    sha256 = (Get-FileHash $package.FullName).Hash.ToLowerInvariant()
+} | ConvertTo-Json -Compress | Set-Content "$stagedRelease\windows.json" -Encoding utf8NoBOM
 & $signer -Operation Sign -Directory $stagedRelease
-if (-not $?) { throw 'Manifest signing failed.' }
 & $signer -Operation Verify -Directory $stagedRelease
-if (-not $?) { throw 'The manifest signature could not be verified.' }
-$manifest = Join-Path $stagedRelease 'release.json'
-$signature = Join-Path $stagedRelease 'release.json.sig'
-if ([System.IO.FileInfo]::new($signature).Length -ne 64 -or
-    [System.IO.Directory]::GetFileSystemEntries($stagedRelease).Length -ne 3) {
-    throw 'Expected an MSI, release.json and a 64-byte release.json.sig.'
-}
-$metadata = Get-Content -Raw -LiteralPath $manifest -Encoding UTF8 | ConvertFrom-Json
-if ($metadata.version -cne $version -or $metadata.fileName -cne [System.IO.Path]::GetFileName($msi) -or
-    $metadata.size -ne [System.IO.FileInfo]::new($msi).Length -or
-    $metadata.sha256 -ne (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash) {
-    throw 'Generated release metadata does not match the installer.'
-}
-if (-not [System.IO.Directory]::Exists($release)) {
-    [System.IO.Directory]::Move($stagedRelease, $release)
-} else {
-    # An existing empty directory cannot be atomically replaced. Expose the manifest last.
-    $destination = [System.IO.DirectoryInfo]::new($release)
-    if ($destination.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) -or
-        $destination.GetFileSystemInfos().Length -ne 0) { throw 'The release directory is no longer empty.' }
-    $moved = [System.Collections.Generic.Stack[string]]::new()
-    try {
-        foreach ($name in $fileName, 'release.json.sig', 'release.json') {
-            [System.IO.File]::Move((Join-Path $stagedRelease $name), (Join-Path $release $name))
-            $moved.Push($name)
-        }
-    } catch {
-        while ($moved.Count -gt 0) {
-            $name = $moved.Pop()
-            [System.IO.File]::Move((Join-Path $release $name), (Join-Path $stagedRelease $name))
-        }
-        throw
+if ([IO.Directory]::Exists($release)) {
+    if ([IO.File]::GetAttributes($release).HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected a physical output directory.'
     }
-    [System.IO.Directory]::Delete($stagedRelease, $false)
+    [IO.Directory]::Delete($release, $false)
 }
-Write-Host "Verified MSI      $(Join-Path $release $fileName)"
-Write-Host "Release manifest  $(Join-Path $release 'release.json')"
-Write-Host "Release signature $(Join-Path $release 'release.json.sig')"
-Write-Host "Published files   $publish"
-Write-Host "SHA-256           $($metadata.sha256)"
+[IO.Directory]::Move($stagedRelease, $release)
+Write-Host "Verified Windows release $release"

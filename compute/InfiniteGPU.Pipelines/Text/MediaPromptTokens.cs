@@ -79,9 +79,23 @@ internal static class MediaPromptTokens
         else
         {
             var markers = layout.Markers;
-            bool chat = (media.Length > 0 || speechStart != null) && markers.HasChatTemplate &&
+            if (layout.ToolChat)
+            {
+                var slot = layout.ToolSlot(text);
+                if (speechStart != null || media.Length == 0 || layout.Kind == MediaKind.Image && media.Length != 1 ||
+                    tokenizer.Ids("<|vision_start|>") is not [var begin] || begin != layout.Delimiters!.Start ||
+                    tokenizer.Ids("<|vision_end|>") is not [var end] || end != layout.Delimiters.End ||
+                    tokenizer.Ids(layout.Kind == MediaKind.Video ? "<|video_pad|>" : "<|image_pad|>") is not [var pad] ||
+                    pad != layout.Token)
+                    throw new InvalidDataException("Incompatible tool chat projection or tokenizer.");
+                // Preserve the system instructions, history, result turns and assistant prefix.
+                // Only the reserved slot is expanded by the same grid processor used for plain prompts.
+                Add(text[..slot.Start]);
+                text = text[slot.End..];
+            }
+            bool chat = !layout.ToolChat && (media.Length > 0 || speechStart != null) && markers.HasChatTemplate &&
                 Marker("<|im_start|>") && Marker("<|im_end|>");
-            bool masked = !chat && markers.MaskedThinking && media.Length > 0 && Marker("[gMASK]") &&
+            bool masked = !layout.ToolChat && !chat && markers.MaskedThinking && media.Length > 0 && Marker("[gMASK]") &&
                 Marker("<sop>") && Marker("<|user|>") && Marker("<|assistant|>") && Marker("<think>");
             if (layout.Bos is { } bos) ids.Add(bos);
             if (chat) Add("<|im_start|>user\n");

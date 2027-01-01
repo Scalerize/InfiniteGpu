@@ -50,5 +50,4 @@
   <Project Path="InfiniteGPU.Desktop.Windows/InfiniteGPU.Desktop.Windows.csproj" />
   <Project Path="InfiniteGPU.Desktop.Workers/InfiniteGPU.Desktop.Workers.csproj" />
   <Project Path="InfiniteGPU.WindowsRelease/InfiniteGPU.WindowsRelease.csproj" />
-  <Project Path="InfiniteGPU.Updater/InfiniteGPU.Updater.csproj" />
 </Solution>

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { compile, optimize } from "@tailwindcss/node";
 
 const base = dirname(fileURLToPath(import.meta.url));
-const site = resolve(base, "../../../InfiniteGPU/landing");
+const site = resolve(base, "../../../InfiniteGPU.Site/landing");
 const pages = ["index.html", "404.html", "privacy-policy.html", "terms-of-use.html", "providers.html", "requesters.html", "public-inference-api.html"];
 const candidates = new Set();
 const assets = new Set(["site.css"]);

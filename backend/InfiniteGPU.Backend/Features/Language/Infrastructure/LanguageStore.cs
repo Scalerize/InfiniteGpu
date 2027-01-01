@@ -80,7 +80,10 @@ public sealed class LanguageStore(AppDbContext db, TimeProvider time, IOptions<R
                     l.Subtask.ShardIndex, l.Subtask.ShardCount, l.Subtask.ExecutionSpecJson,
                     l.Subtask.ShardIndex == 0 ? l.Subtask.Params : "", l.SubtaskId, l.Id, l.DeviceId, l.ProviderUserId,
                     l.Device.LastConnectionId!, l.Device.TotalRamBytes, l.AcquiredAtUtc), l.ExpiresAtUtc, l.Subtask.Task.Type,
-                    l.Subtask.Task.Type == TaskType.Inference && l.Subtask.Task.SubmissionSha256 != null,
+                    // Studio and published templates can have a tool policy without an
+                    // OpenAI digest. Suppress provisional text and require exact EOS proof.
+                    l.Subtask.Task.Type == TaskType.Inference &&
+                        (l.Subtask.Task.SubmissionSha256 != null || l.Subtask.Task.ToolPolicyJson != null),
                     l.Device.NetworkMbps, l.Device.ProtocolVersion)));
 
     private const int MaxAdapterRanks = 256;

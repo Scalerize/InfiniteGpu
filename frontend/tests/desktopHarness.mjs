@@ -126,7 +126,7 @@ export function installBridge({ role, token, retryAuth, legacy, release }) {
         ...(release?.mobile && { deviceKind: "phone", operatingSystem: "android", bridgeVersion: 1,
           bridgeMethods: release.bridgeMethods ?? ["hardware:getMetrics", "provider:getSharing", "provider:setSharing", "OpenStripeConnect"] }),
         version: release?.version ?? "2.0.0.0", nativeUpdates: release?.native, nativeFileSave: bridge.nativeFileSave,
-        backgroundUpdates: release?.background,
+        backgroundUpdates: release?.background, velopack: release?.velopack ?? (release?.native && !release.windowsV1),
       };
       if (method.startsWith("updates:") || method.startsWith("files:")) {
         bridge.transferCalls.push({ method, payload });
@@ -145,6 +145,8 @@ export function installBridge({ role, token, retryAuth, legacy, release }) {
         }
         if (method === "updates:start") return { phase: "checking", sequence: ++updateSequence };
         if (method === "updates:cancel") return { phase: "idle", sequence: ++updateSequence };
+        if (method === "updates:open" && bridge.holdRestart)
+          await new Promise(resolve => { bridge.resumeRestart = resolve; });
         if (method === "updates:open") return {
           version: release.targetVersion, sequence: ++updateSequence,
           ...(bridge.openUpdate ?? { phase: "ready", error: "busy" }),

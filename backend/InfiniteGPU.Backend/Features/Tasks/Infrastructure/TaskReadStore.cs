@@ -51,7 +51,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     Status = t.Status, FillBindingsViaApi = t.FillBindingsViaApi, CreatedAt = t.CreatedAt,
                     Personal = t.Personal, Mixed = t.Mixed, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
                     StudioConversationId = t.TemplateId != null && t.BillingKeyId == null
-                        ? d.StudioTurns.Where(turn => turn.TaskId == t.Id && !turn.Conversation.Archived)
+                        ? d.StudioTurns.Where(turn => turn.TaskId == (t.ToolRootId ?? t.Id) && !turn.Conversation.Archived)
                             .Select(turn => (Guid?)turn.ConversationId).FirstOrDefault() : null,
                     ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     CompletionPercent = t.CompletionPercent,
@@ -80,7 +80,7 @@ internal sealed class TaskReadStore(AppDbContext db, IMemoryCache cache, TimePro
                     Status = t.Status, CreatedAt = t.CreatedAt, CompletionPercent = t.CompletionPercent,
                     Personal = t.Personal, Mixed = t.Mixed, TemplateId = t.TemplateId, TemplateVersion = t.TemplateVersion, Synthetic = t.Synthetic,
                     StudioConversationId = t.TemplateId != null && t.BillingKeyId == null
-                        ? d.StudioTurns.Where(turn => turn.TaskId == t.Id && !turn.Conversation.Archived)
+                        ? d.StudioTurns.Where(turn => turn.TaskId == (t.ToolRootId ?? t.Id) && !turn.Conversation.Archived)
                             .Select(turn => (Guid?)turn.ConversationId).FirstOrDefault() : null,
                     ViaApi = t.BillingKeyId != null || t.FillBindingsViaApi,
                     SubtasksCount = t.Subtasks.Count, DurationSeconds = t.Subtasks.Sum(s => s.DurationSeconds) ?? 0,

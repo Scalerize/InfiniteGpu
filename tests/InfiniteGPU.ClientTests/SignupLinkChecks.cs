@@ -8,14 +8,14 @@ internal static class SignupLinkChecks
         var version = new Version(1, 2, 4, 0);
         const string prefix = "InfiniteGPU.Desktop-1.2.4.0-x64-";
         const string code = "0123456789abcdef0123456789abcdef";
-        const string package = prefix + code + ".msi";
-        foreach (var name in new[] { package, prefix + code + " (1).msi", prefix + code + " (42).msi" })
+        const string package = prefix + code + ".exe";
+        foreach (var name in new[] { package, prefix + code + " (1).exe", prefix + code + " (42).exe" })
             if (InstallerAttribution.Code(name, version) != code) throw new Exception("Missing download code.");
         foreach (var name in new[] {
-            null, "", "InfiniteGPU.Desktop-1.2.4.0-x64.msi", package + ".exe", "../" + package,
-            package.Replace("1.2.4", "1.2.3"), package.Replace("x64", "arm64"), prefix + code + "a.msi",
-            prefix + code[..^1] + ".msi", prefix + code[..^1] + "z.msi", prefix + code + " (0).msi",
-            prefix + code + " (x).msi", prefix + code + " (2) (3).msi", prefix + code + "#.msi",
+            null, "", prefix + code + ".msi", "InfiniteGPU.Desktop-1.2.4.0-x64.exe", package + ".exe", "../" + package,
+            package.Replace("1.2.4", "1.2.3"), package.Replace("x64", "arm64"), prefix + code + "a.exe",
+            prefix + code[..^1] + ".exe", prefix + code[..^1] + "z.exe", prefix + code + " (0).exe",
+            prefix + code + " (x).exe", prefix + code + " (2) (3).exe", prefix + code + "#.exe",
         })
             if (InstallerAttribution.Code(name, version) != null) throw new Exception("Unexpected package accepted.");
 
@@ -64,6 +64,6 @@ internal static class SignupLinkChecks
             File.Delete(marker);
             directory.Delete();
         }
-        Console.WriteLine("PASS MSI download names, 24-hour limit, profile, first launch and ordinary startup.");
+        Console.WriteLine("PASS Velopack download names and MSI rejection, 24-hour limit, profile, first launch and ordinary startup.");
     }
 }

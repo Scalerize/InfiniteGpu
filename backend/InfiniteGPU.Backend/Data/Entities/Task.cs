@@ -79,6 +79,11 @@ public class Task
 
     // Null on grandfathered work. Each new job keeps the exact rate card used at admission.
     public string? PricingJson { get; set; }
+    // Omitted from assignment DTOs. Only public tool declarations and approved context are stored.
+    public string? ToolPolicyJson { get; set; }
+    public string? ToolContextJson { get; set; }
+    public Guid? ToolRootId { get; set; }
+    public Guid? PreviousToolTaskId { get; set; }
     public Guid? BillingKeyId { get; set; }
     public Guid? TemplateId { get; set; }
     public int? TemplateVersion { get; set; }

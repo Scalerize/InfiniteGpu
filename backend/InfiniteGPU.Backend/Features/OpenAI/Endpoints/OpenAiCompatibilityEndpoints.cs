@@ -1,5 +1,6 @@
 using InfiniteGPU.Backend.Features.Inference.Application;
 using InfiniteGPU.Backend.Features.Language.Application;
+using InfiniteGPU.Backend.Features.Language.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Application;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
 using InfiniteGPU.Backend.Features.OpenAI.Infrastructure;
@@ -39,7 +40,8 @@ public static partial class OpenAiCompatibility
             var previous = options.Events.OnMessageReceived;
             options.Events.OnMessageReceived = context =>
             {
-                if (!context.Request.Path.StartsWithSegments("/v1")) return previous(context);
+                if (!context.Request.Path.StartsWithSegments("/v1") &&
+                    !context.Request.Path.StartsWithSegments("/mcp")) return previous(context);
                 context.NoResult();
                 return Task.CompletedTask;
             };
@@ -81,7 +83,7 @@ public static partial class OpenAiCompatibility
             .RequireRateLimiting(Policy).WithMetadata(new RequestSizeLimitAttribute(config.MaxBodyMiB * 1048576L))
             .AddEndpointFilter(TranslateAsync);
         if (enableBrowser) group.RequireCors(ProgrammaticAccess.BrowserPolicy);
-        foreach (var status in new[] { 400, 401, 402, 403, 404, 409, 413, 415, 429, 500, 503, 504 })
+        foreach (var status in new[] { 400, 401, 402, 403, 404, 409, 413, 415, 422, 429, 500, 503, 504 })
             group.WithMetadata(new ProducesResponseTypeMetadata(status, typeof(CompletionProblem), ["application/json"]));
 
         group.MapGet("/models", ListModels);
@@ -90,12 +92,14 @@ public static partial class OpenAiCompatibility
         new CompletionRoutes(chat: true).Map(group, "/chat/completions");
     }
 
-    private static Ok<ModelListDto> ListModels() =>
-        TypedResults.Ok(new ModelListDto("list", Array.ConvertAll(CompletionModel.All, ModelDescriptorDto.From)));
+    private static Ok<ModelListDto> ListModels(IOptions<LanguageOptions> options) =>
+        TypedResults.Ok(new ModelListDto("list", Array.ConvertAll(CompletionModel.All,
+            model => ModelDescriptorDto.From(model, options.Value.EnableTools))));
 
     // Kestrel leaves %2F intact. Only consult the pinned catalog, never a file or URI.
-    private static Ok<ModelDescriptorDto> GetModel([FromRoute] string model) =>
-        TypedResults.Ok(ModelDescriptorDto.From(CompletionModel.Find(model.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase))));
+    private static Ok<ModelDescriptorDto> GetModel([FromRoute] string model, IOptions<LanguageOptions> options) =>
+        TypedResults.Ok(ModelDescriptorDto.From(CompletionModel.Find(model.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase)),
+            options.Value.EnableTools));
 
     private sealed class CompletionRoutes(bool chat)
     {

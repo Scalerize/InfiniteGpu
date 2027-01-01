@@ -55,6 +55,11 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $site)) {
     $pages += $landing
     $pages += Read-InfiniteReleaseText "$site\providers.html"
     $pages += Read-InfiniteReleaseText "$site\requesters.html"
+    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "$site\hardware") -Filter '*.html' -File -ErrorAction SilentlyContinue) {
+        if (Select-String -LiteralPath $file.FullName -SimpleMatch '/releases/stable/InfiniteGPU.Desktop-' -Quiet) {
+            $pages += Read-InfiniteReleaseText "$site\hardware\$($file.Name)"
+        }
+    }
     $guide = "$site\blog\earn-money-with-your-pc.html"
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $guide)) {
         $pages += Read-InfiniteReleaseText $guide
@@ -81,7 +86,7 @@ if ($target.Revision -lt 0 -or $target.Major -gt 255 -or $target.Minor -gt 255 -
 $npm = $target.ToString(3)
 $full = $target.ToString(4)
 if ($target -ne $current -and [version]$npm -le [version]$current.ToString(3)) {
-    throw "A new MSI must advance the first three version fields beyond $current."
+    throw "A new EXE must advance the first three version fields beyond $current."
 }
 
 foreach ($tag in 'Version', 'AssemblyVersion', 'FileVersion') {
@@ -94,14 +99,14 @@ Set-InfiniteReleaseField $frontend ($root + $npmField) $npm
 Set-InfiniteReleaseField $frontend ($root + '"requiredDesktopVersion"\s*:\s*"(?<value>[0-9.]+)"') $full
 Set-InfiniteReleaseField $lock ($root + $npmField) $npm
 Set-InfiniteReleaseField $lock ($root + '"packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?' + $npmField) $npm
-$downloadField = '\shref="/releases/stable/InfiniteGPU\.Desktop-(?<value>[0-9]+(?:\.[0-9]+){3})-x64\.msi"'
+$downloadField = '\shref="/releases/stable/InfiniteGPU\.Desktop-(?<value>[0-9]+(?:\.[0-9]+){3})-x64\.exe"'
 $schemaField = '<span itemprop="softwareVersion">(?<value>[0-9]+(?:\.[0-9]+){3})</span>'
 foreach ($page in $pages) {
     # A commented-out button, a data-href or a string inside a script cannot serve as the public link.
     $markup = [regex]::Replace($page.Text, '(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>', '')
-    $msiLinks = [regex]::Matches($markup, '(?i)<a(?=\s)[^<>]*?\shref\s*=\s*["''][^"''<>]*\.msi["''?#]')
-    if ($msiLinks.Count -ne 1 -or $msiLinks[0].Value -cnotmatch $downloadField) {
-        throw "Expected one active Windows MSI download link in $($page.Path)."
+    $exeLinks = [regex]::Matches($markup, '(?i)<a(?=\s)[^<>]*?\shref\s*=\s*["''][^"''<>]*\.exe["''?#]')
+    if ($exeLinks.Count -ne 1 -or $exeLinks[0].Value -cnotmatch $downloadField) {
+        throw "Expected one active Windows EXE download link in $($page.Path)."
     }
     Set-InfiniteReleaseField $page $downloadField $full
     if ($page.Path -eq $landing.Path) {

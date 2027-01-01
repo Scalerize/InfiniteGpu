@@ -21,6 +21,9 @@ public sealed class StudioTurn
     public Guid RequestId { get; set; }
     public Guid TaskId { get; set; }
     public Task Task { get; set; } = null!;
+    public Guid? LatestTaskId { get; set; }
+    public Task? LatestTask { get; set; }
+    public bool Stopped { get; set; }
     public int Position { get; set; }
     public required string InputsJson { get; set; }
     public List<string> Artifacts { get; set; } = [];

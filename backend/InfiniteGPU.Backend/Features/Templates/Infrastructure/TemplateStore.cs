@@ -22,11 +22,17 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
                 t.PublishedVersion == v.Version && t.ApiKeyId == key && t.Kind == (key == null ? TemplateKind.Studio : TemplateKind.Api)
              select new VersionRow(t.Name, v.Version, v.DefinitionJson, t.LegacyTaskId == t.Id)).SingleOrDefault());
 
-    private static readonly Expression<Func<Data.Entities.Task, RunTicket>> Ticket = t =>
+    private static readonly Expression<Func<Data.Entities.Task, RunTicket>> Ticket = Project(false);
+    private static readonly Expression<Func<Data.Entities.Task, RunTicket>> Continuation = Project(true);
+
+    // Keep historical prompts and local results out of polling, replay and cancellation queries.
+    private static Expression<Func<Data.Entities.Task, RunTicket>> Project(bool includeContext) => t =>
         new RunTicket(t.Id, t.TemplateId, t.TemplateVersion, t.RequestHash, t.Status,
             t.EstimatedCost, t.ChargedUsd, t.CreatedAt, t.Synthetic, t.Type == TaskType.Train,
             t.Type == TaskType.Train && t.Status == InfiniteGPU.Contracts.Models.TaskStatus.Completed &&
-                t.Subtasks.Any(s => s.Cooperative && s.ReplacedById == null));
+                t.Subtasks.Any(s => s.Cooperative && s.ReplacedById == null),
+            t.Status == InfiniteGPU.Contracts.Models.TaskStatus.Completed && t.ToolRootId != null ? t.ToolPolicyJson : null,
+            includeContext ? t.ToolContextJson : null, t.ToolRootId);
 
     private static readonly Func<AppDbContext, string, Guid?, string, CancellationToken, Task<RunTicket?>> ByReplay =
         EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, string replay, CancellationToken ct) =>
@@ -38,6 +44,15 @@ internal sealed class TemplateStore(AppDbContext db, RunContext scope, IOptions<
             d.Tasks.TagWith("ProgrammaticAccess.Ticket").Where(t => t.Id == id && t.UserId == owner &&
                 t.User.IsActive && t.BillingKeyId == key)
                 .Select(Ticket).SingleOrDefault());
+
+    private static readonly Func<AppDbContext, string, Guid?, Guid, CancellationToken, Task<RunTicket?>> ByParent =
+        EF.CompileAsyncQuery((AppDbContext d, string owner, Guid? key, Guid id, CancellationToken ct) =>
+            d.Tasks.TagWith("ProgrammaticAccess.Continuation").Where(t => t.Id == id && t.UserId == owner &&
+                t.User.IsActive && t.BillingKeyId == key && t.ToolRootId != null &&
+                t.Status == InfiniteGPU.Contracts.Models.TaskStatus.Completed).Select(Continuation).SingleOrDefault());
+
+    public async Task<RunTicket> ContinuationAsync(string owner, Guid id, CancellationToken ct) =>
+        await ByParent(db, owner, scope.KeyId, id, ct) ?? throw new KeyNotFoundException();
 
     public async Task<Blueprint> ResolveAsync(string owner, Guid id, CancellationToken ct)
     {

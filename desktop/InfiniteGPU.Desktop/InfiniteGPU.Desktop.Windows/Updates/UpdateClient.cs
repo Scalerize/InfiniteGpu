@@ -11,14 +11,15 @@ namespace InfiniteGPU.Desktop.Services.Updates;
 internal sealed record ValidatedPackage(ReleaseManifest Manifest, SavedDownload File, byte[] Metadata, byte[] Signature);
 
 internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, Version installed, string root, byte[] publicKey,
-    Func<ValidatedPackage, Func<Task<bool>>, CancellationToken, Task<bool>>? handoff = null)
+    Func<ValidatedPackage, Func<Task<bool>>, CancellationToken, Task<bool>> handoff)
 {
     internal async Task<ValidatedPackage?> FetchAsync(Action<long, long, string> notify, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
-        var data = ReadAsync("release.json", ReleaseManifest.MaxManifestBytes, deadline.Token);
-        var signature = ReadAsync("release.json.sig", ReleaseManifest.SignatureBytes, deadline.Token);
+        const string manifest = "windows.json";
+        var data = ReadAsync(manifest, ReleaseManifest.MaxManifestBytes, deadline.Token);
+        var signature = ReadAsync(manifest + ".sig", ReleaseManifest.SignatureBytes, deadline.Token);
         var metadata = await Task.WhenAll(data, signature).ConfigureAwait(false);
         var release = ReleaseManifest.Check(metadata[0], metadata[1], publicKey, installed);
         if (release == null) return null;
@@ -39,8 +40,7 @@ internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, 
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or System.Security.Cryptography.CryptographicException)
             {
-                path = Path.Combine(Directory.CreateDirectory(Path.Combine(directory.FullName,
-                    Guid.NewGuid().ToString("N"))).FullName, release.FileName);
+                File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid");
             }
             if (intact)
             {
@@ -72,7 +72,7 @@ internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, 
         return buffer[..read];
     }
 
-    internal async Task<bool> OpenAsync(ValidatedPackage package, nint owner, Func<Task<bool>> pause, CancellationToken ct)
+    internal async Task<bool> OpenAsync(ValidatedPackage package, Func<Task<bool>> pause, CancellationToken ct)
     {
         var release = ReleaseManifest.Verify(package.Metadata, package.Signature, publicKey, installed);
         var file = package.File;
@@ -82,10 +82,6 @@ internal sealed class UpdateClient(HttpClient client, IAttachmentPolicy policy, 
         // Leave the read-only handle open until the Windows shell has taken control of the request.
         await using var held = await file.LockVerifiedAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (handoff != null) return await handoff(package, pause, ct).ConfigureAwait(false);
-        if (!await pause().ConfigureAwait(false)) return false;
-        ct.ThrowIfCancellationRequested();
-        await policy.OpenInstallerAsync(file.Path, file.Source, owner).ConfigureAwait(false);
-        return true;
+        return await handoff(package, pause, ct).ConfigureAwait(false);
     }
 }

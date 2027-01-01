@@ -25,8 +25,8 @@ internal sealed class ReviewInbox(AppDbContext db, TimeProvider time)
             context.StudioConversations.TagWith("Review.CompletedTurn").Any(c => c.Id == thread && c.TemplateId == id &&
                 !c.Archived && c.Studio.UserId == user && c.Studio.Kind == TemplateKind.Studio &&
                 c.Studio.State != TemplateState.Archived &&
-                c.Turns.Any(t => t.TaskId == task && t.Task.UserId == user && t.Task.User.IsActive &&
-                    t.Task.Status == State.Completed)));
+                c.Turns.Any(t => context.Tasks.Any(x => x.Id == task && (x.ToolRootId ?? x.Id) == t.TaskId &&
+                    x.UserId == user && x.User.IsActive && x.Status == State.Completed))));
 
     internal async Task<Receipt> ReportAsync(string owner, Guid studio, Guid thread, Guid task, CancellationToken ct)
     {

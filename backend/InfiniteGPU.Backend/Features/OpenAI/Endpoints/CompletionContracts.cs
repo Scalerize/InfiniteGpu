@@ -1,17 +1,25 @@
 using System.Text.Json.Serialization;
 using InfiniteGPU.Backend.Features.OpenAI.Domain;
+using InfiniteGPU.Contracts.Models;
 using TaskState = InfiniteGPU.Contracts.Models.TaskStatus;
 
 namespace InfiniteGPU.Backend.Features.OpenAI.Endpoints;
 
 internal sealed record ModelCapabilitiesDto(bool Completions,
-    [property: JsonPropertyName("chat_completions")] bool ChatCompletions);
+    [property: JsonPropertyName("chat_completions")] bool ChatCompletions,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Tools = false,
+    [property: JsonPropertyName("parallel_tool_calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool ParallelToolCalls = false);
 
 internal sealed record ModelDescriptorDto(string Id, string Object, long Created,
     [property: JsonPropertyName("owned_by")] string OwnedBy, ModelCapabilitiesDto Capabilities)
 {
-    internal static ModelDescriptorDto From(CompletionModel model) =>
-        new(model.Id, "model", model.Created, model.Id[..model.Id.IndexOf('/')], new(true, model.Format != ChatFormat.None));
+    internal static ModelDescriptorDto From(CompletionModel model, bool enabled)
+    {
+        bool tools = enabled && ToolProtocol.Supports(model.Id, model.Revision);
+        return new(model.Id, "model", model.Created, model.Id[..model.Id.IndexOf('/')],
+            new(true, model.Format != ChatFormat.None, tools, tools));
+    }
 }
 
 internal sealed record ModelListDto(string Object, ModelDescriptorDto[] Data);
@@ -35,10 +43,16 @@ internal sealed record CompletionUsageDto(
     }
 }
 
-internal sealed record AssistantMessageDto(string Role, string Content);
+internal sealed record AssistantMessageDto(string Role,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Content,
+    [property: JsonPropertyName("tool_calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    ToolCall[]? ToolCalls = null);
+internal sealed record ToolDeltaDto(int Index, string Id, string Type, ToolInvocation Function);
 internal sealed record AssistantDeltaDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Role,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content,
+    [property: JsonPropertyName("tool_calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    ToolDeltaDto[]? ToolCalls = null);
 
 // Greedy decoding has no probability data. The protocol still requires an explicit null.
 internal sealed record CompletionLogprobsDto;
@@ -64,6 +78,9 @@ internal sealed class CompletionChoiceDto
     internal static CompletionChoiceDto Chat(int index, string text, string reason) =>
         new(index, reason) { Message = new("assistant", text) };
 
+    internal static CompletionChoiceDto Calls(ToolCall[] calls) =>
+        new(0, "tool_calls") { Message = new("assistant", null, calls) };
+
     internal static CompletionChoiceDto Chunk(int index, AssistantDeltaDto delta, string? reason) =>
         new(index, reason) { Delta = delta };
 }
@@ -78,7 +95,7 @@ internal sealed record CompletionResponseDto(string Id, string Object, long Crea
         for (int i = 0; i < choices.Length; i++)
         {
             var reason = result.Tokens.FinishReasons[i];
-            choices[i] = ticket.Chat
+            choices[i] = result.Calls != null ? CompletionChoiceDto.Calls(result.Calls) : ticket.Chat
                 ? CompletionChoiceDto.Chat(i, result.Text[i], reason)
                 : CompletionChoiceDto.Plain(i, result.Text[i], reason);
         }

@@ -10,6 +10,7 @@ interface DialogShellProps {
   managedFocus?: boolean;
   /** Keep a compact title and the close button outside long scrolling content. */
   pinnedTitle?: boolean;
+  footer?: ReactNode;
   dismissDisabled?: boolean;
   children: ReactNode;
   title?: ReactNode;
@@ -52,6 +53,7 @@ export const DialogShell = ({
   closeIcon,
   managedFocus = false,
   pinnedTitle = false,
+  footer,
   dismissDisabled = false,
 }: DialogShellProps) => {
   const Title = managedFocus ? Dialog.Title : "h2";
@@ -114,11 +116,12 @@ export const DialogShell = ({
             {children}
           </div>
         </div>
+        {footer}
     </>
   );
 
   const overlay = mergeClassNames(baseOverlayClassName, overlayClassName);
-  const container = mergeClassNames(baseContainerClassName, containerClassName) + (pinnedTitle ? " flex flex-col" : "");
+  const container = mergeClassNames(baseContainerClassName, containerClassName) + (pinnedTitle || footer ? " flex flex-col" : "");
   if (!managedFocus) {
     return <div className={overlay}><div className={container}>{content}</div></div>;
   }

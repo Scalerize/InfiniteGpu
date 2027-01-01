@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using InfiniteGPU.Backend.Features.OpenAI.Domain;
 using InfiniteGPU.Backend.Features.Pricing.Application;
 using InfiniteGPU.Backend.Features.Pricing.Domain;
 using InfiniteGPU.Backend.Features.Tasks.Domain;
@@ -28,7 +30,13 @@ internal sealed record FileResultDto(string Url, string Format);
 internal sealed record RunItemDto(int Index, IReadOnlyDictionary<string, JsonElement> Outputs);
 internal sealed record RunResultsDto(Guid TaskId, Guid? TemplateId, int? TemplateVersion, State Status,
     bool Terminal, bool Synthetic, DateTime CreatedAt, string MaximumUsd, string? ChargedUsd,
-    GenerationUsage? Usage, IReadOnlyList<RunItemDto> Items, int? Next);
+    GenerationUsage? Usage, IReadOnlyList<RunItemDto> Items, int? Next)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ToolCall[]? ToolCalls { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolError { get; init; }
+}
 
 internal sealed class RunResults(IRunHistory history, ITemplateCatalog templates, RunContext scope)
 {
@@ -60,6 +68,12 @@ internal sealed class RunResults(IRunHistory history, ITemplateCatalog templates
     {
         if (offset is < 0 or > 100000) throw new AdmissionException(400, "Invalid offset.");
         var ticket = await templates.TicketAsync(owner, id, ct);
+        return await ReadAsync(owner, ticket, offset, ct);
+    }
+
+    internal async Task<RunResultsDto> ReadAsync(string owner, RunTicket ticket, int offset, CancellationToken ct)
+    {
+        var id = ticket.TaskId;
         bool terminal = ticket.Status is State.Completed or State.Failed;
         var rows = ticket.Status == State.Completed && !ticket.Adapter
             ? await history.ReadAsync(owner, scope.KeyId, ticket, offset, PageSize + 1, ct) : [];
@@ -125,9 +139,40 @@ internal sealed class RunResults(IRunHistory history, ITemplateCatalog templates
             }
             if (fields.Count > 0) items.Add(new RunItemDto(row.Index, fields));
         }
-        return new RunResultsDto(ticket.TaskId, ticket.TemplateId, ticket.TemplateVersion, ticket.Status, terminal, ticket.Synthetic,
+        var resultDto = new RunResultsDto(ticket.TaskId, ticket.TemplateId, ticket.TemplateVersion, ticket.Status, terminal, ticket.Synthetic,
             ticket.CreatedAt, FrozenPrice.Usd(ticket.Maximum), terminal ? FrozenPrice.Usd(ticket.Charged ?? 0m) : null,
             usage, items, more ? offset + PageSize : null);
+        if (ticket.ToolRootId == null || ticket.ToolPolicyJson == null || offset != 0 || ticket.Status != State.Completed)
+            return resultDto;
+        var policy = JsonSerializer.Deserialize<ToolPolicy>(ticket.ToolPolicyJson, JsonSerializerOptions.Web)!;
+        if (!ToolProtocol.CanRead(policy.Version) || items.Count != 1 || usage?.FinishReasons is not [var finish] ||
+            usage.PromptTokensBySequence is not [> 0] || usage.EndTokenIds is not [var end] || finish == "stop" && !end.HasValue ||
+            !items[0].Outputs.TryGetValue("text", out var outputText) || outputText.ValueKind != JsonValueKind.String)
+            return resultDto with { Items = [], ToolError = "Unverified tool output." };
+        try
+        {
+            var calls = ToolProtocol.Extract(id, outputText.GetString()!, finish, policy.Tools, policy.Choice, policy.Parallel, policy.Version);
+            return calls == null ? resultDto : resultDto with { Items = [], ToolCalls = calls };
+        }
+        catch (CompletionError error)
+        {
+            return resultDto with { Items = [], ToolError = error.Message };
+        }
+    }
+
+    internal static string? ContextText(string? value, bool cooperative)
+    {
+        if (value == null) return null;
+        var outputs = JsonSerializer.Deserialize<ProviderResult>(value, JsonSerializerOptions.Web)?.Outputs;
+        if (outputs == null) return null;
+        foreach (var output in outputs)
+        {
+            if (cooperative && output.TensorName == "texts")
+                return JsonSerializer.Deserialize<string[]>(Text(output))?.FirstOrDefault();
+            if (!cooperative && output.Payload is { ValueKind: JsonValueKind.String } text && output.FileUrl == null)
+                return text.GetString();
+        }
+        return null;
     }
 
     private static string Text(Tensor field) => field.Payload is { ValueKind: JsonValueKind.String } text

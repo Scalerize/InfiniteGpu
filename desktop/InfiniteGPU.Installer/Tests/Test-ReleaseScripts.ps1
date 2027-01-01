@@ -23,12 +23,12 @@ try {
     $xml = '<Project><PropertyGroup><Version>2.0.0.0</Version><FileVersion>2.0.0.0</FileVersion><AssemblyVersion>2.0.0.0</AssemblyVersion></PropertyGroup></Project>'
     $original = '{"name":"example","version":"2.0.0","requiredDesktopVersion":"2.0.0.0","note":"café 東京"}'
     $lockJson = '{"version":"2.0.0","packages":{"":{"name":"example","version":"2.0.0"},"node_modules/demo":{"version":"2.0.0"}}}'
-    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.msi">Download</a> <p>東京 2.0.0.0</p><span itemprop="softwareVersion">2.0.0.0</span>'
+    $html = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.exe">Download</a> <p>東京 2.0.0.0</p><span itemprop="softwareVersion">2.0.0.0</span>'
     [System.IO.File]::WriteAllText($csproj, $xml)
     [System.IO.File]::WriteAllText($package, $original, [System.Text.UTF8Encoding]::new($true))
     [System.IO.File]::WriteAllText($lock, $lockJson)
     [System.IO.File]::WriteAllText($landing, $html)
-    $campaignLink = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.msi">Download for Windows</a>'
+    $campaignLink = '<a href="/releases/stable/InfiniteGPU.Desktop-2.0.0.0-x64.exe">Download for Windows</a>'
     foreach ($page in $campaigns) { [System.IO.File]::WriteAllText($page, $campaignLink) }
     & $versionScript 2.0.1 -WhatIf
     if ((& $versionScript -Check) -ne '2.0.0.0') { throw 'WhatIf modified a version.' }
@@ -64,9 +64,9 @@ try {
     }
     foreach ($broken in @(
         $html,
-        '<a href="/ScalerizeInfiniteGpuDesktopSetup.msi">Outdated</a>',
+        '<a href="/ScalerizeInfiniteGpuDesktopSetup.exe">Outdated</a>',
         ($current + $current),
-        ($current + '<a href="/old.msi">Duplicate</a>'),
+        ($current + '<a href="/old.exe">Duplicate</a>'),
         ("<!-- $current -->"),
         ("<template>$current</template>"),
         ("<script>$current</script>"),
